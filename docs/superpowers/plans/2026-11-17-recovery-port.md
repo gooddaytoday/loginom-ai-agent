@@ -1,6 +1,6 @@
 # Browser recovery: план выборочного переноса
 
-> **Для исполнителей:** выполнять по этапам через `subagent-driven-development` или `executing-plans`; изменения кода — по `tdd`. Каждый этап предназначен для отдельной карточки Multica. Текущий результат записан в checkpoint в конце плана.
+> **Для исполнителей:** выполнять по этапам через `subagent-driven-development` или `executing-plans`; изменения кода — по `tdd`. Каждый этап предназначен для отдельной карточки Multica. Приёмка установленных сборок и условия передачи S8/S9 записаны в [контрольной точке S7](#checkpoint-s7-lab-2093).
 
 **Цель:** определить, какие изменения из `recovery-build-flag` спасают пользовательские сценарии или устраняют конкретный риск. Измерить каждое решение при его переносе и проверить принятые решения вместе на обычном корпусе.
 
@@ -26,7 +26,7 @@
 
 | Поле карточки | Как определить |
 | --- | --- |
-| Вход | Полный SHA принятого результата предыдущей карточки; получить `git rev-parse recovery-port` и сверить с её checkpoint |
+| Вход | Для исходников сверить фактическую ревизию и дерево с принятым результатом предыдущей карточки. Для закреплённых сборок использовать фактические SHA из её контрольной точки |
 | Зависимости | ID предшествующих карточек из таблицы; начать только после их принятого результата |
 | Владение | Один исполнитель с правом записи в `recovery-port`; остальные — read-only review |
 | Область | Файлы и поведение своего этапа; соседние инструкции `AGENTS.md` обязательны |
@@ -302,22 +302,24 @@ bun typecheck
 
 **Закрыт с согласованными исключениями.** C = `3b8dfb7817f1d8944c2b913292b63197073845cb`. [Итоговый checkpoint LAB-2068](#checkpoint-s6-lab-2068)
 
-**Файлы:** `packages/loginom-runtime/client/lib/browser-recovery.mjs`, `bridge.mjs`, `src/managed-entry.mjs`; `packages/loginom-host/src/host-port.ts`; `packages/product/skills/loginom-automation/SKILL.md` и `references/browser.md`. Тесты runtime: `browser-recovery.test.mjs`, `browser-recovery-matrix.test.mjs`, `browser-recovery-bridge.test.mjs`; Host: `browser-recovery-capability.test.ts`, `managed-work-entry.test.ts`, новый `browser-recovery-release.test.ts` при переносе release notification.
+**Файлы:** `packages/loginom-runtime/client/lib/browser-recovery.mjs`, `bridge.mjs` и `recovery-time.mjs`; `packages/loginom-runtime/src/managed-entry.mjs`; `packages/loginom-host/src/host-port.ts`; `packages/product/skills/loginom-automation/references/browser.md`. Проверки освобождения находятся в `browser-recovery.test.mjs` и `browser-recovery-capability.test.ts`, проверки пределов — в `browser-recovery-budget.test.mjs`.
 
 **Интерфейс:** освобождение через существующий private IPC; источник состояния — runtime, Host получает факт и не запускает второй публичный stop.
 
-- [ ] RED/GREEN: release во время handoff, browser call и verification; поздний ответ не возвращает tools/lease. Уведомление release само по себе не доказывает cleanup.
-- [ ] Привязать private `run-released` к существующему владельцу recovery и поколению runtime. Проверить изоляцию отдельной dashboard-операции, отсутствие запуска нового runtime и повторного публичного `stop`. Сохранить текущий порядок shutdown, `workState`, правила reuse и подтверждение фактического выхода процесса.
-- [ ] Следующий цикл: queued invocation старой попытки после release или нового start отклоняется. Привязать admission к попытке и generation, используя существующее владение.
-- [ ] Следующий цикл: finish входит в общий бюджет шагов. Сохранить 30 вызовов и действующий временной предел `loginom`; timeout verification не должен продлевать lease. Не переносить незаметно донорские «10 минут только browser + отдельные 4 минуты verification» как больший общий бюджет.
-- [ ] Обязательные тесты порядка: неверная страница отсекается до handoff/первого жеста; закрытая подготовленная вкладка отсекается даже при том же аккаунте и DOM; no-effect refusal требует наблюдения и сохраняет допустимое продолжение (E3), unknown gesture не повторяется. Любой `isError` не становится автоматически terminal.
-- [ ] Согласовать bundled `references/browser.md` с фактическим API. Сохранить подсказки про ненастроенное подключение и штатный inspect исходного Save после разрыва. Для execution unknown использовать проверку/finish после исчерпания предложенных штатных действий. Проверить inventory и digest собранного skill по `packages/product/AGENTS.md`.
-- [ ] Проверить весь затронутый набор, review и commit `fix(runtime): own recovery release and budgets`. Зафиксировать C.
+Исторический порядок работ S6. Выполненные проверки и исключения указаны в контрольной точке LAB-2068.
+
+- Release во время handoff, browser call и verification. Поздний ответ не должен возвращать tools/lease. Подтверждение cleanup требует отдельной проверки.
+- Привязать private `run-released` к существующему владельцу recovery и поколению runtime. Проверить изоляцию отдельной dashboard-операции, отсутствие запуска нового runtime и повторного публичного `stop`. Сохранить текущий порядок shutdown, `workState`, правила reuse и подтверждение фактического выхода процесса.
+- Следующий цикл: queued invocation старой попытки после release или нового start отклоняется. Привязать admission к попытке и generation, используя существующее владение.
+- Следующий цикл: finish входит в общий бюджет шагов. Сохранить 30 вызовов и действующий временной предел `loginom`; timeout verification не должен продлевать lease. Не переносить незаметно донорские «10 минут только browser + отдельные 4 минуты verification» как больший общий бюджет.
+- Обязательные тесты порядка: неверная страница отсекается до handoff/первого жеста; закрытая подготовленная вкладка отсекается даже при том же аккаунте и DOM; no-effect refusal требует наблюдения и сохраняет допустимое продолжение (E3), unknown gesture не повторяется. Любой `isError` не становится автоматически terminal.
+- Согласовать bundled `references/browser.md` с фактическим API. Сохранить подсказки про ненастроенное подключение и штатный inspect исходного Save после разрыва. Для execution unknown использовать проверку/finish после исчерпания предложенных штатных действий. Проверить inventory и digest собранного skill по `packages/product/AGENTS.md`.
+- Зафиксировать C после независимой приёмки выполненных проверок и записи исключений.
 
 Из `packages/loginom-runtime/client/`:
 
 ```sh
-"$LOGINOM_AI_AGENT_TEST_NODE" --test --test-concurrency=1 test/browser-recovery.test.mjs test/browser-recovery-matrix.test.mjs test/browser-recovery-bridge.test.mjs
+"$LOGINOM_AI_AGENT_TEST_NODE" --test --test-concurrency=1 test/browser-recovery.test.mjs test/browser-recovery-matrix.test.mjs test/browser-recovery-bridge.test.mjs test/browser-recovery-budget.test.mjs
 ```
 
 Из `packages/loginom-host/`:
@@ -329,16 +331,20 @@ bun typecheck
 
 Из `packages/loginom-runtime/` проверить `test/managed-entry-close.test.mjs` и `test/managed-resources-close.test.mjs` закреплённым Node. Из `packages/opencode/` запустить `bun test --timeout 30000 test/skill/bundled-skills.test.ts test/product/skill-source.test.ts`.
 
-Новый release test добавить к команде, если создан. **Готово:** нет оживления закрытой попытки, дубликата состояния Host или ложного cleanup; старые safety guards сохранены.
+**Критерий этапа.** Сохранены действующие ограничения, закрытая попытка не возобновляется, состояние восстановления принадлежит runtime, cleanup подтверждается отдельно.
 
 ## S7. Установленные сборки и управляемые сбои
+
+**Приёмка закрыта.** Итоги серии, отдельные проверки доставки изображения и границы приёмки зафиксированы в [контрольной точке LAB-2093](#checkpoint-s7-lab-2093).
 
 **Область:** сборки/закрытые артефакты B и C, общий harness H, acceptance fixtures и оператор из S0. Сами средства инъекции уже входят в B/C; S7 использует их, не добавляет только в C. Исходный `packages/loginom-host/script/browser-recovery-live.ts` глотает ошибки release/close, поэтому неизменённый не доказывает cleanup и не является готовой приёмкой.
 
 **Выход:** pins обеих сборок, общего H и корпуса; результаты 12 плановых модельных попыток предварительной серии; проверенный manifest для каждой основной кампании. Это не часть 876.
 
-- [ ] Выполнить итоговые source checks затронутых runtime/Host/opencode/evals. Из runtime package запустить `bun run test:upstream` с закреплённым Node в PATH; из TypeScript-пакетов — `bun typecheck`. Известный ранее сигнал ENOENT в fake harness тесте сохранения generation перед delayed judge (`evals/test/run.test.ts`) классифицировать на принятом H: он проверяет harness, а не продуктовые B/C. Старые числа PASS не считать проверкой новых сборок.
-- [ ] Собирать B и C в новых каталогах по [standalone runbook](../../testing/loginom-ai-agent/standalone-cli.md), с одинаковыми pins Node/Chromium/Bun, runtime lock и action catalog из текущей базы. Для Linux x64 сохранить стандартную baseline-сборку Bun. Проверить одинаковые установленные Help и флаг browser recovery. Канал `prod` сам флаг не включает. Команда из `packages/loginom-host/`:
+Исторический порядок работ S7.
+
+- Выполнить итоговые source checks затронутых runtime/Host/opencode/evals. Из runtime package запустить `bun run test:upstream` с закреплённым Node в PATH; из TypeScript-пакетов — `bun typecheck`. Известный ранее сигнал ENOENT в fake harness тесте сохранения generation перед delayed judge (`evals/test/run.test.ts`) классифицировать на принятом H: он проверяет harness, а не продуктовые B/C. Старые числа PASS не считать проверкой новых сборок.
+- Собирать B и C в новых каталогах по [standalone runbook](../../testing/loginom-ai-agent/standalone-cli.md), с одинаковыми pins Node/Chromium/Bun, runtime lock и action catalog из текущей базы. Для Linux x64 сохранить стандартную baseline-сборку Bun. Проверить одинаковые установленные Help и флаг browser recovery. Канал `prod` сам флаг не включает. Команда из `packages/loginom-host/`:
 
 ```sh
 LOGINOM_AI_AGENT_CHANNEL=prod LOGINOM_AI_AGENT_BROWSER_RECOVERY=1 bun script/build-cli.ts "$recovery_artifact_dir"
@@ -346,11 +352,11 @@ LOGINOM_AI_AGENT_CHANNEL=prod LOGINOM_AI_AGENT_BROWSER_RECOVERY=1 bun script/bui
 
 `recovery_artifact_dir` — новый абсолютный каталог из закрытого задания сборки; `LOGINOM_AI_AGENT_NODE_SOURCE` и `LOGINOM_AI_AGENT_BROWSER_SOURCE` задаются из проверенных release resources. Проверить manifest, archive/binary hashes и установленный executable; source-only тест не доказывает installed поведение.
 
-- [ ] Зафиксировать один H для обеих кампаний из принятой ревизии нашей ветки. Controller `evals/script/run-campaign.ts` уже есть в базе; новый scheduler/launcher не нужен. H работает вне агентской изоляции, а CLI B/C выбираются отдельными pins. Не переносить runtime JS fix из LAB-1747 ради совпадения harness.
-- [ ] Получить авторитетный сохранённый корпус и original pins из материалов LAB-901/LAB-1747. Исторический source SHA `29ea34e27b8f96ed27b744f639c9f48933f52443` — provenance, локального Git object сейчас нет; он не заменяет доступ к файлам. Материализовать snapshot внутри clean H в ignored `evals/.bundle/lab901-corpus/tasks`, потому что campaign-preflight требует corpus внутри harnessRoot. Effective pins меняют только пути групп; hashes prompts/inputs/references/rubrics/oracle и timeouts сверяются с originals до freeze. При отсутствии архива остановить этот шаг, не подменять корпус текущим HEAD.
-- [ ] Сверить состав: 3 ordinary, 65 analytic, 33 detailed, 33 business, 10 node, 2 local-path. В каждом раунде порядок этих групп и отсортированных ID одинаков; сохранить оригинальные task timeouts, включая 1800000 мс для 66 detailed/business. Разделить product source SHA, harness SHA и corpus source SHA: `experimentPins.sourceSha` в текущем campaign-preflight используется для корпуса, а не для CLI; продуктовую ревизию подтверждает CLI manifest.
-- [ ] Установить проверенный model catalog с Terra; сохранить hash, реально применённые `EVAL_AGENT_MODEL=openai/gpt-6.1-terra`, `EVAL_AGENT_VARIANT=high`, judge и одинаковый service tier. Не подменять отсутствующую модель похожей. По архивной истории сверить фактические model/variant.
-- [ ] Провести по одному модельному построению каждого сценария ниже на B и C, в одинаковом порядке и с одинаковой инъекцией. Для каждой попытки использовать чистый профиль. Локальный endpoint сохранять явной настройкой текущей CLI после инициализации. Первый запуск v0.4.0 сбрасывает унаследованное локальное подключение из старого профиля. Получить нужные доступы из Bitwarden через проектную обёртку `scripts/codex/with-access.py` в checkout с настройкой из `2247c34164` либо через проектный Kit и штатный SSH-канал EvalOps. Второй способ согласован владельцем 24 ноября. Перед использованием выбранного способа проверить доступность штатных именованных доступов и разблокированного хранилища. Не читать корневой `local.env`, не делать fallback на env и не передавать доступы оператора оцениваемому агенту/судье.
+- Зафиксировать один H для обеих кампаний из принятой ревизии нашей ветки. Controller `evals/script/run-campaign.ts` уже есть в базе; новый scheduler/launcher не нужен. H работает вне агентской изоляции, а CLI B/C выбираются отдельными pins. Не переносить runtime JS fix из LAB-1747 ради совпадения harness.
+- Получить авторитетный сохранённый корпус и original pins из материалов LAB-901/LAB-1747. Исторический source SHA `29ea34e27b8f96ed27b744f639c9f48933f52443` — provenance, локального Git object сейчас нет; он не заменяет доступ к файлам. Материализовать snapshot внутри clean H в ignored `evals/.bundle/lab901-corpus/tasks`, потому что campaign-preflight требует corpus внутри harnessRoot. Effective pins меняют только пути групп; hashes prompts/inputs/references/rubrics/oracle и timeouts сверяются с originals до freeze. При отсутствии архива остановить этот шаг, не подменять корпус текущим HEAD.
+- Сверить состав: 3 ordinary, 65 analytic, 33 detailed, 33 business, 10 node, 2 local-path. В каждом раунде порядок этих групп и отсортированных ID одинаков; сохранить оригинальные task timeouts, включая 1800000 мс для 66 detailed/business. Разделить product source SHA, harness SHA и corpus source SHA: `experimentPins.sourceSha` в текущем campaign-preflight используется для корпуса, а не для CLI; продуктовую ревизию подтверждает CLI manifest.
+- Установить проверенный model catalog с Terra; сохранить hash, реально применённые `EVAL_AGENT_MODEL=openai/gpt-6.1-terra`, `EVAL_AGENT_VARIANT=high`, judge и одинаковый service tier. Не подменять отсутствующую модель похожей. По архивной истории сверить фактические model/variant.
+- Провести по одному модельному построению каждого сценария ниже на B и C, в одинаковом порядке и с одинаковой инъекцией. Для каждой попытки использовать чистый профиль. Локальный endpoint сохранять явной настройкой текущей CLI после инициализации. Первый запуск v0.4.0 сбрасывает унаследованное локальное подключение из старого профиля. Получить нужные доступы из Bitwarden через проектную обёртку `scripts/codex/with-access.py` в checkout с настройкой из `2247c34164` либо через проектный Kit и штатный SSH-канал EvalOps. Второй способ согласован владельцем 24 ноября. Перед использованием выбранного способа проверить доступность штатных именованных доступов и разблокированного хранилища. Не читать корневой `local.env`, не делать fallback на env и не передавать доступы оператора оцениваемому агенту/судье.
 
 | Проба | Сбой / наблюдаемый результат |
 | --- | --- |
@@ -361,13 +367,13 @@ LOGINOM_AI_AGENT_CHANNEL=prod LOGINOM_AI_AGENT_BROWSER_RECOVERY=1 bun script/bui
 | P4 | Задержка готовности FileStore/отказ сценарного экспорта: bounded ожидание или recovery с продолжением до требуемого файла/сохранённого результата; один `finish=continuable` не завершает пробу |
 | P5 | После подтверждённого Save управляемый отказ чтения состояния ведёт к browser T4 и проверке того же пакета с исходным `operation_id`. Если прервалось соединение, действует штатный inspect исходной операции |
 
-- [ ] Инъецировать отказ существующим acceptance механизмом в конкретный шаг, записать точку/тип в журнал и проверить отключение вне этой серии. Для каждого browser episode восстановить всю цепочку из спецификации. Различия B/C могут быть результатом переноса; отказ B не маскировать требованием «все пробы PASS».
-- [ ] В P1/P2 использовать реальный DOM выбранного мастера; объёмный Preview полезен, если подходит к сценарию, без расширения серии. Искусственная роль `button` не доказывает пригодность реального generic-контрола. В P4 проверить также нужные узлы/связи и отсутствие лишнего выхода. Если выбранная существующая приёмка включает cold readback, сохранить его отдельный исход и cleanup (E2); новый cold-прогон для всех 876 не вводить.
-- [ ] Отрицательные проверки вкладки, отмены, unknown gesture, бюджета и release выполнить runtime/Host fixtures. Если настоящая browser integration выключена переменной окружения, SKIP явно записать, не считать PASS. Отдельно проверить installed tool catalog и image delivery: локальный fake этого не доказывает.
-- [ ] Проверить полноту архивов и подтверждённый cleanup после каждой попытки. Ошибки legacy release/close должны остаться видимыми. Если доказательств не хватает, исправить соответствующий этап и повторить только затронутые пробы с сохранением предыдущих результатов.
-- [ ] По размеру этих архивов зарезервировать место под обе кампании и разрешённые технические попытки, сохранить исходный free space/резерв и действующий disk guard. Не удалять чужие архивы ради запуска.
-- [ ] До первого admission закрепить одинаковые пределы: N6/batch6 при наличии шести свободных совместимых слотов, максимум 526 started measurement attempts на каждую кампанию, 3 последовательные технические ошибки, 24 часа без прогресса, batch не более 8 часов. Если шесть слотов недоступны, ждать либо выбрать одинаковую меньшую параллельность для обеих кампаний до фиксации manifest; не менять её посреди сравнения. Каждая новая кампания получает собственный clock.
-- [ ] Независимый reviewer принимает pins, полноту evidence, изоляцию, limits и сценарии. Затем передать S8/S9 manifests, без запуска в этой карточке.
+- Инъецировать отказ существующим acceptance механизмом в конкретный шаг, записать точку/тип в журнал и проверить отключение вне этой серии. Для каждого browser episode восстановить всю цепочку из спецификации. Различия B/C могут быть результатом переноса; отказ B не маскировать требованием «все пробы PASS».
+- В P1/P2 использовать реальный DOM выбранного мастера; объёмный Preview полезен, если подходит к сценарию, без расширения серии. Искусственная роль `button` не доказывает пригодность реального generic-контрола. В P4 проверить также нужные узлы/связи и отсутствие лишнего выхода. Если выбранная существующая приёмка включает cold readback, сохранить его отдельный исход и cleanup (E2); новый cold-прогон для всех 876 не вводить.
+- Отрицательные проверки вкладки, отмены, unknown gesture, бюджета и release выполнить runtime/Host fixtures. Если настоящая browser integration выключена переменной окружения, SKIP явно записать, не считать PASS. Отдельно проверить installed tool catalog и image delivery: локальный fake этого не доказывает.
+- Проверить полноту архивов и подтверждённый cleanup после каждой попытки. Ошибки legacy release/close должны остаться видимыми. Если доказательств не хватает, исправить соответствующий этап и повторить только затронутые пробы с сохранением предыдущих результатов.
+- По размеру этих архивов зарезервировать место под обе кампании и разрешённые технические попытки, сохранить исходный free space/резерв и действующий disk guard. Не удалять чужие архивы ради запуска.
+- Применять для обеих кампаний одинаковые пределы из [принятых manifests v5](#checkpoint-s7-lab-2093). Каждая новая кампания ведёт собственный отсчёт времени.
+- Независимый reviewer принимает pins, полноту evidence, изоляцию, limits и сценарии. Затем передать S8/S9 manifests, без запуска в этой карточке.
 
 **Готово:** B/C установлены и неизменны, controlled evidence достаточно для разбора, фактическая Terra/high и доставка изображений подтверждены; H/корпус/лимиты общие. Недостаток естественных recovery в будущих 876 не отменяет этот результат.
 
