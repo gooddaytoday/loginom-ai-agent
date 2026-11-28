@@ -1,10 +1,20 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
+import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
 import { linkKey, workflowAt } from "./compare-schemas"
 import type { Node, Port } from "./contract"
-import { buildDiagram, cardHeight, cardWidth, componentKey, nativePortKey, type Diagram } from "./graph"
+import {
+  buildDiagram,
+  cardHeight,
+  cardWidth,
+  componentKey,
+  linkLabelAnchor,
+  nativePortKey,
+  type Diagram,
+} from "./graph"
 import type definition from "./index"
 import { createPackageChangeActions, PackageChangeActions } from "./package-change-actions"
 import { nodeRows, type ChangesWithSchema } from "./package-changes-data"
@@ -162,7 +172,50 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
   )
 }
 
+function LinkCount(props: {
+  anchor: NonNullable<ReturnType<typeof linkLabelAnchor>>
+  number: string
+  description: string
+  time?: string
+}) {
+  const [tapped, setTapped] = createSignal(false)
+  const tooltip = () => {
+    if (!props.time) return props.description
+
+    return props.anchor.compact ? `${props.number} · ${props.time}` : props.time
+  }
+
+  return (
+    <div class="loginom-schema-link-count" style={{ left: `${props.anchor.x}px`, top: `${props.anchor.y}px` }}>
+      <Tooltip
+        value={tooltip()}
+        placement={props.anchor.compact ? "top" : "bottom"}
+        gutter={props.anchor.compact ? cardHeight / 2 - 12 : 4}
+        forceOpen={tapped() || undefined}
+      >
+        <button
+          type="button"
+          aria-label={props.description}
+          classList={{ "is-compact": props.anchor.compact }}
+          onClick={() => setTapped(!tapped())}
+          onBlur={() => setTapped(false)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setTapped(false)
+          }}
+        >
+          {props.anchor.compact ? "…" : props.number}
+        </button>
+      </Tooltip>
+    </div>
+  )
+}
+
 function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t: Translate }) {
+  const i18n = useI18n()
+  const numberFormat = createMemo(() => new Intl.NumberFormat(i18n.locale()))
+  const timeFormat = createMemo(
+    () => new Intl.DateTimeFormat(i18n.locale(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+  )
   const snapshot = () => props.state.snapshot
 
   const savedSnapshot = () => {
@@ -259,6 +312,39 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   const currentEdges = createMemo(() => new Set(workflowAt(diff()?.after.workflows ?? [], path())?.links.map(linkKey)))
 
   const [overflow, setOverflow] = createSignal(false)
+  const [narrow, setNarrow] = createSignal(false)
+  const counts = createMemo(() => {
+    const current = diagram()
+
+    if (!current || comparison()?.mode === "before") return []
+
+    return current.links.flatMap((link) => {
+      const count = link.link.last_execution_row_count
+
+      if (count === undefined || link.source.port.port.kind !== "data" || link.target.port.port.kind !== "data")
+        return []
+      if (showingChanges() && !currentEdges().has(linkKey(link.link))) return []
+
+      const number = numberFormat().format(count)
+      const anchor = linkLabelAnchor(current, link, narrow() ? 24 : number.length * 8 + 12)
+
+      if (!anchor) return []
+
+      const started = link.link.last_execution_started_at
+      return [
+        {
+          anchor,
+          number,
+          description: props.t("schema.linkRows", {
+            from: nodeLabel(link.source.entry.node, props.t),
+            to: nodeLabel(link.target.entry.node, props.t),
+            number,
+          }),
+          time: started === undefined ? undefined : props.t("schema.runTime", { time: timeFormat().format(started) }),
+        },
+      ]
+    })
+  })
   let details: HTMLDivElement | undefined
 
   const select = (index: number) => {
@@ -354,7 +440,10 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
               )}
               tabIndex={0}
               ref={(element) => {
-                const observer = new ResizeObserver(() => setOverflow(element.scrollWidth > element.clientWidth))
+                const observer = new ResizeObserver(() => {
+                  setOverflow(element.scrollWidth > element.clientWidth)
+                  setNarrow(element.clientWidth < 400)
+                })
                 observer.observe(element)
                 onCleanup(() => observer.disconnect())
                 queueMicrotask(() => {
@@ -373,7 +462,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                     {(link) => {
                       const from = link.source.port
                       const to = link.target.port
-                      const bend = Math.max(32, Math.min(90, Math.abs(to.x - from.x) / 2))
+                      const { bend } = link
 
                       return (
                         <path
@@ -387,6 +476,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                     }}
                   </For>
                 </svg>
+                <For each={counts()}>{(count) => <LinkCount {...count} />}</For>
                 <For each={current.nodes}>
                   {(item) => {
                     const index = "index" in item ? item.index : undefined

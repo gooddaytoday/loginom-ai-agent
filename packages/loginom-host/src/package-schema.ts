@@ -36,6 +36,7 @@ const RowCountReceipt = Schema.Struct({
   execution_id: Schema.NonEmptyString,
   port_guid: Schema.NonEmptyString,
   row_count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  execution_started_at: Schema.optionalKey(Schema.Unknown),
 })
 const WindowGraph = Schema.Struct({
   name: Schema.NullOr(Schema.String),
@@ -161,8 +162,17 @@ export function windowPackageSchema(value: unknown) {
           Schema.is(RowCountReceipt)(receipt) &&
           guid(receipt.port_guid) === edge.source.port_guid &&
           receipt.execution_id.startsWith(graph.document + ":")
-        )
-          return { ...edge, last_execution_row_count: receipt.row_count }
+        ) {
+          const started = receipt.execution_started_at
+          return {
+            ...edge,
+            last_execution_row_count: receipt.row_count,
+            ...(typeof started === "number" &&
+              Number.isSafeInteger(started) &&
+              started >= 0 &&
+              started <= 8.64e15 && { last_execution_started_at: started }),
+          }
+        }
         return edge
       }),
     },

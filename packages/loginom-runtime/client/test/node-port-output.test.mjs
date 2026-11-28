@@ -65,7 +65,7 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
  };
  const schema=()=>readGraph(page,{request:binding,types:[],origin:'http://example.test',build:'7.4.2',snapshot_only:true,snapshot_details:true});
  return {page,binding,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addLink,schema,diagram:d,
-  run:request=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000})+')')(page)};
+  run:(request,schemaLaunch)=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000,...(schemaLaunch&&{schemaLaunch})})+')')(page)};
 }
 
 const schemaPortRequest={port:0,execution,sampleRows:0,requireExactNumbers:true};
@@ -87,6 +87,18 @@ test('a completed table port receipt labels each confirmed outgoing edge, includ
  const receipt={execution_id:execution.execution_id,port_guid:portGuid,row_count:0};
  assert.deepEqual(links,[...before.links.slice(0,2).map(link=>({...link,row_count_receipt:receipt})),...before.links.slice(2)]);
  assert.equal(nodes[0].ports.find(port=>port.guid==='variable-output').kind,'variables');
+});
+
+test('a link exposes only the launch time bound to its completed process, also after a reread',async()=>{
+ const f=fixture({rows:[]});
+ f.addLink('filter');
+ const started=Date.UTC(2026,10,27,14,5);
+ await f.run(schemaPortRequest,{started_at:started,root_id:'root',previous_ids:['1']});
+ assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,undefined);
+ await f.run(schemaPortRequest,{started_at:started,root_id:'root',previous_ids:[]});
+ assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,started);
+ await f.run(schemaPortRequest);
+ assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,started);
 });
 
 test('a rejected port read leaves the graph without a count',async()=>{

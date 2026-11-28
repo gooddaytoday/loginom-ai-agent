@@ -114,6 +114,7 @@
         "packages/app/src/shell/state/layout.test.ts", "packages/app/vite.config.ts",
         "packages/app/src/runtime/platform/pwa.ts", "packages/app/test-browser/pwa-route.test.ts",
         "packages/app/src/runtime/plugin/pages.tsx",
+        "packages/app/e2e/regression/loginom-schema*.spec.ts", "packages/app/e2e/utils/loginom-schema.ts",
         "packages/app/component-tests/plugin-host.fixture.tsx", "packages/app/component-tests/plugin-host.spec.ts"
       ]
     },

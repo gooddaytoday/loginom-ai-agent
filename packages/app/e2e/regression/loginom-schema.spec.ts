@@ -89,3 +89,46 @@ test("the Loginom window snapshot shows only the active workflow", async ({ page
   await expect(page.getByText("Содержимое видно после сохранения пакета", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Войти в подмодель" })).toHaveCount(0)
 })
+
+for (const width of [1280, 390]) {
+  test.describe(`Loginom link counts at ${width}px`, () => {
+    test.use({ viewport: { width, height: 844 }, hasTouch: width === 390, timezoneId: "UTC" })
+
+    test("shows confirmed table rows without labelling other connections", async ({ page }, testInfo) => {
+      await openLoginomSchemaConversation(page, "row-counts")
+
+      if (width === 390) {
+        await page.getByRole("button", { name: "Schema", exact: true }).click()
+        await page.getByRole("menuitem", { name: "Схема пакета" }).click()
+      } else {
+        await page.getByRole("button", { name: "Схема пакета" }).click()
+      }
+
+      const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
+      const count = diagram.getByRole("button", { name: "Строк на связи CSV продаж → Фильтр продаж: 12 345" })
+      await expect(count).toHaveText(width === 390 ? "…" : "12 345")
+      await expect(diagram.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(1)
+      await expect(diagram.getByRole("button", { name: "Параметры", exact: true })).toBeVisible()
+
+      if (width === 390) {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+        await expect(diagram.getByText("12 345", { exact: true })).toHaveCount(0)
+        const source = await diagram.getByRole("button", { name: "CSV продаж", exact: true }).boundingBox()
+        const target = await diagram.getByRole("button", { name: "Фильтр продаж", exact: true }).boundingBox()
+        const marker = await count.boundingBox()
+        if (!source || !target || !marker) throw new Error("Expected both nodes and the link marker in the diagram")
+        expect(marker.x).toBeGreaterThanOrEqual(source.x + source.width)
+        expect(marker.x + marker.width).toBeLessThanOrEqual(target.x)
+        await count.tap()
+      } else {
+        await count.hover()
+      }
+
+      const tooltip = page.getByRole("tooltip", { name: /по запуску в 14:05/ })
+      await expect(tooltip).toHaveText(width === 390 ? "12 345 · по запуску в 14:05" : "по запуску в 14:05")
+      await page.screenshot({ path: testInfo.outputPath(`loginom-link-counts-${width}.png`), animations: "disabled" })
+      await diagram.getByRole("button", { name: "Итоги по регионам", exact: true }).click()
+      await expect(page.getByText("← «Фильтр продаж»", { exact: true })).toBeVisible()
+    })
+  })
+}

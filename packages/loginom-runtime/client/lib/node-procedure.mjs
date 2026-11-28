@@ -287,14 +287,17 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(request.requireExactNumbers===true&&['transform.collapse_columns','transform.replace_columns','transform.group_data','transform.sorting','trees.to_table'].includes(readType))
         request={...request,typedVariants:true,...(readType==='transform.replace_columns'?{variantEmptyIsNull:true}:{})};
       if(!preparedNodeContext)throw Error('Prepared node required for direct output read');
-      const code=makeNodePortOutputCode(preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline});
+      const options={origin:targetOrigin,build:targetBuild,deadline:operation.deadline,
+        ...(launchEvidence&&{schemaLaunch:{started_at:launchEvidence.started_at,root_id:launchEvidence.baseline.root_id,
+          previous_ids:launchEvidence.baseline.roots.map(process=>process.process_id)}})};
+      const code=makeNodePortOutputCode(preparedNodeContext,request,options);
       snapshot=null;evidenceSnapshot=null;
       // Only an actual dispatch invalidates the previous read's cleanup proof.
       operation.portReadCleanupComplete=false;
       operation.cleanupConfirmed=false;
       let result;
       try{result=(operation.nodeApply?.request??operation.parameters)?.target?.type==='research.quality'&&request.port===4
-       ?await readQualityPortOutput(execute,preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline})
+       ?await readQualityPortOutput(execute,preparedNodeContext,request,options)
        :await execute(code,{timeout:Math.max(5000,operation.deadline-now()+5000)});}
       catch(error){operation.transportUncertain=true;throw error;}
       const context=result?.node_context;

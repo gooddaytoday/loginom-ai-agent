@@ -154,4 +154,6 @@ export default {
   "schema.graphBefore": "Package diagram before changes",
   "schema.linkAdded": "New link",
   "schema.linkRemoved": "Link to a removed node",
+  "schema.linkRows": "Rows on {{from}} → {{to}}: {{number}}",
+  "schema.runTime": "from the run at {{time}}",
 }

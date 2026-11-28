@@ -99,7 +99,10 @@ export function buildDiagram(graph: Graph, parent?: Node) {
     const source = edge(link.source, "output")
     const target = edge(link.target, "input")
 
-    return source && target ? [{ source, target, link }] : []
+    if (!source || !target) return []
+
+    const bend = Math.max(32, Math.min(90, Math.abs(target.port.x - source.port.x) / 2))
+    return [{ source, target, link, bend }]
   })
 
   return {
@@ -111,6 +114,35 @@ export function buildDiagram(graph: Graph, parent?: Node) {
 }
 
 export type Diagram = ReturnType<typeof buildDiagram>
+
+export function linkLabelAnchor(diagram: Diagram, link: Diagram["links"][number], width: number) {
+  const from = link.source.port
+  const to = link.target.port
+  const points = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875].map((step) => {
+    const rest = 1 - step
+    const targetWeight = step ** 2 * (3 - 2 * step)
+    return {
+      x: from.x + (to.x - from.x) * targetWeight + 3 * link.bend * rest * step * (rest - step),
+      y: from.y + (to.y - from.y) * targetWeight,
+    }
+  })
+  const fits = (point: (typeof points)[number], halfWidth: number) =>
+    point.x >= halfWidth &&
+    point.x <= diagram.width - halfWidth &&
+    diagram.nodes.every(
+      (node) =>
+        point.x + halfWidth <= node.x - 4 ||
+        point.x - halfWidth >= node.x + cardWidth + 4 ||
+        point.y + 12 <= node.y - 4 ||
+        point.y - 12 >= node.y + cardHeight + 4,
+    )
+  if (width > 24) {
+    const point = points.find((point) => fits(point, width / 2))
+    if (point) return { ...point, compact: false }
+  }
+  const point = points.find((point) => fits(point, 12))
+  if (point) return { ...point, compact: true }
+}
 
 const components = [
   ["TBGFilterDataEngine", "filter"],

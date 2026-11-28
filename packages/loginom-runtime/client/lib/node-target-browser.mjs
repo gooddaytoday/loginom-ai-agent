@@ -119,7 +119,8 @@ export async function readGraph(page, task) {
           verifiedExecutions.set(receipt,current);
         }
         return verifiedExecutions.get(receipt)?{...edge,row_count_receipt:{
-          execution_id:receipt.execution.execution_id,port_guid:receipt.port_guid,row_count:receipt.row_count}}:edge;
+          execution_id:receipt.execution.execution_id,port_guid:receipt.port_guid,row_count:receipt.row_count,
+          ...(receipt.execution_started_at!==undefined&&{execution_started_at:receipt.execution_started_at})}}:edge;
       });
       return {document:request.document_id,workflow:request.workflow_ref.workflow_id,nodes,links};
     }

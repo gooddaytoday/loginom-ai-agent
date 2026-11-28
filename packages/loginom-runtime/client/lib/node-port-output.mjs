@@ -362,7 +362,7 @@ export function makeNodePortOutputCode(binding,request,options,quality=null) {
   ||typeof request.requireExactNumbers!=='boolean'
   ||request.execution?.verified!==true||request.execution.owner_verified!==true||request.execution.status!=='completed'
   ||typeof request.execution.execution_id!=='string'||typeof request.execution.process_id!=='string'||typeof request.execution.process_record_id!=='string'
-  ||!options||Object.keys(options).sort().join(',')!=='build,deadline,origin'
+  ||!options||!['build,deadline,origin','build,deadline,origin,schemaLaunch'].includes(Object.keys(options).sort().join(','))
   ||typeof options.origin!=='string'||typeof options.build!=='string'||!Number.isSafeInteger(options.deadline))throw Error('Exact bounded completed port read required');
  if(quality&&(request.port!==4||typeof quality.binding_id!=='string'||typeof quality.read!=='function'||typeof quality.decode!=='function'))throw Error('Private Quality Moda capability required');
  return `async page=>(${readNodePortOutput.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(request)},${JSON.stringify(options)},${readPreparedNodeContext.toString()},${readOutputContext.toString()},${decodePortCell.toString()},${readTreePortSource.toString()},${quality?JSON.stringify({binding_id:quality.binding_id,read:quality.read.toString(),decode:quality.decode.toString()}):'null'},${JSON.stringify(variantCapability)},${inspectCompletedPortExecution.toString()})`;
@@ -616,9 +616,16 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
   let schema_sequence;
   if(linked&&Number.isSafeInteger(result.row_count)){
    const {prep,workflow,diagram,node,nodeCell,nodeData,port,portCell,portData,process}=baseline;
+   const launch=o.schemaLaunch;
+   const newGroups=launch?.root_id===String(process.root.internalId)
+    ?process.root.childNodes.filter(group=>!launch.previous_ids.includes(String(group.data.id))):[];
+   const prior=prep.schemaPortReceipts?.get(port);
+   const startedAt=newGroups.length===1&&newGroups[0]===process.records[0]?launch.started_at
+    :prior?.process.records[0]===process.records[0]&&prior.execution.execution_id===result.execution_id?prior.execution_started_at:undefined;
    schema_sequence=prep.schemaPortSequence=(prep.schemaPortSequence??0)+1;
    prep.pendingSchemaPortReceipt={schema_sequence,workflow,diagram,node,nodeCell,nodeData,port,portCell,portData,process,links,inspect,
     nodeGuid:b.node.node_id,port_guid:result.port_guid,row_count:result.row_count,
+    ...(startedAt!==undefined&&{execution_started_at:startedAt}),
     execution:{execution_id:result.execution_id,process_id:q.execution.process_id,process_record_id:q.execution.process_record_id}};
   }
   return {verified:true,cleanup_complete:true,output:result,schema_sequence};

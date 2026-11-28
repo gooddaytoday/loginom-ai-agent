@@ -44,6 +44,7 @@ for (const width of [1280, 390]) {
     await expect(node(filter)).toHaveAccessibleDescription("Изменён")
     await expect(node(removed)).toHaveAccessibleDescription("Удалён")
     await expect(node(group)).toHaveAccessibleDescription("Изменён")
+    await expect(diagram.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(1)
 
     if (width === 390) {
       await page.screenshot({ path: testInfo.outputPath("loginom-schema-diff-390-top.png"), animations: "disabled" })
@@ -72,6 +73,7 @@ for (const width of [1280, 390]) {
 
     await asBefore.click()
     await expect(asBefore).toHaveAttribute("aria-pressed", "true")
+    await expect(beforeDiagram.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(0)
     await expect(beforeDiagram.getByRole("button", { name: added })).toHaveCount(0)
     await expect(beforeDiagram.getByRole("button", { name: removed })).toBeVisible()
     await expect(beforeDiagram.getByRole("button", { name: group })).toHaveAttribute("aria-pressed", "true")

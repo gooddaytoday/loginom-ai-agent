@@ -22,6 +22,13 @@ const link = (from: number, output: number, to: number, input: number) => ({
   target: end(to, input),
 })
 
+const startedAt = Date.UTC(2026, 10, 27, 14, 5)
+const counted = { last_execution_row_count: 12_345, last_execution_started_at: startedAt }
+
+function tablePorts<Node extends { ports: readonly ReturnType<typeof port>[] }>(node: Node) {
+  return { ...node, ports: node.ports.map((port) => ({ ...port, kind: "data" })) }
+}
+
 const root = {
   label: "Сценарий продаж",
   key: [id(2)],
@@ -125,7 +132,7 @@ const windowSnapshot = {
 
 export const packageFinding = "Проверьте, куда попадают строки без выручки."
 
-export function openLoginomSchemaConversation(page: Page, source: "saved" | "window") {
+export function openLoginomSchemaConversation(page: Page, source: "saved" | "window" | "row-counts") {
   const sessionID = "ses_schema"
   const finding = { text: packageFinding, package_guid: id(1), node_guids: [id(4), id(5)] }
 
@@ -151,13 +158,50 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
     sessions: [{ id: sessionID, title: "Продажи" }],
     seed: { locale: "ru" },
     pageMessages: pageMessagesFrom({ [sessionID]: source === "saved" ? messages : messages.slice(0, 1) }),
-    rpc: ({ id, method, input }) => {
-      if (id !== "loginom.package" || method !== "schema") return
+    rpc: ({ id: rpcID, method, input }) => {
+      if (rpcID !== "loginom.package" || method !== "schema") return
       const requested = JSON.stringify(input)
 
       if (requested === JSON.stringify({ sessionID, source: "saved" })) return { output: { snapshot: saved } }
 
       if (requested === JSON.stringify({ sessionID })) {
+        if (source === "row-counts") {
+          return {
+            output: {
+              snapshot: {
+                ...windowSnapshot,
+                workflow: {
+                  ...windowSnapshot.workflow,
+                  nodes: [
+                    ...root.nodes
+                      .slice(0, 3)
+                      .map(tablePorts)
+                      .map((node) =>
+                        node.guid === id(5)
+                          ? {
+                              ...node,
+                              ports: [...node.ports, { ...port(52, "input", 0, "Параметры"), kind: "variables" }],
+                            }
+                          : node,
+                      ),
+                    {
+                      guid: id(36),
+                      label: "Параметры",
+                      type: "variables.set",
+                      position: point(70, 250),
+                      ports: [{ ...port(360, "output", 0, "Параметры"), kind: "variables" }],
+                    },
+                  ],
+                  links: [
+                    { ...link(3, 30, 4, 40), ...counted },
+                    link(4, 41, 5, 50),
+                    { ...link(36, 360, 5, 52), ...counted, last_execution_row_count: 98_765 },
+                  ],
+                },
+              },
+            },
+          }
+        }
         return { output: { snapshot: source === "window" ? windowSnapshot : saved } }
       }
 
@@ -200,8 +244,8 @@ export function packageSchemaDiffFixture() {
       workflows: [
         {
           ...root,
-          nodes: [...nodes, removed],
-          links: [link(3, 30, 5, 50), link(3, 30, 4, 40), link(4, 41, 15, 150)],
+          nodes: [...nodes, removed].map(tablePorts),
+          links: [link(3, 30, 5, 50), { ...link(3, 30, 4, 40), ...counted }, { ...link(4, 41, 15, 150), ...counted }],
           submodels: [],
         },
       ],
@@ -221,8 +265,8 @@ export function packageSchemaDiffFixture() {
                 : node,
             ),
             added,
-          ],
-          links: [link(3, 30, 14, 140), link(14, 141, 5, 50), link(3, 30, 4, 40)],
+          ].map(tablePorts),
+          links: [link(3, 30, 14, 140), link(14, 141, 5, 50), { ...link(3, 30, 4, 40), ...counted }],
           submodels: [],
         },
       ],
