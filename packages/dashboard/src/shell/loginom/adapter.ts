@@ -52,9 +52,10 @@ export function connect() {
         filename = bg.ScopeFindObject(n, bg.IBGModelPackage).FileName
       },
     )
-    let tree = tab.FNode
-    while (tree && !tree.data.node?.ModelUnitItem) tree = tree.parentNode
-    const workflow = await (form.FGenericNode || tree?.data.node?.ModelUnitItem)?.get_Guid()
+    if (filename === "") throw Error("Сначала сохраните пакет.")
+    let unit = form.FGenericNode
+    for (let tree = tab.FNode; !unit && tree; tree = tree.parentNode) unit = tree.data.node?.ModelUnitItem
+    const workflow = await unit?.get_Guid()
     if (!workflow || !filename) throw Error("Не удалось определить пакет и сценарий узла.")
     return {
       packagePath: "/" + filename.replaceAll("\\", "/").replace(/^\/+/, ""),
@@ -175,7 +176,8 @@ export function views(install: (view: View) => void) {
   Ext!.onReady(() => {
     const controller = Ext!.create("Ext.app.Controller", { id: "loginomDashboardApp" })
     if (typeof controller?.control !== "function") return
-    controller.control("panel#pnlModelForm", { afterrender: install })
-    Ext!.ComponentQuery.query("panel#pnlModelForm").filter((view) => view.rendered).forEach(install)
+    const modelPanel = "panel#pnlModelForm"
+    controller.control(modelPanel, { afterrender: install })
+    Ext!.ComponentQuery.query(modelPanel).filter((view) => view.rendered).forEach(install)
   })
 }
