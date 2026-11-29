@@ -44,7 +44,7 @@ export async function diagnostics(
         : false,
       policyStatus(policyFile),
     ])
-    const status = saved.ok ? saved.value : undefined
+    const status = saved.ok && "value" in saved ? saved.value : undefined
     async function loginom() {
       if (!status?.url || !status.username || status.state === "unconfigured") return "failed"
       if (!check) return status.failed ? "failed" : status.state === "ready" ? "ready" : "unchecked"
