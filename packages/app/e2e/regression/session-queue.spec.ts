@@ -247,6 +247,7 @@ test("an unidentified model limit parks queued prompts until it clears", async (
   const mock = createQueueMock(["Send this after the limit"])
   const otherSession = "ses_queue_limit_background"
   const model = { id: "queue-model", providerID: "opencode" }
+
   const view = await openSession(page, {
     name: "Queue model limit",
     sessions: [
@@ -259,9 +260,11 @@ test("an unidentified model limit parks queued prompts until it clears", async (
     onInboxChange: mock.onInboxChange,
     events: mock.events,
   })
+
   const send = page
     .getByRole("button", { name: "Send", exact: true })
     .and(page.locator('[data-action="session-queue-steer"]'))
+
   const main = page.locator('[data-action="composer-submit"]')
   await view.editor.fill("Draft to send later")
   await expect(main).toBeEnabled()
