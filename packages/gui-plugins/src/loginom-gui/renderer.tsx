@@ -1,165 +1,244 @@
-import { Button } from "@opencode/ui/button"
-import { Icon } from "@opencode/ui/icon"
-import { Spinner } from "@opencode/ui/spinner"
-import { Option } from "effect"
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
-import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
-import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
-import { GraphNotices } from "./graph-notices"
+import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
+import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import {
+  builtinContext,
+  BuiltinProviderSetup,
+  Page,
+  QuestionRenderer,
+  subscribeBuiltinDeepLinks,
+  type ProviderSetupProps,
+} from "@opencode/plugin/gui/builtin"
+import { Option, Schema } from "effect"
+import { lazy, onCleanup, Show, Suspense } from "solid-js"
+import { unwrap } from "solid-js/store"
+import { DashboardLink } from "./contract"
+import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
-import { setupSchemaView, type SchemaNavigation } from "./schema-view"
-import { decodeFacts, decodeProgress, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { LoginomRepeatDock } from "./repeat-dock"
+import { registerStartScreen } from "./start-screen"
+import { registerSystemProxy } from "./system-proxy"
+import setupSteps from "./step-renderer"
+import windowSetup from "./window-renderer"
 
-const modes = ["compact", "detailed"] as const
+const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  const timeline = builtinContext(ctx).timeline
-  const navigation = setupSchemaView(ctx)
+  registerStartScreen(ctx)
+  windowSetup(ctx)
+  setupSteps(ctx)
 
-  const renderDetail = () => (
-    <div
-      role="group"
-      aria-label={ctx.t("detail.label")}
-      class="inline-flex shrink-0 rounded-md bg-v2-overlay-simple-overlay-hover p-0.5"
-    >
-      <For each={modes}>
-        {(mode) => (
-          <Button
-            variant="ghost"
-            size="small"
-            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base"
-            aria-pressed={timeline.detail() === mode}
-            onClick={() => timeline.setDetail(mode)}
-          >
-            {ctx.t(`detail.${mode}`)}
-          </Button>
-        )}
-      </For>
-    </div>
-  )
+  const ModelServer = lazy(() => import("./model-server"))
 
-  ctx.add(Slot, { at: "session.header", order: 5, render: renderDetail })
-  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderDetail })
-
-  ctx.add(ToolRenderer, {
-    tool: "loginom_*",
+  ctx.add(BuiltinProviderSetup, {
+    id: "loginom-own-model-server",
     get title() {
-      return ctx.t("step.done")
+      return ctx.t("modelServerTitle")
     },
-    separate: true,
-    handlesFailure: true,
-    render: (props) => <Step {...props} navigation={navigation} />,
+    matchesProvider: isModelServerID,
+    async preferFirst(client, directory, signal, report, listen) {
+      const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+      if (signal.aborted) return
+
+      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
+      let revision = 0
+
+      const refresh = async () => {
+        const requested = ++revision
+
+        const result = await client().rpc(ModelServerRpc).catalogAvailable(
+          {},
+          {
+            location: directory ? { directory } : undefined,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+          },
+        )
+
+        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
+      }
+
+      const unsubscribe = listen((event) => {
+        if (event.type === "server.connected") return void refresh().catch(() => undefined)
+
+        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
+
+        if (!isAvailability(event.data)) return
+
+        revision++
+        report(!event.data.available)
+      })
+
+      signal.addEventListener("abort", unsubscribe, { once: true })
+
+      await refresh()
+    },
+    removal: {
+      get title() {
+        return ctx.t("modelServerRemove")
+      },
+      async run(client, provider, directory, signal) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("modelServerRemove"),
+          description: ctx.t("modelServerRemoveConfirm", { server: provider.name }),
+          confirm: ctx.t("modelServerRemove"),
+          danger: true,
+        })
+
+        if (!confirmed || signal.aborted) return false
+
+        try {
+          const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+          while (!signal.aborted) {
+            const result = await client
+              .rpc(ModelServerRpc)
+              .remove(
+                { providerID: provider.id },
+                {
+                  location: directory ? { directory } : undefined,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+                },
+              )
+
+            if (result.ok) return true
+
+            if (result.issue !== "modelServerRemoveProfileFailed") break
+
+            if (signal.aborted) return false
+
+            const retry = await ctx.dialogs.confirm({
+              title: ctx.t("modelServerRemoveProfileFailed"),
+              confirm: ctx.t("modelServerRemoveRetry"),
+            })
+
+            if (!retry) return false
+          }
+        } catch {}
+
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("modelServerRemoveFailed") })
+
+        return false
+      },
+    },
+    render: bindPlugin((props: ProviderSetupProps) => (
+      <Suspense>
+        <ModelServer {...props} />
+      </Suspense>
+    )),
   })
-}
 
-function Step(props: ToolRendererProps & { navigation: SchemaNavigation }) {
-  const ctx = usePlugin<typeof definition>()
-  const timeline = builtinContext(ctx).timeline
-  const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
-  const facts = () => Option.getOrUndefined(outcome())
+  const Catalog = lazy(() => import("./catalog-page"))
 
-  const failed = () =>
-    props.status === "error" ||
-    props.metadata.isError === true ||
-    (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED")
-
-  const running = () => !failed() && (props.status === "streaming" || props.status === "running")
-
-  const progress = createMemo(() =>
-    running() ? Option.getOrUndefined(decodeProgress(props.metadata.loginomStep)) : undefined,
-  )
-
-  const [showSpinner, setShowSpinner] = createSignal(false)
-  const [seconds, setSeconds] = createSignal(0)
-  createKeyed(running, () => {
-    const timer = setTimeout(() => setShowSpinner(true), 1000)
-    onCleanup(() => clearTimeout(timer))
+  ctx.add(Page, {
+    id: "catalog",
+    nav: {},
+    get title() {
+      return ctx.t("catalog.title")
+    },
+    render: () => (
+      <Suspense>
+        <Catalog />
+      </Suspense>
+    ),
   })
 
-  const waitingSince = () => {
-    const step = progress()
+  const Settings = lazy(() => import("./page"))
 
-    if (!step || (step.phase !== "waiting" && step.stalledSince === null)) return
+  ctx.add(SettingsPage, {
+    id: "loginom",
+    icon: "arrow-up-right",
+    get title() {
+      return ctx.t("title")
+    },
+    render: () => (
+      <Suspense>
+        <Settings />
+      </Suspense>
+    ),
+  })
 
-    return step.stalledSince ?? Math.max(step.startedAt, step.lastReplyAt ?? 0)
+  ctx.add(QuestionRenderer, {
+    matches: (request) => request.metadata?.loginomRepeat === true,
+    render: (props) => <LoginomRepeatDock {...props} />,
+  })
+
+  if (!ctx.desktop) return
+
+  registerSystemProxy(ctx)
+
+  const Dashboard = lazy(() => import("./dashboard"))
+  const router = builtinContext(ctx).router
+
+  const [store, setStore] = ctx.storage.memory<{ dashboard: DashboardState }>("dashboard", {
+    initial: { dashboard: { nextAttempt: 1 } },
+  })
+
+  const dashboard: DashboardStore = {
+    state: () => store.dashboard,
+    dispatch(event) {
+      const previous = unwrap(store.dashboard)
+      const next = transitionDashboard(previous, event)
+
+      if (next === previous) return
+
+      setStore((draft) => {
+        draft.dashboard = next
+      })
+
+      return next
+    },
   }
 
-  createKeyed(waitingSince, (since) => {
-    const tick = () => setSeconds(Math.max(0, Math.floor((Date.now() - since) / 1000)))
-    tick()
-    const timer = setInterval(tick, 1000)
-    onCleanup(() => clearInterval(timer))
-  })
-
-  const title = () => {
-    if (failed()) return failureTitle(ctx, facts())
-
-    if (!running()) return loginomStepPhrase(ctx, outcome(), { pending: props.metadata.loginomPending === true })
-    const step = progress()
-
-    if (!step) return ctx.t("step.running")
-
-    if (step.phase === "waiting" || step.stalledSince !== null) return ctx.t("phase.waiting", { seconds: seconds() })
-
-    return ctx.t(`phase.${step.phase}`)
-  }
-
-  const details = createMemo(() => {
-    const values = stepDetails(ctx, facts())
-    const substep = progress()?.substep
-
-    return substep ? [...values, ctx.t("phase.fields", substep)] : values
-  })
-
-  const id = createUniqueId()
-  const [localOpen, setLocalOpen] = createSignal(false)
-  const detailed = () => timeline.detail() === "detailed"
-  const open = () => detailed() || (props.open ?? localOpen())
-
-  return (
-    <div class="min-w-0 text-13-regular text-v2-text-text-muted">
-      <GraphNotices ctx={ctx} metadata={props.metadata} detailed={detailed()} navigation={props.navigation} />
-      <div class="flex min-w-0 items-start gap-2">
-        <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
-          <Show
-            when={running()}
-            fallback={<Icon name={failed() ? "outline-hexagonal-warning" : "check"} size="small" />}
-          >
-            <Show when={showSpinner() || progress()}>
-              <Spinner width={14} height={14} />
-            </Show>
-          </Show>
-        </span>
-        <span
-          class="min-w-0 break-words leading-5"
-          classList={{ "text-v2-text-text-base": failed() }}
-          role={running() ? "status" : undefined}
-          aria-live={running() ? "off" : undefined}
+  ctx.add(Page, {
+    id: "dashboard",
+    get title() {
+      return ctx.t("dashboard")
+    },
+    render: () => (
+      <Suspense>
+        <Show
+          when={dashboard.state().current?.link}
+          keyed
+          fallback={
+            <p class="p-4" role="status">
+              {ctx.t("dashboardOpenStudio")}
+            </p>
+          }
         >
-          {title()}
-        </span>
-        <Show when={!detailed() && details().length > 0}>
-          <button
-            type="button"
-            class="shrink-0 rounded px-1 leading-5 hover:bg-v2-overlay-simple-overlay-hover"
-            aria-label={ctx.t("detail.more")}
-            aria-controls={id}
-            aria-expanded={open()}
-            onClick={() => {
-              const next = !open()
-              setLocalOpen(next)
-              props.onOpenChange?.(next)
-            }}
-          >
-            …
-          </button>
+          {(link) => <Dashboard link={link} dashboard={dashboard} />}
         </Show>
-      </div>
-      <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
-        <For each={details()}>{(detail) => <li>{detail}</li>}</For>
-      </ul>
-    </div>
-  )
+      </Suspense>
+    ),
+  })
+
+  onCleanup(subscribeBuiltinDeepLinks(dashboardLinkChannel, (data) => {
+    const decoded = decodeLink(data)
+
+    if (Option.isNone(decoded)) return
+
+    const link = decoded.value
+
+    if ("code" in link) {
+      const issue =
+        link.code === "DASHBOARD_SNAPSHOT_UNAVAILABLE" || link.code === "DASHBOARD_SNAPSHOT_INVALID"
+          ? "dashboardSnapshotGone"
+          : link.code === "LOGINOM_CONFIG_REQUIRED"
+            ? "dashboardConnect"
+            : "dashboardOpenFailed"
+
+      if (router.path().split("?")[0] === `/page/${ctx.id}/dashboard`) {
+        if (dashboard.dispatch({ type: "link.failed", id: link.id, issue })) return
+      }
+
+      ctx.toast.show({ variant: "error", title: ctx.t(issue) })
+
+      return
+    }
+
+    dashboard.dispatch({ type: "link.opened", link })
+    router.openPage("dashboard")
+  }))
 }
 
 export default setup

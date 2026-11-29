@@ -1,5 +1,7 @@
 import {child,items,normalizePackageGuid,readSavedWorkflow,requirePackageGuid,withSavedPackage} from './saved-package-reader.mjs';
 
+import {withLoginomMetadata} from './loginom-feed-metadata.mjs';
+
 const maxBytes = 2 * 1024 * 1024;
 
 export function readSaveGraph() {
@@ -185,6 +187,27 @@ export async function compareSavedPackageGraph({bytes, before, sorting = new Map
   for (const [kind, left, right] of [['link_removed', oldLinks, savedLinks], ['link_added', savedLinks, oldLinks]])
     for (const link of left) if (!right.has(link)) changes.push({kind, endpoints:link.split('/')});
   return {scope:'active_workflow', saved_labels:savedLabels, changes, unchecked_sorting:uncheckedSorting};
+}
+
+export function withSavedPackageGraph(reply, report, mask) {
+  const {save_operation_id:operationId, package_path:packagePath, status} = report;
+  const identity = {saveOperationId:operationId, packagePath:mask(packagePath), status};
+  const savedPackageGraph = status === 'compared' ? {
+    ...identity,
+    scope:'activeWorkflow',
+    renameAttribution:report.rename_attribution,
+    savedLabels:report.saved_labels.map(({node_id:nodeId, label}) => ({nodeId,label:mask(label)})),
+    changes:report.changes.map(({kind, node_id:nodeId, label, before, saved, observed_before_save, repair, endpoints}) =>
+      endpoints ? {kind,endpoints} : {
+        kind,nodeId,
+        ...(label === undefined ? {} : {label:mask(label)}),
+        before:Array.isArray(before) ? before.map(mask) : mask(before),
+        ...(saved === undefined ? {} : {saved:Array.isArray(saved) ? saved.map(mask) : mask(saved)}),
+        ...(repair ? {observedBeforeSave:mask(observed_before_save),repair:{label:repair.label,prompt:mask(repair.prompt)}} : {}),
+      }),
+    uncheckedSorting:report.unchecked_sorting,
+  } : identity;
+  return withLoginomMetadata(reply, {operationId,state:'settled',savedPackageGraph});
 }
 
 export function savedGraphMessage(report) {

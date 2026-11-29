@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path"
+import { validWindowBounds } from "./browser-window.mjs"
 
 // Mirrors the acceptanceCleanupPackage check in ../client/lib/config.mjs. The
 // managed entry builds its config directly, so the guard must be repeated here.
@@ -19,6 +20,11 @@ export function validateStartInput(input) {
     throw Error("LOGINOM_START_INVALID")
   if (input.startupDeadline !== undefined && (!Number.isSafeInteger(input.startupDeadline) || input.startupDeadline <= 0))
     throw Error("LOGINOM_START_INVALID")
+  if (input.desktopWindow !== undefined && (typeof input.desktopWindow !== "boolean" ||
+      (input.desktopWindow && input.validation === true)))
+    throw Error("LOGINOM_START_INVALID")
+  if (input.windowBounds !== undefined && (!input.desktopWindow || input.headless || !validWindowBounds(input.windowBounds)))
+    throw Error("LOGINOM_START_INVALID")
   // Acceptance-only: the exact saved package the bridge closes during shutdown.
   const cleanup = input.acceptanceCleanupPackage ?? null
   const closeSavedPackageOnShutdown = input.closeSavedPackageOnShutdown === undefined ? false : input.closeSavedPackageOnShutdown
@@ -33,6 +39,9 @@ export function validateStartInput(input) {
   const validationHttpCache = input.validationHttpCache === undefined ? false : input.validationHttpCache
   if (typeof validationHttpCache !== "boolean" || (validationHttpCache && (input.validation !== true || input.chat === "readiness")))
     throw Error("LOGINOM_START_INVALID")
+  const validationLogout = input.validationLogout === undefined ? false : input.validationLogout
+  if (typeof validationLogout !== "boolean" || (validationLogout && (input.validation !== true || input.chat === "readiness")))
+    throw Error("LOGINOM_START_INVALID")
   if (
     cleanup !== null &&
     (typeof cleanup !== "string" ||
@@ -41,5 +50,5 @@ export function validateStartInput(input) {
       cleanup.split("/").some((segment) => segment === "." || segment === ".."))
   )
     throw Error("LOGINOM_START_INVALID")
-  return { acceptanceCleanupPackage: cleanup, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache }
+  return { acceptanceCleanupPackage: cleanup, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache, validationLogout }
 }

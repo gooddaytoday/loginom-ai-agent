@@ -1,10 +1,14 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
+import { graphSteps, manualEditFields } from "../../../loginom-host/src/manual-edits"
 import {
   assistantMessage,
+  messageUpdated,
   partUpdated,
   renderedPartID,
   setupTimeline,
+  status,
   textPart,
   toolPart,
   userMessage,
@@ -107,17 +111,26 @@ for (const mode of ["detailed", "compact"] as const) {
     const position = { x: 10, y: 20 }
     const added = { guid: "filter-guid", label: "Фильтр", type: "filter", position }
     const removed = { guid: "sort-guid", label: "Сортировка", type: "sort", position }
-    const renamed = { kind: "node_renamed", guid: "import-guid", from: "Импорт", to: "Продажи" }
-    const moved = { kind: "node_moved", guid: "import-guid", label: "Продажи", from: position, to: { x: 40, y: 60 } }
+    const imported = { guid: "import-guid", label: "Импорт", type: "import", position }
 
-    const link = {
-      kind: "link_removed",
-      link: { source: "import-guid", output: "data-out", target: "sort-guid", input: "data-in" },
-      sourceLabel: "Продажи",
-      targetLabel: "Сортировка",
+    const before = {
+      document: "sales-package",
+      workflow: "sales",
+      nodes: [imported, removed],
+      links: [{ source: imported.guid, output: "data-out", target: removed.guid, input: "data-in" }],
     }
 
-    const facts = { v: 1, operationId: "fixture-operation", state: "settled" }
+    const after = {
+      ...before,
+      nodes: [{ ...imported, label: "Продажи", position: { x: 40, y: 60 } }, added],
+      links: [],
+    }
+
+    const step = graphSteps()
+    step("chat", "previous-turn", 1).settle(before)
+    const host = manualEditFields(step("chat", "current-turn", 1).edits(after))
+    const running = decodeLoginomMetadata(undefined, { toolCallId: "edit-step", host, state: "running" })!
+    const settled = decodeLoginomMetadata(undefined, { toolCallId: "edit-step", host })!
     const editID = "prt_graph_manual_edits"
     const emptyID = "prt_graph_no_edits"
     const saveID = "prt_graph_save"
@@ -125,36 +138,37 @@ for (const mode of ["detailed", "compact"] as const) {
     const save = { action_key: "package.save_checkpoint" }
 
     let schemaReads = 0
+    let schemaAvailable = false
     let submitted = 0
-    await setupTimeline(page, {
+
+    const timeline = await setupTimeline(page, {
       locale: "ru",
       onPrompt: () => {
         submitted += 1
       },
-      rpc(params) {
+      onRpc(params) {
         if (params.rpcID !== "loginom.package" || params.method !== "schema") return
 
         schemaReads += 1
 
         return {
           output: {
-            snapshot:
-              mode === "detailed" && schemaReads > 1
-                ? {
-                    source: "window",
-                    scope: "active_workflow",
-                    complete: false,
-                    package: { name: "Продажи.lgp" },
-                    observed_at: new Date(1700000000000).toISOString(),
-                    workflow: {
-                      document_id: "sales-package",
-                      workflow_id: "sales",
-                      navigation_path: ["Продажи"],
-                      nodes: [{ ...added, type: "TBGFilterDataEngine", ports: [] }],
-                      links: [],
-                    },
-                  }
-                : null,
+            snapshot: schemaAvailable
+              ? {
+                  source: "window",
+                  scope: "active_workflow",
+                  complete: false,
+                  package: { name: "Продажи.lgp" },
+                  observed_at: new Date(1700000000000).toISOString(),
+                  workflow: {
+                    document_id: "sales-package",
+                    workflow_id: "sales",
+                    navigation_path: ["Продажи"],
+                    nodes: [{ ...added, type: "TBGFilterDataEngine", ports: [] }],
+                    links: [],
+                  },
+                }
+              : null,
           },
         }
       },
@@ -165,49 +179,7 @@ for (const mode of ["detailed", "compact"] as const) {
       },
       messages: [
         userMessage([userText("Запусти схему с моими правками и сохрани пакет.")]),
-        assistantMessage([
-          toolPart(
-            editID,
-            tool,
-            "completed",
-            { action_key: "workflow.run" },
-            {
-              metadata: {
-                loginom: {
-                  ...facts,
-                  manualEdits: [
-                    renamed,
-                    { kind: "node_added", node: added },
-                    { kind: "node_removed", node: removed },
-                    moved,
-                    link,
-                  ],
-                },
-              },
-            },
-          ),
-          toolPart(saveID, "loginom_dock_action_run", "completed", save, {
-            metadata: { loginom: savedRenameReceipt },
-          }),
-          toolPart(
-            emptyID,
-            tool,
-            "completed",
-            { action_key: "workflow.run" },
-            {
-              metadata: {
-                loginom: {
-                  ...facts,
-                  kind: "read",
-                  status: "SUCCEEDED",
-                  node: { type: "transform.join", label: "Левое" },
-                  manualEdits: [],
-                },
-              },
-            },
-          ),
-          textPart("prt_graph_follow_up", "Пакет сохранён. В сохранённой схеме узел называется «Левое»."),
-        ]),
+        assistantMessage([toolPart(editID, tool, "running", { action_key: "workflow.run" })], { completed: false }),
       ],
     })
 
@@ -215,6 +187,54 @@ for (const mode of ["detailed", "compact"] as const) {
     const saved = page.locator(`[data-timeline-part-id="${renderedPartID(saveID)}"]`)
     const empty = page.locator(`[data-timeline-part-id="${renderedPartID(emptyID)}"]`)
     const notice = page.getByText(/^Учёл ваши правки/)
+    await expect(edits).toContainText("Работаю в Loginom")
+    await expect(notice).toHaveCount(0)
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          editID,
+          tool,
+          "running",
+          { action_key: "workflow.run" },
+          {
+            metadata: { loginom: running },
+          },
+        ),
+      ),
+    )
+    await expect(notice).toBeVisible()
+    await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Работаю в Loginom/)
+    await page.screenshot({
+      path: testInfo.outputPath(`manual-edits-running-${page.viewportSize()?.width}.png`),
+      animations: "disabled",
+    })
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          editID,
+          tool,
+          "completed",
+          { action_key: "workflow.run" },
+          {
+            metadata: { loginom: settled },
+          },
+        ),
+      ),
+    )
+    await timeline.send(
+      partUpdated(
+        toolPart(saveID, "loginom_dock_action_run", "completed", save, {
+          metadata: { loginom: savedRenameReceipt },
+        }),
+      ),
+    )
+    await timeline.send(partUpdated(toolPart(emptyID, tool, "completed", { action_key: "workflow.run" })))
+    await timeline.send(
+      partUpdated(textPart("prt_graph_follow_up", "Пакет сохранён. В сохранённой схеме узел называется «Левое».")),
+    )
+
+    await timeline.send([messageUpdated(assistantMessage([])), status("idle")])
+
     await expect(notice).toHaveCount(1)
     await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Выполнил шаг в Loginom/)
     await expect(saved).toContainText(/^Loginom переименовал узел[\s\S]*Выполнил шаг в Loginom/)
@@ -227,31 +247,33 @@ for (const mode of ["detailed", "compact"] as const) {
         ["Сортировка", "Узел удалён"],
         ["Продажи", "Было «Импорт»"],
         ["Продажи", "Переместили из (10, 20) в (40, 60)"],
-        ["Продажи → Сортировка", "Удалили связь · выход data-out → вход data-in"],
+        ["Импорт → Сортировка", "Удалили связь · выход data-out → вход data-in"],
       ]) {
         await expect(edits.getByRole("listitem").filter({ hasText: detail })).toContainText(subject)
       }
 
-      await expect.poll(() => schemaReads).toBe(1)
+      await expect.poll(() => schemaReads).toBeGreaterThan(0)
       const filter = edits.getByRole("button", { name: "Фильтр", exact: true })
       const compact = page.getByRole("button", { name: "Кратко", exact: true })
       const detailed = page.getByRole("button", { name: "Подробно", exact: true })
       await expect(filter).toHaveCount(0)
       await compact.click()
       await expect(compact).toHaveAttribute("aria-pressed", "true")
+      const beforeRetry = schemaReads
+      schemaAvailable = true
       await detailed.click()
       await expect(filter).toBeVisible()
-      await expect.poll(() => schemaReads).toBe(2)
+      expect(schemaReads).toBeGreaterThan(beforeRetry)
       await expect(edits.getByRole("button", { name: "Сортировка", exact: true })).toHaveCount(0)
     } else {
       await expect(notice).toHaveText(
-        "Учёл ваши правки: переименовали «Импорт» в «Продажи», добавили «Фильтр», удалили «Сортировка» и ещё 2 правки.",
+        "Учёл ваши правки: переименовали «Импорт» в «Продажи», переместили «Продажи», добавили «Фильтр» и ещё 2 правки.",
       )
       await expect(edits.getByRole("listitem")).toHaveCount(0)
     }
 
     await expect(saved.getByText("Loginom переименовал узел «Слияние» в «Левое»", { exact: true })).toBeVisible()
-    await expect(empty.getByText("Прочитал результат узла «Левое»", { exact: true })).toBeVisible()
+    await expect(empty.getByText("Выполнил шаг в Loginom", { exact: true })).toBeVisible()
     await expect(empty.getByText(/^Учёл ваши правки/)).toHaveCount(0)
     await expect(page.getByText("В сохранённой схеме узел называется «Левое».", { exact: false })).toBeVisible()
 
@@ -290,18 +312,23 @@ for (const mode of ["detailed", "compact"] as const) {
   })
 }
 
-// Captured from #1477 (7050cd3d32) with compareSavedPackageGraph, loginomFeedMetadata and withLoginomMetadata.
+// Captured from the runtime save producer after comparing an .lgp archive.
 const savedRenameReceipt = {
   v: 1,
   operationId: "save-fixture",
   state: "settled",
-  status: "SUCCEEDED",
   savedPackageGraph: {
-    status: "compared",
     saveOperationId: "save-fixture",
     packagePath: "/user/Продажи.lgp",
-    scope: "active_workflow",
+    status: "compared",
+    scope: "activeWorkflow",
     renameAttribution: "observed_during_save",
+    savedLabels: [
+      {
+        nodeId: "4527f5b0-c77f-4fcc-91be-fccae0406581",
+        label: "Левое",
+      },
+    ],
     changes: [
       {
         kind: "node_renamed",
@@ -316,13 +343,6 @@ const savedRenameReceipt = {
         },
       },
     ],
-    savedLabels: [
-      {
-        nodeId: "4527f5b0-c77f-4fcc-91be-fccae0406581",
-        label: "Левое",
-      },
-    ],
     uncheckedSorting: [],
-    truncated: false,
   },
 }

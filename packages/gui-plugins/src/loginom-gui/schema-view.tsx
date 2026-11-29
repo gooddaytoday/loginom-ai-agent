@@ -2,13 +2,13 @@ import { CodeBlock, createLatest, Slot, Style, type Context, type MountedSession
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { createSignal, lazy, onCleanup, Show, Suspense, untrack } from "solid-js"
-import { PackageSchema, readFinding, type Finding } from "./contract"
-import { locateNode, transition, type Event, type Request, type State } from "./machine"
+import { PackageSchema, readFinding, type Finding } from "./schema-contract"
+import { locateNode, transition, type Event, type Request, type State } from "./schema-machine"
 import styles from "./schema.css?inline"
 
 const pageID = "package-schema"
 
-const SchemaPage = lazy(() => import("./page"))
+const SchemaPage = lazy(() => import("./schema-page"))
 
 export function setupSchemaView(ctx: Context) {
   ctx.add(Style, styles)
@@ -57,7 +57,7 @@ export function setupSchemaView(ctx: Context) {
 
   const open = (session: MountedSession, finding?: Finding) => {
     load({ ...requestFor(session), finding })
-    builtinContext(ctx).layout.openPage(pageID)
+    builtinContext(ctx).router.openPage(pageID)
   }
 
   const [previewRequest, setPreviewRequest] = createSignal<{
@@ -112,7 +112,7 @@ export function setupSchemaView(ctx: Context) {
       controller?.abort()
       dispatch({ type: "open", request })
       dispatch({ type: "loaded", request, snapshot: current.snapshot, nodeGuid: guid })
-      builtinContext(ctx).layout.openPage(pageID)
+      builtinContext(ctx).router.openPage(pageID)
     }
   }
 

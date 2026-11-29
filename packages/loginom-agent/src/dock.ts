@@ -6,10 +6,12 @@
 // a tool the registry does not have. So the plugin keeps the tools of the current connection generation in its registry
 // (`registry`), reloads it when the catalog changes, and each session sees only what its own Host run offers
 // (`catalogs`); the access gate (B2.2) still decides by the task's profile.
-import { randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
 import { extname, join, resolve } from "node:path"
-import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
+import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
+import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
@@ -23,6 +25,7 @@ import { local, type Profile } from "./access"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
+import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { rememberSavedPackage } from "./package-schema"
 import { manualEditNotice } from "./manual-edits"
@@ -48,10 +51,10 @@ const Reply = Schema.Struct({
 })
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(Reply)
-const decodeLoginomMetadata = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 const decodeSchemaRef = Schema.decodeUnknownOption(
   Schema.Struct({ document_id: Schema.NonEmptyString, workflow_id: Schema.NonEmptyString }),
 )
+const decodeStep = Schema.decodeUnknownOption(StepMetadata)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
 const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
@@ -81,6 +84,7 @@ export async function dockTools(input: {
   ready: () => boolean
   failure: (sessionID: string) => string | undefined
   task: (sessionID: string) => Promise<string>
+  wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
   // Every Dock tool of the current connection generation that a session of this Location was offered. A new generation
@@ -92,12 +96,14 @@ export async function dockTools(input: {
   // The task and profile each Host run is bound to; a new run is bound to nothing.
   const bound = new WeakMap<Lease, { task: string; profile: Profile }>()
 
-  await plugin.tool.transform((editor) => registry.tools.forEach((definition) => editor.add(tool(definition))))
+  await plugin.tool.transform((editor) =>
+    registry.tools.forEach((definition) => editor.add(input.wrap(tool(definition)))),
+  )
 
   // A run serves one task with one profile (`loginom-host/src/host-port.ts`). Its first binding may name the task's
   // profile, as 0.4 bound the profile it derived from history; a later task binds as `default` and then requests and
   // applies its grant, as 0.4 did for a command or a loaded skill. An unchanged binding asks the Host nothing.
-  const bind = async (lease: Lease, task: string, profile: Profile, eager: boolean) => {
+  const bind = async (lease: Lease, task: string, profile: Profile) => {
     const scope = (value: Profile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
     const current = bound.get(lease)
     if (!current) {
@@ -106,8 +112,6 @@ export async function dockTools(input: {
       return
     }
     if (current.task === task && current.profile === profile) return
-    // Outside a step boundary a call of the same run may be in flight, and the Host refuses to rebind then.
-    if (eager && current.task !== task) return
     if (current.task !== task) {
       await lease.scope("bind", scope("default"))
       bound.set(lease, { task, profile: "default" })
@@ -119,12 +123,10 @@ export async function dockTools(input: {
   }
 
   /**
-   * Binds the session's Host run to its task and reads its catalog, as 0.4 did before each turn. The `context` hook does
-   * it at every step boundary; a failure there leaves the session without Dock tools and tells the model why. `eager`
-   * refreshes (an admitted prompt, a completed tool) only prepare the registry for the next step's tool snapshot and
-   * fail silently.
+   * Binds the session's Host run to its task and reads its catalog before each step's tool snapshot.
+   * A failure leaves the session without Dock tools and tells the model why.
    */
-  const refresh = async (sessionID: string, profile: Profile, model: Model.Ref | undefined, eager = false) => {
+  const refresh = async (sessionID: string, profile: Profile, model?: Model.Ref, task?: string) => {
     // A Host still starting holds up no session: until its handshake the session has no Dock tools, as in 0.4.
     const lease = input.ready() ? await input.lease(sessionID) : undefined
     if (!lease) {
@@ -134,12 +136,11 @@ export async function dockTools(input: {
       return
     }
     const failed = (phase: string) => (error: unknown) => {
-      if (!eager) catalogs.set(sessionID, { names: new Set(), failure: phase + ": " + hostErrorText(error) })
+      catalogs.set(sessionID, { names: new Set(), failure: phase + ": " + hostErrorText(error) })
       return undefined
     }
-    const scoped = await input
-      .task(sessionID)
-      .then((task) => bind(lease, task, profile, eager))
+    const scoped = await Promise.resolve(task ?? input.task(sessionID))
+      .then((taskID) => bind(lease, taskID, profile))
       .then(() => true, failed("scope"))
     if (!scoped) return
     const catalog = await lease.tools().then(decodeCatalog).catch(failed("catalog"))
@@ -186,7 +187,7 @@ export async function dockTools(input: {
 
   const forget = (sessionID: string) => catalogs.delete(sessionID)
 
-  return { refresh, hide, system, forget, registered: (name: string) => registered.has(name) }
+  return { refresh, hide, system, forget }
 
   async function images(model: Model.Ref | undefined) {
     if (!model) return false
@@ -264,8 +265,8 @@ export async function dockTools(input: {
           if (extname(source.file.name).toLowerCase() !== ".lgp")
             throw Error("local_package_path requires a .lgp file. Путь: " + source.sourcePath)
           delete forwarded.local_package_path
-          if (forwarded.operation_id === undefined) forwarded.operation_id = randomUUID()
-          return source
+          if (forwarded.operation_id === undefined) forwarded.operation_id = prepareOperationId(call.id)
+          return { ...source, admissionID: JSON.stringify(["local-file", call.messageID, call.id]) }
         })()
       : undefined
     const parameters = args.parameters as { source_switch?: { profile_id?: unknown } } | undefined
@@ -278,6 +279,8 @@ export async function dockTools(input: {
     const task = bound.get(lease)?.task ?? (await input.task(call.sessionID))
     const signal = call.signal
     let publishing = Promise.resolve()
+    let liveFacts: ReturnType<typeof decodeLoginomMetadata>
+    let phase: Tool.Metadata["loginomStep"]
     const result = await lease
       .call(
         name,
@@ -286,82 +289,53 @@ export async function dockTools(input: {
         signal,
         // Help and connection diagnostics carry no attachments (0.4 `toolPolicy.isLocalLoginom`).
         local.has(key) ? undefined : await admissions(call.sessionID),
-        packageSource && { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: packageSource.file },
+        packageSource && { admissionID: packageSource.admissionID, file: packageSource.file },
         scanReceipt,
         (update) => {
           publishing = publishing
             .then(async () => {
-              if (!signal.aborted) await call.progress({ loginomStep: update })
+              if (signal.aborted) return
+              if ("loginomFields" in update) {
+                liveFacts = decodeLoginomMetadata(undefined, {
+                  toolCallId: call.id,
+                  state: "running",
+                  host: update.loginomFields,
+                })
+              } else phase = update
+              await call.progress({ ...(phase ? { loginomStep: phase } : {}), ...(liveFacts ? { loginom: liveFacts } : {}) })
             })
             .catch(() => undefined)
         },
+        { turn: call.messageID, call: call.id },
       )
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
-        throw Error(hostErrorText(error))
+        const message = hostErrorText(error)
+        const { details } = hostFailure(error)
+        if (details && "operationId" in details && details.operationId) throw new Tool.Error({
+          message, metadata: {
+            generation: lease.generation,
+            isError: true,
+            loginom: decodeLoginomMetadata(uncertainStep(details.operationId), { toolCallId: call.id, host: liveFacts }),
+          },
+        })
+        if (liveFacts) throw new Tool.Error({
+          message,
+          metadata: { generation: lease.generation, isError: true, loginom: decodeLoginomMetadata(undefined, { toolCallId: call.id, host: liveFacts }) },
+        })
+        throw Error(message)
       })
-    const text = result.content
-      .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
-      .join("\n\n")
-    const state = loginomResultState(result as Parameters<typeof loginomResultState>[0])
-    const summary = oversized(text)
-      ? loginomResultSummary(result as Parameters<typeof loginomResultSummary>[0])
-      : undefined
-    const outputPath = summary ? await retain(text) : undefined
-    const content =
-      summary && outputPath
-        ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
-        : text
-    const notice = manualEditNotice(
-      result._meta?.loginomManualEdits,
-      typeof forwarded.operation_id === "string" && forwarded.operation_id
-        ? forwarded.operation_id
-        : (call.id ?? randomUUID()),
-      state === "pending" ? "running" : "settled",
-    )
-    const output = notice ? `${notice.text}\n\n${content}` : content
-    const facts = Option.getOrUndefined(decodeLoginomMetadata(result._meta?.loginom))
-    const schemaRef =
-      state !== "failed" && name === "dock_prepare"
-        ? Option.getOrUndefined(decodeSchemaRef(result._meta?.packageSchema))
-        : undefined
-    const metadata = {
-      generation: lease.generation,
-      ...(notice || facts || schemaRef
-        ? {
-            loginom: {
-              ...facts,
-              ...notice?.loginom,
-              ...(schemaRef ? { package_schema: { source: "window", generation: lease.generation, ...schemaRef } } : {}),
-            },
-          }
-        : {}),
-    }
-    if (state === "failed")
-      throw new Tool.Error({
-        message: output || "LOGINOM_TOOL_FAILED",
-        metadata: { ...metadata, isError: true },
-      })
-    if (schemaRef && forwarded.intent !== "existing_workflow") {
-      // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
+    const output = await dockToolResult(result, lease.generation, {
+      toolCallId: call.id,
+      host: result._meta?.loginomFields,
+    })
+    if (name === "dock_prepare" && forwarded.intent !== "existing_workflow" &&
+      Option.isSome(decodeSchemaRef(result._meta?.packageSchema))) {
+      // A new package supersedes the previous local file.
       await rememberSavedPackage(plugin.storage, call.sessionID, packageSource).catch(() => undefined)
     }
-    const images = result.content.flatMap((block) =>
-      block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string"
-        ? [{ type: "file" as const, uri: `data:${block.mimeType};base64,${block.data}`, mime: block.mimeType }]
-        : [],
-    )
-    return {
-      content: images.length ? [{ type: "text", text: output }, ...images] : output,
-      metadata: {
-        ...metadata,
-        ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
-        // A reply within OpenCode's limits is left to it; a larger one with a control summary was shortened here.
-        ...(outputPath ? { truncated: true, outputPath } : {}),
-        ...(state === "pending" ? { loginomPending: true } : {}),
-      },
-    }
+    return output
   }
 
   // Inline attachments of the session's user messages reach a Dock call as eager admissions, as 0.4 admitted `data:`
@@ -380,6 +354,50 @@ export async function dockTools(input: {
       )
       return files.length ? [{ userMessage: message.id, files }] : []
     })
+  }
+}
+
+export function prepareOperationId(callId: string) {
+  return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
+}
+
+export async function dockToolResult(
+  result: typeof Reply.Type,
+  generation: Lease["generation"],
+  feed?: LoginomMetadataInput,
+): Promise<Tool.Result> {
+  const text = result.content
+    .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
+    .join("\n\n")
+  const state = loginomResultState(result as Parameters<typeof loginomResultState>[0])
+  const summary = oversized(text)
+    ? loginomResultSummary(result as Parameters<typeof loginomResultSummary>[0])
+    : undefined
+  const outputPath = summary ? await retain(text) : undefined
+  const body =
+    summary && outputPath
+      ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
+      : text
+  const loginom = decodeLoginomMetadata(result._meta?.loginom, feed, Option.getOrUndefined(decodeStep(result._meta?.loginomStep)))
+  const notice = manualEditNotice(loginom?.manualEdits)
+  const content = notice ? `${notice}\n\n${body}` : body
+  const metadata = { generation, ...(loginom ? { loginom } : {}) }
+  if (state === "failed")
+    throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
+  const images = result.content.flatMap((block) =>
+    block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string"
+      ? [{ type: "file" as const, uri: `data:${block.mimeType};base64,${block.data}`, mime: block.mimeType }]
+      : [],
+  )
+  return {
+    content: images.length ? [{ type: "text", text: content }, ...images] : content,
+    metadata: {
+      ...metadata,
+      ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
+      // A reply within OpenCode's limits is left to it; a larger one with a control summary was shortened here.
+      ...(outputPath ? { truncated: true, outputPath } : {}),
+      ...(state === "pending" ? { loginomPending: true } : {}),
+    },
   }
 }
 

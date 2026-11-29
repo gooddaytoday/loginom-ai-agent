@@ -61,7 +61,16 @@ const decodeLegacySavedGraph = Schema.decodeUnknownOption(
   Schema.Struct({ ...comparedGraph, rename_attribution: attribution }),
 )
 
-const decodeEdits = Schema.decodeUnknownOption(Schema.Array(Edit))
+const editList = Schema.Array(Edit)
+
+const decodeManualEdits = Schema.decodeUnknownOption(
+  Schema.Struct({
+    edits: editList,
+    omitted: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+)
+
+const decodeLegacyEdits = Schema.decodeUnknownOption(editList)
 
 const readGraphFields = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -82,7 +91,20 @@ export function GraphNotices(props: {
   const t = props.ctx.t
   const fields = createMemo(() => Option.getOrUndefined(readGraphFields(props.metadata.loginom)))
 
-  const edits = createMemo(() => Option.getOrElse(decodeEdits(fields()?.manualEdits), () => []))
+  const editsReport = createMemo(() => {
+    const facts = fields()
+
+    if (facts?.v === 1) {
+      const report = Option.getOrUndefined(decodeManualEdits(facts.manualEdits))
+
+      if (report) return report
+    }
+
+    return { edits: Option.getOrElse(decodeLegacyEdits(facts?.manualEdits), () => []), omitted: 0 }
+  })
+
+  const edits = () => editsReport().edits
+  const omitted = () => editsReport().omitted
 
   const renames = createMemo(() => {
     const facts = fields()
@@ -130,7 +152,7 @@ export function GraphNotices(props: {
       .slice(0, 3)
       .map((edit) => editPhrase(t, edit))
 
-    const remaining = edits().length - phrases.length
+    const remaining = edits().length - phrases.length + omitted()
 
     if (remaining) phrases.push(props.ctx.plural("graph.edits.more", remaining))
     const list = new Intl.ListFormat(props.ctx.locale.locale()).format(phrases)
@@ -179,7 +201,7 @@ export function GraphNotices(props: {
 
   return (
     <>
-      <Show when={edits().length > 0}>
+      <Show when={edits().length + omitted() > 0}>
         <div class={noticeClass}>
           <Show when={props.detailed} fallback={<p>{summary()}</p>}>
             <p>{t("graph.edits")}</p>
@@ -193,6 +215,9 @@ export function GraphNotices(props: {
                 )}
               </For>
             </ul>
+            <Show when={omitted() > 0}>
+              <p>{props.ctx.plural("graph.edits.more", omitted())}</p>
+            </Show>
           </Show>
         </div>
       </Show>

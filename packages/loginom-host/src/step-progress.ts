@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect"
+import { ManualEditFields } from "./manual-edits"
 
-const Progress = Schema.Struct({
+const Phase = Schema.Struct({
   version: Schema.Literal(1),
   phase: Schema.Literals(["waiting", "configuring", "executing", "reading"]),
   nodeType: Schema.NullOr(Schema.String),
@@ -11,6 +12,8 @@ const Progress = Schema.Struct({
   lastReplyAt: Schema.NullOr(Schema.Int),
   stalledSince: Schema.NullOr(Schema.Int),
 })
+
+const Progress = Schema.Union([Phase, Schema.Struct({ loginomFields: ManualEditFields })])
 
 export type StepProgress = typeof Progress.Type
 export const decodeStepProgress = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Progress)(value))

@@ -259,6 +259,17 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     ),
   )
 
+  const edit = Effect.fn("SessionInbox.edit")((input: PendingRef & { readonly payload: UserPayload }) =>
+    publishMutation(
+      input,
+      bus.publish(SessionEvent.InboxEdited, {
+        sessionID: input.sessionID,
+        inboxID: input.id,
+        payload: input.payload,
+      }),
+    ),
+  )
+
   const steer = Effect.fn("SessionInbox.steer")((input: PendingRef) =>
     publishMutation(
       input,
@@ -287,6 +298,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     admit,
     admitCompaction,
     cancel,
+    edit,
     steer,
     queue,
   }
@@ -395,6 +407,29 @@ export const projectCancelled = Effect.fn("SessionInbox.projectCancelled")(funct
   yield* SessionBlob.releaseMessage(db, input.sessionID, input.id)
 })
 
+export const projectEdited = Effect.fn("SessionInbox.projectEdited")(function* (
+  db: DatabaseService,
+  input: PendingRef & { readonly payload: UserPayload },
+) {
+  const payload = encodeStoredUser(yield* SessionBlob.externalizePayload(db, input.payload))
+  const updated = yield* db
+    .update(SessionInboxTable)
+    .set({ payload })
+    .where(
+      and(
+        eq(SessionInboxTable.id, input.id),
+        eq(SessionInboxTable.session_id, input.sessionID),
+        eq(SessionInboxTable.type, "user"),
+        eq(SessionInboxTable.delivery, "queue"),
+      ),
+    )
+    .returning({ seq: SessionInboxTable.enqueued_seq })
+    .get()
+    .pipe(Effect.orDie)
+  if (!updated) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
+  yield* SessionBlob.syncRefs(db, { sessionID: input.sessionID, messageID: input.id, seq: updated.seq }, payload)
+})
+
 const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
   db: DatabaseService,
   input: PendingRef & { readonly from: Delivery; readonly to: Delivery },
@@ -501,6 +536,7 @@ export const has = Effect.fn("SessionInbox.has")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   scope: Scope,
+  type?: "user",
 ) {
   const row = yield* db
     .select({ id: SessionInboxTable.id })
@@ -508,6 +544,7 @@ export const has = Effect.fn("SessionInbox.has")(function* (
     .where(
       and(
         eq(SessionInboxTable.session_id, sessionID),
+        type === undefined ? undefined : eq(SessionInboxTable.type, type),
         scope === "input"
           ? or(eq(SessionInboxTable.delivery, "steer"), eq(SessionInboxTable.delivery, "queue"))
           : eq(SessionInboxTable.delivery, scope),
@@ -583,7 +620,8 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
       if (!queued) return 0
       if (isControl(queued)) return undefined
       const promoted = yield* publish(db, bus, sessionID, [queued])
-      return promoted + (yield* publish(db, bus, sessionID, beforeControl(yield* pendingSteers(db, sessionID))))
+      const rows = beforeControl(yield* pendingSteers(db, sessionID))
+      return promoted + (yield* publish(db, bus, sessionID, rows))
     }),
   )
 })

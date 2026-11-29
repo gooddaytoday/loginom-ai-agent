@@ -10,12 +10,12 @@ const graph = { document: "doc", workflow: "workflow", nodes: [imported, grouped
 
 test("reports rename, movement, node and port-to-port link changes at the first tool only", () => {
   const step = graphSteps()
-  step("chat", "one", 1).settle(null, graph)
+  step("chat", "one", 1).settle(graph)
   const renamed = { ...imported, label: "Продажи", position: { x: 10, y: 15 } }
   const fresh = { ...graph, nodes: [renamed, sorted], links: [] }
   const next = step("chat", "two", 1)
   expect(next.readBefore).toBe(true)
-  expect(next.settle(fresh, fresh)).toEqual([
+  expect(next.edits(fresh)).toEqual([
     { kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" },
     { kind: "node_moved", guid: "import", label: "Продажи", from: imported.position, to: renamed.position },
     { kind: "node_added", node: sorted },
@@ -24,9 +24,10 @@ test("reports rename, movement, node and port-to-port link changes at the first 
   ])
   const sameStep = step("chat", "two", 1)
   expect(sameStep.readBefore).toBe(false)
-  expect(sameStep.settle(graph, graph)).toEqual([])
+  expect(sameStep.edits(graph)).toEqual([])
+  sameStep.settle(graph)
   const linked = { ...graph, nodes: [...graph.nodes, sorted], links: [link, groupToSort] }
-  expect(step("chat", "three", 1).settle(linked, linked)).toEqual([
+  expect(step("chat", "three", 1).edits(linked)).toEqual([
     { kind: "node_added", node: sorted },
     { kind: "link_added", link: groupToSort, sourceLabel: "Группировка", targetLabel: "Сортировка" },
   ])
@@ -34,22 +35,24 @@ test("reports rename, movement, node and port-to-port link changes at the first 
 
 test("the last settled agent changes become the baseline, not manual edits", () => {
   const step = graphSteps()
-  step("chat", "one", 1).settle(null, graph)
+  step("chat", "one", 1).settle(graph)
   const updated = { ...graph, nodes: [sorted, grouped, { ...imported, label: "Продажи" }], links: [groupToSort, link] }
-  expect(step("chat", "two", 1).settle(graph, updated)).toEqual([])
+  const next = step("chat", "two", 1)
+  expect(next.edits(graph)).toEqual([])
+  next.settle(updated)
   const reordered = { ...updated, nodes: updated.nodes.toReversed(), links: updated.links.toReversed() }
-  expect(step("chat", "three", 1).settle(reordered, reordered)).toEqual([])
+  expect(step("chat", "three", 1).edits(reordered)).toEqual([])
 })
 
 test("does not compare other conversations, generations, workflows or missing checkpoints", () => {
   const step = graphSteps()
-  step("chat", "one", 1).settle(null, graph)
+  step("chat", "one", 1).settle(graph)
   const different = { ...graph, workflow: "other", nodes: [], links: [] }
   expect(step("other", "two", 1).readBefore).toBe(false)
-  expect(step("chat", "two", 1).settle(different, different)).toEqual([])
+  expect(step("chat", "two", 1).edits(different)).toEqual([])
   expect(step("chat", "three", 2).readBefore).toBe(false)
-  step("chat", "three", 2).settle(null, graph)
-  expect(step("chat", "four", 2).settle(null, null)).toEqual([])
+  step("chat", "three", 2).settle(graph)
+  expect(step("chat", "four", 2).edits(null)).toEqual([])
   expect(step("chat", "five", 2).readBefore).toBe(false)
 })
 
@@ -64,6 +67,6 @@ test("the same node and port GUIDs keep their identity across UUID spellings", (
     links: [{ ...link, source: changed, output: output.toUpperCase() }],
   }
   const step = graphSteps()
-  step("chat", "one", 1).settle(null, before)
-  expect(step("chat", "two", 1).settle(after, after)).toEqual([])
+  step("chat", "one", 1).settle(before)
+  expect(step("chat", "two", 1).edits(after)).toEqual([])
 })

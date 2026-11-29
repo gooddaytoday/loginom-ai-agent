@@ -63,6 +63,8 @@ const forkTitle = (value?: string) => {
   return `${value} (fork #1)`
 }
 
+export const isForkedMessageID = (id: SessionMessage.ID) => /_\d+$/.test(id)
+
 function setSession(
   db: DatabaseService,
   sessionID: SessionSchema.ID,
@@ -1050,6 +1052,13 @@ const layer = Layer.effectDiscard(
       SessionInbox.projectCancelled(db, {
         id: event.data.inboxID,
         sessionID: event.data.sessionID,
+      }),
+    )
+    yield* bus.project(SessionEvent.InboxEdited, (event) =>
+      SessionInbox.projectEdited(db, {
+        id: event.data.inboxID,
+        sessionID: event.data.sessionID,
+        payload: event.data.payload,
       }),
     )
     yield* bus.project(SessionEvent.InboxDeliveryChanged, (event) =>

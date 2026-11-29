@@ -42,8 +42,15 @@ const Edit = Schema.Union([
     targetLabel: Schema.String,
   }),
 ])
-export const ManualEdits = Schema.Array(Edit)
-type Edits = typeof ManualEdits.Type
+const Edits = Schema.Array(Edit)
+export const ManualEditFields = Schema.Struct({
+  manualEdits: Schema.Struct({
+    edits: Edits,
+    omitted: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+  verificationStale: Schema.Literal(true),
+})
+type Edits = typeof Edits.Type
 type Graph = typeof Snapshot.Type
 
 const decodeSnapshot = Schema.decodeUnknownOption(Snapshot)
@@ -102,6 +109,11 @@ function compare(before: Graph, after: Graph) {
   return edits
 }
 
+export function manualEditFields(edits: Edits): typeof ManualEditFields.Type | undefined {
+  if (!edits.length) return
+  return { manualEdits: { edits: edits.slice(0, 20), omitted: Math.max(0, edits.length - 20) }, verificationStale: true }
+}
+
 export function graphSteps() {
   const chats = new Map<string, { task: string; generation: number; graph?: Graph }>()
   return (chat: string, task: string, generation: number) => {
@@ -114,8 +126,10 @@ export function graphSteps() {
     if (chats.size > 128 && !oldest.done) chats.delete(oldest.value)
     return {
       readBefore: baseline !== undefined,
-      settle(before: unknown, after: unknown): Edits {
+      settle(after: unknown) {
         current.graph = snapshot(after)
+      },
+      edits(before: unknown): Edits {
         if (!baseline) return []
         const fresh = snapshot(before)
         return fresh && baseline.document === fresh.document && baseline.workflow === fresh.workflow

@@ -151,9 +151,9 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
     sessions: [{ id: sessionID, title: "Продажи" }],
     seed: { locale: "ru" },
     pageMessages: pageMessagesFrom({ [sessionID]: source === "saved" ? messages : messages.slice(0, 1) }),
-    rpc: (params, payload) => {
+    onRpc: (params) => {
       if (params.rpcID !== "loginom.package" || params.method !== "schema") return
-      const requested = JSON.stringify(payload)
+      const requested = JSON.stringify(params.body)
 
       if (requested === JSON.stringify({ input: { sessionID, source: "saved" } }))
         return { output: { snapshot: saved } }
