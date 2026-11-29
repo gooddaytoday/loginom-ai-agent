@@ -114,11 +114,12 @@ const packagePath = Schema.String.check(
   Schema.makeFilter((path) => !path.split("/").some((part) => part === "." || part === "..")),
 )
 const coverage = Schema.Literals(["complete", "partial", "unavailable"])
-const packageVariables = Schema.Struct({
+export const LoginomPackageVariables = Schema.Struct({
   source: Schema.Literal("saved"),
   definitionsCoverage: coverage,
   defaultsCoverage: coverage,
   usagesCoverage: Schema.Literal("partial"),
+  truncated: Schema.optional(Schema.Boolean),
   definitions: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String }))),
   defaults: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String }))),
   usages: Schema.Array(
@@ -151,7 +152,7 @@ const extensionFields = {
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
   packageAccess: PackageAccess,
-  packageVariables,
+  packageVariables: LoginomPackageVariables,
   agentCopy,
 }
 const fields = {

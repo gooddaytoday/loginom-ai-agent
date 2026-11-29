@@ -37,6 +37,7 @@ import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
+import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import {
   classify,
   declinedText,
@@ -637,6 +638,16 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(Packages, packageListHandlers())
+    await ctx.rpc.register(packageVariablesRpc, {
+      variables: packageVariablesHandler({
+        directory: ctx.location.directory,
+        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
+          (session) => session.location.directory,
+          () => undefined,
+        ),
+        canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
+      }),
+    })
     await ctx.rpc.register(UploadRpc, {
       async upload(input, call) {
         try {
