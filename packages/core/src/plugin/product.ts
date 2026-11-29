@@ -9,6 +9,7 @@ import createLoginomAgent, {
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
+  registerWindowRpc,
 } from "@loginom-ai-agent/loginom-agent"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -49,6 +50,7 @@ export const plugins: readonly InternalPlugin[] = [
         yield* formatter.transform((editor) => {
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
         })
+        yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
         const product = createLoginomAgent((id) =>
           Effect.runPromise(
