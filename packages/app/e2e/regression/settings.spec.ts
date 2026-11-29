@@ -1,12 +1,25 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
-import type { ConfigEntry, OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@opencode/client/promise"
-import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session } from "../utils/app"
+import type {
+  ConfigEntry,
+  OpenCodeEvent,
+  PermissionRequest,
+  SessionMessageInfo,
+  WorktreeDirectory,
+} from "@opencode/client/promise"
+import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session, sessionHref } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
 import { recordNotifications } from "../utils/notifications"
 import { installSseTransport } from "../utils/sse-transport"
+import {
+  loginomAddress,
+  loginomDiagnosticKey,
+  loginomProductPlugin,
+  loginomSettingsFixture,
+  openLoginomSettings,
+} from "../utils/loginom-settings"
 
 const directory = "C:/Projects/settings-demo"
 
@@ -46,6 +59,160 @@ function open(page: Page, input: Partial<WorkspaceInput> = {}) {
   })
 }
 
+const loginomPassword = "fixture-wrong-password"
+
+test("Loginom settings recover from a cold Location, a slow Host and one dropped status request", async ({ page }) => {
+  let registered = false
+  let host: "handshake" | "catalog" | "ready" = "handshake"
+  let earlyStatusCalls = 0
+  const fixture = loginomSettingsFixture()
+
+  await mockWorkspace(page, {
+    name: "Loginom first start",
+    directory,
+    sessions: [],
+    provider: NO_PROVIDER,
+    seed: { locale: "ru" },
+    plugins: () => (registered ? [loginomProductPlugin] : []),
+    onRpc(request) {
+      if (request.rpcID !== "loginom.connection" || request.method !== "status") return
+
+      if (!registered) {
+        earlyStatusCalls++
+
+        return { unavailable: true }
+      }
+
+      if (host === "handshake") return { output: { ok: true, state: "starting" } }
+
+      if (host === "catalog")
+        return { output: { ok: true, value: { ...fixture.status, state: "starting" } } }
+
+      return fixture.onRpc?.(request)
+    },
+  })
+
+  await page.clock.install()
+  await page.goto("/settings?tab=loginom")
+  const settings = page.getByRole("tabpanel").filter({ has: page.getByRole("heading", { name: "Loginom", exact: true }) })
+  const notice = settings.getByRole("status")
+  await expect(notice).toHaveText("Запускаем службу…")
+  expect(earlyStatusCalls).toBe(0)
+
+  const now = await page.evaluate(() => Date.now())
+  await page.clock.pauseAt(now + 1_000)
+  await page.clock.fastForward(36_000)
+  await page.clock.resume()
+
+  const statusPath = "/api/rpc/loginom.connection/status"
+
+  const nextStatus = () =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === statusPath,
+    )
+
+  const handshakeStatus = nextStatus()
+  registered = true
+  expect((await handshakeStatus).status()).toBe(200)
+  await expect(notice).toHaveText("Запускаем службу…")
+
+  const interrupted = page.waitForEvent("requestfailed", {
+    predicate: (request) => new URL(request.url()).pathname === statusPath,
+  })
+
+  await page.route((url) => url.pathname === statusPath, (route) => route.abort("connectionreset"), { times: 1 })
+  await interrupted
+  await expect(notice).toHaveText("Запускаем службу…")
+
+  const catalogStatus = nextStatus()
+  host = "catalog"
+  expect((await catalogStatus).status()).toBe(200)
+  await expect(notice).toHaveText("Запускаем службу…")
+
+  host = "ready"
+  await expect(notice).toHaveText("Подключён как analyst · папка /analyst")
+  await expect(settings.getByRole("textbox", { name: "Адрес" })).toHaveValue(loginomAddress)
+})
+
+for (const [issue, text, address] of [
+  ["knowledgeAuthFailed", "The knowledge service rejected its access key.", loginomAddress],
+  [
+    "loginUnavailable",
+    "The Loginom sign-in page is unavailable. Check the address and network.",
+    "https://offline.example/app/",
+  ],
+  ["credentialsRejected", "Loginom rejected the sign-in. Check the username and password.", loginomAddress],
+] as const) {
+  test(`Loginom shows ${issue} without exposing credentials or saving`, async ({ page }) => {
+    const fixture = loginomSettingsFixture(issue)
+    const journal: string[] = []
+    page.on("console", (message) => journal.push(message.text()))
+    page.on("pageerror", (error) => journal.push(error.message))
+    const form = await openLoginomSettings(page, fixture.onRpc)
+    const connected = form.getByText("Connected as analyst · folder /analyst", { exact: true })
+    await expect(connected).toBeVisible()
+    await form.getByLabel("Address", { exact: true }).fill(address)
+    await form.getByLabel("Password", { exact: true }).fill(loginomPassword)
+    await form.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(form.getByText(text, { exact: true })).toBeVisible()
+    await expect(connected).toBeVisible()
+    expect(fixture.checks).toEqual([
+      {
+        input: {
+          revision: 7,
+          url: address,
+          username: "analyst",
+          password: { operation: "replace", value: loginomPassword },
+        },
+      },
+    ])
+    expect(fixture.saves).toEqual([])
+
+    for (const secret of [loginomPassword, loginomDiagnosticKey]) {
+      await expect(form).not.toContainText(secret)
+      expect(journal.join("\n")).not.toContain(secret)
+    }
+  })
+}
+
+test("Loginom sends preserve, replace and passwordless operations through the settings RPC", async ({ page }) => {
+  const fixture = loginomSettingsFixture()
+  const form = await openLoginomSettings(page, fixture.onRpc)
+  const password = form.getByLabel("Password", { exact: true })
+  const check = form.getByRole("button", { name: "Check", exact: true })
+  const checked = form.getByText("Checked, not yet saved", { exact: true })
+  await expect(password).toHaveAttribute("placeholder", "Password saved")
+  await expect(password).toHaveValue("")
+  await check.click()
+  await expect(checked).toBeVisible()
+  await password.fill("fixture-new-password")
+  await check.click()
+  await expect(checked).toBeVisible()
+  await form.getByText("No password required", { exact: true }).click()
+  await expect(form.getByRole("checkbox", { name: "No password required", exact: true })).toBeChecked()
+  await expect(password).toBeDisabled()
+  await check.click()
+  await expect(checked).toBeVisible()
+
+  const saved = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/rpc/loginom.connection/save",
+  )
+
+  await form.getByRole("button", { name: "Save", exact: true }).click()
+  expect((await saved).ok()).toBe(true)
+  await expect(checked).toBeHidden()
+
+  const identity = { revision: 7, url: loginomAddress, username: "analyst" }
+  expect(fixture.checks).toEqual([
+    { input: { ...identity, password: { operation: "preserve" } } },
+    { input: { ...identity, password: { operation: "replace", value: "fixture-new-password" } } },
+    { input: { ...identity, password: { operation: "empty" } } },
+  ])
+  expect(fixture.saves).toEqual([{ input: { revision: 7, validationId: "fixture-validation" } }])
+})
+
 async function openProject(page: Page, name = "Settings demo") {
   const settings = page.getByTestId("settings-screen")
   await settings.getByRole("tab", { name: "Projects", exact: true }).click()
@@ -57,6 +224,248 @@ const patched = (page: Page) =>
   page.waitForRequest(
     (request) => request.method() === "PATCH" && new URL(request.url()).pathname === `/api/project/${projectID}`,
   )
+
+test("Loginom settings use the service Location and recover an unconfirmed Save", async ({ page }) => {
+  const serviceDirectory = "/service"
+  const loginom = "https://loginom.example/app/"
+  let username = "user"
+  let revision = 0
+  const checks: unknown[] = []
+  await mockWorkspace(page, {
+    name: "Loginom",
+    sessions: [],
+    directory: serviceDirectory,
+    provider: NO_PROVIDER,
+    plugins: [loginomProductPlugin],
+    onRpc: (request) => {
+      if (request.rpcID !== "loginom.connection") return
+
+      expect(request.directory).toBe(serviceDirectory)
+
+      switch (request.method) {
+        case "status":
+          return {
+            output: {
+              ok: true,
+              value: {
+                revision,
+                generation: revision,
+                url: loginom,
+                username,
+                folder: `/${username}`,
+                hasPassword: false,
+                failed: false,
+                state: revision ? "ready" : "unconfigured",
+              },
+            },
+          }
+        case "check":
+          checks.push(request.body)
+
+          return { output: { ok: true, value: { validationId: "checked", expiresAt: 4102444800000 } } }
+        case "save":
+          expect(request.body).toMatchObject({ input: { revision: 0, validationId: "checked" } })
+          username = "analyst"
+          revision = 1
+
+          return { unavailable: true }
+      }
+    },
+  })
+  await page.goto("/settings?tab=loginom")
+  const settings = page.getByRole("tabpanel", { name: "Loginom", exact: true })
+  const user = settings.getByRole("textbox", { name: "Username" })
+  await expect(user).toHaveValue("user")
+  await user.fill("analyst")
+  await settings.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(settings.getByText("Connected as analyst · folder /analyst")).toBeVisible()
+  await settings.getByRole("button", { name: "Check", exact: true }).click()
+  await expect(settings.getByText("Checked, not yet saved")).toBeVisible()
+  expect(checks).toMatchObject([
+    { input: { revision: 0, url: loginom, username: "analyst" } },
+    { input: { revision: 1, url: loginom, username: "analyst" } },
+  ])
+})
+
+for (const outcome of ["applied", "failed"] as const) {
+  test(`Loginom settings count draining tasks and refresh on ${outcome}`, ({ page }) =>
+    loginomApplication(page, outcome),
+  )
+}
+
+async function loginomApplication(page: Page, outcome: "applied" | "failed") {
+  const directory = "/service"
+  const oldUrl = "https://old.example/app/"
+  const newUrl = "https://new.example/app/"
+  let generation = 1
+  let revision = 1
+  let tasks = 2
+  let state: "ready" | "pending" | "starting" | "recoverable-error" = "ready"
+
+  function status() {
+    return {
+      revision,
+      generation,
+      url: generation === 1 ? oldUrl : newUrl,
+      username: "analyst",
+      folder: "/analyst",
+      hasPassword: false,
+      failed: state === "recoverable-error",
+      state,
+      ...(state === "pending" && { application: { state: "pending", tasks } }),
+      ...(state === "ready" && generation === 2 && { application: { state: "applied" } }),
+    }
+  }
+
+  const { push } = await mockWorkspace(page, {
+    name: "Loginom",
+    sessions: [],
+    directory,
+    provider: NO_PROVIDER,
+    plugins: [loginomProductPlugin],
+    seed: { locale: "ru" },
+    onRpc: (request) => {
+      if (request.rpcID !== "loginom.connection") return
+
+      switch (request.method) {
+        case "status":
+          return { output: { ok: true, value: status() } }
+        case "check":
+          expect(request.body).toMatchObject({ input: { url: newUrl, revision: 1 } })
+
+          return { output: { ok: true, value: { validationId: "checked", expiresAt: 4102444800000 } } }
+        case "save":
+          expect(request.body).toMatchObject({ input: { revision: 1, validationId: "checked" } })
+          revision = 2
+          state = "pending"
+
+          return { output: { ok: true, value: status() } }
+      }
+    },
+  })
+
+  await page.clock.install()
+  await page.goto("/settings?tab=loginom")
+  const settings = page.getByRole("tabpanel", { name: "Loginom", exact: true })
+  const address = settings.getByRole("textbox", { name: "Адрес" })
+  const notice = settings.getByRole("status")
+  await expect(address).toHaveValue(oldUrl)
+  await address.fill(newUrl)
+
+  // Freeze before Save so each clock step starts exactly one status poll.
+  const now = await page.evaluate(() => Date.now())
+  await page.clock.pauseAt(now + 1_000)
+  await settings.getByRole("button", { name: "Сохранить", exact: true }).click()
+  await expect(notice).toHaveText("Новые параметры применятся после завершения 2 задач")
+
+  async function pollStatus(duration: number) {
+    const [response] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.connection/status"),
+      page.clock.fastForward(duration),
+    ])
+
+    expect(response.ok()).toBe(true)
+  }
+
+  tasks = 1
+  await pollStatus(16_000)
+  await expect(notice).toHaveText("Новые параметры применятся после завершения 1 задачи")
+
+  generation = 2
+  state = "starting"
+  await pollStatus(1_000)
+  await expect(notice).toHaveText("Применяем подключение…")
+  await expect(notice.getByText("Применено", { exact: true })).toHaveCount(0)
+
+  // Leave the clock frozen. The event must refresh the status for the same generation.
+  state = outcome === "applied" ? "ready" : "recoverable-error"
+  await push([
+    {
+      id: `evt_loginom_connection_${outcome}`,
+      created: 1,
+      type: `rpc.loginom.connection.${outcome}`,
+      location: { directory },
+      data: { revision, generation },
+    },
+  ])
+
+  if (outcome === "failed") {
+    await expect(notice).toHaveText("Служба не применила подключение. Проверьте настройки и попробуйте снова.")
+    await expect(notice.getByText("Применено", { exact: true })).toHaveCount(0)
+  } else {
+    await expect(notice.getByText("Применено", { exact: true })).toBeVisible()
+    await expect(address).toHaveValue(newUrl)
+  }
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom keeps polling with a saved warning and acknowledges it at width ${width}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 })
+    const directory = "/test/loginom"
+    let reads = 0
+    let ready = false
+    let acknowledged = false
+    const current = {
+      revision: 1,
+      generation: 1,
+      url: loginomAddress,
+      username: "analyst",
+      folder: "/analyst",
+      hasPassword: true,
+    }
+    const { push } = await mockWorkspace(page, {
+      directory, name: "Loginom demo", provider: NO_PROVIDER,
+      plugins: [loginomProductPlugin],
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID !== "loginom.connection") return
+        if (method === "acknowledgePendingNotice") {
+          expect(body).toMatchObject({ input: { id: "notice" } })
+          acknowledged = true
+        }
+        if (method !== "status" && method !== "acknowledgePendingNotice") return
+        if (method === "status" && ++reads === 2) return { unavailable: true }
+        return {
+          output: {
+            ok: true,
+            value: {
+              ...current,
+              state: ready ? "ready" : "starting",
+              failed: !acknowledged,
+              ...(acknowledged ? {} : { pendingOutcome: "pendingNotApplied", pendingNotice: "notice" }),
+            },
+          },
+        }
+      },
+    })
+    const now = new Date()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now)
+    await page.goto("/settings?tab=loginom")
+    const form = page.getByRole("tabpanel", { name: "Loginom", exact: true }).locator("form")
+    const warning = form.getByText("The new settings were not applied. Save them again.")
+    const connected = form.getByRole("status").getByText(/Connected as analyst/)
+    await expect(warning).toBeVisible()
+    await page.clock.fastForward(1_000)
+    await expect.poll(() => reads).toBe(2)
+    await page.clock.fastForward(1_000)
+    await expect.poll(() => reads).toBe(3)
+
+    ready = true
+    await push([{
+      id: "evt_loginom_connection_ready", created: 1, type: "rpc.loginom.connection.ready",
+      location: { directory }, data: { revision: current.revision, generation: current.generation },
+    }])
+    await expect(connected).toBeVisible()
+    await expect(warning).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("connection-warning.png"), animations: "disabled" })
+    await form.getByRole("button", { name: "Got it" }).click()
+    await expect(warning).toHaveCount(0)
+    await expect(connected).toBeVisible()
+    await page.reload()
+    await expect(connected).toBeVisible()
+    await expect(warning).toHaveCount(0)
+  })
+}
 
 test("settings has its own route and returns through app history", async ({ page }) => {
   const { settings } = await open(page)
@@ -135,69 +544,67 @@ test("a language whose chunk fails to load keeps English and says so", async ({ 
   await expect(settings.locator('[data-action="settings-language"]')).toContainText("English")
 })
 
-test("Questions settings default independently of old Permissions settings and survive reload", async ({ page }) => {
+test("General notification settings migrate old preferences and survive reload", async ({ page }) => {
   const { settings } = await open(page, {
     seed: {
       settings: {
-        notifications: { agent: false, permissions: false, errors: true },
+        notifications: { agent: false, permissions: false, questions: true, errors: true },
         sounds: { permissionsEnabled: false, permissions: "alert-05" },
       },
     },
   })
 
+  const notifications = settings.getByRole("region", { name: "Desktop notifications" })
+  const finished = notifications.getByRole("switch", { name: "Turn finished" })
+  const decision = notifications.getByRole("switch", { name: "Your decision is needed" })
+  await expect(notifications.getByRole("switch")).toHaveCount(2)
+  await expect(finished).not.toBeChecked()
+  await expect(decision).not.toBeChecked()
+  await finished.press("Space")
+  await decision.press("Space")
+  await expect(finished).toBeChecked()
+  await expect(decision).toBeChecked()
+  await page.reload()
+  await expect(finished).toBeChecked()
+  await expect(decision).toBeChecked()
+  const search = settings.getByRole("combobox", { name: "Search", exact: true })
+  await search.fill("Your decision")
+  await expect(settings.locator('[data-setting-target="settings-notifications-decision"]')).toBeVisible()
+  await search.press("Escape")
   await settings.getByRole("tab", { name: "Notifications", exact: true }).click()
-  await expect(settings.locator('[data-slot="settings-row-title"]')).toHaveText([
-    "Agent",
-    "Permissions",
-    "Questions",
-    "Errors",
-    "Agent",
-    "Permissions",
-    "Questions",
-    "Errors",
-    "Interface",
-  ])
-  const questions = settings.getByRole("switch", { name: "Questions", exact: true })
-
-  const permissions = settings.locator('[data-action="settings-notifications-permissions"]').getByRole("switch")
-
+  await expect(settings.locator('[data-action="settings-notifications-errors"]').getByRole("switch")).toBeChecked()
   const questionSound = settings.locator('[data-action="settings-sounds-questions"]')
-
   const permissionSound = settings.locator('[data-action="settings-sounds-permissions"]')
-
-  await expect(questions).toBeChecked()
-  await expect(permissions).not.toBeChecked()
   await expect(questionSound).toHaveText("Staplebops 05")
   await expect(permissionSound).toHaveText("None")
-  await questions.locator("..").locator('[data-slot="switch-control"]').click()
-  await expect(questions).not.toBeChecked()
   await questionSound.click()
   await page.getByRole("option", { name: "Alert 02", exact: true }).click()
   await expect(questionSound).toHaveText("Alert 02")
 
   await page.reload()
-  await expect(questions).not.toBeChecked()
   await expect(questionSound).toHaveText("Alert 02")
-  await expect(permissions).not.toBeChecked()
   await expect(permissionSound).toHaveText("None")
-  await questions.locator("..").locator('[data-slot="switch-control"]').click()
   await questionSound.click()
   await page.getByRole("option", { name: "None", exact: true }).click()
-  await expect(questions).toBeChecked()
   await expect(questionSound).toHaveText("None")
-  await settings.getByRole("combobox", { name: "Search", exact: true }).fill("Questions")
-  await expect(settings.locator('[data-setting-target="settings-notifications-questions"]')).toBeVisible()
+  await search.fill("Questions")
   await expect(settings.locator('[data-setting-target="settings-sounds-questions"]')).toBeVisible()
 })
 
-test("request events use real Questions settings without disabling Permissions alerts", async ({ page }) => {
+test("decision notifications share a setting and open the conversation with the request", async ({ page }) => {
   const recorded = await recordNotifications(page)
-
   const transport = await installSseTransport(page, { server: SERVER })
+  const pending: PermissionRequest[] = []
 
   const workspace = await openSession(page, {
     name: "Request notifications",
-    seed: { settings: { sounds: { agentEnabled: false, permissions: "alert-01", questions: "alert-02" } } },
+    permissions: () => pending,
+    seed: {
+      settings: {
+        notifications: { turnFinished: true },
+        sounds: { agentEnabled: false, permissions: "alert-01", questions: "alert-02" },
+      },
+    },
   })
 
   await transport.waitForConnection()
@@ -205,10 +612,17 @@ test("request events use real Questions settings without disabling Permissions a
   await page.getByRole("button", { name: "Settings", exact: true }).click()
   const settings = page.getByTestId("settings-screen")
 
-  await settings.getByRole("tab", { name: "Notifications", exact: true }).click()
-  const questions = settings.getByRole("switch", { name: "Questions", exact: true })
-
-  await expect(questions).toBeChecked()
+  const decision = settings.getByRole("switch", { name: "Your decision is needed" })
+  await expect(decision).toBeChecked()
+  const privatePath = "/private/demo-package.lgp"
+  const permission = (index: number): PermissionRequest => ({
+    id: `per_request_${index}`,
+    sessionID: workspace.session.id,
+    action: "loginom_dock_action_run",
+    resources: [privatePath],
+    message: `Save ${privatePath}`,
+    metadata: { input: { package_path: privatePath, credential: "fixture-value" } },
+  })
 
   const event = (
     kind: "question" | "mcp-elicitation" | "websearch.provider" | "permission",
@@ -224,13 +638,7 @@ test("request events use real Questions settings without disabling Permissions a
       return {
         ...base,
         type: "permission.asked",
-        data: {
-          id: `per_request_${index}`,
-          sessionID: workspace.session.id,
-          action: "shell",
-          resources: ["echo hello"],
-          metadata: {},
-        },
+        data: permission(index),
       }
 
     return {
@@ -240,9 +648,9 @@ test("request events use real Questions settings without disabling Permissions a
         form: {
           id: `frm_request_${index}`,
           sessionID: workspace.session.id,
-          title: "Input",
+          title: `Continue using ${privatePath}?`,
           metadata: { kind },
-          fields: [{ key: "answer", type: "string", title: "Continue?" }],
+          fields: [{ key: "answer", type: "string", title: `Proceed with ${privatePath}?` }],
         },
       },
     }
@@ -254,26 +662,170 @@ test("request events use real Questions settings without disabling Permissions a
     .toEqual([{ title: "Question requires an answer", body: "Request notifications" }])
   await expect.poll(() => recorded.sounds).toEqual([expect.stringContaining("alert-02")])
 
-  await settings.locator('[data-action="settings-sounds-questions"]').click()
-  await page.getByRole("option", { name: "None", exact: true }).click()
-  await expect(settings.locator('[data-action="settings-sounds-questions"]')).toHaveText("None")
-  const previews = recorded.sounds.slice()
-
   await transport.send(event("mcp-elicitation", 2))
   await expect
     .poll(() => recorded.notifications.map((item) => item.title))
     .toEqual(["Question requires an answer", "Input requested"])
 
-  await questions.locator("..").locator('[data-slot="switch-control"]').click()
-  await expect(questions).not.toBeChecked()
-  await transport.burst([event("question", 3), event("permission", 4), event("websearch.provider", 5)])
+  pending.push(permission(3))
+  await transport.send(event("permission", 3))
   await expect
-    .poll(() => recorded.notifications.map((item) => item.title))
-    .toEqual(["Question requires an answer", "Input requested", "Permission required", "Permission required"])
+    .poll(() => recorded.notifications)
+    .toEqual([
+      { title: "Question requires an answer", body: "Request notifications" },
+      { title: "Input requested", body: "Request notifications" },
+      { title: "Allow writing to the package?", body: "Request notifications" },
+    ])
+  await recorded.clickLatest()
+  await expect(page).toHaveURL(sessionHref(workspace.session.id))
+  await expect(page.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Home", exact: true }).click()
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  await decision.press("Space")
+  await expect(decision).not.toBeChecked()
+  await transport.burst([
+    event("question", 4),
+    event("permission", 5),
+    event("websearch.provider", 6),
+    {
+      id: "evt_request_execution_succeeded",
+      created: 1700000001010,
+      type: "session.execution.succeeded",
+      durable: { aggregateID: workspace.session.id, seq: 1, version: 1 },
+      data: { sessionID: workspace.session.id },
+    },
+    {
+      id: "evt_request_execution_idle",
+      created: 1700000001011,
+      type: "session.status",
+      data: { sessionID: workspace.session.id, status: { type: "idle" } },
+    },
+  ])
   await expect
     .poll(() => recorded.sounds)
-    .toEqual([...previews, expect.stringContaining("alert-01"), expect.stringContaining("alert-01")])
+    .toEqual([
+      expect.stringContaining("alert-02"),
+      expect.stringContaining("alert-02"),
+      expect.stringContaining("alert-01"),
+      expect.stringContaining("alert-02"),
+      expect.stringContaining("alert-01"),
+      expect.stringContaining("alert-01"),
+    ])
+  await expect
+    .poll(() => recorded.notifications.map((item) => item.title))
+    .toEqual(["Question requires an answer", "Input requested", "Allow writing to the package?", "Turn finished"])
 })
+
+test("a second page delivers a notification when the first closes the conversation tab", async ({ page, context }) => {
+  const second = await context.newPage()
+  const firstRecorded = await recordNotifications(page)
+  const secondRecorded = await recordNotifications(second)
+  const firstEvents = await installSseTransport(page, { server: SERVER })
+  const secondEvents = await installSseTransport(second, { server: SERVER })
+
+  const input = {
+    name: "Shared conversation",
+    seed: { settings: { notifications: { turnFinished: true }, sounds: { agentEnabled: false } } },
+  }
+
+  const { session } = await openSession(page, input)
+  await openSession(second, input)
+  await Promise.all([firstEvents.waitForConnection(), secondEvents.waitForConnection()])
+
+  const idle: OpenCodeEvent = {
+    type: "session.status",
+    id: "evt_shared_conversation_idle",
+    created: 1700000001000,
+    data: { sessionID: session.id, status: { type: "idle" } },
+  }
+
+  const tab = (window: Page) => window.locator(`[data-titlebar-tab-link][href="${sessionHref(session.id)}"]`)
+  const pending = () => page.evaluate(() => navigator.locks.query().then((state) => state.pending?.map((lock) => lock.name)))
+
+  // Hold system delivery long enough for both pages to receive the same event before the first tab closes.
+  await page.evaluate(() => {
+    const acquired = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    window.addEventListener("test:release-notification-delivery", () => released.resolve(), { once: true })
+    void navigator.locks.request("opencode:notification-delivery", () => {
+      acquired.resolve()
+
+      return released.promise
+    })
+
+    return acquired.promise
+  })
+
+  try {
+    await firstEvents.send(idle)
+    await expect.poll(pending).toContain("opencode:notification-delivery")
+    await secondEvents.send(idle)
+    await expect.poll(pending).toContainEqual(expect.stringMatching(/:system:.*evt_shared_conversation_idle$/))
+    await page
+      .locator("[data-titlebar-tab-slot]")
+      .filter({ has: tab(page) })
+      .getByRole("button", { name: "Close tab" })
+      .click()
+    await expect(tab(page)).toHaveCount(0)
+    await expect(tab(second)).toBeVisible()
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("test:release-notification-delivery")))
+  }
+
+  await expect.poll(() => secondRecorded.notifications).toEqual([{ title: "Turn finished", body: session.title }])
+  expect(firstRecorded.notifications).toEqual([])
+})
+
+for (const outcome of ["a system error", "a silent transport times out"]) {
+  test(`a second page shows a notification after ${outcome}`, async ({ page, context }) => {
+    const second = await context.newPage()
+    const firstRecorded = await recordNotifications(page, { autoShow: false })
+    const secondRecorded = await recordNotifications(second)
+    const firstEvents = await installSseTransport(page, { server: SERVER })
+    const secondEvents = await installSseTransport(second, { server: SERVER })
+
+    const input = {
+      name: "Shared conversation",
+      seed: { settings: { notifications: { turnFinished: true }, sounds: { agentEnabled: false } } },
+    }
+
+    const { session } = await openSession(page, input)
+    await openSession(second, input)
+    await Promise.all([firstEvents.waitForConnection(), secondEvents.waitForConnection()])
+
+    const idle: OpenCodeEvent = {
+      type: "session.status",
+      id: "evt_shared_conversation_notification_retry",
+      created: 1700000001000,
+      data: { sessionID: session.id, status: { type: "idle" } },
+    }
+
+    const expected = [{ title: "Turn finished", body: session.title }]
+
+    await firstEvents.send(idle)
+    await expect.poll(() => firstRecorded.attempts).toEqual(expected)
+
+    // Make sure the second page has received the event while the first is still waiting for the OS result.
+    await secondEvents.send(idle)
+    await expect
+      .poll(() =>
+        second.evaluate(
+          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name.endsWith(id)),
+          idle.id,
+        ),
+      )
+      .toBe(true)
+
+    expect(secondRecorded.attempts).toEqual([])
+
+    if (outcome === "a system error") await firstRecorded.failLatest()
+
+    await expect.poll(() => secondRecorded.notifications).toEqual(expected)
+    expect(secondRecorded.attempts).toEqual(expected)
+    expect(firstRecorded.notifications).toEqual([])
+  })
+}
 
 for (const locale of ["en", "ar"]) {
   test(`background activity alignment stays physical and persists (${locale})`, async ({ page }) => {
@@ -1810,6 +2362,59 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
   await expect(signIn.getByRole("button", { name: "Copy sign-in link", exact: true })).toBeVisible()
 })
 
+for (const width of [1280, 480]) {
+  test(`providers: Desktop completes device sign-in without a Console return link (${width}px)`, async ({
+    page,
+    context,
+  }) => {
+    const url = "https://auth.example.test/device?user_code=ABCD-EFGH&client_id=opencode-cli"
+    let authorized = false
+    await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Device sign-in" }))
+    await mockOpenCodeServer(page, {
+      directory,
+      project: project({ id: projectID, directory, name: "Settings demo" }),
+      provider: () =>
+        authorized
+          ? {
+              all: [{ id: "console-google", integrationID: "opencode", name: "Workspace / Google", models: {} }],
+              connected: ["console-google"],
+              default: {},
+            }
+          : NO_PROVIDER,
+      sessions: [],
+      pageMessages: () => ({ items: [] }),
+      integrations: consoleIntegrations,
+      onIntegrationOAuth: () => ({ url }),
+      onIntegrationOAuthStatus: () => (authorized ? "complete" : "pending"),
+    })
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "ready" })}`)
+
+    const settings = page.getByTestId("settings-screen")
+
+    if (width === 480) {
+      await settings.getByRole("button", { name: "Preferences", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: "Providers", exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    }
+
+    await settings
+      .locator(".settings-provider-row", { hasText: "OpenCode Console" })
+      .getByRole("button", { name: "Connect", exact: true })
+      .click()
+    const methods = page.getByRole("dialog", { name: "Connect OpenCode Console", exact: true })
+    const popup = context.waitForEvent("page")
+    await methods.getByRole("button", { name: "OpenCode Console account", exact: true }).click()
+    await expect(await popup).toHaveURL(url)
+
+    const signIn = page.getByRole("dialog", { name: "Connecting to OpenCode Console", exact: true })
+    await expect(signIn.getByRole("group", { name: "Device code: ABCD-EFGH", exact: true })).toBeVisible()
+    authorized = true
+    await expect(page.getByText("OpenCode Console connected", { exact: true })).toBeVisible()
+  })
+}
+
 test("providers: OpenCode Go connects with its own methods, not the Console sign-in", async ({ page }) => {
   const attempts: string[] = []
 
@@ -1906,33 +2511,193 @@ test("providers: Back during a pending API key request does not report the provi
   await expect(dialog.getByPlaceholder("API key")).toHaveValue("")
 })
 
-test("providers: the free tier upsell opens Go on its own, sized to its content", async ({ page }) => {
+test("providers: the free model picker lists Go without a subscription offer", async ({ page }) => {
   const view = await openSession(page, { name: "FreeTier", integrations: consoleIntegrations })
-  await view.push([
-    {
-      id: "evt_free_tier_limit",
-      created: 1700000000000,
-      type: "session.step.failed",
-      location: { directory: view.directory },
-      durable: { aggregateID: view.session.id, seq: 1, version: 1 },
-      data: {
-        sessionID: view.session.id,
-        assistantMessageID: "msg_free_tier_assistant",
-        error: { type: "provider.free-limit", message: "Free usage limit reached.", status: 429 },
-      },
+  await expect(view.editor).toBeVisible()
+  await page.locator('[data-action="composer-model"]').click()
+  const models = page.getByRole("dialog", { name: "Select model", exact: true })
+  await expect(models.getByText("Free models provided by OpenCode", { exact: true })).toBeVisible()
+  await expect(models.getByRole("button", { name: "OpenCode Go", exact: true })).toBeVisible()
+  await models.getByRole("button", { name: "More providers", exact: true }).click()
+  const providers = page.getByRole("dialog", { name: "Connect provider", exact: true })
+  await expect(providers).toContainText("Connect a provider to use its models in Loginom AI Agent.")
+  await expect(providers.getByText("OpenCode Go", { exact: true })).toBeVisible()
+})
+
+test("providers: settings and the connect dialog list popular providers in the same order", async ({ page }) => {
+  const popular = [
+    { id: "opencode", name: "OpenCode Console" },
+    { id: "opencode-go", name: "OpenCode Go" },
+    { id: "openai", name: "OpenAI" },
+    { id: "github-copilot", name: "GitHub Copilot" },
+    { id: "anthropic", name: "Anthropic" },
+    { id: "google", name: "Google" },
+  ]
+
+  const { settings } = await open(page, {
+    integrations: popular.toReversed().map((item) => ({ ...item, methods: [{ type: "key" }], connections: [] })),
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.model-server" && method === "catalogAvailable"
+        ? { output: { ok: true, value: true } }
+        : undefined,
+  })
+
+  const names = popular.map((item) => item.name)
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+  const section = settings.locator(".settings-section").filter({
+    has: page.getByRole("heading", { name: "Popular providers", exact: true }),
+  })
+
+  await expect(section.locator(".settings-provider-name")).toHaveText(names)
+
+  await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Connect provider", exact: true })
+  await expect(dialog.getByRole("region", { name: "Popular", exact: true }).locator("[data-provider-id]")).toHaveText(
+    names,
+  )
+  await expect(
+    dialog.getByRole("region", { name: "Services", exact: true }).getByText("Custom server (OpenAI-compatible)", {
+      exact: true,
+    }),
+  ).toBeVisible()
+})
+
+test("providers: an open dialog reacts to catalog changes across an event stream reconnect", async ({ page }) => {
+  const transport = await installSseTransport(page, { server: SERVER })
+  let catalogAvailable = false
+
+  const { settings } = await open(page, {
+    integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.model-server" && method === "catalogAvailable"
+        ? { output: { ok: true, value: catalogAvailable } }
+        : undefined,
+  })
+
+  const first = await transport.waitForConnection()
+  expect(await page.evaluate(() => navigator.onLine)).toBe(true)
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+
+  const dialog = page.getByRole("dialog", { name: "Connect provider", exact: true })
+  const rows = dialog.locator("[data-provider-id]")
+  const customServer = "Custom server (OpenAI-compatible)"
+
+  await expect(rows).toHaveText([customServer, "OpenAI"])
+
+  let availabilityEventID = 0
+
+  const publishAvailability = (available: boolean) => {
+    catalogAvailable = available
+
+    return transport.send({
+      id: `evt_model_catalog_available_${++availabilityEventID}`,
+      created: 1,
+      type: "rpc.loginom.model-server.catalogAvailabilityChanged",
+      location: { directory },
+      data: { available },
+    })
+  }
+
+  await publishAvailability(true)
+  await expect(rows).toHaveText(["OpenAI", customServer])
+
+  catalogAvailable = false
+  await transport.disconnect()
+  await transport.waitForConnection({ after: first.id })
+  await expect(rows).toHaveText([customServer, "OpenAI"])
+
+  await publishAvailability(true)
+  await expect(rows).toHaveText(["OpenAI", customServer])
+  await publishAvailability(false)
+  await expect(rows).toHaveText([customServer, "OpenAI"])
+})
+
+test("providers: the Russian dialog lists other providers and warns when saving a short key", async ({ page }) => {
+  const address = "http://127.0.0.1:8000/v1"
+  await mockWorkspace(page, {
+    name: "Настройки",
+    directory,
+    seed: { locale: "ru" },
+    onRpc: ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.model-server") return
+
+      switch (method) {
+        case "catalogAvailable":
+          return { output: { ok: true, value: true } }
+        case "discover":
+          return { output: { ok: true, value: ["alpha"] } }
+        case "save":
+          expect(body).toMatchObject({ input: { address, key: "1234567", models: ["alpha"] } })
+
+          return { output: { ok: true, value: { providerID: `loginom-model-server-${"1".repeat(64)}` } } }
+      }
     },
-  ])
+  })
+
+  await page.goto("/settings")
+  const settings = page.getByTestId("settings-screen")
+  const width = page.viewportSize()?.width ?? 1280
+
+  if (width < 800) {
+    await settings.getByRole("button", { name: "Общие", exact: true }).click()
+    await page.getByRole("menuitemradio", { name: "Провайдеры", exact: true }).click()
+  } else {
+    await settings.getByRole("tab", { name: "Провайдеры", exact: true }).click()
+  }
+
+  await settings.getByRole("button", { name: "Показать больше провайдеров", exact: true }).click()
+
+  const title = "Свой сервер (OpenAI-совместимый)"
+  const picker = page.getByRole("dialog", { name: "Подключить провайдера", exact: true })
+
+  await picker.getByRole("region", { name: "Остальные", exact: true }).getByText(title, { exact: true }).click()
+
+  const form = page.getByRole("dialog", { name: title, exact: true })
+  await form.getByLabel("Адрес", { exact: true }).fill(address)
+  await form.getByLabel("Ключ (необязательно)", { exact: true }).fill("1234567")
+  await form.getByRole("button", { name: "Найти модели", exact: true }).click()
+  await expect(form.getByRole("radio", { name: "alpha", exact: true })).toBeChecked()
+  await form.getByRole("button", { name: "Подключить", exact: true }).click()
+  await expect(page.getByText("Короткий ключ не защищается при выводе ошибок", { exact: true })).toBeVisible()
+})
+
+test("providers: a partial custom server removal explains the failure and can be retried", async ({ page }) => {
+  const providerID = `loginom-model-server-${"1".repeat(64)}`
+  let attempts = 0
+
+  const { settings } = await open(page, {
+    provider: () =>
+      attempts < 2
+        ? { all: [{ id: providerID, name: "Local server", models: {} }], connected: [providerID], default: {} }
+        : NO_PROVIDER,
+    onRpc: ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.model-server" || method !== "remove") return
+
+      expect(body).toEqual({ input: { providerID } })
+      attempts++
+
+      return attempts === 1
+        ? { output: { ok: false, issue: "modelServerRemoveProfileFailed" } }
+        : { output: { ok: true, value: true } }
+    },
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+  const row = settings.locator(".settings-provider-row", { hasText: "Local server" })
+  await row.getByRole("button", { name: "Remove server", exact: true }).click()
   await page
-    .getByRole("dialog", { name: "Free limit reached" })
-    .getByRole("button", { name: "Subscribe", exact: true })
+    .getByRole("dialog", { name: "Remove server", exact: true })
+    .getByRole("button", { name: "Remove server", exact: true })
     .click()
 
-  const dialog = page.getByRole("dialog", { name: "Connect OpenCode Go", exact: true })
-  const container = page.locator('[data-slot="dialog-container"]')
-  await expect(dialog.getByPlaceholder("API key")).toBeVisible()
-  // Nothing to go back to: the upsell opened the dialog straight on Go.
-  await expect(dialog.getByRole("button", { name: "Navigate back", exact: true })).toHaveCount(0)
-  await expect.poll(async () => (await container.boundingBox())?.height).toBeLessThan(512)
+  const partial = page.getByRole("dialog", { name: "The key was removed, but the settings could not be saved." })
+  await partial.getByRole("button", { name: "Try again", exact: true }).click()
+  await expect(row).toHaveCount(0)
+  expect(attempts).toBe(2)
 })
 
 test("providers: the connect dialog lists connected providers and manages their accounts", async ({ page }) => {
@@ -2072,7 +2837,7 @@ test("providers: adding an account starts a lone method once", async ({ page, co
 
   await dialog.getByRole("button", { name: "Navigate back", exact: true }).click()
   await expect(dialog.getByRole("radio", { name: "Go key", exact: true })).toBeVisible()
-  await dialog.getByRole("button", { name: "Integrations", exact: true }).click()
+  await dialog.getByRole("button", { name: "Connect provider", exact: true }).click()
   await dialog.locator('[data-provider-id="github-copilot"]').click()
   const popup = page.waitForEvent("popup")
   await dialog.getByRole("button", { name: "Add account", exact: true }).click()

@@ -50,7 +50,7 @@ const Edit = Schema.Union([
 export const ManualEdits = Schema.Struct({
   edits: Schema.Array(Edit).check(Schema.isMaxLength(maxEdits)),
   omitted: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-}).check(Schema.makeFilter((value) => Buffer.byteLength(JSON.stringify(value)) <= maxBytes))
+})
 type Edits = typeof ManualEdits.Type
 type Graph = typeof Snapshot.Type
 
