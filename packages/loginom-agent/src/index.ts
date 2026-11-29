@@ -26,6 +26,7 @@ import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { registerPackageSchema } from "./package-schema"
+import { packageStateRpc } from "./package-state-contract"
 import {
   classify,
   declinedText,
@@ -142,8 +143,10 @@ const permission = {
   events: {},
 } as const
 
-export default Plugin.define({
-  id: "loginom.product",
+export const pluginID = "loginom.product"
+
+export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+  id: pluginID,
   setup: async (ctx) => {
     const pending = new Map<string, { sessionID: string; profile: Grant }>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
@@ -587,6 +590,15 @@ export default Plugin.define({
         await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkWriteOutcome(input)
+      },
+    })
+    await ctx.rpc.register(packageStateRpc, {
+      snapshot: async (value, call) => {
+        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
+          return call.error("invalid_session", "A conversation ID is required", {})
+        if (!(await ownsSession(value.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return ServiceHost.packageState(value.sessionID)
       },
     })
     await ctx.rpc.register(permission, {

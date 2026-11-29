@@ -26,6 +26,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   const directory = await mkdtemp(join(tmpdir(), "managed-work-entry-"))
   const work = join(directory, "work.json")
   const snapshot = { document: "fixture-doc", workflow: "fixture-workflow", nodes: [], links: [] }
+  const snapshotRelease = join(directory, "release-snapshot")
   const src = join(directory, "runtime/src")
   const files = {
     "runtime/src/managed-entry.mjs": await readFile(
@@ -152,7 +153,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
        export const admitStartupArtifacts=artifacts.admitStartupArtifacts;
        export const artifactFailure=artifacts.artifactFailure ?? (()=>null);`,
     "runtime/client/lib/bridge.mjs": `
-      import { readFileSync } from 'node:fs';
+      import { existsSync, readFileSync } from 'node:fs';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
       import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
@@ -166,6 +167,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
           return work().schema;
+        },
+        async packageState(_context, busy) {
+          while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
+          return { staleForSeconds: busy ? 2 : null };
         },
         applyWithScanReceipt: reply => presentNodeReply(
           withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true}),
@@ -330,18 +335,25 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       phase: "feed_projection_failed",
       error: { message: "Projection error with password: [redacted]" },
     })
+    const pendingSnapshot = runtime.request("packageState")
     const call = runtime
       .request("call", { name: "fixture", arguments: { hold: true } })
       .catch((error: unknown) => error)
-    expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true })
-    expect(await runtime.request("packageSchema")).toBeNull()
-    expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
     const platform = process.platform === "win32" ? "manual" : "focused"
-    expect(await runtime.request("showWindow")).toBe(platform)
-    expect(await runtime.request("checkStepState", { operationId: "pending" })).toEqual({
-      state: "busy", retryAvailable: false,
-    })
-    expect(await runtime.request("interrupt")).toEqual({ interrupted: true })
+    try {
+      expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true })
+      expect(await runtime.request("packageSchema")).toBeNull()
+      expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2 })
+      expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
+      expect(await runtime.request("showWindow")).toBe(platform)
+      expect(await runtime.request("checkStepState", { operationId: "pending" })).toEqual({
+        state: "busy", retryAvailable: false,
+      })
+    } finally {
+      await Bun.write(snapshotRelease, "")
+      expect(await runtime.request("interrupt")).toEqual({ interrupted: true })
+    }
+    expect(await pendingSnapshot).toEqual({ staleForSeconds: null })
     expect(await call).toMatchObject({ message: "LOGINOM_RUNTIME_FAILED" })
     expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: false })
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, holdSchema: true }))
