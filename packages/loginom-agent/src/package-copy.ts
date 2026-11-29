@@ -59,7 +59,7 @@ export function registerPackageCopy(
     if (call.signal.aborted) return call.error("not_applied", "Операция отменена до запуска.", {})
     const lease = await ServiceHost.acquire(sessionID).catch(() => undefined)
     if (!lease) return call.error("not_applied", "Окно Loginom недоступно. Операция не запущена.", {})
-    const result = await lease.packageCopy(request).then(Schema.decodeUnknownOption(CopyReply))
+    const result = await lease.packageCopy(request, call.signal).then(Schema.decodeUnknownOption(CopyReply))
       .catch(() => Option.none())
       .finally(() => ServiceHost.release(lease))
     if (Option.isNone(result)) return call.error("state_check_required", unknownState, {})

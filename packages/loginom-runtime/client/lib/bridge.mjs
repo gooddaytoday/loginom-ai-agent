@@ -417,8 +417,16 @@ export async function createBridge(config, session, { browserTransport: managedB
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...structuredClone(catalog.tools), ...recovery.listTools(browserTools)] }));
     const stateCheck = () => new PackageCopyError('state_check_required');
     const notApplied = () => Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
-    const invokeCopyTool = (name, args, signal) =>
-      callTool({params:{name,arguments:args}}, {signal}, null, undefined, true);
+    const invokeCopyTool = (name, args, signal) => {
+      if (signal?.aborted) throw notApplied();
+      return callTool({params:{name,arguments:args}}, {signal}, null, undefined, true);
+    };
+    const forgetCopyPreparation = () => {
+      session.metadata.workspaceReady = false;
+      delete session.metadata.workspacePreparation;
+      session.metadata.targetIdentity = null;
+      session.metadata.workflowRef = null;
+    };
     const executePackageSave = async (kind, path, operationId, signal) => {
       const response = await invokeCopyTool('dock_action_run', {
         operation_id:operationId, action_key:kind, parameters:{path, conflict_policy:'replace'},
@@ -465,8 +473,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         return async id => {
           await verify();
           await executePackageSave('package.save_as', path, id + '-save', signal);
-          // Save As may replace the graph in the conversation window.
-          session.metadata.workspaceReady = false;
+          // The verified Save As ended the source binding. Release its
+          // preparation receipt so the next operation can open its own source.
+          forgetCopyPreparation();
           if (await copyStorage.digest(path.slice(0,-4) + '.~lgp') !== previous) throw stateCheck();
           const hash = await copyStorage.digest(path);
           if (!hash) throw stateCheck();
@@ -1098,7 +1107,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const active = session.metadata.workspacePreparation?.state?.package_ref?.path;
         const discarding = action === 'discard' && await copies.originalFor(active);
         const result = await copies.execute(action, input, signal);
-        if (discarding) session.metadata.workspaceReady = false;
+        if (discarding) forgetCopyPreparation();
         return result;
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,

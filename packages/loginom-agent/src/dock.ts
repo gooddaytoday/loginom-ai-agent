@@ -362,7 +362,7 @@ export async function dockToolResult(
     summary && outputPath
       ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
       : text
-  const fields = result._meta?.loginomFields
+  const fields = feed?.host ?? result._meta?.loginomFields
   const host =
     typeof fields === "object" && fields !== null && "packageAccess" in fields
       ? {

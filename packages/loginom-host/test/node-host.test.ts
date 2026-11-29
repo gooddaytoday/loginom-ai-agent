@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url"
 import { buildKeychain } from "../script/build-keychain"
 import { launchNodeHost, NodeHostStartupError } from "../src/node-client"
 import { verifyInstallationResources } from "../src/host"
+import { LoginomHost } from "../src/adapter"
 import { connectionStore } from "../src/connection/connection-store"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { stageHeldKnowledge, stageKnowledgeFixture } from "./fixtures/knowledge"
@@ -299,6 +300,7 @@ test("package recheck distinguishes a live app conversation, an external marker 
   const root = join(directory, "profile")
   const stateFile = join(directory, "packages.json")
   const startupGate = join(directory, "startup-release")
+  const copyStarted = join(directory, "copy-started")
   const packagePath = "/user/shared/plan.lgp"
   const writer = "ses_writer"
   const reader = "ses_reader"
@@ -312,6 +314,7 @@ test("package recheck distinguishes a live app conversation, an external marker 
   await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
     let writer = false;
+    let finishCopy;
     const packagePath = ${JSON.stringify(packagePath)};
     process.on('message', m => {
       const send = result => process.send({id:m.id,result});
@@ -335,6 +338,11 @@ test("package recheck distinguishes a live app conversation, an external marker 
         case 'packageCopy': {
           if (m.input.action === 'discard') return send({ failure: { code:'not_applied', data:{} } });
           if (m.input.action === 'save-version') return send({ failure: { code:'state_check_required', data:{} } });
+          if (m.input.action === 'restore-previous') {
+            finishCopy = send;
+            writeFileSync(${JSON.stringify(copyStarted)}, '');
+            return;
+          }
           if (m.input.action !== 'replace-original' || m.input.confirmed !== true)
             return send({ failure: { code:'copy_missing', data:{} } });
           return send({ failure: { code:'package_busy', data:{packagePath,kind:'other_loginom_session'} } });
@@ -345,7 +353,10 @@ test("package recheck distinguishes a live app conversation, an external marker 
             ? {packages:state.writer ? [{path:state.writer,readOnly:false}] : []}
             : {packages:[{path:packagePath,readOnly:!state.writable}],lockMarker:state.marker});
         }
-        case 'interrupt': return send({interrupted:true});
+        case 'interrupt':
+          finishCopy?.({failure:{code:'state_check_required',data:{}}});
+          finishCopy = undefined;
+          return send({interrupted:true});
         case 'close': return process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
       }
     });
@@ -358,6 +369,7 @@ test("package recheck distinguishes a live app conversation, an external marker 
   })
   await store.activate(1)
   const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: true })
+  LoginomHost.connect(host.port)
   const recheck = (path = packagePath) => host.request("package.recheck", { sessionID: reader, packagePath: path })
   const setPackages = (writer: string | null, marker: string, writable = false) =>
     writeFile(stateFile, JSON.stringify({ writer, marker, writable }))
@@ -388,6 +400,25 @@ test("package recheck distinguishes a live app conversation, an external marker 
         .toEqual({failure:{code:"package_busy", data:{packagePath, kind:"other_conversation", sessionID:writer}}})
     } finally {
       await host.request("release", { run: reader })
+    }
+    const lease = await LoginomHost.acquire(reader)
+    if (!lease) throw Error("Adapter unavailable")
+    try {
+      const copy = { action: "restore-previous", backupPath: "/user/shared/backup.lgp" } as const
+      const signal = new AbortController()
+      const waiting = lease.packageCopy(copy, signal.signal)
+      const timeout = AbortSignal.timeout(2_000)
+      while (!(await Bun.file(copyStarted).exists())) {
+        timeout.throwIfAborted()
+        await Bun.sleep(5)
+      }
+      signal.abort()
+      const result = await Promise.race([waiting, Bun.sleep(2_000).then(() => "missing interrupt")])
+      expect(result).toEqual({ failure: { code: "state_check_required", data: {} } })
+      expect(await lease.packageCopy({ action: "discard" }, signal.signal))
+        .toEqual({ failure: { code: "not_applied", data: {} } })
+    } finally {
+      await lease.release()
     }
     expect(await prepare(reader)).toEqual({
       content: [],
@@ -426,6 +457,7 @@ test("package recheck distinguishes a live app conversation, an external marker 
     const unrelated = await recheck(otherPath)
     expect(unrelated).toEqual({ packagePath: otherPath, kind: "unavailable" })
   } finally {
+    LoginomHost.disconnect()
     await host.close()
   }
 }, 15_000)

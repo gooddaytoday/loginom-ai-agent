@@ -95,6 +95,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       admitted: Set<string>
       packagePreparation?: AbortController
       dashboardController?: AbortController
+      cancelPackageCopy?: () => void
       // Operation of a browser recovery attempt that still holds the page.
       recovery?: string
     }
@@ -308,6 +309,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         run.released = true
         run.packagePreparation?.abort()
         run.dashboardController?.abort()
+        run.cancelPackageCopy?.()
         if (!run.calls) {
           await release(input.run, run)
         }
@@ -415,19 +417,43 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       if (data.method === "packageCopy") {
         const request = Schema.decodeUnknownSync(CopyRequest)(input)
         if (run.scope?.profile === "loginom-dashboard" || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
-        if (run.browserDispatching) throw Error("LOGINOM_CALL_BUSY")
+        if (run.dispatching || run.browserDispatching) throw Error("LOGINOM_CALL_BUSY")
         if (service.journal.pending().length) throw Error("LOGINOM_RECOVERY_REQUIRED")
+        run.dispatching = true
         run.browserDispatching = true
         run.calls++
+        const notApplied = { failure: { code: "not_applied", data: {} } }
+        let cancelled = false
+        let interruptRuntime: (() => void) | undefined
+        run.cancelPackageCopy = () => {
+          if (cancelled) return
+          cancelled = true
+          interruptRuntime?.()
+        }
         try {
           const lease = await connectionLease(input.run, run)
+          if (cancelled) {
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
           const runtime = await service.runtime(lease.generation, run.chat, undefined, run.sessionID)
-          if (state.closed || run.released) throw Error("LOGINOM_RUN_ABORTED")
+          if (cancelled) {
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
           const id = await service.journal.begin(run.chat, lease.generation)
           run.active.add(id)
+          if (cancelled) {
+            await service.journal.settle(id, true)
+            run.active.delete(id)
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
+          interruptRuntime = () => { void runtime.request("interrupt").catch(() => undefined) }
           const result = await runtime.request("packageCopy", request, 360_000)
             .then(Schema.decodeUnknownSync(CopyReply))
             .catch(() => undefined)
+          interruptRuntime = undefined
           if (!result) {
             await abandon(run)
             service.markRuntimeStale(run.chat)
@@ -451,6 +477,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           reply({ id: data.id, result }, lease.generation)
         } finally {
+          run.cancelPackageCopy = undefined
+          run.dispatching = false
           run.browserDispatching = false
           run.calls--
           if (run.released && !run.calls) await release(input.run, run)
@@ -628,6 +656,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         if (data.method === "interrupt") {
           run.packagePreparation?.abort()
           run.dashboardController?.abort()
+          if (run.cancelPackageCopy) {
+            run.cancelPackageCopy()
+            reply({ id: data.id, result: true }, run.lease?.generation)
+            return
+          }
           if (!run.lease) {
             const status = await service.api.status()
             if (service.hasRuntime(status.generation, run.chat)) await connectionLease(input.run, run)
@@ -906,6 +939,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       run.released = true
       run.packagePreparation?.abort()
       run.dashboardController?.abort()
+      run.cancelPackageCopy?.()
     })
     // In-flight operations retain their leases until their finally handlers run.
     state.stopping = Promise.all([...pending]).then(async () => {

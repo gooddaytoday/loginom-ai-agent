@@ -1,6 +1,6 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client as AgentClient} from '@modelcontextprotocol/sdk/client/index.js';
@@ -24,9 +24,17 @@ class ExternalClient {
     if(!this.browser)return {content:[{type:'text',text:f.catalog.files.get(request.arguments.uris[0])}]};
     const code=request.arguments.code;
     let value;
-    if(code.includes('async function prepareWorkspace'))value={status:'READY',authenticated:true,target_verified:true,
-      target,loginom_account:'test-2',document_id:'own-doc',created_draft:true,effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:{path:null}};
-    else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
+    if(code.includes('async function prepareWorkspace')){
+      const packagePath=f.copy?.opening ?? null;
+      if(f.copy){
+        f.copy.active=packagePath;
+        f.copy.opened.push(packagePath);
+      }
+      value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
+        document_id:'own-doc',created_draft:packagePath===null,effect_possible:true,
+        workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
+        package_ref:{path:packagePath,persisted:packagePath!==null,read_only:false}};
+    } else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
     else if(code.includes('browser_recovery_page'))
       return {content:[{type:'text',text:JSON.stringify(JSON.stringify({kind:'browser_recovery_page',pages:1,origin:'http://loginom.invalid',document_id:'own-doc',tab_present:true}))}]};
     else if(code.includes('function readSavedPackageState')){
@@ -43,10 +51,25 @@ mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:Ex
 mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
 mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{StreamableHTTPClientTransport:ExternalTransport}});
 mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExports:{...workspace,
-  makeWorkspacePrepareCode:options=>workspace.makeWorkspacePrepareCode({...options,platform:'darwin'})}});
+  makeWorkspacePrepareCode:options=>{
+    if(f.copy)f.copy.opening=options.packagePath;
+    return workspace.makeWorkspacePrepareCode({...options,platform:'darwin'});
+  }}});
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:()=>({
   tools:executor.executorTools,describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
   run:async(key,parameters,{operationId})=>{
+    if(f.copy){
+      assert.equal(key,'package.save_as');
+      const destination=parameters.path;
+      const previous=f.copy.files.get(destination);
+      f.copy.files.set(destination.slice(0,-4)+'.~lgp',previous);
+      f.copy.files.set(destination,f.copy.files.get(f.copy.active));
+      f.copy.active=destination;
+      return {status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
+        effect_possible:true,cleanup_complete:true,error:null,
+        trace:[{event:'reopened_package_observed'},{event:'postcondition_verified'}],
+        output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:true}};
+    }
     f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,output:{package_ref:{path:parameters.path}}};
     return f.lost?{...f.saved,status:'AMBIGUOUS',output:{}}:f.saved;
   },
@@ -117,4 +140,45 @@ test('inspection of an ambiguous Save delivers the original saved-package follow
     assert.equal(state?.save_operation_id,'own-save',JSON.stringify(inspected));
     assert.equal(state.package_path,path);assert.equal(state.modified,false);assert.equal(f.stateReads,2);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test('the bridge restores the backup in the same window after confirmed replacement',async t=>{
+  f.lost=false;
+  f.stateReads=1;
+  const original='/test-2/packages/Plan.lgp';
+  const draft='/test-2/packages/Копии агента/Plan.lgp';
+  const files=new Map([[original,'original'],[draft,'edited']]);
+  f.copy={files,opened:[],active:null,opening:null};
+  const directory=await mkdtemp(join(tmpdir(),'package-copy-save-bridge-'));
+  t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);
+  f.catalog=await createActionCatalogFixture(target);
+  const file=join(directory,'package-copy.json');
+  await writeFile(file,JSON.stringify({copy:{original,path:draft},versions:{},backups:{}}));
+  const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const storage={
+    digest:async candidate=>files.get(candidate)??null,
+    workspace:async candidate=>f.copy.active===candidate?{modified:false}:null,
+    busy:async candidate=>f.copy.active===candidate,
+    close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
+    names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
+      .map(candidate=>candidate.slice(directory.length+1)).filter(name=>!name.includes('/')),
+    copy:async(source,destination)=>{files.set(destination,files.get(source));},
+  };
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
+    actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
+    endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app'},session,{
+    browserTransport:new ExternalTransport(),packageCopy:{file,root:'/test-2/packages',storage},
+  });
+  try{
+    const signal=new AbortController().signal;
+    const replaced=await bridge.packageCopy('replace-original',{confirmed:true},signal);
+    assert.equal(replaced.path,original);
+    assert.equal(files.get(original),'edited');
+    assert.equal(files.get(replaced.backupPath),'original');
+    assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath},signal),{path:original});
+    assert.equal(files.get(original),'original');
+    assert.deepEqual(f.copy.opened,[draft,replaced.backupPath]);
+  }finally{await bridge.close();}
 });

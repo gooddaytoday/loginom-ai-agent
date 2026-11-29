@@ -122,8 +122,17 @@ export async function acquire(session: string) {
         )
       })
     },
-    async packageCopy(input: CopyRequest) {
-      return queued(() => connection.request("packageCopy", { run, ...input }, 480_000, observe))
+    async packageCopy(input: CopyRequest, signal?: AbortSignal) {
+      const abort = () => { void connection.request("interrupt", { run }).catch(() => undefined) }
+      return queued(async () => {
+        if (signal?.aborted) return { failure: { code: "not_applied", data: {} } }
+        signal?.addEventListener("abort", abort, { once: true })
+        try {
+          return await connection.request("packageCopy", { run, ...input }, 480_000, observe)
+        } finally {
+          signal?.removeEventListener("abort", abort)
+        }
+      })
     },
     async tools() {
       return connection.request("tools", { run }, undefined, observe)

@@ -120,7 +120,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   async function run(action, input, signal) {
     const state = await reconcile(await read());
-    signal?.throwIfAborted();
+    if (signal?.aborted) throw notApplied();
     const copy = state.copy;
     if (action === 'begin') {
       const original = input.originalPath;
@@ -234,7 +234,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await storage.close(path, false);
       await unlocked(path);
       const executeSave = await prepareSave(source, sourceHash, path, previous, signal);
-      signal?.throwIfAborted();
+      if (signal?.aborted) throw notApplied();
       const backupPart = stage(backupPath);
       const oldSidecar = await storage.digest(sidecar(path));
       const before = snapshot([source, sourceHash], [path, previous], [sidecar(path), oldSidecar]);

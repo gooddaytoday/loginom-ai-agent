@@ -391,8 +391,7 @@ async function handle(message) {
       }
       return
     }
-    if (state.placingWindow && (message.operation === "call" || message.operation === "packageCopy"
-      || message.operation.startsWith("dashboard"))) {
+    if (state.placingWindow && (message.operation === "call" || message.operation.startsWith("dashboard"))) {
       await state.placingWindow
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
@@ -404,6 +403,8 @@ async function handle(message) {
       const controller = new AbortController()
       state.controller = controller
       try {
+        if (state.placingWindow) await state.placingWindow
+        if (controller.signal.aborted || state.closing) throw new PackageCopyError("not_applied")
         const output = await state.bridge.packageCopy(action, input, controller.signal)
         send({ id:message.id, result:{ output } })
       } catch (error) {
