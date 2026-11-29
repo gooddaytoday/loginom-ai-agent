@@ -1,3 +1,4 @@
+import { decodeLoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { expect, test } from "@playwright/test"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -121,19 +122,22 @@ const decodeRetry = Schema.decodeUnknownSync(
   }),
 )
 
-const connection = (ready: boolean) => ({
-  ok: true,
-  value: {
-    revision: 1,
-    generation: ready ? 2 : 1,
-    state: ready ? "ready" : "starting",
-    failed: false,
-    url: "https://loginom.test/",
-    username: "operator",
-    folder: "/user",
-    hasPassword: true,
-  },
-})
+const connection = (ready: boolean) =>
+  ready
+    ? {
+        ok: true,
+        value: {
+          revision: 1,
+          generation: 2,
+          state: "ready",
+          failed: false,
+          url: "https://loginom.test/",
+          username: "operator",
+          folder: "/user",
+          hasPassword: true,
+        },
+      }
+    : { ok: true, state: "starting" }
 
 test("Loginom: a retry with a new operation ID needs a matching terminal receipt", async ({ page, context }) => {
   const secret = "Bearer must-not-copy /private/example.lgp password=do-not-copy"
@@ -498,6 +502,74 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
     expect(prompts).toBe(0)
   })
 }
+
+test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) => {
+  const operationId = "save-checkpoint-1"
+
+  const loginom = Schema.decodeUnknownSync(Schema.MutableJson)(
+    decodeLoginomMetadata(undefined, {
+      toolCallId: operationId,
+      host: {
+        kind: "save",
+        step: {
+          outcome: "check_required",
+          reason: "unknown_write",
+          retryAvailable: false,
+          persistence: "unknown",
+          save: null,
+        },
+      },
+    }),
+  )
+
+  let checks = 0
+  await setupTimeline(page, {
+    locale: "ru",
+    messages: [
+      userMessage(),
+      assistantMessage([
+        toolPart(
+          "prt_uncertain_save",
+          "loginom_dock_action_run",
+          "error",
+          { action_key: "package.save_checkpoint", operation_id: operationId },
+          { metadata: { loginom } },
+        ),
+      ]),
+    ],
+    onRpc({ rpcID, method, body }) {
+      if (rpcID === "loginom.connection" && method === "status") return { output: connection(false) }
+
+      if (rpcID !== "loginom.write-outcome" || method !== "check") return
+
+      expect(body).toMatchObject({ input: { sessionID, operationId } })
+      checks++
+
+      return {
+        output: {
+          status: "applied",
+          operationId,
+          step: {
+            outcome: "completed",
+            retryAvailable: false,
+            persistence: "saved_through",
+            save: { operationId, path: "/user/copy.lgp", throughStep: { operationId: "import-1", label: "Импорт" } },
+          },
+        },
+      }
+    },
+  })
+
+  const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
+  const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+  await expect(check).toBeEnabled()
+  await expect(retry).toBeDisabled()
+  await check.click()
+  await expect(page.getByRole("heading", { name: "Шаг применён" })).toBeVisible()
+  await expect(page.getByText("Сохранено до шага «Импорт».")).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  expect(checks).toBe(1)
+})
 
 test("Loginom: refreshed history updates the save on the mounted failure", async ({ page }) => {
   const toolID = "prt_loginom_save_refresh"

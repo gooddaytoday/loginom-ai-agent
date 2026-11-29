@@ -1,19 +1,20 @@
+import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
+import { StepOperationId, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { JsonValue, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Predicate, Schema } from "effect"
-import { RecoveryMetadata, OperationId, type Step } from "./contracts"
 
-type Write = { kind: "write"; operationId?: string; step?: Step }
+type Write = { kind: "write"; operationId?: string; step?: typeof Step.Type }
 
 export type Failure = { id: string; tool: string } & ({ kind: "read" } | Write)
 
 export type Retry = { id: string; status: "pending" | "completed" | "failed" }
 
-const metadata = Schema.decodeUnknownOption(RecoveryMetadata)
+const metadata = Schema.decodeUnknownOption(LoginomMetadata)
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
 
-const operationId = Schema.decodeUnknownOption(OperationId)
+const operationId = Schema.decodeUnknownOption(StepOperationId)
 
 function facts(tool: SessionMessageAssistantTool) {
   if (tool.state.status === "streaming") return
@@ -194,8 +195,8 @@ export function recovery(messages: readonly SessionMessageInfo[]): { failure: Fa
 }
 
 export type Check = { operationId: string } & (
-  | { kind: "applied" | "unknown"; step?: Step }
-  | { kind: "not_applied"; retryAvailable: boolean; step?: Step }
+  | { kind: "applied" | "unknown"; step?: typeof Step.Type }
+  | { kind: "not_applied"; retryAvailable: boolean; step?: typeof Step.Type }
 )
 
 type Request = { requestID: SessionMessage.ID }

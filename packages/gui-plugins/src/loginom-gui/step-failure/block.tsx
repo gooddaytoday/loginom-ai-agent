@@ -72,7 +72,7 @@ export default function Block(props: {
         setConnection(
           result.issues || !result.value.ok
             ? "unknown"
-            : result.value.value.state === "ready" && !result.value.value.failed
+            : "value" in result.value && result.value.value.state === "ready" && !result.value.value.failed
               ? "ready"
               : "not-ready",
         )
