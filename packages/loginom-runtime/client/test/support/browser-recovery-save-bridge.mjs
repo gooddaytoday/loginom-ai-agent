@@ -125,7 +125,8 @@ test('inspection of an ambiguous Save delivers the original saved-package follow
     assert.equal(confirmed.operationId,original.operationId);
     assert.deepEqual(confirmed.evidence,[{kind:'saved',path}]);
     const {confirmedSequence,...admission}=confirmed.receiptWindow;
-    assert.deepEqual(original.verificationRequest,{kind:'save',...admission});
+    assert.deepEqual(original.verificationRequest,{kind:'save',original:true,...admission});
+    assert.deepEqual(confirmed.verificationRequest,{kind:'save',original:false,...admission});
     assert.ok(confirmedSequence>admission.startSequence);
     f.saved={...f.saved,operation_id:'unadmitted-save'};
     const unadmitted=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'unadmitted-save'}});

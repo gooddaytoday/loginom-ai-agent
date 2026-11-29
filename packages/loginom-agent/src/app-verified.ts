@@ -149,12 +149,13 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
 
   const attempts: { checks: Check[]; call: typeof call.Type; observed: Set<EvidenceKind> }[] = []
   const pending = new Map<string, (typeof attempts)[number]["observed"]>()
-  const pendingSaves = new Map<string, (typeof attempts)[number]["observed"]>()
+  const saveAttempts = new Map<string, (typeof attempts)[number]["observed"]>()
   const facts = new Map<
     string,
     {
       fact: typeof summaryFact.Type
       order?: LoginomMetadata["receiptWindow"]
+      saveAdmission?: string
     }
   >()
   for (const message of messages.slice(start + 1)) {
@@ -166,14 +167,16 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       const loginom = decodeLoginomMetadata(receipt?.loginom)
       const operation = loginom && receipt && JSON.stringify([receipt.generation, loginom.operationId, loginom.attempt])
       const admitted = loginom?.verificationRequest
-      const wanted = requestedChecks(part.name, part.state.input, admitted)
+      const saveRequest = admitted?.kind === "save" ? admitted : undefined
+      const saveAdmission = loginom && saveRequest && saveKey(loginom.operationId, saveRequest)
+      const wanted = saveRequest?.original === false ? [] : requestedChecks(part.name, part.state.input, admitted)
       const reference = { messageID: message.id, toolCallID: part.id }
       const observed = new Set<EvidenceKind>()
+      if (saveAdmission && saveRequest?.original && part.name === "loginom_dock_action_run")
+        saveAttempts.set(saveAdmission, observed)
       if (wanted.length) {
         attempts.push({ checks: wanted, call: reference, observed })
         if (operation && loginom?.state === "running") pending.set(operation, observed)
-        if (wanted.includes("saved") && admitted?.kind === "save" && loginom?.status === "AMBIGUOUS")
-          pendingSaves.set(saveKey(loginom.operationId, admitted), observed)
       }
       if (
         !loginom ||
@@ -182,17 +185,17 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       )
         continue
       const { operationId, attempt, node, status, receiptWindow } = loginom
-      const originalSave = receiptWindow && pendingSaves.get(saveKey(operationId, receiptWindow))
       for (const evidence of loginom.evidence ?? []) {
         if (evidence.kind !== "executed" && status !== "SUCCEEDED") continue
-        if (evidence.kind === "saved" || evidence.kind === "reopenedGraphRead") {
-          if (part.name === "loginom_dock_operation_inspect" && !originalSave) continue
-          originalSave?.add(evidence.kind)
+        const saveEvidence = evidence.kind === "saved" || evidence.kind === "reopenedGraphRead"
+        if (saveEvidence) {
+          if (!saveAdmission || !receiptWindow || saveAdmission !== saveKey(operationId, receiptWindow)) continue
+        } else {
+          observed.add(evidence.kind)
+          if (operation && !wanted.length) pending.get(operation)?.add(evidence.kind)
         }
-        observed.add(evidence.kind)
-        if (operation && !wanted.length) pending.get(operation)?.add(evidence.kind)
         const key = JSON.stringify([
-          receiptWindow?.runtimeId ?? receipt?.generation,
+          (saveEvidence ? saveAdmission : receiptWindow?.runtimeId) ?? receipt?.generation,
           evidence.kind,
           ...(evidence.kind === "executed"
             ? [evidence.executionId]
@@ -201,6 +204,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
         if (!facts.has(key))
           facts.set(key, {
             order: receiptWindow,
+            saveAdmission: saveEvidence ? saveAdmission : undefined,
             fact: {
               evidence,
               source: { operationId, attempt, ...reference, nodeGuid: node?.guid },
@@ -210,7 +214,13 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
     }
   }
 
-  const entries = [...facts.values()]
+  const entries = [...facts.values()].filter(({ fact, saveAdmission }) => {
+    if (!saveAdmission) return true
+    const observed = saveAttempts.get(saveAdmission)
+    if (!observed) return false
+    observed.add(fact.evidence.kind)
+    return true
+  })
   const saves = entries
     .filter(({ fact, order }) => fact.evidence.kind === "saved" && order !== undefined)
     .sort((left, right) => (right.order?.confirmedSequence ?? 0) - (left.order?.confirmedSequence ?? 0))

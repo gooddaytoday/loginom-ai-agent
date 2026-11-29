@@ -117,7 +117,7 @@ const receiptWindow = Schema.Struct({
   confirmedSequence: count,
 }).check(Schema.makeFilter((window) => window.startSequence < window.confirmedSequence))
 const verificationRequest = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("save"), ...receiptStart }),
+  Schema.Struct({ kind: Schema.Literal("save"), original: Schema.Boolean, ...receiptStart }),
   Schema.Struct({ kind: Schema.Literal("node"), execute: Schema.Boolean, tableRead: Schema.Boolean }),
 ])
 

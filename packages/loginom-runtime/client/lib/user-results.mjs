@@ -207,6 +207,7 @@ export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, 
   if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
     evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
   return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
+    ...(verificationRequest && {verificationRequest}),
     ...(receiptWindow?.documentId && {receiptWindow})};
 }
 

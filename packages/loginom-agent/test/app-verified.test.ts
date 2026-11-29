@@ -1,28 +1,62 @@
 import { expect, test } from "bun:test"
 import { appVerifiedHandler, appVerifiedSummary } from "../src/app-verified"
-import type { LoginomEvidence } from "../src/loginom-metadata"
+import type { LoginomEvidence, LoginomMetadata } from "../src/loginom-metadata"
 
 type Evidence = typeof LoginomEvidence.Type
 
 const user = (id: string) => ({ type: "user", id })
-const step = (id: string, operationId: string, evidence: Evidence, receiptWindow?: unknown) => ({
-  type: "assistant",
-  id,
-  content: [
-    {
-      type: "tool" as const,
-      id: `${id}-tool`,
-      name: evidence.kind === "saved" ? "loginom_dock_action_run" : "loginom_dock_node_wait",
-      state: {
-        status: "completed",
-        metadata: {
-          generation: 4,
-          loginom: { v: 1, operationId, state: "settled", status: "SUCCEEDED", evidence: [evidence], receiptWindow },
+const order = { runtimeId: "32ef40ff-08d2-476a-ad73-1ef3feb17ce8", documentId: "doc" }
+const step = (
+  id: string,
+  operationId: string,
+  evidence: Evidence,
+  receiptWindow?: LoginomMetadata["receiptWindow"],
+  saveSource: "original" | "replay" | "inspection" | "unmarked" = "original",
+) => {
+  const isSave = evidence.kind === "saved"
+  const window = receiptWindow ?? (isSave ? { ...order, startSequence: 1, confirmedSequence: 2 } : undefined)
+  const verificationRequest =
+    isSave && window && saveSource !== "unmarked"
+      ? {
+          kind: "save",
+          original: saveSource === "original",
+          runtimeId: window.runtimeId,
+          documentId: window.documentId,
+          startSequence: window.startSequence,
+        }
+      : undefined
+  return {
+    type: "assistant",
+    id,
+    content: [
+      {
+        type: "tool" as const,
+        id: `${id}-tool`,
+        name: !isSave
+          ? "loginom_dock_node_wait"
+          : saveSource === "inspection"
+            ? "loginom_dock_operation_inspect"
+            : "loginom_dock_action_run",
+        state: {
+          status: "completed",
+          input: isSave && saveSource !== "inspection" ? { action_key: "package.save_checkpoint" } : undefined,
+          metadata: {
+            generation: 4,
+            loginom: {
+              v: 1,
+              operationId,
+              state: "settled",
+              status: "SUCCEEDED",
+              evidence: [evidence],
+              receiptWindow: window,
+              verificationRequest,
+            },
+          },
         },
       },
-    },
-  ],
-})
+    ],
+  }
+}
 const executed = { kind: "executed", executionId: "execution", scope: "activeWorkflow" } satisfies Evidence
 const saved = { kind: "saved", path: "/analyst/result.lgp" } satisfies Evidence
 type Gap = ReturnType<typeof appVerifiedSummary>["notVerified"][number]
@@ -83,7 +117,6 @@ test("save and workspace execution are separate and do not prove the saved versi
 })
 
 test("only disjoint receipt ranges in the same runtime and document prove order relative to Save", () => {
-  const order = { runtimeId: "32ef40ff-08d2-476a-ad73-1ef3feb17ce8", documentId: "doc" }
   const launch = (id: string, startSequence: number, confirmedSequence: number, identity = order) =>
     step(id, id, { ...executed, executionId: id }, { ...identity, startSequence, confirmedSequence })
   const save = step("save", "save-op", saved, { ...order, startSequence: 20, confirmedSequence: 30 })
@@ -215,19 +248,15 @@ test("summary RPC reads only the exact session in its Location", async () => {
     expect(await run(foreign)).toEqual({ facts: [], notVerified: [unconfirmed("promptUnavailable")] })
 })
 
-test("a late Save receipt resolves only the admitted Save in this turn", () => {
-  const admission = {
-    runtimeId: "32ef40ff-08d2-476a-ad73-1ef3feb17ce8",
-    documentId: "doc",
-    startSequence: 5,
-  }
-  const ambiguous = {
+test("a late Save receipt resolves the original and does not count an ambiguous replay as another attempt", () => {
+  const admission = { ...order, startSequence: 5 }
+  const ambiguous = (id: string, original: boolean) => ({
     type: "assistant",
-    id: "save",
+    id,
     content: [
       {
         type: "tool" as const,
-        id: "save-tool",
+        id: id + "-tool",
         name: "loginom_dock_action_run",
         state: {
           status: "error",
@@ -240,20 +269,19 @@ test("a late Save receipt resolves only the admitted Save in this turn", () => {
               state: "settled",
               status: "AMBIGUOUS",
               kind: "save",
-              verificationRequest: { kind: "save", ...admission },
+              verificationRequest: { kind: "save", original, ...admission },
             },
           },
         },
       },
     ],
-  }
-  const inspect = (id: string, operationId: string, window: typeof admission) => {
-    const message = step(id, operationId, saved, { ...window, confirmedSequence: 12 })
-    return { ...message, content: message.content.map((part) => ({ ...part, name: "loginom_dock_operation_inspect" })) }
-  }
+  })
+  const inspect = (id: string, operationId: string, window: typeof admission) =>
+    step(id, operationId, saved, { ...window, confirmedSequence: 12 }, "inspection")
   const history = [
     user("prompt"),
-    ambiguous,
+    ambiguous("save", true),
+    ambiguous("retry", false),
     inspect("other-operation", "foreign-save", admission),
     inspect("other-runtime", "save-1", { ...admission, runtimeId: "c58fbbe2-0983-44dc-ba70-abfcd876c880" }),
     inspect("other-document", "save-1", { ...admission, documentId: "foreign" }),
@@ -265,12 +293,23 @@ test("a late Save receipt resolves only the admitted Save in this turn", () => {
     unconfirmed("noSaveReceipt", ref("save", "save-tool")),
   ])
 
-  const verified = appVerifiedSummary([...history, inspect("inspection", "save-1", admission)], "prompt")
-  expect(verified.facts.map(({ evidence, source }) => [evidence, source.toolCallID])).toEqual([
-    [saved, "inspection-tool"],
-  ])
-  expect(verified.notVerified.some(({ reason }) => reason === "noSaveReceipt")).toBe(false)
-  expect(appVerifiedSummary([...history, user("next"), inspect("inspection", "save-1", admission)], "next").facts).toEqual([])
+  const inspection = inspect("inspection", "save-1", admission)
+  const replay = step("replay", "save-1", saved, { ...admission, confirmedSequence: 12 }, "replay")
+  for (const confirmation of [inspection, replay]) {
+    const verified = appVerifiedSummary([...history, confirmation], "prompt")
+    expect(verified.facts.map(({ evidence, source }) => [evidence, source.toolCallID])).toEqual([
+      [saved, confirmation.id + "-tool"],
+    ])
+    expect(verified.notVerified.some(({ reason }) => reason === "noSaveReceipt")).toBe(false)
+    expect(appVerifiedSummary([...history, user("next"), confirmation], "next").facts).toEqual([])
+  }
+  const confirmed = step("save", "save-1", saved, { ...admission, confirmedSequence: 12 })
+  expect(appVerifiedSummary([user("prompt"), confirmed, user("next"), replay], "next").notVerified)
+    .toContainEqual(notRequested("noSaveReceipt"))
+  expect(appVerifiedSummary([user("prompt"), replay, ambiguous("save", true)], "prompt").facts)
+    .toEqual(appVerifiedSummary([user("prompt"), ambiguous("save", true), replay], "prompt").facts)
+  const legacy = step("old-format", "save-1", saved, { ...admission, confirmedSequence: 12 }, "unmarked")
+  expect(appVerifiedSummary([user("next"), legacy], "next").facts).toEqual([])
 })
 
 test("a variables-only reread does not ask for table evidence; a table reread still does", () => {

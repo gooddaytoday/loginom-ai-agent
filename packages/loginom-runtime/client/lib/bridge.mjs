@@ -811,7 +811,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(normalization)await recordExecution({phase:'rest_package_normalization',operation_id:outcome.operation_id,...normalization});
             if (outcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(outcome.action_key)
                 && outcome.output?.package_ref?.path) savedPackages.set(outcome.output.package_ref.path, outcome.operation_id);
-            const confirmedSave=saveRequest?(outcome.operation_id===operationId?outcome:null):request.params.name==='dock_operation_inspect'
+            const confirmedSave=saveRequest?(outcome.operation_id===operationId&&outcome.action_key===args.action_key?outcome:null):request.params.name==='dock_operation_inspect'
               &&outcome.status==='SUCCEEDED'&&outcome.action_key==='operation.inspect'
               &&outcome.operation_id===args.operation_id&&outcome.output?.state==='resolved'
               &&outcome.output.cleanup_confirmed===true&&outcome.output.outcome?.operation_id===args.operation_id
@@ -926,12 +926,13 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
-            if(userProfile&&ownedConfirmation)projectSave?.(options=>loginomSaveMetadata(confirmedSave,{...options,
-              receiptWindow:{runtimeId:receiptSequence.id,documentId:admission.document_id,
-                startSequence:admission.sequence,confirmedSequence:admission.confirmed}}));
-            else if(userProfile&&admittedSave?.document_id&&outcome.status==='AMBIGUOUS')
-              projectSave?.(options=>loginomSaveMetadata(outcome,{...options,verificationRequest:{kind:'save',
-                runtimeId:receiptSequence.id,documentId:admittedSave.document_id,startSequence:admittedSave.sequence}}));
+            if(userProfile&&admission?.document_id&&confirmedSave.action_key===admission.action_key
+              &&(ownedConfirmation||confirmedSave.status==='AMBIGUOUS')){
+              const start={runtimeId:receiptSequence.id,documentId:admission.document_id,startSequence:admission.sequence};
+              projectSave?.(options=>loginomSaveMetadata(confirmedSave,{...options,
+                verificationRequest:{kind:'save',original:admission===admittedSave,...start},
+                receiptWindow:ownedConfirmation?{...start,confirmedSequence:admission.confirmed}:undefined}));
+            }
             return reply;
           });
         }
