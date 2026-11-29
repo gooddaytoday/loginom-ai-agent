@@ -4,11 +4,13 @@ export * as PluginProduct from "./product.js"
 // guarded against config removals and reserved against packages that claim it.
 import createLoginomAgent, {
   Dashboard,
+  instructionsKey,
   isModelServerID,
   modelServerFetch,
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
+  profileInstructions,
   registerWindowRpc,
 } from "@loginom-ai-agent/loginom-agent"
 import { Integration } from "@opencode/schema/integration"
@@ -17,13 +19,16 @@ import { Context, Effect, Layer, Schema, Semaphore, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
+import type { KV } from "../kv.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { ModelResolver } from "../model-resolver.js"
 import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
+import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
+import { storageNamespace } from "./storage.js"
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 const modelServerWrites = Semaphore.makeUnsafe(1)
@@ -34,6 +39,20 @@ ModelResolver.registerTransportFetch((model) => {
     Provider.packageName(model.package) === "@opencode/ai/providers/openai-compatible"
   )
     return modelServerFetch
+})
+
+const profileEntry = InstructionEntry.Key.make("loginom-profile")
+
+export const initialInstructions = Effect.fn("PluginProduct.initialInstructions")(function* (
+  kv: KV.Interface,
+  parent?: InstructionEntry.Snapshot,
+): Effect.fn.Return<InstructionEntry.Snapshot | undefined> {
+  if (parent) {
+    const entry = parent.find((item) => item.key === profileEntry && !item.removed)
+    return entry ? [entry] : undefined
+  }
+  const text = profileInstructions(yield* kv.get(storageNamespace(pluginID) + instructionsKey))
+  if (text) return [{ key: profileEntry, value: text, removed: false }]
 })
 
 // No formatter runs in a dashboard's work folder, whatever the config says (B2.9d, guarantee G1): a formatter loads
