@@ -520,12 +520,12 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       progress: async (update) => { updates.push(update); entered.resolve() },
     })
     await Promise.race([entered.promise, running])
-    const active = await LoginomHost.busy("file-errors")
+    const active = await LoginomHost.busy(sessionID)
     if (!active) throw Error("Protected operation did not publish a live snapshot")
     expect(active).toMatchObject({ version: 1, windowId: expect.any(String), operationId: "progress-operation", active: true })
     const result = await running
     const settled = { ...active, active: false }
-    expect(await LoginomHost.busy("file-errors")).toEqual(settled)
+    expect(await LoginomHost.busy(sessionID)).toEqual(settled)
     expect(result).toEqual({ content: "original model result", metadata: { generation: 1 } })
     expect(updates).toEqual([
       { loginom: { busy: active } },
@@ -586,13 +586,13 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await run.call("fixture", { pendingFixture: true }, "msg_original")).toMatchObject({
       structuredContent: { state: "pending" },
     })
-    const background = await LoginomHost.busy("file-errors")
+    const background = await LoginomHost.busy(sessionID)
     if (!background) throw Error("Protected operation did not retain its snapshot")
     expect(background).toMatchObject({ operationId: "pending-operation", active: true })
     expect(await LoginomHost.busy("different-chat")).toBeNull()
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
     await run.call("fixture", { settleFixture: true }, "msg_original")
-    expect(await LoginomHost.busy("file-errors")).toEqual({ ...background, active: false })
+    expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
     const lostArgs = { operation_id: "lost-write", failAfterDispatch: true }
     const blocked = { message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "lost-write" } }
     expect(await run.call("dock_node_apply", lostArgs, "msg_original").catch((error: unknown) => error)).toMatchObject(blocked)
@@ -620,7 +620,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .catch((error: unknown) => error)
     expect(uncertain).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     await run.release()
-    expect(await LoginomHost.busy("file-errors")).toEqual({ ...background, active: false })
+    expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
   } finally {
     LoginomHost.disconnect()
     await port.close()
