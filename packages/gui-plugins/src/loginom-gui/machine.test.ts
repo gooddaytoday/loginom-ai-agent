@@ -172,7 +172,7 @@ test("unavailable, changed targets and disposal ignore late completions", () => 
 
 test("the form displays the secure storage issue on startup and after Save", () => {
   const result = { ok: false, issue: "secretServiceUnavailable" } as const
-  const loading = transition(initial, { type: "target", available: true }).state
+  const loading = transition(initial, { type: "target", available: true, now: 1000 }).state
   const failed = transition(loading, { type: "status", attempt: loading.attempt, now: 2000, result }).state
   expect(view(failed)).toMatchObject({ issue: result.issue, retry: true })
 

@@ -112,12 +112,13 @@ try {
   console.log("SEC-01: upgraded profile cold restart — replacement password works without re-entry: OK")
 
   step = "exporting and scanning LOG-01 diagnostics"
-  await exportLogs(page)
+  const logManifest = await exportLogs(page)
   await desktop.close()
   desktop = undefined
   await recordReplies()
   const scanned = await scanFiles(root)
   require(!matches.length, "plaintext found")
+  require(logManifest.knownSecrets === "ok", "LOG-01 export did not confirm access to profile secrets")
   console.log(
     `SEC-01: 0 matches — profile/config/logs (${scanned.length} files), API (${replyCount} responses), LOG-01 ZIP`,
   )
@@ -226,6 +227,7 @@ async function exportLogs(page) {
   require(entries.includes("manifest.json"), "no diagnostics manifest")
   scan("diagnostics member names", members)
   scan("uncompressed diagnostics", await command("unzip", "-p", zip))
+  return JSON.parse(await command("unzip", "-p", zip, "manifest.json"))
 }
 
 async function launch() {
