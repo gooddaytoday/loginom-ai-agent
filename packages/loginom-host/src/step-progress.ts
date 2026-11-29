@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect"
+import { StepOperationId } from "./step-state"
 
 const Progress = Schema.Struct({
   version: Schema.Literal(1),
@@ -18,7 +19,7 @@ export const decodeStepProgress = (value: unknown) => Option.getOrUndefined(Sche
 export const Busy = Schema.Struct({
   version: Schema.Literal(1),
   windowId: Schema.String.check(Schema.isUUID()),
-  operationId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/)),
+  operationId: StepOperationId,
   active: Schema.Boolean,
 })
 export const decodeBusy = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Busy)(value))

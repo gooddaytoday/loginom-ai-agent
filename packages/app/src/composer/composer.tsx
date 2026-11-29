@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
+import { Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Button } from "@opencode/ui/button"
@@ -27,6 +27,10 @@ export function Composer(props: {
   borderUnderlay?: boolean
   readOnly?: boolean
   suggestionBoundary?: () => HTMLElement | undefined
+  suggestionViewport?: () => HTMLElement | undefined
+  addMenu?: { render: () => JSX.Element }
+  placeholder?: { render: () => JSX.Element }
+  toolbar?: JSX.Element
 }) {
   const dialog = useDialog()
   const command = useCommand()
@@ -58,6 +62,23 @@ export function Composer(props: {
 
   return (
     <div class="flex flex-col gap-3">
+      <Show when={props.model.modelStatus}>
+        {(status) => (
+          <div role="status" class="flex flex-wrap items-center gap-2 text-sm text-v2-state-fg-warning">
+            <span>{status().text}</span>
+            <Show when={status().retry && !props.readOnly}>
+              <Button size="small" variant="neutral" onClick={() => status().retry?.()}>
+                {language.t("session.modelStop.retryLimit")}
+              </Button>
+            </Show>
+            <Show when={status().changeModel}>
+              <Button size="small" variant="neutral" onClick={() => command.trigger("model.choose")}>
+                {language.t("session.modelStop.chooseAlternative")}
+              </Button>
+            </Show>
+          </div>
+        )}
+      </Show>
       <ComposerEditor
         controller={props.model}
         borderUnderlay={props.borderUnderlay}
@@ -71,6 +92,10 @@ export function Composer(props: {
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
+        suggestionViewport={props.suggestionViewport}
+        addMenu={props.addMenu}
+        placeholder={props.placeholder}
+        toolbar={props.toolbar}
         modelControl={
           <ComposerModelControl
             loading={props.model.model.loading}

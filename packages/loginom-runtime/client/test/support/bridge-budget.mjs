@@ -12,6 +12,7 @@ import {describeJavascriptKnowledge} from '../../lib/javascript-knowledge.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {userResultSchema} from '../../lib/user-results.mjs';
+import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 
 // Real bridge, factories, bundled skill, MCP Server/Client and schemas; only
@@ -109,7 +110,8 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
   bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     endpoint:'http://memory.invalid/mcp',apiKey:'UNIT_NONSECRET',loginomUrl:'http://loginom.test/app/',
     mode:'executor-replay',resultProfile:'user-v1',stateDir:directory,
-    ...(fullWorkspace||threeFiles?{storageDirectories:{inputs:'/'+account,packages:'/'+account,exports:'/'+account}}:{})},session);
+    ...(fullWorkspace||threeFiles?{storageDirectories:{inputs:'/'+account,packages:'/'+account,exports:'/'+account}}:{})},session,
+   {presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})})});
   client=new Client({name:'budget-protocol-client',version:'1'});
   const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(agentTransport),bridge.server.connect(bridgeTransport)]);
@@ -363,6 +365,21 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
   }
   assert.equal(JSON.stringify(worker),oversizedWorker);assert.equal(JSON.stringify(inspection),oversizedInspection);
   assert.notEqual(retainedInspection,oversizedInspection);
+
+  const port=worker.outcome.output.output.ports[0];
+  Object.assign(port,{port_guid:'result-port',fresh:true,row_count:100,sample_rows:100,sample_complete:true,
+   sample:Array.from({length:100},()=>[{type:'string',is_null:false,value:'x'.repeat(600),precision:'source_text'}])});
+  const nearLimitOriginal=JSON.stringify(worker);
+  const nearLimit=await call('dock_node_wait',{operation_id:worker.operation_id});
+  assert.ok(size(nearLimit)<=46000);
+  assert.equal(nearLimit.isError,true);
+  assert.equal(parse(nearLimit).error.code,'USER_RESPONSE_BUDGET');
+  assert.equal(parse(nearLimit).original_operation_id,worker.operation_id);
+  assert.equal(JSON.stringify(worker),nearLimitOriginal);
+  const rechecked=parse(await call('dock_operation_inspect',{operation_id:worker.operation_id}));
+  assert.equal(rechecked.output.outcome.status,'SUCCEEDED');
+  assert.equal(rechecked.output.outcome.effect_possible,true);
+
   const all=await call('dock_action_describe',{node_types:[...parse(inventory).available_node_types.filter(t=>t!=='programming.javascript').slice(0,31),'programming.javascript']});
   assert.equal(all.isError,true);assert.equal(parse(all).error.scope,'whole_response');assert.ok(size(all)<2000);
   const pair=await call('dock_action_describe',{node_types:['imports.text','programming.javascript']});

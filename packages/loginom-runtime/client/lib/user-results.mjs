@@ -2,6 +2,7 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 import {createRedactor} from './redact.mjs';
+import {LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
@@ -192,19 +193,9 @@ export function compactKnowledgeBundle(description) {
   };
 }
 
-const FEED_MAX_BYTES = 16 * 1024;
 const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 
-export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, busy, save}) {
-  const busyFor = operationId => busy?.version === 1 && busy.operationId === operationId
-    && /^[A-Za-z0-9_.:-]{1,128}$/.test(busy.operationId)
-    && typeof busy.active === 'boolean' && typeof busy.windowId === 'string'
-    && /^[0-9a-f-]{36}$/.test(busy.windowId)
-    ? {version:1, windowId:busy.windowId, operationId:busy.operationId, active:busy.active} : undefined;
-  if (tool === 'dock_action_run' && ['package.save_as', 'package.save_checkpoint'].includes(save?.action_key)) {
-    const signal = busyFor(save.operation_id);
-    return signal ? {v:1, operationId:save.operation_id, state:'settled', status:save.status, busy:signal} : undefined;
-  }
+export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {
   const receipt = reply.structuredContent;
   if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
       || receipt?.result_version !== 'user-v1' || !['running', 'settled'].includes(receipt.state)
@@ -224,7 +215,6 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
   const result = {
     v: 1, operationId: receipt.operation_id, state,
-    busy: busyFor(receipt.operation_id),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,
@@ -234,6 +224,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     nextStep: typeof receipt.next_step?.instruction === 'string'
       ? {tool: text(receipt.next_step.tool, 128), instruction: text(receipt.next_step.instruction)} : undefined,
   };
+  const limitationsOmitted = (receipt.limitations?.length ?? 0) - (result.limitations?.length ?? 0);
+  if (limitationsOmitted) result.omitted = {limitations: limitationsOmitted};
   const error = receipt.error;
   const native = error?.native;
   const afterLaunch = native?.source === 'loginom_post_launch_error_toast' && native.attribution === 'own_action_wait';
@@ -276,17 +268,19 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   });
   if (tables.length) result.ports = tables.map(({table}) => table);
 
-  const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8');
   // Reserve space for the receipt and table summaries before adding rows.
-  let blockRemaining = FEED_MAX_BYTES - bytes(result);
+  let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   while (blockRemaining < 0 && result.limitations?.length) {
     result.limitations.pop();
-    blockRemaining = FEED_MAX_BYTES - bytes(result);
+    result.omitted = {limitations: (result.omitted?.limitations ?? 0) + 1};
+    blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
-  for (const key of ['ports', 'files']) {
+  for (const key of ['files', 'ports']) {
     if (blockRemaining >= 0) break;
+    if (!result[key]) continue;
     delete result[key];
-    blockRemaining = FEED_MAX_BYTES - bytes(result);
+    (result.dropped ??= []).push(key);
+    blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
   if (blockRemaining < 0) return;
   if (!result.ports) return result;
@@ -298,17 +292,16 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     if (remaining <= 0) break;
     const rows = port.sample ?? [];
     if (!rows.length && (table.rowCount !== 0 || !port.sample_complete)) continue;
-    const sensitive = port.schema.map(column => {
-      const name = `${column.name} ${column.label}`;
+    const sensitive = port.schema.map(column => [column.name, column.label].some(name => {
+      if (typeof name !== 'string') return false;
       const words = name.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
-      return /password|passwd|secret|token|api.?key|access.?key|authorization|cookie|private.?key|пароль|токен|credential/i.test(name)
-        || /(?:^|[^\p{L}\p{N}])(?:pwd|pass|ключ)(?=$|[^\p{L}\p{N}])/iu.test(words);
-    });
+      return /(?:^|[^\p{L}\p{N}])(?:api[\s_-]?key|secret|token|password|pwd|pass|пароль|ключ[\s_-]+(?:api|доступа)|credential)(?=$|[^\p{L}\p{N}])/iu.test(words);
+    }));
     const schema = port.schema.map(column => ({index: column.index, name: text(column.name), label: text(column.label),
       type: text(column.type, 128), data_kind: text(column.data_kind, 128)}));
     const sample = [];
     const preview = {schema, sample, sampleComplete: false};
-    if (bytes(preview) > remaining) continue;
+    if (loginomMetadataBytes(preview) > remaining) continue;
     for (const row of rows.slice(0, 10)) {
       if (row.length !== schema.length) break;
       sample.push(row.map((cell, index) => {
@@ -318,11 +311,11 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
           value === null || ['string', 'number', 'boolean'].includes(typeof value)
             ? [[key, typeof value === 'string' ? redactor.text(value) : value]] : []));
       }));
-      if (bytes(preview) > remaining) { sample.pop(); break; }
+      if (loginomMetadataBytes(preview) > remaining) { sample.pop(); break; }
     }
     if (rows.length && !sample.length) continue;
     preview.sampleComplete = port.sample_complete === true && sample.length === rows.length && sample.length === table.rowCount;
-    const previewBytes = bytes(preview);
+    const previewBytes = loginomMetadataBytes(preview);
     previewRemaining -= previewBytes;
     blockRemaining -= previewBytes + previewKeyBytes;
     table.preview = preview;
