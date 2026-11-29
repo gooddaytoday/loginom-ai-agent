@@ -57,6 +57,7 @@ export default {
     "Loginom AI Agent CLI update finished but {{distro}} still reports {{installed}}; expected {{expected}}",
   "error.noVersion": "no version",
   "error.serverExited": "WSL server exited after startup (code={{code}} signal={{signal}})",
+  "error.stopTimeout": "The WSL server in {{distro}} did not stop within {{timeout}} ms. Try again.",
   "error.serverExitedBeforeHealthy":
     "WSL server exited before becoming healthy (code={{code}} signal={{signal}}){{output}}",
   "error.healthTimeout": "Sidecar for {{distro}} health check timed out after {{timeout}}ms",

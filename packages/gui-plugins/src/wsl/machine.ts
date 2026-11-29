@@ -108,6 +108,14 @@ export type WslMachineEvent =
       readonly check?: WslOpencodeCheck
     }
   | { readonly type: "server.stopped"; readonly distro: string; readonly attempt: string }
+  /** The server of start `server.attempt` still ran when the job's stop gave up on it. */
+  | {
+      readonly type: "server.stop-failed"
+      readonly distro: string
+      readonly attempt: string
+      readonly server: { readonly attempt: string; readonly url: string; readonly password: string }
+      readonly message: string
+    }
   | {
       readonly type: "server.spawned"
       readonly distro: string
@@ -231,6 +239,8 @@ export function transitionWslMachine(state: WslMachineState, event: WslMachineEv
   if (event.type === "remove") return remove(state, event.id, event.attempt)
 
   if (event.type === "server.stopped") return serverStopped(state, event.distro, event.attempt)
+
+  if (event.type === "server.stop-failed") return serverStopFailed(state, event)
 
   if (event.type === "server.spawned") return serverSpawned(state, event)
 
@@ -558,6 +568,27 @@ function serverStopped(state: OpenState, distro: string, attempt: string) {
   const removed = withoutDistro(state, distro)
 
   return next(removed, [{ type: "persist", servers: removed.configured }, resolve(attempt)])
+}
+
+// A server that outlived its stop is still up: the job fails, and the row offers to stop it again, not the commands
+// that need it gone. Its exit, if it comes later, reaches the row as `server.exited`.
+function serverStopFailed(
+  state: OpenState,
+  event: {
+    distro: string
+    attempt: string
+    server: { attempt: string; url: string; password: string }
+    message: string
+  },
+) {
+  const current = distroOf(state, event.distro)
+
+  if (current.status === "idle" || current.status === "probing" || current.attempt !== event.attempt) return next(state)
+  const server: WslServer = { kind: "ready", ...event.server }
+
+  return next(put(state, event.distro, { status: "idle", server }), [
+    reject(event.attempt, { kind: "error", message: event.message }),
+  ])
 }
 
 // A server that comes up for a start nobody wants anymore is stopped by the job that superseded it.

@@ -272,6 +272,52 @@ describe("removal and shutdown", () => {
     expect(toServersState(removed.state)).toMatchObject({ servers: [], opencodeChecks: {}, distroJobs: {} })
   })
 
+  test.each([
+    { type: "stop", id: ubuntu.id, attempt: "j1" },
+    { type: "update", distro: "Ubuntu", attempt: "j1" },
+    { type: "remove", id: ubuntu.id, attempt: "j1" },
+    { type: "start", id: ubuntu.id, attempt: "j1" },
+  ] as const)("a $type whose stop runs out of time fails and keeps the running server", (job) => {
+    const server = { attempt: "s0", url: "http://127.0.0.1:4100", password: "secret" }
+
+    const failed = play(readyUbuntu(), job, {
+      type: "server.stop-failed",
+      distro: "Ubuntu",
+      attempt: "j1",
+      server,
+      message: "error.stopTimeout",
+    })
+
+    expect(failed.effects).toContainEqual({ type: "stop", distro: "Ubuntu", attempt: "j1", server: "s0" })
+    expect(failed.effects).toContainEqual({
+      type: "reject",
+      attempt: "j1",
+      failure: { kind: "error", message: "error.stopTimeout" },
+    })
+    expect(
+      failed.effects.filter(
+        (effect) => effect.type === "persist" || effect.type === "install-cli" || effect.type === "spawn",
+      ),
+    ).toEqual([])
+    expect(toServersState(failed.state)).toMatchObject({
+      servers: [{ config: ubuntu, runtime: { kind: "ready", url: server.url, password: server.password } }],
+      distroJobs: {},
+    })
+    expect(wslRowView(toServersState(failed.state), "Ubuntu")).toMatchObject({ canStop: true, setupReady: false })
+
+    // The server's exit, once it comes, is the confirmed exit the setup command waits for.
+    const exited = play(failed.state, {
+      type: "server.exited",
+      distro: "Ubuntu",
+      attempt: "s0",
+      code: 0,
+      signal: null,
+      message: "exited",
+    })
+
+    expect(wslRowView(toServersState(exited.state), "Ubuntu")).toMatchObject({ canStop: false, setupReady: true })
+  })
+
   test("closing answers every running job and turns away later requests", () => {
     const busy = play(
       readyUbuntu(),

@@ -7,7 +7,10 @@ import type { MainContext } from "@opencode/plugin/gui/main"
 import { type WslCommandLine, type WslRuntime, shellEscape, wslArgs } from "./runtime"
 
 export type WslSidecar = {
+  /** Asks the server to stop and resolves once it exited; rejects while it still runs after the stop budget. */
   stop: () => Promise<void>
+  /** Ends the launcher without waiting, when nobody is left to ask for a stop again. */
+  kill: () => void
   onExit: (cb: (code: number | null, signal: NodeJS.Signals | null) => void) => void
   url: string
   password: string
@@ -23,6 +26,8 @@ export async function spawnWslSidecar(
     signal: AbortSignal
     onLine?: (line: WslCommandLine) => void
     healthTimeoutMs?: number
+    /** How long a stop waits for the server to exit. The standalone CLI tears down within 10 s of SIGTERM. */
+    stopTimeoutMs?: number
   },
 ): Promise<WslSidecar> {
   const t = opts.t
@@ -45,13 +50,12 @@ export async function spawnWslSidecar(
     'export XDG_STATE_HOME="$HOME/.local/state"',
     'IFS= read -r LOGINOM_AI_AGENT_SERVER_PASSWORD',
     'export LOGINOM_AI_AGENT_SERVER_PASSWORD',
-    // Keep stdin for stop requests. Killing wsl.exe alone cannot confirm the Linux process has exited.
+    // Keep stdin for stop requests. Killing wsl.exe alone cannot confirm the Linux process has exited. Every request,
+    // and the end of stdin, signals the server again: the CLI exits at once on a second signal during its teardown.
     'exec 3<&0',
     `${shellEscape(opencode)} --log-level ${opts.packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port} </dev/null 3<&- &`,
     'server=$!',
-    'supervisor=$BASHPID',
-    `trap 'kill -TERM "$server" 2>/dev/null || true; wait "$server" || true; exit 0' USR1`,
-    '( IFS= read -r _ || true; kill -USR1 "$supervisor" ) <&3 &',
+    '( while IFS= read -r _; do kill -TERM "$server" 2>/dev/null || true; done; kill -TERM "$server" 2>/dev/null || true ) <&3 &',
     'reader=$!',
     `trap 'kill "$reader" 2>/dev/null || true' EXIT`,
     'wait "$server"',
@@ -101,6 +105,17 @@ export async function spawnWslSidecar(
   const startup = new AbortController()
   const health = pollWslHealth(() => checkHealth(url, password), startup.signal)
   const timeoutMs = opts.healthTimeoutMs ?? 30_000
+  const stopTimeoutMs = opts.stopTimeoutMs ?? 15_000
+
+  const halt = () =>
+    stop(child, stopTimeoutMs, () => new Error(t("error.stopTimeout", { distro, timeout: stopTimeoutMs })))
+
+  // Closing stdin signals the server once more, which the CLI obeys at once, and the launcher is ended.
+  const abandon = () => {
+    child.stdin.end()
+    child.kill()
+  }
+
   let timeout: ReturnType<typeof setTimeout>
 
   const timedOut = new Promise<never>(
@@ -113,7 +128,8 @@ export async function spawnWslSidecar(
 
   await Promise.race([health, exit, timedOut, aborted.promise])
     .catch(async (error) => {
-      await stop(child)
+      // Nobody can ask this stop again: end the launcher once its budget is spent.
+      await halt().catch(abandon)
       throw error
     })
     .finally(() => {
@@ -123,20 +139,31 @@ export async function spawnWslSidecar(
     })
 
   return {
-    stop: () => stop(child),
+    stop: halt,
+    kill: abandon,
     onExit: (cb) => child.once("exit", cb),
     url,
     password,
   }
 }
 
-function stop(child: ChildProcess & { stdin: NodeJS.WritableStream }) {
+function stop(child: ChildProcess & { stdin: NodeJS.WritableStream }, timeoutMs: number, timedOut: () => Error) {
   // A process that never started or already exited has nothing to wait for.
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
 
-  return new Promise<void>((resolve) => {
-    child.once("exit", () => resolve())
-    child.stdin.end("stop\n")
+  return new Promise<void>((resolve, reject) => {
+    const exited = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+
+    const timer = setTimeout(() => {
+      child.off("exit", exited)
+      reject(timedOut())
+    }, timeoutMs)
+
+    child.once("exit", exited)
+    child.stdin.write("stop\n")
   })
 }
 

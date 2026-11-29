@@ -68,7 +68,13 @@ test("retrying a failed server twice at once spawns one server, which teardown s
 
       if (spawned.length === 1) throw new Error("not healthy")
 
-      return { url, password: distro, stop: async () => void stopped.push(url), onExit: () => undefined }
+      return {
+        url,
+        password: distro,
+        stop: async () => void stopped.push(url),
+        kill: () => undefined,
+        onExit: () => undefined,
+      }
     },
   })
 
