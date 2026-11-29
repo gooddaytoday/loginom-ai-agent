@@ -1,16 +1,29 @@
 import { connectionRequiredTool, type Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
+import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { ComposerPill, createKeyed, SettingsPage, type MountedSession, type Plugin } from "@opencode/plugin/gui"
-import { builtinContext, Page as PluginPage, subscribeBuiltinDeepLinks, ToolRenderer } from "@opencode/plugin/gui/builtin"
+import { bindPlugin, ComposerPill, createKeyed, SettingsPage, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import {
+  builtinContext,
+  BuiltinProviderSetup,
+  Page as PluginPage,
+  QuestionRenderer,
+  ToolRenderer,
+  subscribeBuiltinDeepLinks,
+  type ProviderSetupProps,
+} from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { lazy, onCleanup, onMount, Show, Suspense } from "solid-js"
+import { createSignal, lazy, onCleanup, onMount, Show, Suspense } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { DashboardLink } from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
+import { LoginomRepeatDock } from "./repeat-dock"
 import { registerStartScreen } from "./start-screen"
 import { profileService } from "./target"
+
+import { registerSystemProxy } from "./system-proxy"
+import windowSetup from "./window-renderer"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
@@ -18,6 +31,108 @@ const publicAddress = new URL(Product.connection.url).href
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerStartScreen(ctx)
+  windowSetup(ctx)
+
+  const ModelServer = lazy(() => import("./model-server"))
+
+  ctx.add(BuiltinProviderSetup, {
+    id: "loginom-own-model-server",
+    get title() {
+      return ctx.t("modelServerTitle")
+    },
+    matchesProvider: isModelServerID,
+    async preferFirst(client, directory, signal, report, listen) {
+      const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+      if (signal.aborted) return
+
+      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
+      let revision = 0
+
+      const refresh = async () => {
+        const requested = ++revision
+
+        const result = await client().rpc(ModelServerRpc).catalogAvailable(
+          {},
+          {
+            location: directory ? { directory } : undefined,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+          },
+        )
+
+        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
+      }
+
+      const unsubscribe = listen((event) => {
+        if (event.type === "server.connected") return void refresh().catch(() => undefined)
+
+        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
+
+        if (!isAvailability(event.data)) return
+
+        revision++
+        report(!event.data.available)
+      })
+
+      signal.addEventListener("abort", unsubscribe, { once: true })
+
+      await refresh()
+    },
+    removal: {
+      get title() {
+        return ctx.t("modelServerRemove")
+      },
+      async run(client, provider, directory, signal) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("modelServerRemove"),
+          description: ctx.t("modelServerRemoveConfirm", { server: provider.name }),
+          confirm: ctx.t("modelServerRemove"),
+          danger: true,
+        })
+
+        if (!confirmed || signal.aborted) return false
+
+        try {
+          const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+          while (!signal.aborted) {
+            const result = await client
+              .rpc(ModelServerRpc)
+              .remove(
+                { providerID: provider.id },
+                {
+                  location: directory ? { directory } : undefined,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+                },
+              )
+
+            if (result.ok) return true
+
+            if (result.issue !== "modelServerRemoveProfileFailed") break
+
+            if (signal.aborted) return false
+
+            const retry = await ctx.dialogs.confirm({
+              title: ctx.t("modelServerRemoveProfileFailed"),
+              confirm: ctx.t("modelServerRemoveRetry"),
+            })
+
+            if (!retry) return false
+          }
+        } catch {}
+
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("modelServerRemoveFailed") })
+
+        return false
+      },
+    },
+    render: bindPlugin((props: ProviderSetupProps) => (
+      <Suspense>
+        <ModelServer {...props} />
+      </Suspense>
+    )),
+  })
+
   const Catalog = lazy(() => import("./catalog-page"))
   ctx.add(PluginPage, {
     id: "catalog",
@@ -55,27 +170,32 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   }
 
   let settingsOpen = false
+  let confirmingRecovery = false
 
-  let intent:
-    | ({ client: ReturnType<typeof client> } & (
-        | { source: "settings"; session: MountedSession }
-        | { source: "card"; session: MountedSession; latest: () => boolean }
-        | { source: "pill" }
-      ))
-    | undefined
+  type Intent =
+    | { source: "settings" | "card"; session: MountedSession; client: NonNullable<ReturnType<typeof client>> }
+    | { source: "pill"; client: NonNullable<ReturnType<typeof client>> }
+
+  const [intent, setIntent] = createSignal<Intent>()
+
+  const hasContinuation = (session?: MountedSession) => {
+    const action = intent()
+
+    return !!action && action.source !== "pill" &&
+      (!session || (action.session.id === session.id && action.session.server.id === session.server.id))
+  }
 
   const refresh = () => {
-    if (!document.hidden && client() && (!settingsOpen || page().awaitingActivation))
-      dispatch({ type: "refresh", background: true, preserveDraft: settingsOpen })
+    if (confirmingRecovery || document.hidden || !client()) return
+
+    if (page().awaitingActivation || (!settingsOpen && intent()?.source !== "settings" && matches(current())))
+      dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
   createKeyed(
-    () => {
-      const session = current()
-
-      return matches(session) ? session?.visit : undefined
-    },
-    () => {
+    client,
+    (target) => {
+      if (intent()?.client !== target) setIntent(undefined)
       refresh()
       const timer = setInterval(refresh, 3000)
       document.addEventListener("visibilitychange", refresh)
@@ -86,48 +206,67 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         window.removeEventListener("focus", refresh)
       })
     },
+    { otherwise: () => setIntent(undefined) },
   )
 
   function openSettings(session?: MountedSession) {
-    if (page().busy) return
+    if (page().busy || page().awaitingActivation) return
+    const target = client()
 
-    intent = session ? { source: "settings", client: client(), session } : undefined
-    dispatch({ type: "reset", blank: !!session && !savedServer() })
+    setIntent(session && target ? { source: "settings", client: target, session } : undefined)
     ctx.layout.settings("loginom")
   }
 
   function activated(status: Status) {
-    const action = intent
-    intent = undefined
+    const action = intent()
+    setIntent(undefined)
 
     if (!action || action.client !== client() || ctx.signal.aborted) return
 
     ctx.toast.show({ title: ctx.t("connectedTo", { url: status.url }) })
 
-    if (action.source === "settings") ctx.commands.run("common.goBack")
+    if (action.source === "settings" && settingsOpen) ctx.commands.run("common.goBack")
 
     if (action.source === "pill") return
     const session = action.session
 
-    if (action.source === "card" && (session.visit !== current()?.visit || !action.latest())) return
-
-    const target = session.server.client
-
-    if (target !== action.client || !target) return
-
-    void target.session
+    void action.client.session
       .synthetic({ sessionID: session.id, text: ctx.t("continueTask"), resume: true }, { signal: ctx.signal })
       .catch(() => {
         if (!ctx.signal.aborted) ctx.toast.show({ title: ctx.t("resumeFailed"), variant: "error" })
       })
   }
 
-  function connect(card?: { session: MountedSession; latest: () => boolean }) {
+  function connect(session?: MountedSession) {
     if ((!publicStand() && !savedServer()) || page().connected || page().busy || page().awaitingActivation || page().status?.recoveryPending) return
+    const target = client()
 
-    intent = card ? { ...card, source: "card", client: client() } : { source: "pill", client: client() }
+    if (!target) return
+
+    setIntent(session ? { source: "card", client: target, session } : { source: "pill", client: target })
     dispatch({ type: "reset" })
     dispatch({ type: "submit", submit: "save", now: Date.now() })
+  }
+
+  async function recover() {
+    const target = client()
+    const status = page().status
+
+    if (confirmingRecovery || page().busy || !target || !status?.recoveryToken) return
+    confirmingRecovery = true
+
+    try {
+      const confirmed = await ctx.dialogs.confirm({
+        title: ctx.t("finishRecovery"),
+        description: ctx.t("confirmRecovery"),
+        confirm: ctx.t("finishRecovery"),
+      })
+
+      if (confirmed && !ctx.signal.aborted && target === client())
+        dispatch({ type: "recover", input: { revision: status.revision, token: status.recoveryToken } })
+    } finally {
+      confirmingRecovery = false
+    }
   }
 
   ctx.add(SettingsPage, {
@@ -140,19 +279,26 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       <Suspense>
         <Page
           service={service}
+          onRecover={recover}
+          canCancelContinue={() => intent()?.source === "settings" && (page().checking || page().awaitingActivation)}
+          onCancelContinue={() => setIntent(undefined)}
           onOpen={() => {
             settingsOpen = true
 
-            if (intent?.source === "settings") return
+            if (page().awaitingActivation || page().checking) return
 
-            intent = undefined
-            dispatch({ type: "reset" })
+            const fromCard = intent()?.source === "settings"
+            dispatch({ type: "reset", blank: fromCard && !savedServer() })
 
-            if (client()) dispatch({ type: "refresh" })
+            if (!fromCard && client()) dispatch({ type: "refresh", now: Date.now() })
           }}
           onClose={() => {
             settingsOpen = false
-            intent = undefined
+
+            if (page().awaitingActivation || page().checking) return
+
+            if (intent()?.source === "settings") setIntent(undefined)
+
             dispatch({ type: "reset" })
           }}
         />
@@ -181,8 +327,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               <Show
                 when={!page().status?.recoveryPending}
                 fallback={
-                  <div class="grid justify-items-start gap-2">
-                    <ctx.ui.Button disabled={page().busy} onClick={() => dispatch({ type: "refresh" })}>
+                  <div class="flex flex-wrap gap-2">
+                    <Show when={page().status?.recoveryToken}>
+                      <ctx.ui.Button variant="contrast" disabled={page().busy} onClick={() => void recover()}>
+                        {ctx.t("finishRecovery")}
+                      </ctx.ui.Button>
+                    </Show>
+                    <ctx.ui.Button disabled={page().busy} onClick={() => dispatch({ type: "refresh", now: Date.now() })}>
                       {ctx.t("checkStatus")}
                     </ctx.ui.Button>
                   </div>
@@ -202,14 +353,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
                       onClick={() => {
                         const session = current()
 
-                        if (props.latest && session && matches(session)) connect({ session, latest: () => props.latest })
+                        if (props.latest && session && matches(session)) connect(session)
                       }}
                     >
                       {ctx.t(page().checking ? "checking" : page().saving ? "saving" : publicStand() ? "connectPublic" : "connect")}
                     </ctx.ui.Button>
                   </Show>
                   <ctx.ui.Button
-                    disabled={page().busy || !page().status}
+                    disabled={page().busy || page().awaitingActivation || !page().status}
                     onClick={() => {
                       const session = current()
 
@@ -218,6 +369,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
                   >
                     {ctx.t(savedServer() ? "editConnection" : "ownServer")}
                   </ctx.ui.Button>
+                </div>
+              </Show>
+              <Show when={current() && hasContinuation(current()) && (page().checking || page().awaitingActivation)}>
+                <div>
+                  <ctx.ui.Button onClick={() => setIntent(undefined)}>{ctx.t("cancelContinue")}</ctx.ui.Button>
                 </div>
               </Show>
               <Show
@@ -267,19 +423,27 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             onClick={() => {
               input.close()
 
-              if (page().status?.recoveryPending) dispatch({ type: "refresh" })
+              if (page().status?.recoveryToken) void recover()
+              else if (page().status?.recoveryPending) dispatch({ type: "refresh", now: Date.now() })
               else if (direct()) connect()
               else openSettings()
             }}
           >
-            {ctx.t(page().status?.recoveryPending ? "checkStatus" : direct() ? "connect" : "connectionSettings")}
+            {ctx.t(page().status?.recoveryToken ? "finishRecovery" : page().status?.recoveryPending ? "checkStatus" : direct() ? "connect" : "connectionSettings")}
           </ctx.ui.Button>
         </div>
       )
     },
   })
 
+  ctx.add(QuestionRenderer, {
+    matches: (request) => request.metadata?.loginomRepeat === true,
+    render: (props) => <LoginomRepeatDock {...props} />,
+  })
+
   if (!ctx.desktop) return
+
+  registerSystemProxy(ctx)
 
   const Dashboard = lazy(() => import("./dashboard"))
   const router = builtinContext(ctx).router

@@ -49,10 +49,24 @@ export function profileService(
     }
 
     const request = async () => {
+      const latest = untrack(state)
+      const startup = effect.type === "status" && latest.type === "loading" ? latest : undefined
+      const now = Date.now()
+
+      if (startup && now >= startup.until) {
+        dispatch({ type: "status", attempt: effect.attempt, now, result: undefined })
+
+        return
+      }
+
       controller = new AbortController()
       const canceled = controller.signal
       const timeout = effect.type === "check" ? 245_000 : 12_000
-      const deadline = effect.type === "status" ? Math.min(timeout, effect.timeout ?? timeout) : timeout
+
+      const deadline = startup
+        ? Math.min(timeout, startup.until - now)
+        : effect.type === "status" ? Math.min(timeout, effect.timeout ?? timeout) : timeout
+
       const signal = AbortSignal.any([canceled, AbortSignal.timeout(deadline)])
       const target = untrack(server)
       const current = target?.client
@@ -67,13 +81,36 @@ export function profileService(
       const options = directory ? { location: { directory }, signal } : undefined
 
       switch (effect.type) {
+        case "acknowledge":
+        case "recover": {
+          const result = options && await (effect.type === "acknowledge"
+            ? rpc?.acknowledgePendingNotice({ id: effect.id }, options)
+            : rpc?.recover(effect.input, options))?.catch(() => ({
+              ok: false as const,
+              issue: effect.type === "recover" ? "recoverFailed" as const : "acknowledgeFailed" as const,
+            }))
+
+          dispatch({ type: "status", attempt: effect.attempt, now: Date.now(), result })
+          break
+        }
+
         case "status": {
-          const result = options && (await rpc?.status({}, options).catch(() => undefined))
+          const plugin = startup && options
+            ? await current?.plugin.list({ location: options.location }, { signal })
+                .then(({ data }) => data.find((entry) => entry.id === "loginom.product")?.state.status ?? "starting")
+                .catch(() => "failed")
+            : undefined
+
+          const result = !options || plugin === "failed"
+            ? undefined
+            : plugin === "starting" ? { ok: true as const, state: "starting" as const }
+            : await rpc?.status({}, options).catch(() => undefined)
+
           dispatch({
             type: "status",
             attempt: effect.attempt,
             now: Date.now(),
-            result: result ?? { ok: false, issue: "unavailable" },
+            result,
           })
           break
         }
@@ -106,8 +143,16 @@ export function profileService(
     void request()
   }
 
-  const reload = () => dispatch({ type: "target", available: !!client() })
-  createKeyed(client, reload, { otherwise: reload })
+  const reload = () => dispatch({ type: "target", available: !!client(), now: Date.now() })
+  createKeyed(client, (target) => {
+    const events = target.rpc(ConnectionSettingsRpc).events
+
+    for (const outcome of ["applied", "failed", "ready"] as const) {
+      onCleanup(events.on(outcome, ({ data }) => dispatch({ type: "application", ...data, now: Date.now() })))
+    }
+
+    reload()
+  }, { otherwise: reload })
   onCleanup(() => dispatch({ type: "disposed" }))
 
   return { server, client, page, dispatch }

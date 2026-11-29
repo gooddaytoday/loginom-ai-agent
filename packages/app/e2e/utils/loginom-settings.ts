@@ -8,8 +8,21 @@ export const loginomAddress = "https://loginom.example/app/"
 
 export const loginomDiagnosticKey = "synthetic-knowledge-key"
 
+export const loginomProductPlugin = {
+  id: "loginom.product",
+  source: { type: "builtin" },
+  state: { status: "active" },
+  features: { server: true },
+}
+
 export async function openLoginomSettings(page: Page, onRpc: MockServerConfig["onRpc"]) {
-  await mockWorkspace(page, { directory: "/test/loginom", name: "Loginom demo", provider: NO_PROVIDER, onRpc })
+  await mockWorkspace(page, {
+    directory: "/test/loginom",
+    name: "Loginom demo",
+    provider: NO_PROVIDER,
+    plugins: [loginomProductPlugin],
+    onRpc,
+  })
   await page.goto("/settings?tab=loginom")
 
   return page.getByRole("tabpanel", { name: "Loginom", exact: true }).locator("form")
@@ -52,5 +65,5 @@ export function loginomSettingsFixture(issue?: "knowledgeAuthFailed" | "loginUna
     }
   }
 
-  return { onRpc, checks, saves }
+  return { onRpc, checks, saves, status }
 }

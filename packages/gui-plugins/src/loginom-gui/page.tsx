@@ -6,7 +6,14 @@ import { onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
 import type { profileService } from "./target"
 
-export default function Page(props: { service: ReturnType<typeof profileService>; onOpen(): void; onClose(): void }) {
+export default function Page(props: {
+  service: ReturnType<typeof profileService>
+  onOpen(): void
+  onClose(): void
+  onRecover(): Promise<void>
+  canCancelContinue(): boolean
+  onCancelContinue(): void
+}) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const { page, dispatch } = props.service
@@ -80,7 +87,15 @@ export default function Page(props: { service: ReturnType<typeof profileService>
                 <span>{ctx.t("connected", { username: connection().username, folder: connection().folder })}</span>
               )}
             </Show>
-            <Show when={page().message}>{(message) => <span>{ctx.t(message())}</span>}</Show>
+            <Show
+              when={page().waitingTasks}
+              fallback={<Show when={page().message}>{(message) => <span>{ctx.t(message())}</span>}</Show>}
+            >
+              {(tasks) => <span>{ctx.plural("waitingTasks", tasks())}</span>}
+            </Show>
+            <Show when={page().pendingCleanupFailed}>
+              <span>{ctx.t("pendingCleanupFailed")}</span>
+            </Show>
           </div>
           <Show when={page().issue}>
             {(issue) => (
@@ -103,7 +118,20 @@ export default function Page(props: { service: ReturnType<typeof profileService>
                 </ui.Button>
               </Show>
               <Show when={page().retry}>
-                <ui.Button onClick={() => dispatch({ type: "refresh" })}>{ctx.t("retry")}</ui.Button>
+                <ui.Button onClick={() => dispatch({ type: "refresh", now: Date.now() })}>{ctx.t("retry")}</ui.Button>
+              </Show>
+              <Show when={page().status?.recoveryToken}>
+                <ui.Button type="button" disabled={page().busy} onClick={() => void props.onRecover()}>
+                  {ctx.t("finishRecovery")}
+                </ui.Button>
+              </Show>
+              <Show when={props.canCancelContinue()}>
+                <ui.Button type="button" onClick={props.onCancelContinue}>{ctx.t("cancelContinue")}</ui.Button>
+              </Show>
+              <Show when={page().canAcknowledge}>
+                <ui.Button type="button" onClick={() => dispatch({ type: "acknowledge" })}>
+                  {ctx.t("acknowledgePendingNotice")}
+                </ui.Button>
               </Show>
             </div>
           </Show>
