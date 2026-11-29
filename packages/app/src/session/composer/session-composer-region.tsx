@@ -102,23 +102,21 @@ export function SessionComposerRegion(props: {
                       return permission && entry && { permission, entry }
                     })
 
+                    const fallback = () => (
+                      <SessionPermissionDock
+                        request={request}
+                        responding={controller.state.permissionResponding()}
+                        onDecide={(response) => {
+                          controller.onResponseSubmit()
+                          controller.state.decide(response)
+                        }}
+                      />
+                    )
+
                     return (
-                      <Show
-                        when={item()}
-                        keyed
-                        fallback={
-                          <SessionPermissionDock
-                            request={request}
-                            responding={controller.state.permissionResponding()}
-                            onDecide={(response) => {
-                              controller.onResponseSubmit()
-                              controller.state.decide(response)
-                            }}
-                          />
-                        }
-                      >
+                      <Show when={item()} keyed fallback={fallback()}>
                         {({ entry, permission }) => (
-                          <Contribution plugin={entry.plugin}>
+                          <Contribution plugin={entry.plugin} fallback={fallback}>
                             {() =>
                               entry.value.render({
                                 request,

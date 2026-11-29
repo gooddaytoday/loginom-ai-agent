@@ -123,6 +123,7 @@ export function transition(state: State, event: Event): Transition {
       return refresh(state, attempt)
     case "acknowledge":
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
+
       return {
         state: { ...state, type: "refreshing", attempt, edited: false },
         effects: [{ type: "acknowledge", attempt, id: state.status.pendingNotice }],
@@ -248,6 +249,7 @@ export function transition(state: State, event: Event): Transition {
 
         // Drains and startup of the retained connection can keep polling while the service responds.
         const restored = status.state === "starting" && status.failed
+
         const until =
           state.type === "applying" && !restored && !waitingTasks(state.status) && !waitingTasks(status)
             ? state.until
@@ -302,6 +304,7 @@ function message(state: State) {
   if (state.type === "verified") return "verified"
 
   if (!("status" in state)) return
+
   if (state.status.pendingOutcome) return state.status.pendingOutcome
 
   if (state.status.failed) return "activationFailed"

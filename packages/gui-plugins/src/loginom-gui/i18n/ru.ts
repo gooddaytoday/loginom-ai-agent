@@ -209,6 +209,7 @@ export default {
   permissionExport: "Запустить сценарий с выгрузкой",
   permissionPublish: "Опубликовать дашборд в Loginom",
   permissionDelete: "Удалить дашборд в Loginom",
+  permissionDetails: "Подробности разрешения",
   permissionScope: "В этом разговоре: {{scope}}",
   permissionSave: "Сохранить пакет в Loginom",
   permissionSaveAs: "По этому пути будет сохранён пакет",

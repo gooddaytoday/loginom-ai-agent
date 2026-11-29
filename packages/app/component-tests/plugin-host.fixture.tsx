@@ -25,6 +25,7 @@ import {
 import {
   BuiltinProviderSetup,
   deliverBuiltinDeepLink,
+  PermissionDock,
   type BuiltinLayout,
   type BuiltinLocale,
 } from "@opencode/plugin/gui/builtin"
@@ -1227,15 +1228,34 @@ export function mountHostApis(input: { definitions: readonly Entry[] }) {
   }
 }
 
-export function mountPermissionComposer() {
+export function mountPermissionComposer(options?: { broken?: boolean }) {
   const loginom = builtins.find((plugin) => plugin.id === "loginom-gui")
 
   if (!loginom) throw new Error("Loginom GUI plugin is unavailable")
   const client = OpenCode.make({ baseUrl: location.origin })
+  const decisions: string[] = []
 
-  return mountPlugins({
-    definitions: [loginom],
-    builtins: new Set([loginom.id]),
+  const broken: Entry = {
+    id: "broken-permission",
+    windowEntry: async () => ({
+      default: (ctx) => {
+        ctx.add(PermissionDock, {
+          id: "broken",
+          matches: () => true,
+          waiting: "Waiting for permission",
+          render: () => {
+            throw new Error("Fixture permission renderer failed")
+          },
+        })
+      },
+    }),
+  }
+
+  const plugin = options?.broken ? broken : loginom
+
+  const host = mountPlugins({
+    definitions: [plugin],
+    builtins: new Set([plugin.id]),
     surface: () => (
       <SettingsProvider>
         <SessionComposerRegion
@@ -1269,11 +1289,13 @@ export function mountPermissionComposer() {
               elicitationRequest: () => undefined,
               permissionRequest: () => ({ id: "per_fixture", sessionID: "ses_fixture", action: "edit", resources: ["test.md"] }),
               permissionResponding: () => false,
-              decide: () => undefined,
+              decide: (decision) => decisions.push(decision),
             },
           }}
         />
       </SettingsProvider>
     ),
   })
+
+  return { ...host, decisions }
 }

@@ -828,21 +828,22 @@ function createHost(input: HostInput) {
       add<T>(registry: Registry<T>, item: T | (() => T | undefined)) {
         if (late()) return () => {}
 
-        const toolRenderer = registry.id === ToolRenderer.id
+        const registryID = registry.id
+        const toolRenderer = registryID === ToolRenderer.id
 
         if (toolRenderer && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add tool renderers")
 
-        if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
+        if (registryID === QuestionRenderer.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add question renderers")
 
-        if (registry.id === PermissionDock.id && !input.builtins?.has(plugin))
+        if (registryID === PermissionDock.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add permission docks")
 
-        if (registry.id === Page.id && !input.builtins?.has(plugin))
+        if (registryID === Page.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add pages")
 
-        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
+        if (registryID === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add provider setup forms")
 
         let active = toolRenderer
@@ -899,15 +900,15 @@ function createHost(input: HostInput) {
 
         const key = `${plugin}/${++sequence.value}`
 
-        setState("entries", registry.id, (entries = []) => [
+        setState("entries", registryID, (entries = []) => [
           ...entries,
-          { key, registry: registry.id, plugin, value: value ?? (() => initial) },
+          { key, registry: registryID, plugin, value: value ?? (() => initial) },
         ])
 
         return register(() => {
           active = false
           releaseName()
-          setState("entries", registry.id, (entries = []) => entries.filter((entry) => entry.key !== key))
+          setState("entries", registryID, (entries = []) => entries.filter((entry) => entry.key !== key))
         })
       },
       list,

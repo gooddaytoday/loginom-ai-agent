@@ -743,11 +743,16 @@ for (const decision of [
     await page.goto(sessionHref(sessionID))
     await expectSessionTitle(page, title)
     const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
-    await expect(dock.getByRole("table")).toBeVisible()
-    await expect(dock.getByRole("table")).toContainText("ABC-анализ.lgp")
-    await expect(dock.getByRole("table")).toContainText("C:\\Проекты")
+    const details = dock.getByText("Подробности разрешения", { exact: true })
+    const allowOnce = dock.getByRole("button", { name: "Разрешить один раз", exact: true })
+    const allowConversation = dock.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
+    const deny = dock.getByRole("button", { name: "Отклонить", exact: true })
+    const scope = "В этом разговоре: сохранять пакеты в Loginom"
     await expect(page.getByText("Жду вашего разрешения — внизу")).toBeVisible()
-    await expect(dock.getByText("В этом разговоре: сохранять пакеты в Loginom")).toBeVisible()
+    await expect(details).toBeVisible()
+    await expect(dock.getByRole("table")).toBeHidden()
+    await expect(dock.getByText(scope, { exact: true })).toBeHidden()
+    await expect(allowConversation).toHaveAccessibleDescription(scope)
     await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
     const action = "Сохранить пакет в Loginom «ABC-анализ.lgp»"
@@ -758,12 +763,23 @@ for (const decision of [
         [390, 844],
       ]) {
         await page.setViewportSize({ width, height })
-        await expect(dock.getByRole("button", { name: "Разрешить один раз" })).toBeVisible()
+
+        for (const response of [allowOnce, allowConversation, deny])
+          await expect(response).toBeInViewport({ ratio: 1 })
 
         await page.screenshot({ path: info.outputPath(`permission-${width}x${height}.png`), animations: "disabled" })
       }
 
-      await dock.getByRole("button", { name: "Разрешить один раз" }).click()
+      await details.click()
+      await expect(dock.getByRole("table")).toBeVisible()
+      await expect(dock.getByRole("table")).toContainText("ABC-анализ.lgp")
+      await expect(dock.getByRole("table")).toContainText("C:\\Проекты")
+      await expect(dock.getByText(scope, { exact: true })).toBeVisible()
+      await expect(allowOnce).toBeInViewport({ ratio: 1 })
+      await details.click()
+      await expect(dock.getByRole("table")).toBeHidden()
+
+      await allowOnce.click()
       await expect(page.getByText(/^Вы разрешили один раз:/)).toBeVisible()
       expect(replies).toEqual([{ decision: "once", notice: `Вы разрешили один раз: ${action}` }])
     } else if (
@@ -771,7 +787,7 @@ for (const decision of [
       decision === "conversation-save-failed" ||
       decision === "conversation-closed"
     ) {
-      await dock.getByRole("button", { name: /^Разрешать в этом разговоре/ }).click()
+      await allowConversation.click()
 
       if (decision === "conversation-save-failed") {
         await expect(page.getByText(/^Вы разрешили один раз:/)).toBeVisible()

@@ -1,10 +1,9 @@
-import type { OpenCodeClient, PermissionRequest } from "@opencode/client/promise"
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
 import type { FormAnswer, FormInfo } from "@opencode/client/promise"
 import type { Schema } from "effect"
-import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
+import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
 import type { Desktop, Layout, Locale, StorageScope, StoreOptions } from "./host-apis.js"

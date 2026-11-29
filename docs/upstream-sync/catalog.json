@@ -163,6 +163,8 @@
       "paths": [
         "packages/app/component-tests/plugin-host.fixture.tsx",
         "packages/app/e2e/regression/session-request-docks.spec.ts",
+        "packages/app/src/session/composer/session-composer-region.tsx",
+        "packages/stories/mocks/app/context/server-current.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
         "packages/app/src/runtime/plugin/render.tsx",
         "packages/app/src/session/route.tsx",

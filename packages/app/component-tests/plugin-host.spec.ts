@@ -196,6 +196,44 @@ for (const registry of ["page", "question.renderer", "permission-dock"]) {
   })
 }
 
+story("uses the checked registry ID for registration and cleanup when a third-party token changes", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, until } = await import(fixture)
+    const host = mountPluginHost()
+    const publicID = "fixture-public"
+    const protectedID = "permission-dock"
+    let evaluated = false
+    let remove = () => {}
+
+    try {
+      host.load((ctx: Context) => {
+        remove = ctx.add(
+          {
+            kind: "registry",
+            get id() {
+              return evaluated ? protectedID : publicID
+            },
+          },
+          () => {
+            evaluated = true
+
+            return { id: "fixture", waiting: "", matches: () => true, render: () => null }
+          },
+        )
+      })
+      await until(() => host.status() === "active")
+      const registered = [host.entries(publicID), host.entries(protectedID)]
+      remove()
+
+      return { registered, afterRemoval: [host.entries(publicID), host.entries(protectedID)] }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ registered: [1, 0], afterRemoval: [0, 0] })
+})
+
 story("a plugin that finishes loading after the host unmounts is never set up", async ({ page }) => {
   const setups = await page.evaluate(async (fixture) => {
     const { mountPluginHost } = await import(fixture)
@@ -2433,4 +2471,24 @@ story("falls back to the native permission dock when the Loginom plugin is disab
   await expect(dock.getByText("Permission required")).toBeVisible()
   await expect(dock.getByRole("button", { name: "Allow always" })).toBeVisible()
   await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
+})
+
+story("the native permission dock can answer when a built-in renderer throws", async ({ page }) => {
+  const host = await page.evaluateHandle(async (fixture) => {
+    const { mountPermissionComposer } = await import(fixture)
+    const host = mountPermissionComposer({ broken: true })
+    host.release()
+
+    return host
+  }, fixture)
+
+  const allow = page.getByRole("button", { name: "Allow once", exact: true })
+  await expect(allow).toBeVisible()
+  await expect.poll(() => host.evaluate((fixture) => fixture.failure("broken-permission"))).toMatchObject({
+    phase: "render",
+    error: expect.stringContaining("Fixture permission renderer failed"),
+  })
+  await allow.click()
+  expect(await host.evaluate((fixture) => fixture.decisions)).toEqual(["once"])
+  expect(await host.evaluate((fixture) => fixture.escaped())).toEqual([])
 })

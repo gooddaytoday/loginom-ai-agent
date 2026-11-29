@@ -376,17 +376,20 @@ function MessageTimelineView(
 
         return !!model && freeModelLimits.canSend(model)
       }
+
       const candidates = createMemo(() =>
         !canContinue()
           ? []
           : models.list().flatMap((item) => {
               const model = { id: item.id, providerID: item.provider.id }
+
               if (
                 !models.visible({ modelID: model.id, providerID: model.providerID }) ||
                 sameModel(model, presentation().model) ||
                 !freeModelLimits.canSend(model)
               )
                 return []
+
               return [{ model, name: item.name }]
             }),
       )

@@ -204,6 +204,7 @@ export default {
   permissionExport: "Run a workflow that exports data",
   permissionPublish: "Publish a dashboard in Loginom",
   permissionDelete: "Delete a dashboard in Loginom",
+  permissionDetails: "Permission details",
   permissionScope: "In this conversation: {{scope}}",
   permissionSave: "Save a package in Loginom",
   permissionSaveAs: "A package will be saved at this location",
