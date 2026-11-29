@@ -632,6 +632,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           call: () => ({
             content: [{ type: "text", text: JSON.stringify({ prepared: true }) }],
             structuredContent: { local_package_upload: receipt },
+            _meta: {
+              loginomFields: {
+                kind: "upload",
+                upload: { operationId: "package:upload", name: "Демо.lgp", folder: "/user", destination },
+              },
+            },
           }),
         })
         const test = yield* boot(host)
@@ -668,7 +674,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(prepared.state.metadata?.loginom).toMatchObject({
           kind: "upload",
           operationId: "package:upload",
-          upload: { name: "Демо.lgp", folder: "/user", destination },
+          upload: { operationId: "package:upload", name: "Демо.lgp", folder: "/user", destination },
         })
         const calls = host.requests("call")
         expect(calls).toHaveLength(1)

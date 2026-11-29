@@ -3,9 +3,13 @@ import {findNativeStorageRow} from './text-export-output.mjs';
 import {createHash} from 'node:crypto';
 import {referenceUploadBudget} from './file-reference.mjs';
 import {operationFailureDiagnostic} from './browser-failure.mjs';
+import {DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 const requireValue=(value,message)=>{if(!value)throw Error(message);};
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const one=(values,message)=>{requireValue(values.length===1,message);return values[0];};
+const requireDownloadStorage=error=>{
+ if(error?.code===DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE)throw Object.assign(Error(error.message),{code:error.code});
+};
 // Mirrors the executor's terminal answer for this upload state (LAB-2054).
 const UPLOAD_CLEANUP_BLOCKER='The original upload browser cleanup is unconfirmed; uploads cannot be restored or abandoned. '
  +'Do not resume, deliver, upload or download it again; report it as a blocker.';
@@ -20,21 +24,27 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
  };
  const snapshot=job=>structuredClone({operation_id:job.id,state:job.state,phase:job.phase,
   upload_operation_id:job.uploadId,outcome:job.outcome??null,error:job.error??null,...(job.largeUpload?{status:job.status,bytes:job.bytes??0,total_bytes:job.artifact.bytes,percent:job.artifact.bytes?Math.min(100,(job.bytes??0)/job.artifact.bytes*100):job.status==='ready'?100:0,elapsed_ms:now()-job.started,deadline_at:job.deadline,poll_after_ms:5000}: {})});
- const finish=async(job,artifact,final)=>{
-  const outcome=final.output?.outcome,proof=outcome?.output?.server_copy_verification;
-  requireValue(final.output?.state==='resolved'&&final.output?.cleanup_confirmed===true&&outcome.status==='SUCCEEDED'
-    &&proof?.bytes_verified===true&&proof.upload_completion_verified===true&&proof.destination===artifact.upload.destination
+ const completionProof=(job,artifact,proof)=>{
+  requireValue(proof?.bytes_verified===true&&proof.upload_completion_verified===true&&proof.destination===artifact.upload.destination
     &&proof.bytes===artifact.bytes&&proof.sha256===artifact.sha256,'Final transfer proof mismatch');
-  const result={status:'SUCCEEDED',upload_operation_id:job.uploadId,destination:proof.destination,bytes:proof.bytes,sha256:proof.sha256,
-    verification_id:proof.verification_id,cleanup_complete:true,upload_completion_verified:true,
-    ...(outcome.output.existing_file_reused===true?{reused:true}:{})};
-  await acknowledge(job,'artifact_delivery_completed',{result});job.outcome=result;job.phase='completed';job.error=null;
+  return {upload_operation_id:job.uploadId,destination:proof.destination,bytes:proof.bytes,sha256:proof.sha256,
+    verification_id:proof.verification_id,cleanup_complete:true};
  };
- async function run(job,artifact,signal,resumeId=null) {
+ const finish=async(job,artifact,final)=>{
+  const outcome=final.output?.outcome;
+  requireValue(final.output?.state==='resolved'&&final.output?.cleanup_confirmed===true&&outcome.status==='SUCCEEDED','Final transfer proof mismatch');
+  const result={status:'SUCCEEDED',...completionProof(job,artifact,outcome.output?.server_copy_verification),upload_completion_verified:true,
+    ...(outcome.output.existing_file_reused===true?{reused:true}:{})};
+  await acknowledge(job,'artifact_delivery_completed',{result});
+  job.outcome=result;job.phase='completed';job.error=null;
+ };
+ async function run(job,artifact,signal,resumeId=null,shutdownDeadline) {
   let submitted=job.uploadStarted===true,effectPossible=submitted;
+  const duringShutdown=shutdownDeadline!==undefined;
+  const deadline=shutdownDeadline??job.deadline;
   const preUploadResume=!!resumeId&&job.preUploadResume===true;
-  const check=()=>{signal?.throwIfAborted();requireValue(now()<job.deadline,'Artifact delivery deadline elapsed');};
-  const privateDeadline=job.packageUpload||job.largeUpload?{signal,deadlineAt:job.deadline}:{};
+  const check=()=>{signal?.throwIfAborted();requireValue(now()<deadline,'Artifact delivery deadline elapsed');};
+  const privateDeadline=job.packageUpload||job.largeUpload||duringShutdown?{signal,deadlineAt:deadline}:{};
   // The executor's settled refusal for an upload whose own cleanup is
   // unconfirmed. After verification started, an unreleased temporary file of
   // the comparison can still settle, so that state is never terminal here.
@@ -105,8 +115,8 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    }
   };
   const ready=async(condition,read,predicate)=>{
-   const deadline=Math.min(job.deadline,now()+15000);
-   for(let sample=0;sample<80&&now()<deadline;sample++) {
+   const readyDeadline=Math.min(deadline,now()+15000);
+   for(let sample=0;sample<80&&now()<readyDeadline;sample++) {
     const s=await read();
     if(s&&!(s.ui.masks??[]).length&&!(s.ui.dialogs??[]).length&&predicate(s))return s;
     await new Promise(resolve=>setTimeout(resolve,100));
@@ -142,11 +152,16 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    if(!resumeId||preUploadResume)check();job.phase='preflight';
    if(job.packageUpload)requireValue(/\.lgp$/i.test(artifact.name)&&artifact.upload.overwrite==='reject','Private package upload requires an admitted .lgp with reject policy');
    else runtime.preflightDeliveredArtifact(artifact);
-   if(resumeId&&!preUploadResume) {
+   if(duringShutdown) {
+    await acknowledge(job,'artifact_delivery_shutdown_verification',{upload_operation_id:job.uploadId,deadline_at:deadline});
+    inspected=await runtime.inspect({operationId:job.uploadId});
+    upload=inspected.output?.outcome;
+   } else if(resumeId&&!preUploadResume) {
     await acknowledge(job,'artifact_delivery_resume_started',{resume_id:resumeId,upload_operation_id:job.uploadId,
       verification_started:job.verificationStarted===true,deadline_at:job.deadline});
     inspected=await runtime.inspect({operationId:job.uploadId});
     await acknowledge(job,'artifact_delivery_resume_inspected',{resume_id:resumeId,inspection:inspected});
+    requireDownloadStorage(inspected.output?.outcome?.output?.server_copy_verification?.error);
     // Only the executor's settled verification without confirmed cleanup is
     // terminal (LAB-2054); a lost verification reply may still reconcile.
     job.uploadCleanupBlocked=cleanupBlocked(inspected);
@@ -297,22 +312,41 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
    job.phase='verify';
    const destination=await directory();
    requireValue(destination.file_storage.directory===artifact.upload.directory,'Verification directory changed');
-   if(resumeId)requireValue(typeof job.binding?.document==='string'&&job.binding.document.length>0
+   if(resumeId||duringShutdown)requireValue(typeof job.binding?.document==='string'&&job.binding.document.length>0
      &&destination.dom_epoch?.document===job.binding.document
      &&JSON.stringify(destination.workflow_ref)===JSON.stringify(job.binding.workflow_ref)
      &&destination.active_tab_ref===job.binding.active_tab_ref,'Delivery browser context changed; no verification dispatched');
    check();job.verificationState='preflight';
-   const verification=await runtime.verifyDeliveredArtifact({operationId:job.uploadId,verificationId:job.id+':verify',
-    observationId:destination.observation_id,signal,onDispatched:()=>{job.verificationStarted=true;job.verificationState='dispatched';}});
+   const verification=await runtime.verifyDeliveredArtifact({operationId:job.uploadId,verificationId:job.id+(duringShutdown?':shutdown-verify':':verify'),
+    observationId:destination.observation_id,signal,onDispatched:()=>{job.verificationStarted=true;job.verificationState='dispatched';},
+    ...(duringShutdown?{shutdownDeadline,acknowledgeShutdown:async proof=>{
+     const evidence=completionProof(job,artifact,proof);
+     await acknowledge(job,'artifact_delivery_verification_proof',{proof:evidence,deadline_at:deadline});
+     return async terminalRecords=>{
+      const result={status:'SUCCEEDED',...evidence,upload_completion_verified:true};
+      job.outcome=result;job.phase='completed';job.error=null;
+      job.shutdownAuditPending=true;
+      await Promise.all([...terminalRecords,['artifact_delivery_completed',()=>acknowledge(job,'artifact_delivery_completed',{result})]]
+       .map(async ([phase,write])=>{
+        try{await write();}
+        catch(error){job.shutdownAuditError??={code:'ARTIFACT_DELIVERY_AUDIT_WRITE_FAILED',phase};throw error;}
+       }));
+      check();job.shutdownAuditPending=false;
+     };
+    }}:{})});
    if(job.conflictRejected&&verification.status!=='SUCCEEDED'&&verification.cleanup_complete===true)job.verificationState='settled';
-   const lostVerification=verification.error?.code==='BROWSER_CALL_UNCERTAIN';
+    requireDownloadStorage(verification.error);
+    const lostVerification=!duringShutdown&&verification.error?.code==='BROWSER_CALL_UNCERTAIN';
    requireValue(lostVerification||verification.status==='SUCCEEDED'&&verification.cleanup_complete===true&&verification.output?.bytes_verified===true,'Destination bytes require inspection');
+   if(duringShutdown)return snapshot(job);
    // Verification owns its dispatched work through cleanup. Cancellation or
    // deadline expiry cannot discard its committed proof; only inspect it here.
    const final=await runtime.inspect({operationId:job.uploadId});
    if(lostVerification)await acknowledge(job,'artifact_delivery_verification_reconciled',{inspection:final});
+   requireDownloadStorage(final.output?.outcome?.output?.server_copy_verification?.error);
    await finish(job,artifact,final);
   } catch(error) {
+   if(duringShutdown&&job.shutdownAuditPending)return snapshot(job);
    if(!(error instanceof Error))error=Object.assign(Error(String(error?.message??error?.code
      ??(typeof error==='string'&&error?error:'Artifact delivery failed without an error message'))),{code:error?.code});
    if(job.largeUpload){
@@ -359,7 +393,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     ? {code:'ARTIFACT_DESTINATION_UNAVAILABLE',message:String(error.message).slice(0,1000),
       artifact_id:artifact.artifact_id,input_artifact_admitted:true,directory:artifact.upload.directory,
       storage_entry:error.storage_entry,recovery:'Check the selected input directory and the signed-in Loginom account. The attachment was received; do not ask to attach it again.'}
-    : {code:error.code==='ARTIFACT_VERIFICATION_UNSUPPORTED'?error.code:'ARTIFACT_DELIVERY_INCOMPLETE',
+    : {code:['ARTIFACT_VERIFICATION_UNSUPPORTED',DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE].includes(error.code)?error.code:'ARTIFACT_DELIVERY_INCOMPLETE',
       message:String(error.message).slice(0,1000),...(error.code!=null?{cause_code:String(error.code)}:{})};
    // Known navigation effects remain recorded, but an undelivered attachment
    // with no unknown child is a settled refusal, not an ambiguous transfer.
@@ -430,6 +464,35 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   cancel(id){const job=jobs.get(id);requireValue(job?.largeUpload,'Unknown asynchronous upload');if(job.state==='running'){job.status='cancelling';job.controller.abort();}return snapshot(job);},
   interrupt(){for(const job of jobs.values())if(job.largeUpload&&job.state==='running'){job.status='cancelling';job.controller.abort();}},
   async drain(){await Promise.all([...jobs.values()].map(job=>job.promise));},
-  async close(){for(const job of jobs.values())if(job.largeUpload&&job.state==='running'){job.status='cancelling';job.controller.abort();}await Promise.all([...jobs.values()].map(job=>job.promise));requireValue(![...jobs.values()].some(job=>job.largeUpload&&job.status==='uncertain'),'LOGINOM_UPLOAD_UNCERTAIN');},
+  async close({verifyCancelled=false,closeDeadline=Infinity}={}) {
+   for(const job of jobs.values())if(job.largeUpload&&job.state==='running'){job.status='cancelling';job.controller.abort();}
+   await Promise.all([...jobs.values()].map(job=>job.promise));
+   requireValue(![...jobs.values()].some(job=>job.largeUpload&&job.status==='uncertain'),'LOGINOM_UPLOAD_UNCERTAIN');
+   if(!verifyCancelled)return;
+   const job=[...jobs.values()].find(job=>job.verificationStarted
+     &&runtime.canVerifyCancelledDelivery(job.uploadId,job.id));
+   if(!job)return;
+   // Reserve the native package cleanup's 30 s within the host close budget.
+   const deadline=Math.min(job.deadline,now()+Math.min(8000,Math.floor(closeDeadline-performance.now())));
+   if(now()>=deadline)return;
+   const artifact=artifactStore.getUploadGrant(job.artifact.artifact_id,job.artifact.upload.grant_id);
+   if(JSON.stringify(artifact)!==JSON.stringify(job.artifact))return;
+   const controller=new AbortController();
+   const remaining=Math.max(0,deadline-now()),auditDeadline=performance.now()+remaining;
+   let timer;
+   const expired=new Promise(resolve=>{
+    timer=setTimeout(()=>{
+     controller.abort(Error('Artifact verification deadline elapsed'));
+     resolve(true);
+    },remaining);
+   });
+   active=job;job.state='running';
+   try {
+    job.promise=run(job,artifact,controller.signal,null,deadline);
+    const deadlineElapsed=await Promise.race([job.promise.then(()=>now()>=deadline),expired]);
+    const auditError=job.shutdownAuditError??(deadlineElapsed&&job.shutdownAuditPending?{code:'ARTIFACT_DELIVERY_AUDIT_DEADLINE'}:null);
+    return {verificationDeadlineElapsed:deadlineElapsed&&job.phase!=='completed',auditError,auditDeadline};
+   } finally {clearTimeout(timer);}
+  },
  });
 }
