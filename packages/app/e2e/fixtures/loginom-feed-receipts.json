@@ -1,13 +1,12 @@
 {
   "sources": {
-    "node, failure": "#1471 32f1f5fbe451c71425473cb01087937c686a4a2d: nodeResultReply, loginomFeedMetadata, withLoginomMetadata",
-    "output": "#1504 d4c352d4fed848b23ea69177aab99258444dab6d: nodeResultReply, loginomFeedMetadata",
-    "save": "#1484 e92119e1c737828de6858e1452b6deac02adeb95: loginomSaveMetadata",
+    "output": "#1504 e887158b27: nodeResultReply and loginomFeedMetadata; composed with #1471 withLoginomMetadata",
+    "save": "#1484 632435e9c0: loginomSaveMetadata; composed with #1471 withLoginomMetadata",
     "waiting, configuring, reading": "#1471 32f1f5fbe451c71425473cb01087937c686a4a2d: withStepProgress",
-    "nativeNodeFailure, nativeFailureWithoutNode, nativeLaunchMessage": "#1514 2a41d8090ce97099f45775cd8f741d58ccc52f0b: nodeFailureMetadata",
-    "graphConflict": "#1471 32f1f5fbe451c71425473cb01087937c686a4a2d: loginomFeedMetadata with the NODE_GRAPH_CONFLICT code from #1481",
     "busyStart, busyEnd": "#1487 86b8727e3935cae887fe61bc259c0a2636d6bbde: createProtectedOperation",
-    "executing, stalled, resumed": "#1460: withStepProgress with a simulated clock"
+    "executing, stalled, resumed": "#1460: withStepProgress with a simulated clock",
+    "node, failure, graphConflict, nativeFailureWithoutNode, nativeLaunchMessage": "#1471 c67339391b: nodeResultReply, loginomFeedMetadata, withLoginomMetadata",
+    "nativeNodeFailure": "#1514 e883d3c378: loginomFeedMetadata; composed with #1471 withLoginomMetadata"
   },
   "node": {
     "v": 1,
@@ -17,7 +16,7 @@
     "status": "SUCCEEDED",
     "phase": "node_ready",
     "node": {
-      "guid": "node-guid",
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
       "label": "Импорт CSV",
       "type": "imports.text"
     },
@@ -28,7 +27,6 @@
     "limitations": [
       "Output port 0: only 1 of 2400 rows returned. Do not report unseen rows or a complete ranking from this preview. Compute report statistics in nodes and request the needed output."
     ],
-    "kind": "execute",
     "ports": [
       {
         "index": 0,
@@ -56,7 +54,8 @@
           "sampleComplete": false
         }
       }
-    ]
+    ],
+    "kind": "execute"
   },
   "output": {
     "v": 1,
@@ -66,7 +65,7 @@
     "status": "SUCCEEDED",
     "phase": "node_ready",
     "node": {
-      "guid": "node-guid",
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
       "label": "Импорт CSV",
       "type": "imports.text"
     },
@@ -77,7 +76,6 @@
     "limitations": [
       "Output port 0: only 1 of 2400 rows returned. Do not report unseen rows or a complete ranking from this preview. Compute report statistics in nodes and request the needed output."
     ],
-    "kind": "execute",
     "ports": [
       {
         "index": 0,
@@ -112,6 +110,10 @@
         }
       }
     ],
+    "dropped": [
+      "outputConfiguration"
+    ],
+    "kind": "execute",
     "evidence": [
       {
         "kind": "tableRead",
@@ -121,11 +123,7 @@
         "rowCount": 2400,
         "executionId": "exec"
       }
-    ],
-    "outputConfiguration": {
-      "kind": "unavailable",
-      "reason": "configuration_not_confirmed"
-    }
+    ]
   },
   "failure": {
     "v": 1,
@@ -135,7 +133,7 @@
     "status": "FAILED",
     "phase": "node_ready",
     "node": {
-      "guid": "node-guid",
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
       "label": "Импорт CSV",
       "type": "imports.text"
     },
@@ -151,8 +149,7 @@
     "error": {
       "code": "NODE_EXECUTION_FAILED",
       "message": "Loginom не ответил",
-      "source": "loginom",
-      "attribution": "verified_node"
+      "source": "runtime"
     },
     "kind": "execute"
   },
@@ -210,32 +207,124 @@
     "stalledSince": null
   },
   "nativeNodeFailure": {
-    "kind": "node_failed",
-    "message": "В источнике отсутствует столбец «Дата»",
+    "v": 1,
+    "operationId": "native-node",
+    "state": "settled",
+    "attempt": 1,
+    "status": "FAILED",
+    "phase": "node_ready",
     "node": {
-      "document_id": "sales",
-      "workflow_id": "main",
-      "node_id": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}"
-    }
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
+    "error": {
+      "code": "NODE_EXECUTION_FAILED",
+      "message": "В источнике отсутствует столбец «Дата»",
+      "source": "loginom",
+      "attribution": "verified_node",
+      "node": {
+        "document_id": "sales",
+        "workflow_id": "main",
+        "node_id": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}"
+      }
+    },
+    "kind": "execute"
   },
   "nativeFailureWithoutNode": {
-    "kind": "node_failed",
-    "message": "Поле «Выручка» не найдено"
+    "v": 1,
+    "operationId": "native-no-node",
+    "state": "settled",
+    "attempt": 1,
+    "status": "FAILED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
+    "error": {
+      "code": "NODE_EXECUTION_FAILED",
+      "message": "Поле «Выручка» не найдено",
+      "source": "loginom",
+      "attribution": "verified_node"
+    },
+    "kind": "execute"
   },
   "nativeLaunchMessage": {
-    "kind": "post_launch_message",
-    "message": "Нет доступа к источнику"
+    "v": 1,
+    "operationId": "native-after-launch",
+    "state": "settled",
+    "attempt": 1,
+    "status": "FAILED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
+    "error": {
+      "code": "NODE_EXECUTION_FAILED",
+      "message": "Нет доступа к источнику",
+      "source": "loginom",
+      "attribution": "after_launch"
+    },
+    "kind": "execute"
   },
   "graphConflict": {
     "v": 1,
     "operationId": "sales-run",
     "state": "settled",
+    "attempt": 1,
     "status": "NOT_APPLIED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
     "error": {
       "code": "NODE_GRAPH_CONFLICT",
       "message": "The live workflow changed before the action was verified.",
       "source": "runtime"
-    }
+    },
+    "kind": "execute"
   },
   "busyStart": {
     "version": 1,

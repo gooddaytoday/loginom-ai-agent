@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -83,4 +83,21 @@ test("uses the confirmed error code and short reason without inferring a retry l
     "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
   )
   expect(failureReason(russianCopy(), undefined)).toBeUndefined()
+})
+
+test("only a verified native failure supplies a workflow node reference", () => {
+  const node = { document_id: "sales", workflow_id: "main", node_id: "{fc94c88b-6b37-451b-9d57-a9378122d8a3}" }
+  const error = {
+    code: "NODE_EXECUTION_FAILED",
+    message: "Ошибка чтения",
+    source: "loginom",
+    node,
+  }
+  const failure = (attribution: "verified_node" | "after_launch") =>
+    nativeFailure(
+      Option.getOrUndefined(decodeFacts({ ...settled, status: "FAILED", error: { ...error, attribution } })),
+    )
+
+  expect(failure("verified_node")).toEqual({ kind: "node_failed", message: "Ошибка чтения", node })
+  expect(failure("after_launch")).toEqual({ kind: "post_launch_message", message: "Ошибка чтения" })
 })

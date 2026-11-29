@@ -1,3 +1,4 @@
+import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { Effect, Option, Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "./index"
@@ -8,42 +9,39 @@ const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 const positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
-const text = Schema.NonEmptyString
-
+// Keep independently valid fields readable in older or partially recorded history.
 const displayField = <S extends Schema.Constraint>(schema: S) =>
-  Schema.catchDecoding<Schema.optional<S>>(() => Effect.succeed(Option.none()))(Schema.optional(schema))
+  Schema.catchDecoding<S>(() => Effect.succeed(Option.none()))(schema)
 
-// The timeline reads only the display fields of the Loginom metadata v1 receipt.
-const Receipt = Schema.Struct({
-  v: Schema.Literal(1),
-  operationId: text,
-  state: Schema.Literals(["running", "settled"]),
-  status: displayField(Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED", "AMBIGUOUS"])),
-  kind: displayField(Schema.Literals(["add", "configure", "execute", "export", "read", "save"])),
-  node: displayField(Schema.Struct({ guid: text, label: Schema.String, type: text })),
-  attempt: displayField(positive),
-  error: displayField(
-    Schema.Struct({
-      code: Schema.String,
-      message: Schema.String,
-      source: Schema.Literals(["loginom", "runtime", "host"]),
-    }),
-  ),
-  ports: displayField(
-    Schema.Array(
-      Schema.Struct({
-        guid: text,
-        index: count,
-        rowCount: count,
-        columnCount: count,
-      }),
-    ),
-  ),
-  files: displayField(Schema.Array(Schema.Struct({ artifactId: text, name: Schema.String, bytes: count }))),
-  evidence: displayField(Schema.Array(Schema.Unknown)),
+const { v, operationId, state, status, kind, node, attempt, error, ports, files, evidence, busy } =
+  LoginomMetadata.fields
+
+// C3.12 adds a reference within a verified native error, separately from the receipt's display node.
+const nodeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
+const guid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+const NativeNode = Schema.Struct({
+  document_id: nodeIdentity,
+  workflow_id: nodeIdentity,
+  node_id: Schema.String.check(Schema.isPattern(new RegExp(`^(?:\\{${guid}\\}|${guid})$`, "i"))),
+})
+const displayError = Schema.Struct({
+  ...error.schema.members[0].fields,
+  node: displayField(Schema.optional(NativeNode)),
 })
 
-const decodeSaved = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal("saved"), path: text }))
+const Receipt = Schema.Struct({
+  v,
+  operationId,
+  state,
+  status: displayField(status),
+  kind: displayField(kind),
+  node: displayField(node),
+  attempt: displayField(attempt),
+  error: displayField(Schema.optional(displayError)),
+  ports: displayField(ports),
+  files: displayField(files),
+  evidence: displayField(evidence),
+})
 
 const Progress = Schema.Struct({
   version: Schema.Literal(1),
@@ -60,37 +58,8 @@ const Progress = Schema.Struct({
   ),
 })
 
-const BusyProgress = Schema.Struct({
-  busy: Schema.Struct({
-    version: Schema.Literal(1),
-    windowId: Schema.String.check(Schema.isUUID()),
-    operationId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/)),
-    active: Schema.Boolean,
-  }),
-})
-
-const nativeMessage = text.check(Schema.isMaxLength(1000))
-const nativeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
-const guid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
-
-const NativeFailure = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("node_failed"),
-    message: nativeMessage,
-    node: Schema.optional(
-      Schema.Struct({
-        document_id: nativeIdentity,
-        workflow_id: nativeIdentity,
-        node_id: Schema.String.check(Schema.isPattern(new RegExp(`^(?:\\{${guid}\\}|${guid})$`, "i"))),
-      }),
-    ),
-  }),
-  Schema.Struct({ kind: Schema.Literal("post_launch_message"), message: nativeMessage }),
-])
-
-export const decodeBusy = Schema.decodeUnknownOption(BusyProgress)
-
-export const decodeNativeFailure = Schema.decodeUnknownOption(NativeFailure)
+// The live progress producer also sends the busy field before a terminal receipt exists.
+export const decodeBusy = Schema.decodeUnknownOption(Schema.Struct({ busy }))
 
 export const decodeFacts = Schema.decodeUnknownOption(Receipt)
 
@@ -99,11 +68,25 @@ export const decodeProgress = Schema.decodeUnknownOption(Progress)
 type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
 
 function savedPath(facts?: Facts) {
-  for (const item of facts?.evidence ?? []) {
-    const saved = decodeSaved(item)
+  return facts?.evidence?.find((item) => item.kind === "saved")?.path
+}
 
-    if (Option.isSome(saved)) return saved.value.path
-  }
+export function nativeFailure(facts?: Facts) {
+  const error = facts?.error
+
+  if (
+    facts?.state !== "settled" ||
+    facts.status === "SUCCEEDED" ||
+    error?.source !== "loginom" ||
+    error.code !== "NODE_EXECUTION_FAILED" ||
+    !error.message.trim()
+  )
+    return
+
+  if (error.attribution === "after_launch") return { kind: "post_launch_message", message: error.message } as const
+
+  if (error.attribution === "verified_node")
+    return { kind: "node_failed", message: error.message, node: error.node } as const
 }
 
 function operation(facts?: Facts) {

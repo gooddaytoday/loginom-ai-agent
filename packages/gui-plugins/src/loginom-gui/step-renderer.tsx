@@ -9,12 +9,12 @@ import type definition from "./index"
 import {
   decodeBusy,
   decodeFacts,
-  decodeNativeFailure,
   decodeProgress,
   failureReason,
   failureTitle,
   hostFailureTitle,
   loginomStepPhrase,
+  nativeFailure,
   stepDetails,
 } from "./step-phrase"
 
@@ -54,9 +54,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("step.label")
     },
     separate: true,
-    handlesFailure: (metadata, error) =>
-      Option.isSome(decodeNativeFailure(metadata.loginom)) ||
-      Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom))) ?? hostFailureTitle(ctx, error)),
+    handlesFailure: (metadata, error) => {
+      const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+      return Boolean(nativeFailure(facts) ?? failureReason(ctx, facts) ?? hostFailureTitle(ctx, error))
+    },
     render: (props) => <Step {...props} />,
   })
 }
@@ -79,7 +80,7 @@ function Step(props: ToolRendererProps) {
   )
 
   const busy = createMemo(
-    () => running() && Option.getOrUndefined(decodeBusy(props.metadata.loginom))?.busy.active === true,
+    () => running() && Option.getOrUndefined(decodeBusy(props.metadata.loginom))?.busy?.active === true,
   )
 
   const [showSpinner, setShowSpinner] = createSignal(false)
@@ -101,7 +102,7 @@ function Step(props: ToolRendererProps) {
 
   const title = () => {
     if (failed()) {
-      const native = Option.getOrUndefined(decodeNativeFailure(props.metadata.loginom))
+      const native = nativeFailure(facts())
       if (native) return ctx.t(`failure.${native.kind}`, { message: native.message })
       return hostFailureTitle(ctx, props.error) ?? failureTitle(ctx, facts())
     }
