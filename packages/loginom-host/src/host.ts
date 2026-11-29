@@ -20,7 +20,8 @@ import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
-import { decodeFolderListings, type FolderReadResult, packageConnectionError, ReadFolder } from "./package-folder"
+import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
+import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
@@ -331,6 +332,7 @@ export async function createLoginomHost(options: {
       },
     )
   type Runtime = Awaited<ReturnType<typeof supervise>>
+  const readyRuntimes = new WeakMap<Promise<Runtime>, Runtime>()
   function retain(generation: { children: Map<string, Promise<Runtime>> }, chat: string, child: Promise<Runtime>) {
     const tracked = child.then((runtime) => {
       const closing: { requested: boolean; promise?: Promise<void> } = { requested: false }
@@ -340,7 +342,7 @@ export async function createLoginomHost(options: {
         lost.add(chat)
         generation.children.delete(chat)
       })
-      return {
+      const ready = {
         ...runtime,
         close() {
           closing.requested = true
@@ -351,6 +353,8 @@ export async function createLoginomHost(options: {
           return closing.promise
         },
       }
+      readyRuntimes.set(tracked, ready)
+      return ready
     })
     generation.children.set(chat, tracked)
     tracked.catch(() => {
@@ -377,7 +381,7 @@ export async function createLoginomHost(options: {
   async function launch(
     connection: ActiveConnection,
     chat: string,
-    purpose: "validation" | "dashboard" | "chat" | { packageFolder: string; packageQuery?: string },
+    purpose: "validation" | "dashboard" | "chat" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput },
     signal?: AbortSignal,
     deadline?: number,
     validationHttpCache = false,
@@ -485,6 +489,7 @@ export async function createLoginomHost(options: {
         validation,
         packageFolder,
         packageQuery: typeof purpose === "object" ? purpose.packageQuery : undefined,
+        packageUpload: typeof purpose === "object" ? purpose.packageUpload : undefined,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -670,7 +675,33 @@ export async function createLoginomHost(options: {
     }
   }
   const packageState = join(root, "package-list")
-  let packageRead: { controller: AbortController; pending: Promise<FolderReadResult> } | undefined
+  let packageRead: AbortController | undefined
+  let packageTail: Promise<Awaited<ReturnType<typeof performPackageStorage>>> | undefined
+  const packageOperations = new Set<AbortController>()
+
+  function enqueuePackageStorage(input: ReadFolder | UploadInput, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const controller = new AbortController()
+    if ("folder" in input) {
+      packageRead?.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
+      packageRead = controller
+    }
+    const operation = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    const previous = packageTail
+    const pending = (async () => {
+      await previous?.catch(() => undefined)
+      const ready = await performPackageStorage(input, operation)
+      operation.throwIfAborted()
+      return ready
+    })()
+    packageTail = pending
+    packageOperations.add(controller)
+    return pending.finally(() => {
+      packageOperations.delete(controller)
+      if (packageRead === controller) packageRead = undefined
+      if (packageTail === pending) packageTail = undefined
+    })
+  }
   async function retainPackageDiagnostics() {
     const recent = 10
     const files = await readdir(packageState)
@@ -692,24 +723,25 @@ export async function createLoginomHost(options: {
       await rename(temporary, log)
     }
   }
-  async function performFolderRead(input: ReadFolder, signal: AbortSignal) {
+  async function performPackageStorage(input: ReadFolder | UploadInput, signal: AbortSignal) {
     signal.throwIfAborted()
+    const purpose = "folder" in input
+      ? { packageFolder: input.folder, packageQuery: input.query }
+      : { packageFolder: "/user", packageUpload: input }
     const chat = randomUUID()
     const lease = service.acquire(chat)
     if (!lease) {
-      throw Error(packageConnectionError(await service.api.status()) ?? "LOGINOM_CONNECTION_NOT_READY")
+      const status = await service.api.status()
+      if (status.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      throw Error(packageConnectionError(status) ?? "LOGINOM_CONNECTION_NOT_READY")
     }
     try {
       const current = generations.get(input.generation)
       if (!current || lease.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
-      const runtime = await launch(current.connection, chat, { packageFolder: input.folder, packageQuery: input.query }, signal)
+      const runtime = await launch(current.connection, chat, purpose, signal)
       await runtime.close()
       signal.throwIfAborted()
-      return decodeFolderListings({
-        listings: "listings" in runtime.ready ? runtime.ready.listings : undefined,
-        skippedFolders: "skippedFolders" in runtime.ready ? runtime.ready.skippedFolders : undefined,
-        truncated: "truncated" in runtime.ready ? runtime.ready.truncated : undefined,
-      }, input)
+      return runtime.ready
     } finally {
       lease.release()
       await retainPackageDiagnostics().catch(() => undefined)
@@ -720,7 +752,7 @@ export async function createLoginomHost(options: {
     service.beginClose()
     resourceController.abort()
     for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))
-    packageRead?.controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
+    for (const controller of packageOperations) controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
   }
   async function windowRequest(sessionID: string, operation: "placeWindow" | "showWindow", bounds?: WindowBounds) {
     if (options.headless) return "no-window"
@@ -788,23 +820,20 @@ export async function createLoginomHost(options: {
     async readPackageFolders(input: ReadFolder, signal?: AbortSignal) {
       signal?.throwIfAborted()
       if (!Schema.is(ReadFolder)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-      const previous = packageRead
-      previous?.controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
-      const controller = new AbortController()
-      const reading = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-      // The next login waits for the previous worker to finish logout and exit.
-      const pending = (async () => {
-        await previous?.pending.catch(() => undefined)
-        return performFolderRead(input, reading)
-      })()
-      packageRead = { controller, pending }
-      try {
-        const listings = await pending
-        reading.throwIfAborted()
-        return listings
-      } finally {
-        if (packageRead?.controller === controller) packageRead = undefined
-      }
+      const ready = await enqueuePackageStorage(input, signal)
+      return decodeFolderListings({
+        listings: "listings" in ready ? ready.listings : undefined,
+        skippedFolders: "skippedFolders" in ready ? ready.skippedFolders : undefined,
+        truncated: "truncated" in ready ? ready.truncated : undefined,
+      }, input)
+    },
+    async uploadPackage(input: UploadInput, signal?: AbortSignal) {
+      if (!Schema.is(UploadInput)(input) || !validUpload(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const ready = await enqueuePackageStorage(input, signal)
+      const uploaded = "uploaded" in ready ? ready.uploaded : undefined
+      if (!Schema.is(Package)(uploaded) || uploaded.path !== "/user/" + input.name || uploaded.name !== input.name)
+        throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
+      return uploaded
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
@@ -835,7 +864,7 @@ export async function createLoginomHost(options: {
     async close() {
       beginClose()
       await verifiedResources
-      await Promise.allSettled([...dashboardOperations.values(), packageRead?.pending])
+      await Promise.allSettled([...dashboardOperations.values(), packageTail])
       await service.close()
       // Startup failures and retired or unexpectedly exited children retain
       // cleanup uncertainty even if a later runtime succeeds.
@@ -986,6 +1015,23 @@ export async function createLoginomHost(options: {
       const current = generations.get(generation)
       if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
       return inputs.admit(`${generation}:${chat}`, userMessage, files, `/${current.connection.username}`)
+    },
+    async packageState(sessionID: string) {
+      const chat = createHash("sha256").update(sessionID).digest("hex")
+      const { generation } = await service.api.status()
+      if (lost.has(chat) || stale.has(chat)) return null
+      const child = generations.get(generation)?.children.get(chat)
+      if (!child) {
+        if ([...generations.values()].some((entry) => entry.children.has(chat))) return null
+        return { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+      }
+      const ready = readyRuntimes.get(child)
+      if (!ready) return null
+      const result = await ready.request("packageState", undefined, 5000).catch(() => null)
+      if ((await service.api.status()).generation !== generation || generations.get(generation)?.children.get(chat) !== child
+        || lost.has(chat) || stale.has(chat))
+        return null
+      return result
     },
     hasRuntime(generation: number, chat: string) {
       return generations.get(generation)?.children.has(chat) === true

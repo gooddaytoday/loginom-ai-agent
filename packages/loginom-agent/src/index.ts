@@ -3,7 +3,14 @@
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { join } from "node:path"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
-import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
+import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
+import {
+  ConnectionSettingsRpc,
+  InstructionsDefinition,
+  instructionsBytes,
+  instructionsMaxBytes,
+} from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
@@ -25,6 +32,7 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
+import { packageStateRpc } from "./package-state-contract"
 import {
   classify,
   declinedText,
@@ -51,6 +59,12 @@ export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
+
+export const instructionsKey = "profile-instructions"
+
+export function profileInstructions(text: unknown) {
+  return typeof text === "string" && text.trim() && instructionsBytes(text) <= instructionsMaxBytes ? text : undefined
+}
 
 // The wizard's RPC: grant a profile to one prompt and admit it. The UI is stage C.
 const runner = {
@@ -141,9 +155,15 @@ const permission = {
   events: {},
 } as const
 
-export default Plugin.define({
-  id: "loginom.product",
+export const pluginID = "loginom.product"
+
+export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+  id: pluginID,
   setup: async (ctx) => {
+    const readInstructions = async () => {
+      const text = await ctx.storage.get(instructionsKey)
+      return { text: typeof text === "string" ? text : "" }
+    }
     const pending = new Map<string, { sessionID: string; profile: Grant }>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
@@ -563,6 +583,13 @@ export default Plugin.define({
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    await ctx.rpc.register(InstructionsDefinition, {
+      read: readInstructions,
+      save: async ({ text }) => {
+        await ctx.storage.set(instructionsKey, text)
+        return { text }
+      },
+    })
     await ctx.rpc.register(preflight, {
       check: async (value) => {
         const code = await ServiceHost.preflight((value as { automation: boolean }).automation)
@@ -580,12 +607,41 @@ export default Plugin.define({
       },
     })
     await ctx.rpc.register(Packages, packageListHandlers())
+    await ctx.rpc.register(UploadRpc, {
+      async upload(input, call) {
+        try {
+          const result = await ServiceHost.uploadPackage(input, call.signal)
+          if (Schema.is(Package)(result)) return result
+        } catch (error) {
+          call.signal.throwIfAborted()
+          if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
+            return call.error("connection_changed", "Loginom connection changed")
+          if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+            return call.error("name_taken", "Package name is already in use")
+          if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
+            return call.error("session_limit", "All Loginom sessions are in use")
+          if (error instanceof Error && [
+            "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
+          ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
+        }
+        return call.error("unavailable", "Package upload not confirmed")
+      },
+    })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
         await bound(input.sessionID)
         await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkWriteOutcome(input)
+      },
+    })
+    await ctx.rpc.register(packageStateRpc, {
+      snapshot: async (value, call) => {
+        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
+          return call.error("invalid_session", "A conversation ID is required", {})
+        if (!(await ownsSession(value.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return ServiceHost.packageState(value.sessionID)
       },
     })
     await ctx.rpc.register(permission, {
