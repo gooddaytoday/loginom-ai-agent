@@ -25,6 +25,7 @@ import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
   ComposerNoteHandler,
+  BuiltinProviderSetup,
   Page,
   QuestionRenderer,
   ToolRenderer,
@@ -840,6 +841,9 @@ function createHost(input: HostInput) {
 
         if (registry.id === ComposerNoteHandler.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add composer note handlers")
+
+        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add provider setup forms")
 
         let active = toolRenderer
         let claimed: string | undefined
