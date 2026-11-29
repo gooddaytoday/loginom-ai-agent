@@ -153,6 +153,7 @@ export default function Picker(props: {
       onCleanup(() => controller.abort())
       void (async () => {
         let cursor: string | undefined
+        let truncated = false
         let found: Listing = { folders: [], packages: [], slow: false }
 
         try {
@@ -161,11 +162,12 @@ export default function Picker(props: {
 
             if (signal.aborted) return
             cursor = page.cursor
+            truncated ||= page.truncated === true
             found = { folders: [], packages: [...found.packages, ...page.packages], slow: found.slow || page.slow }
             setSearchResult(found)
           } while (cursor)
 
-          setSearchStatus("done")
+          setSearchStatus(truncated ? "error" : "done")
         } catch (error) {
           if (signal.aborted) return
 

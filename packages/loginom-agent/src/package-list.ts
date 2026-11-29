@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import type { ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import type { FolderReadResult } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { ServiceHost } from "./host"
 import type { Definition, Search } from "./package-list-contract"
@@ -9,96 +9,89 @@ type Continuation = {
   folder: string
   text: string
   generation: number
-  pending: readonly string[]
+  read: FolderReadResult
+  index: number
   expires: number
-  reading: boolean
 }
 
 const normalize = (text: string) => text.normalize("NFC").toLocaleLowerCase("ru")
 const isCode = (error: unknown, code: string) => error instanceof Error && error.message === code
 
+function readError(cause: unknown, pinned: boolean) {
+  if (pinned && isCode(cause, "LOGINOM_GENERATION_UNAVAILABLE"))
+    return ["connection_changed", ru.connectionChanged] as const
+  if (isCode(cause, "LOGINOM_SESSION_LIMIT")) return ["session_limit", ru.sessionLimit] as const
+  if (isCode(cause, "LOGINOM_CONFIG_REQUIRED")) return ["not_connected", ru.notConnected] as const
+  if (isCode(cause, "LOGINOM_RECOVERY_REQUIRED")) return ["recovering", ru.recovering] as const
+  if (isCode(cause, "LOGINOM_CONNECTION_NOT_READY")) return ["connecting", ru.connecting] as const
+  if (isCode(cause, "LOGINOM_RUNTIME_START_FAILED") || isCode(cause, "LOGINOM_STORE_READ_FAILED"))
+    return ["connection_failed", ru.connectionFailed] as const
+  if (isCode(cause, "LOGINOM_LOGOUT_UNCONFIRMED") || isCode(cause, "LOGINOM_RUNTIME_CLEANUP_FAILED"))
+    return ["unavailable", ru.cleanupFailed] as const
+  if (isCode(cause, "LOGINOM_PACKAGE_FOLDER_CANCELLED")) return ["cancelled", ru.cancelled] as const
+  return ["unavailable", ru.unavailable] as const
+}
+
 export function packageListHandlers(host = ServiceHost.packageFolders): RpcHandlers<typeof Definition> {
   const continuations = new Map<string, Continuation>()
-
-  async function read(input: ReadFolder, signal: AbortSignal) {
+  async function checkGeneration(signal: AbortSignal, expected?: number) {
     signal.throwIfAborted()
-    if (await host.generation() !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
-    const result = await host.read(input, signal)
-    if (await host.generation() !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+    const generation = await host.generation()
     signal.throwIfAborted()
-    return result
-  }
-
-  function readError(cause: unknown) {
-    if (isCode(cause, "LOGINOM_GENERATION_UNAVAILABLE")) return ["connection_changed", ru.connectionChanged] as const
-    if (isCode(cause, "LOGINOM_SESSION_LIMIT")) return ["session_limit", ru.sessionLimit] as const
-    return ["unavailable", ru.unavailable] as const
+    if (expected !== undefined && expected !== generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+    return generation
   }
 
   return {
-    async list(input, { signal, error }) {
+    async list({ folder, generation: expected }, { signal, error }) {
       try {
-        return await read(input, signal)
+        const generation = await checkGeneration(signal, expected)
+        const { listings: [listing] } = await host.read({ folder, generation }, signal)
+        if (expected !== undefined) await checkGeneration(signal, expected)
+        if (!listing) throw Error("LOGINOM_REPLY_INVALID")
+        return listing
       } catch (cause) {
         signal.throwIfAborted()
-        const [type, message] = readError(cause)
+        const [type, message] = readError(cause, expected !== undefined)
         return error(type, message)
       }
     },
-    async search({ folder, text, recursive, generation, cursor }: Search, { signal, error }) {
+    async search({ folder, text, recursive, cursor, generation: expected }: Search, { signal, error }) {
       const query = normalize(text.trim())
       const continuation = cursor ? continuations.get(cursor) : undefined
-      if (
-        cursor &&
-        (!recursive ||
-          !continuation ||
-          continuation.folder !== folder ||
-          continuation.text !== query ||
-          continuation.generation !== generation ||
-          continuation.expires <= Date.now() ||
-          continuation.reading)
-      )
-        return error("search_expired", ru.searchExpired)
-      if (continuation) continuation.reading = true
+      if (cursor && (!recursive || !continuation || continuation.folder !== folder || continuation.text !== query ||
+        continuation.expires <= Date.now())) return error("search_expired", ru.searchExpired)
+      if (cursor) continuations.delete(cursor)
       try {
+        const generation = await checkGeneration(signal, expected)
+        if (continuation && continuation.generation !== generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+        const read = continuation?.read ?? await host.read({ folder, generation, ...(recursive ? { query: text } : {}) }, signal)
+        if (!continuation && expected !== undefined) await checkGeneration(signal, expected)
         signal.throwIfAborted()
-        const [current, ...remaining] = continuation?.pending ?? [folder]
-        if (!current) return error("search_expired", ru.searchExpired)
+        const index = continuation?.index ?? 0
+        const result = read.listings[index]
+        if (!result) throw Error("LOGINOM_REPLY_INVALID")
+        const entries = result.entries.filter((entry) => entry.kind === "package").filter((entry) => normalize(entry.name).includes(query))
+        const page = {
+          folder: result.folder, entries, slow: result.slow,
+          ...(read.truncated ? { truncated: true as const } : {}),
+          ...(read.skippedFolders.length ? { skippedFolders: read.skippedFolders } : {}),
+        }
+        if (index + 1 >= read.listings.length) return page
 
-        const result = await read({ folder: current, generation }, signal)
-        signal.throwIfAborted()
-        const entries = result.entries
-          .filter((entry) => entry.kind === "package")
-          .filter((entry) => normalize(entry.name).includes(query))
-        const children = recursive
-          ? result.entries.filter((entry) => entry.kind === "folder").map((entry) => entry.path)
-          : []
-        const pending = [...children, ...remaining]
-
-        if (cursor) continuations.delete(cursor)
-        if (!pending.length) return { folder: current, entries, slow: result.slow }
-        // Cursor state stays on the server and is bounded per Location.
         const next = randomUUID()
-        continuations.set(next, {
-          folder,
-          text: query,
-          generation,
-          pending,
-          expires: Date.now() + 5 * 60_000,
-          reading: false,
-        })
+        continuations.set(next, { folder, text: query, generation, read, index: index + 1, expires: Date.now() + 5 * 60_000 })
         if (continuations.size > 64) {
           const oldest = continuations.keys().next().value
           if (oldest) continuations.delete(oldest)
         }
-        return { folder: current, entries, slow: result.slow, cursor: next }
+        return { ...page, cursor: next }
       } catch (cause) {
-        if (cursor && (signal.aborted || isCode(cause, "LOGINOM_GENERATION_UNAVAILABLE"))) continuations.delete(cursor)
         signal.throwIfAborted()
-        const [type, message] = readError(cause)
+        if (expected === undefined && continuation && isCode(cause, "LOGINOM_GENERATION_UNAVAILABLE"))
+          return error("search_expired", ru.searchExpired)
+        const [type, message] = readError(cause, expected !== undefined)
         return error(type, message)
-      } finally {
-        if (continuation) continuation.reading = false
       }
     },
   }

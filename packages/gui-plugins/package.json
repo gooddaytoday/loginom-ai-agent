@@ -10,7 +10,9 @@
     "./main": "./src/main.ts",
     "./loginom-gui/contract": "./src/loginom-gui/contract.ts",
     "./terminal": "./src/terminal/index.ts",
-    "./debug/options": "./src/debug/options.ts"
+    "./debug/options": "./src/debug/options.ts",
+    "./loginom-gui/contract": "./src/loginom-gui/contract.ts",
+    "./updater/proxy-preference": "./src/updater/proxy-preference.ts"
   },
   "scripts": {
     "typecheck": "bun check --no-script -b",
