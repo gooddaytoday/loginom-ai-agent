@@ -75,6 +75,26 @@ test('reads the conversation draft even when another package is active', async (
   assert.equal((await snapshot()).modifiedDetectedAt, 300);
 });
 
+test('a confirmed Save separates edits even when polling misses the clean state', async () => {
+  const { snapshot, data, owned } = fixture();
+  owned.PackageFileName = 'user/result.lgp';
+  data.time = 1000;
+  data.modified = true;
+  assert.equal((await snapshot()).modifiedDetectedAt, 1000);
+
+  // Loginom saves the clean package before another edit, between RPC polls.
+  data.time = 2000;
+  data.modified = false;
+  const lastSave = { path: '/user/result.lgp', confirmedAt: data.time };
+  data.time = 3000;
+  data.modified = true;
+  assert.deepEqual(await snapshot(lastSave), {
+    open: true, path: lastSave.path, modified: true, modifiedDetectedAt: 3000, lastSave, staleForSeconds: null,
+  });
+  data.time = 4000;
+  assert.equal((await snapshot(lastSave)).modifiedDetectedAt, 3000);
+});
+
 test('reports confirmed Save independently of current dirty state and package closure', async () => {
   const { snapshot, data, owned, packages } = fixture();
   owned.PackageFileName = 'user\\result.lgp';

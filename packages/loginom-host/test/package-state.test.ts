@@ -24,7 +24,7 @@ test("reads only the ready runtime owned by the conversation", async () => {
     staleForSeconds: 2,
   }
   await mkdir(join(resources, "bin"), { recursive: true })
-  await symlink(node, join(resources, "bin/node"))
+  await symlink(node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
   await stageKnowledgeFixture(resources)
   await Bun.write(join(resources, "resource-manifest.json"), "{}")
   await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `

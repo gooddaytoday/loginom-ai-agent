@@ -119,7 +119,11 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
     }
     if (observation?.open === false || observation?.modified === false) dirty = undefined;
     const at = now();
-    if (observation?.modified === true && dirty?.identity !== identity) dirty = { identity, at };
+    const savedAt = lastSave?.path === observation?.path ? lastSave?.confirmedAt : undefined;
+    if (observation?.modified === true
+      && (dirty?.identity !== identity || (savedAt !== undefined && dirty.savedAt !== savedAt))) {
+      dirty = { identity, at, savedAt };
+    }
     const snapshot = {
       open: observation?.open ?? null,
       path: observation?.path ?? null,
