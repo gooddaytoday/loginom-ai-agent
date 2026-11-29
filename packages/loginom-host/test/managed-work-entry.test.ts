@@ -632,7 +632,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await checkStepState(sessionID, "lost-write"))
       .toMatchObject({ state: "observed", retryAvailable: true })
     expect(await run.call("dock_node_apply", { operation_id: "next" }, "msg_original")).toMatchObject({ content: [] })
-    await expect(run.call("fixture", { failAfterDispatch: true }, "msg_original")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    const uncertain = await run
+      .call("fixture", { failAfterDispatch: true }, "msg_original")
+      .catch((error: unknown) => error)
+    expect(uncertain).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     expect(await checkStepState(sessionID, "lost-write")).toEqual({ state: "unavailable", retryAvailable: false })
     await run.release()
     const next = await LoginomHost.acquire(sessionID)
