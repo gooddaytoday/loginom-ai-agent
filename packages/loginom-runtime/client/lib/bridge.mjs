@@ -1002,9 +1002,9 @@ export async function createBridge(config, session, { browserTransport: managedB
     };
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const reply=await callTool(request,extra);
-      const delivered=await presentDeliveredNode(reply,request.params.name);
-      return userProfile && ['local','action'].includes(catalog.routes.get(request.params.name))
-        ?boundedUserToolReply(delivered,{tool:request.params.name,operationId:request.params.arguments?.operation_id}):delivered;
+      const delivered=userProfile && ['local','action'].includes(catalog.routes.get(request.params.name))
+        ?boundedUserToolReply(reply,{tool:request.params.name,operationId:request.params.arguments?.operation_id}):reply;
+      return presentDeliveredNode(delivered,request.params.name);
     });
     return { server, catalog,
       packageState(context, busy) {
@@ -1033,8 +1033,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       async applyWithScanReceipt(args,receipt,extra) {
         const tool='dock_node_apply';
         const reply=await callTool({params:{name:tool,arguments:args}},extra,null,receipt);
-        const delivered=await presentDeliveredNode(reply,tool);
-        return boundedUserToolReply(delivered,{tool,operationId:args.operation_id});
+        return presentDeliveredNode(boundedUserToolReply(reply,{tool,operationId:args.operation_id}),tool);
       },
       async prepareLocalPackage(args,pair,extra) {
         if(!userProfile||!actionRuntime||!config.storageDirectories||args?.intent!=='open_package'

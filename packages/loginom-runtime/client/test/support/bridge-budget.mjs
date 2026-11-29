@@ -371,10 +371,11 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
    sample:Array.from({length:100},()=>[{type:'string',is_null:false,value:'x'.repeat(600),precision:'source_text'}])});
   const nearLimitOriginal=JSON.stringify(worker);
   const nearLimit=await call('dock_node_wait',{operation_id:worker.operation_id});
-  assert.ok(size(nearLimit)<=46000);
-  assert.equal(nearLimit.isError,true);
-  assert.equal(parse(nearLimit).error.code,'USER_RESPONSE_BUDGET');
-  assert.equal(parse(nearLimit).original_operation_id,worker.operation_id);
+  // Feed metadata is not model delivery: a compacted preview still reaches the model.
+  assert.notEqual(nearLimit.isError,true);
+  assert.ok(size({...nearLimit,_meta:undefined})<=46000);
+  assert.ok(parse(nearLimit).output.ports[0].sample.length>0);
+  assert.equal(nearLimit._meta.loginom.operationId,worker.operation_id);
   assert.equal(JSON.stringify(worker),nearLimitOriginal);
   const rechecked=parse(await call('dock_operation_inspect',{operation_id:worker.operation_id}));
   assert.equal(rechecked.output.outcome.status,'SUCCEEDED');
