@@ -2,14 +2,36 @@ export * as PluginProduct from "./product.js"
 
 // Fork seam U1 (catalog CAT-07): the Loginom AI Agent product plugin is built in, runs last in `post`, and its ID is
 // guarded against config removals and reserved against packages that claim it.
-import LoginomAgent, { Dashboard } from "@loginom-ai-agent/loginom-agent"
+import LoginomAgent, {
+  Dashboard,
+  isModelServerID,
+  modelServerFetch,
+  modelServerHandlers,
+  ModelServerRpc,
+  registerWindowRpc,
+} from "@loginom-ai-agent/loginom-agent"
+import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Stream } from "effect"
+import { Config } from "../config.js"
+import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
+import { ManagedPolicy } from "../managed-policy.js"
+import { ModelResolver } from "../model-resolver.js"
+import { ModelsDev } from "../models-dev.js"
+import { Provider } from "../provider.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 
 const product = PluginPromise.fromPromise(LoginomAgent)
+
+ModelResolver.registerTransportFetch((model) => {
+  if (
+    isModelServerID(model.providerID) &&
+    Provider.packageName(model.package) === "@opencode/ai/providers/openai-compatible"
+  )
+    return modelServerFetch
+})
 
 // No formatter runs in a dashboard's work folder, whatever the config says (B2.9d, guarantee G1): a formatter loads
 // its own config from the folder of the file it formats (Prettier runs `src/.prettierrc.cjs`), and there the model
@@ -24,7 +46,92 @@ export const plugins: readonly InternalPlugin[] = [
         yield* formatter.transform((editor) => {
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
         })
+        yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         yield* product.effect(ctx)
+        const config = yield* Config.Service
+        const credential = yield* Credential.Service
+        const models = yield* ModelsDev.Service
+        const allowed = (id: string) =>
+          config
+            .entries()
+            .pipe(
+              Effect.map(
+                (entries) =>
+                  ManagedPolicy.decision(ManagedPolicy.statements(entries), "integration.connect", id) !== "deny",
+              ),
+            )
+        const mutate = <A, E>(edit: (profile: Config.ProfileEditor) => Effect.Effect<A, E>) =>
+          config.withProfileUpdate
+            ? config.withProfileUpdate((profile) => Effect.uninterruptible(edit(profile)))
+            : Effect.fail("Config updates are unavailable")
+        const modelServer = yield* ctx.rpc
+          .register(
+            ModelServerRpc,
+            modelServerHandlers({
+              catalogAvailable: models.remoteAvailable ?? Effect.succeed(false),
+              allowed,
+              save: (id, provider, key) =>
+                mutate((editor) =>
+                  Effect.gen(function* () {
+                    const profile = yield* editor.read()
+                    const providerID =
+                      Object.entries(profile?.providers ?? {}).find(
+                        ([existing, value]) =>
+                          isModelServerID(existing) && value.settings?.baseURL === provider.settings?.baseURL,
+                      )?.[0] ?? id
+                    if (!(yield* allowed(providerID))) return
+                    const integrationID = Integration.ID.make(providerID)
+                    const previous = yield* credential.list(integrationID)
+                    const active = key ? previous.find((entry) => entry.value.type === "key") : undefined
+                    const value = key ? Credential.Key.make({ type: "key", key }) : undefined
+                    const stored =
+                      value && !active
+                        ? yield* credential.create({
+                            integrationID,
+                            value,
+                          })
+                        : undefined
+                    yield* editor
+                      .update({ providers: { [providerID]: provider } })
+                      .pipe(Effect.onError(() => (stored ? credential.remove(stored.id) : Effect.void)))
+                    if (active && value) {
+                      yield* credential.update(active.id, { value })
+                      yield* credential.activate(active.id)
+                    }
+                    yield* Effect.forEach(
+                      previous.filter((entry) => entry.id !== active?.id),
+                      (entry) => credential.remove(entry.id),
+                    )
+                    return providerID
+                  }),
+                ),
+              remove: (id) =>
+                mutate((editor) =>
+                  Effect.gen(function* () {
+                    const profile = yield* editor.read()
+                    const stored = yield* credential.list(Integration.ID.make(id))
+                    yield* Effect.forEach(stored, (entry) => credential.remove(entry.id))
+                    if (!profile?.providers?.[id]) return
+                    return yield* editor.update({ providers: { [id]: undefined } }).pipe(
+                      Effect.as(undefined),
+                      Effect.catch((error) =>
+                        stored.length
+                          ? Effect.succeed("modelServerRemoveProfileFailed" as const)
+                          : Effect.fail(error),
+                      ),
+                    )
+                  }),
+                ),
+            }),
+          )
+          .pipe(Effect.orDie)
+        if (models.remoteAvailabilityChanges)
+          yield* models.remoteAvailabilityChanges.pipe(
+            Stream.runForEach((available) =>
+              modelServer.events.emit("catalogAvailabilityChanged", { available }).pipe(Effect.ignore),
+            ),
+            Effect.forkScoped({ startImmediately: true }),
+          )
       }),
   },
 ]

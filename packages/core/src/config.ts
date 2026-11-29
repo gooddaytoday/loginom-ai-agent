@@ -9,6 +9,7 @@ import type { PlatformError } from "effect/PlatformError"
 import { Directory, Document, Info, type Patch, type Entry, Event } from "@opencode/schema/config"
 import { Credential } from "./credential.js"
 import { Bus } from "./bus.js"
+import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -32,6 +33,17 @@ export function latest<K extends keyof Info>(entries: readonly Entry[], key: K):
     ?.info[key]
 }
 
+type ProfilePatch = Patch & {
+  readonly providers?: Readonly<Record<string, NonNullable<Info["providers"]>[string] | undefined>>
+}
+
+const profileWrites = KeyedMutex.makeUnsafe<string>()
+
+export interface ProfileEditor {
+  readonly read: () => Effect.Effect<Info | undefined, FSUtil.Error>
+  readonly update: (patch: ProfilePatch) => Effect.Effect<void, FSUtil.Error>
+}
+
 export interface Interface {
   /** Returns location config documents and discovery sources from lowest to highest priority. */
   readonly entries: () => Effect.Effect<Entry[]>
@@ -47,7 +59,11 @@ export interface Interface {
    */
   readonly changes: () => Stream.Stream<Watcher.Update>
   /** Updates supported global config fields while preserving unrelated JSONC content. */
-  readonly update?: (patch: Patch) => Effect.Effect<void, FSUtil.Error>
+  readonly update?: (patch: ProfilePatch) => Effect.Effect<void, FSUtil.Error>
+  /** Runs a profile read/modify/write under the shared lock. Use the editor only inside this callback. */
+  readonly withProfileUpdate?: <A, E, R>(
+    edit: (profile: ProfileEditor) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>
   /**
    * Replaces, or clears with `undefined`, the document an integration connection contributes. It loads right after
    * managed policies: its settings layer below remote, user, and project config, while its policies outrank theirs.
@@ -118,25 +134,12 @@ export const testLayer = (
     }),
   )
 
-const profileUpdateLocks = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>()
-
 export const withProfileUpdate = <A, E, R>(directory: string, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const fs = yield* FSUtil.Service
     const resolved = yield* fs.resolve(directory)
     const key = process.platform === "win32" ? resolved.toLowerCase() : resolved
-    return yield* Effect.acquireUseRelease(
-      Effect.sync(() => {
-        const lock = profileUpdateLocks.get(key) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 }
-        lock.users++
-        profileUpdateLocks.set(key, lock)
-        return lock
-      }),
-      (lock) => lock.semaphore.withPermit(effect),
-      (lock) => Effect.sync(() => {
-        if (--lock.users === 0) profileUpdateLocks.delete(key)
-      }),
-    )
+    return yield* effect.pipe(profileWrites.withLock(key))
   })
 
 export const layer = (options?: Options) =>
@@ -490,19 +493,27 @@ export const layer = (options?: Options) =>
       )
       yield* reloadLock.withPermit(reconcile(initial))
 
-      const update = Effect.fn("Config.update")(
-        function* (patch: Patch) {
-          if (patch.shell === undefined && !patch.permissions?.length && !patch.removePermissions?.length) return
-          const candidates = ConfigDiscovery.names.map((name) => path.join(profileDirectory, name))
-          const existing = yield* Effect.filter(candidates, (file) =>
-            fs.stat(file).pipe(
-              Effect.map((info) => info.type === "File"),
-              Effect.catchIf(profileFileMissing, () => Effect.succeed(false)),
-            ),
-          )
-          const fallback = existing.at(-1) ?? path.join(profileDirectory, "loginom-ai-agent.jsonc")
+      const candidates = ConfigDiscovery.names.map((name) => path.join(profileDirectory, name))
+      const fallback = path.join(profileDirectory, "loginom-ai-agent.jsonc")
+      const profileFiles = () =>
+        Effect.filter(candidates, (file) =>
+          fs.stat(file).pipe(
+            Effect.map((info) => info.type === "File"),
+            Effect.catchIf(profileFileMissing, () => Effect.succeed(false)),
+          ),
+        )
+      const profile: ProfileEditor = {
+        read: () =>
+          profileFiles().pipe(
+            Effect.flatMap((files) => loadFile(files.at(-1) ?? fallback)),
+            Effect.provide(context),
+            Effect.map((file) => file?.info),
+          ),
+        update: Effect.fn("Config.update")(function* (patch: ProfilePatch) {
           const permissions = Boolean(patch.permissions?.length || patch.removePermissions?.length)
-          const files = permissions && existing.length ? existing : [fallback]
+          if (patch.shell === undefined && !permissions && !Object.keys(patch.providers ?? {}).length) return
+          const existing = yield* profileFiles()
+          const files = permissions && existing.length ? existing : [existing.at(-1) ?? fallback]
           const documents = yield* Effect.forEach(files, (file) =>
             fs.readFileString(file).pipe(
               Effect.catchIf(profileFileMissing, () => Effect.succeed("{}\n")),
@@ -519,9 +530,13 @@ export const layer = (options?: Options) =>
           )
           if (permissions) yield* reload().pipe(Effect.provide(context))
           else yield* requestReload
-        },
-        (effect) => withProfileUpdate(profileDirectory, effect).pipe(Effect.provide(context)),
-      )
+        }),
+      }
+      const editProfile: NonNullable<Interface["withProfileUpdate"]> = (edit) =>
+        withProfileUpdate(
+          profileDirectory,
+          Effect.suspend(() => edit(profile)),
+        ).pipe(Effect.provideService(FSUtil.Service, fs))
 
       return Service.of({
         entries: Effect.fnUntraced(function* () {
@@ -533,7 +548,8 @@ export const layer = (options?: Options) =>
             agents: Effect.filter(sources.agents, fs.isDir),
           }),
         changes: () => Stream.fromPubSub(updates),
-        update,
+        update: (patch) => editProfile((editor) => editor.update(patch)),
+        withProfileUpdate: editProfile,
         integration: Effect.fn("Config.integration")(function* (integrationID, document) {
           if (isDeepStrictEqual(integrations.get(integrationID), document)) return
           integrations.delete(integrationID)
@@ -638,7 +654,7 @@ function parseDocument(text: string) {
   return document
 }
 
-function patchDocuments(files: readonly { file: string; text: string }[], patch: Patch, permissions: boolean) {
+function patchDocuments(files: readonly { file: string; text: string }[], patch: ProfilePatch, permissions: boolean) {
   const options = { formattingOptions: { tabSize: 2, insertSpaces: true } }
   const documents = files.map((file) => {
     const value = parseDocument(file.text)
@@ -651,6 +667,8 @@ function patchDocuments(files: readonly { file: string; text: string }[], patch:
   if (!fallback) return documents
   if (patch.shell !== undefined)
     fallback.updated = applyEdits(fallback.updated, modify(fallback.updated, ["shell"], patch.shell ?? undefined, options))
+  for (const [id, provider] of Object.entries(patch.providers ?? {}))
+    fallback.updated = applyEdits(fallback.updated, modify(fallback.updated, ["providers", id], provider, options))
 
   const key = (rule: { action: string; resource: string }) => JSON.stringify([rule.action, rule.resource])
   const removed = new Set(patch.removePermissions?.map(key))
