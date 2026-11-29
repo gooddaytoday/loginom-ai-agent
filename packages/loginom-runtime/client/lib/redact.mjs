@@ -46,12 +46,15 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
     return value.replace(logQueries ? logFieldPattern : fieldPattern, part => {
       if (part[0] === '?' || part[0] === '&') return redactQuery(part);
       if (!/^https?:\/\//i.test(part)) return part.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker);
-      const query = part.indexOf('?');
-      const hash = part.indexOf('#');
-      const prefix = query >= 0 && (hash < 0 || query < hash) ? part.slice(0, query) : part;
-      const url = prefix.replace(/^(https?:\/\/)[^/?#]*@/i, '$1')
-        + (prefix === part ? '' : redactQuery(part.slice(query)));
-      return url.replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth/i.test(fragment) ? '#' + marker : fragment);
+      try {
+        const query = part.indexOf('?');
+        const hash = part.indexOf('#');
+        const hasQuery = query >= 0 && (hash < 0 || query < hash);
+        const url = new URL(hasQuery ? part.slice(0, query) : part);
+        if (url.username || url.password) { url.username = ''; url.password = ''; }
+        const result = url.href + (hasQuery ? redactQuery(part.slice(query)) : '');
+        return result.replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth/i.test(fragment) ? '#' + marker : fragment);
+      } catch { return '[URL omitted: invalid]'; }
     });
   }
   function collect(value, depth = 0) {
