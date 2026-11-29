@@ -1,6 +1,7 @@
 import { createMemoryHistory, MemoryRouter } from "@solidjs/router"
 import { render } from "solid-js/web"
 import { AppBaseProviders, AppInterface } from "../../src/app"
+import { loadInitialLocale } from "../../src/runtime/i18n/language"
 import { PlatformProvider, type Platform } from "../../src/runtime/platform/platform"
 import { ServerConnection } from "../../src/runtime/server/registry"
 
@@ -35,10 +36,12 @@ const platform: Platform = {
   restart: async () => undefined,
 }
 
+const locale = await loadInitialLocale()
+
 render(
   () => (
     <PlatformProvider value={platform}>
-      <AppBaseProviders locale="ru">
+      <AppBaseProviders locale={locale}>
         <AppInterface
           canonicalLocalServer={desktop ? undefined : ServerConnection.key(server)}
           servers={[server]}

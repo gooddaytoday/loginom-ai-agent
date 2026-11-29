@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { Schema } from "effect"
 import { Port, type Status } from "../../../loginom-host/src/network-settings-rpc"
 import { serviceProxyStatus } from "../../../loginom-host/src/system-proxy/service-status"
-import { NO_PROVIDER, project, SERVER } from "../utils/app"
+import { NO_PROVIDER, project, seed, SERVER } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
 
 const PortRequest = Schema.Struct({ input: Schema.Struct({ port: Port }) })
@@ -73,6 +73,7 @@ async function settings(
 
     return route.abort()
   })
+  await seed(page, { locale: "ru" })
   await page.goto(
     `/e2e/utils/settings-network.html?${new URLSearchParams({ server: SERVER, platform: web ? "web" : "desktop" })}`,
   )
