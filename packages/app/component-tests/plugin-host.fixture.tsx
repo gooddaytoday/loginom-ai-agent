@@ -9,6 +9,7 @@ import {
   Panel,
   type Appearance,
   type App,
+  type Context,
   type Keybinds,
   type MountedSession,
   type ServerRef,
@@ -1255,7 +1256,7 @@ export function mountPermissionComposer(options?: { broken?: boolean }) {
   const broken: Entry = {
     id: "broken-permission",
     windowEntry: async () => ({
-      default: (ctx) => {
+      default: (ctx: Context) => {
         ctx.add(PermissionDock, {
           id: "broken",
           matches: () => true,
