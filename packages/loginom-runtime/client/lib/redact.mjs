@@ -8,22 +8,27 @@ const oauthField = (value, key) => /^(?:access|refresh)$/i.test(key) &&
   (value.type === 'oauth' || ('access' in value && 'refresh' in value));
 const secretParam = key => secretField(key) || /^(?:key|sig|signature|auth|credential)$/i.test(key);
 
-function redactQuery(query) {
-  for (const key of [...query.keys()]) {
-    if (secretParam(key)) query.set(key, marker);
-  }
+function redactQuery(text) {
+  const hash = text.indexOf('#');
+  const query = hash < 0 ? text : text.slice(0, hash);
+  const suffix = hash < 0 ? '' : text.slice(hash);
+  return query.replace(/([?&])([^?&=]+)=([^&]*)/g, (entry, separator, key) => {
+    const decoded = new URLSearchParams(key + '=').keys().next().value;
+    return decoded && secretParam(decoded) ? separator + key + '=%5Bredacted%5D' : entry;
+  }) + suffix;
 }
 
 // The first match consumes either an entire URL/query or an inline assignment.
 const fields = [
   /https?:\/\/[^\s<>"'`]+/,
-  /[?&][\w%.-]+=[^\s<>"'`]+/,
   /(?:пароль|токен|секретный ключ)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}&]+)/,
   /\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|api[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/,
 ];
+const bareQuery = /[?&][\w%.-]+=[^\s<>"'`]+/;
 const fieldPattern = new RegExp(fields.map(field => field.source).join('|'), 'gi');
+const logFieldPattern = new RegExp([fields[0], bareQuery, ...fields.slice(1)].map(field => field.source).join('|'), 'gi');
 
-export function createRedactor(knownValues = []) {
+export function createRedactor(knownValues = [], {logQueries = false} = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   function text(raw) {
@@ -38,20 +43,15 @@ export function createRedactor(knownValues = []) {
       .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, marker)
       .replace(/\b(?:Cookie|Set-Cookie|Authorization)\s*:\s*[^\r\n]+/gi, match => match.split(':', 1)[0] + ': ' + marker)
       .replace(/data:(?:image|audio|video|application)\/[^\s"']+/gi, '[binary omitted]');
-    return value.replace(fieldPattern, part => {
-      if (part[0] === '?' || part[0] === '&') {
-        const query = new URLSearchParams(part.slice(1));
-        redactQuery(query);
-        return part[0] + query.toString();
-      }
+    return value.replace(logQueries ? logFieldPattern : fieldPattern, part => {
+      if (part[0] === '?' || part[0] === '&') return redactQuery(part);
       if (!/^https?:\/\//i.test(part)) return part.replace(/([:=])\s*[\s\S]*$/, '$1 ' + marker);
-      try {
-        const url = new URL(part);
-        if (url.username || url.password) { url.username = ''; url.password = ''; }
-        redactQuery(url.searchParams);
-        if (url.hash && /token|password|secret|key|auth/i.test(url.hash)) url.hash = marker;
-        return url.href;
-      } catch { return '[URL omitted: invalid]'; }
+      const query = part.indexOf('?');
+      const hash = part.indexOf('#');
+      const prefix = query >= 0 && (hash < 0 || query < hash) ? part.slice(0, query) : part;
+      const url = prefix.replace(/^(https?:\/\/)[^/?#]*@/i, '$1')
+        + (prefix === part ? '' : redactQuery(part.slice(query)));
+      return url.replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth/i.test(fragment) ? '#' + marker : fragment);
     });
   }
   function collect(value, depth = 0) {

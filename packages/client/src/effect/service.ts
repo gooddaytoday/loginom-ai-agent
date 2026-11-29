@@ -63,9 +63,7 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
     const env = yield* Effect.tryPromise(() => PtyHandoff.environment(options.file ?? fallback(), options.env))
     return yield* Effect.try({
       try: () => {
-        const contender = spawnServiceContender(command, args, env)
-        options.onSpawn?.(contender.child)
-        return contender
+        return spawnServiceContender(command, args, env)
       },
       catch: (cause) => new Error("Failed to start server", { cause }),
     })

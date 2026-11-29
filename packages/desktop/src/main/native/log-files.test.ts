@@ -1,6 +1,4 @@
 import { afterEach, expect, jest, setSystemTime, test } from "bun:test"
-import { spawn } from "node:child_process"
-import { once } from "node:events"
 import {
   existsSync,
   mkdirSync,
@@ -18,7 +16,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { LOG_DAY_MS, redactLogValues, retainedLogs } from "@loginom-ai-agent/loginom-host/local-logs"
 import electronLog from "electron-log/node.js"
-import { markCrashSession, monitorServiceCrashes, type CrashReport } from "./crash-logging"
+import { markCrashSession, type CrashReport } from "./crash-logging"
 import { redactElectronLog } from "./log-redaction"
 import { createLogFiles, NET_LOG_SIZE } from "./log-retention"
 
@@ -107,7 +105,10 @@ test("persisted messages mask inline and structured credentials and keep diagnos
   for (const value of [secret, "fixture-header-value", "fixture-cookie"]) expect(text).not.toContain(value)
 })
 
-test("an uncaught main error is persisted to crash.log before Node exits", () => {
+test.each([
+  { kind: "error", trigger: "setImmediate(() => { throw error })", code: 1 },
+  { kind: "rejection", trigger: "void Promise.reject(error)", code: 0 },
+])("an unhandled main process $kind is persisted to crash.log", ({ kind, trigger, code }) => {
   const root = temporaryLogs()
   const file = join(root, "crash.log")
   const monitor = new URL("./crash-logging.ts", import.meta.url).href
@@ -123,7 +124,8 @@ test("an uncaught main error is persisted to crash.log before Node exits", () =>
      const logs = retainedLogs(${JSON.stringify(root)}, 100 * 1024 * 1024)
      monitorMainCrashes((message, details) =>
        logs.append(${JSON.stringify(file)}, JSON.stringify(redactLogValues([message, details]))))
-     setImmediate(() => { throw new Error("fixture uncaught password=fixture-crash-secret") })`,
+     const error = new Error("fixture unhandled password=fixture-crash-secret")
+     ${trigger}`,
     ],
     {
       env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root },
@@ -131,44 +133,12 @@ test("an uncaught main error is persisted to crash.log before Node exits", () =>
     },
   )
 
-  expect(child.exitCode).toBe(1)
+  expect(child.exitCode).toBe(code)
   const text = readFileSync(file, "utf8")
-  expect(text).toContain("unhandled main process error")
-  expect(text).toContain("fixture uncaught")
+  expect(text).toContain(`unhandled main process ${kind}`)
+  expect(text).toContain("fixture unhandled")
   expect(text).toContain("[redacted]")
   expect(text).not.toContain("fixture-crash-secret")
-})
-
-test("a detached service exit is reported once, while a planned stop is silent", async () => {
-  const root = temporaryLogs()
-  const file = join(root, "crash.log")
-  const logs = retainedLogs(root, 100 * MiB)
-  const monitor = monitorServiceCrashes((message, details) => logs.append(file, JSON.stringify({ message, details })))
-  jest.useFakeTimers()
-
-  for (const planned of [false, true]) {
-    const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
-      env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root },
-      stdout: "ignore",
-      stderr: "ignore",
-    })
-
-    try {
-      monitor.watch("http://localhost", { url: "http://localhost", pid: child.pid })
-
-      if (planned) monitor.stop()
-    } finally {
-      child.kill()
-      await child.exited
-    }
-
-    jest.advanceTimersByTime(2000)
-  }
-
-  monitor.stop()
-  const entries = readFileSync(file, "utf8").trim().split("\n")
-  expect(entries).toHaveLength(1)
-  expect(JSON.parse(entries[0])).toMatchObject({ message: "background service exited unexpectedly" })
 })
 
 test("retains 60 MiB of desktop logs and 20 MiB of service logs alongside the reserved active NetLog", async () => {
@@ -252,27 +222,9 @@ test("electron-log hooks mask OAuth and URL credentials before the transport rec
     "https://example.test/?access_token=%5Bredacted%5D&key=%5Bredacted%5D&page=2"]])
 })
 
-test("the service monitor reports exit codes for the adopted child and stays silent on version replacement", async () => {
+test("a session marker rename failure removes the temporary marker", () => {
   const root = temporaryLogs()
-  const statuses: unknown[] = []
-  const monitor = monitorServiceCrashes((_message, details) => statuses.push(details))
-  const url = "http://localhost"
-  const expected: unknown[] = []
-
-  for (const scenario of ["mismatched registration", "version replacement", "unexpected exit", "exit before adoption"]) {
-    const child = spawn(process.execPath, ["-e", "process.exit(27)"], { cwd: root, stdio: "ignore" })
-    monitor.onSpawn(child)
-
-    if (child.pid === undefined) throw Error("Service fixture did not start")
-    const pid = child.pid
-    const exited = once(child, "exit")
-
-    if (scenario === "exit before adoption") await exited
-    monitor.watch(url, { url: scenario === "mismatched registration" ? "http://other-host" : url, pid })
-    monitor.onStart(scenario === "version replacement" ? "version-mismatch" : "missing")
-    await exited
-
-    if (scenario === "unexpected exit" || scenario === "exit before adoption") expected.push({ pid, exitCode: 27, signal: null })
-    expect(statuses).toEqual(expected)
-  }
+  mkdirSync(join(root, "session"))
+  markCrashSession(root, "run", join(root, "Crashpad"), () => {})()
+  expect(readdirSync(root)).toEqual(["session"])
 })

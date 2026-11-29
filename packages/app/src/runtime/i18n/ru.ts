@@ -44,6 +44,10 @@ export const dict = {
   "desktop.menu.reportBug": "Сообщить об ошибке",
   "desktop.menu.ariaLabel": "Меню Loginom AI Agent",
 
+  "desktop.diagnostics.cancel": "Отмена",
+  "desktop.diagnostics.dumps.include": "Включить аварийные дампы",
+  "desktop.diagnostics.dumps.detail": "Аварийные дампы могут содержать конфиденциальные данные из памяти процесса.",
+
   "desktop.recovery.action.relaunch": "Запустить снова",
   "desktop.recovery.action.exportLogs": "Экспортировать журналы",
   "desktop.recovery.action.keepWaiting": "Продолжить ожидание",

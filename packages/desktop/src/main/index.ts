@@ -31,7 +31,10 @@ if (process.argv.includes("--verify-resources"))
 else if (acquireApplicationLock()) {
   app.once("quit", monitorMainCrashes(writeCrash))
   const logs = logFiles()
-  app.once("quit", markCrashSession(logs.root, logs.run, join(app.getPath("userData"), "Crashpad"), writeCrash))
+  const endSession = markCrashSession(logs.root, logs.run, join(app.getPath("userData"), "Crashpad"), writeCrash)
+  app.once("quit", endSession)
+  // Windows can end the session before the window is handed to the lifecycle layer.
+  app.on("browser-window-created", (_event, window) => window.once("session-end", endSession))
   registerRendererScheme()
   // Window first, then the bundle: starting the import before ready delays ready itself, because the
   // module graph evaluates on the same thread Chromium needs to finish initialising.

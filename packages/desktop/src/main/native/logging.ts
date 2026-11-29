@@ -1,7 +1,7 @@
 export * as DesktopLogging from "./logging"
 
 import log from "electron-log/main.js"
-import { app, crashReporter, netLog, shell } from "electron"
+import { app, BrowserWindow, crashReporter, dialog, netLog, shell } from "electron"
 import { LOG_DAY_MS, pruneLegacyLogs } from "@loginom-ai-agent/loginom-host/local-logs"
 import { Product } from "@loginom-ai-agent/product"
 import { Cause, Context, Effect, Exit, FiberSet, FileSystem, Layer, Logger, Path, Predicate, References } from "effect"
@@ -13,6 +13,7 @@ import { LoginomResources } from "../loginom/resources"
 import { directory, serviceData } from "../service/service-identity"
 import { logFiles, NET_LOG_SIZE, serviceSecrets, stamp } from "./log-files"
 import { redactElectronLog } from "./log-redaction"
+import { nativeT } from "./translations"
 import {
   EXPORT_ARCHIVE_TIMEOUT_MS,
   initialLoggingState,
@@ -129,11 +130,16 @@ const serviceLayer = Layer.effect(
         const attempt = command.attempt
 
         return report(
-          writeDebugArchive(fs, path, command.netLogPath).pipe(
-            Effect.timeoutOrElse({
-              duration: EXPORT_ARCHIVE_TIMEOUT_MS,
-              orElse: () => Effect.fail(new Error("Debug log export timed out")),
-            }),
+          chooseCrashDumps(path).pipe(
+            Effect.flatMap((include) => include === undefined
+              ? Effect.succeed("")
+              : writeDebugArchive(fs, path, command.netLogPath, include).pipe(
+                  Effect.timeoutOrElse({
+                    duration: EXPORT_ARCHIVE_TIMEOUT_MS,
+                    orElse: () => Effect.fail(new Error("Debug log export timed out")),
+                  }),
+                )),
+
             Effect.map((output): LoggingEvent => ({ type: "archive.succeeded", attempt, output })),
           ),
           (error) =>
@@ -255,7 +261,7 @@ function initLogging() {
 
 function initCrashReporter(fs: FileSystem.FileSystem, path: Path.Path) {
   return Effect.gen(function* () {
-    const dir = path.join(app.getPath("userData"), "Crashpad")
+    const dir = crashDumpDirectory(path)
     yield* fs.makeDirectory(dir, { recursive: true })
     yield* Effect.sync(() => {
       app.setPath("crashDumps", dir)
@@ -265,9 +271,42 @@ function initCrashReporter(fs: FileSystem.FileSystem, path: Path.Path) {
   })
 }
 
-function writeDebugArchive(fs: FileSystem.FileSystem, path: Path.Path, netLogPath: string | undefined) {
+const DUMP_FILE = /\.dmp$/i
+
+function crashDumpDirectory(path: Path.Path) {
+  return path.join(app.getPath("userData"), "Crashpad")
+}
+
+function chooseCrashDumps(path: Path.Path) {
+  return Effect.tryPromise(async (signal) => {
+    const { collectDiagnosticFiles } = await import("@loginom-ai-agent/loginom-host/diagnostics-export")
+    const dumps = collectDiagnosticFiles(crashDumpDirectory(path), "crashpad").some((file) => DUMP_FILE.test(file.name))
+
+    if (!dumps) return false
+
+    const options: Electron.MessageBoxOptions = {
+      type: "question",
+      message: nativeT("desktop.recovery.action.exportLogs"),
+      detail: nativeT("desktop.diagnostics.dumps.detail"),
+      checkboxLabel: nativeT("desktop.diagnostics.dumps.include"),
+      checkboxChecked: false,
+      buttons: [nativeT("desktop.recovery.action.exportLogs"), nativeT("desktop.diagnostics.cancel")],
+      defaultId: 0,
+      cancelId: 1,
+      signal,
+    }
+
+    const window = BrowserWindow.getFocusedWindow()
+    const result = await (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options))
+
+    return result.response === 0 ? result.checkboxChecked : undefined
+  })
+}
+
+function writeDebugArchive(fs: FileSystem.FileSystem, path: Path.Path, netLogPath: string | undefined, attachDumps: boolean) {
   return Effect.gen(function* () {
-    const output = path.join(app.getPath("downloads"), `${Product.slug}-debug-${stamp()}.zip`)
+    const suffix = attachDumps ? "-with-dumps" : ""
+    const output = path.join(app.getPath("downloads"), `${Product.slug}-debug-${stamp()}${suffix}.zip`)
     yield* Effect.logInfo("exporting debug logs", { output })
 
     const { zip } = yield* Effect.tryPromise(async () => {
@@ -294,7 +333,9 @@ function writeDebugArchive(fs: FileSystem.FileSystem, path: Path.Path, netLogPat
         logs: [
           { dir: logFiles().root, prefix: "desktop", match: /\.(?:log|netlog)$/ },
           ...serverLogRoots(path).map((dir, i) => ({ dir, prefix: `server-${i + 1}`, match: /\.log$/ })),
+          ...(attachDumps ? [{ dir: crashDumpDirectory(path), prefix: "crashpad", match: DUMP_FILE }] : []),
         ],
+        attachDumps,
         knownSecrets: known.secrets,
         users: known.users,
         manifest: { ...manifest(path, netLogPath), knownSecrets: known.status },

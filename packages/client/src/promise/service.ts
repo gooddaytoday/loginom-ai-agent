@@ -41,9 +41,7 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
     const [command, ...args] = options.command ?? ["opencode", "serve", "--service"]
     if (command === undefined) throw new Error("Missing service command")
     try {
-      const contender = spawnServiceContender(command, args, await PtyHandoff.environment(options.file ?? fallback(), options.env))
-      options.onSpawn?.(contender.child)
-      return contender
+      return spawnServiceContender(command, args, await PtyHandoff.environment(options.file ?? fallback(), options.env))
     } catch (cause) {
       throw new Error("Failed to start server", { cause })
     }

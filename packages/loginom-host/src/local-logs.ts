@@ -92,7 +92,7 @@ export function redactLogValues(values: unknown[], known: string[] = []): unknow
         return typeof value === "bigint" ? value.toString() : value
       }),
     )
-    const cleaned = createRedactor(known).redact(data)
+    const cleaned = createRedactor(known, { logQueries: true }).redact(data)
     if (Array.isArray(cleaned)) return cleaned
   } catch {
     // The original values may contain credentials or have an unsupported shape.

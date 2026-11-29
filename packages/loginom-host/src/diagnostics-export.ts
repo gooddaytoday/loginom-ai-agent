@@ -376,7 +376,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   const allowed = [...PUBLIC_HOSTS, ...(input.publicHosts ?? [])]
   const secrets = (input.knownSecrets ?? []).filter((value) => typeof value === "string" && value.length >= 4)
   const users = (input.users ?? []).filter((value) => typeof value === "string" && value.length >= 3)
-  const redactor = createRedactor(secrets)
+  const redactor = createRedactor(secrets, { logQueries: true })
   const scrub = (text: string) =>
     maskHosts(exportHome(maskLogins(maskValues(text, secrets, "[redacted]"), users)), allowed)
 
@@ -642,8 +642,8 @@ function collectStrings(value: unknown, out: string[], depth = 0) {
 }
 
 // The credential values (`credential`) and account tokens of an OpenCode 2 database (core/src/{credential,account}/sql.ts),
-// through a query-only connection: the running CLI keeps writing. Not `readonly`, as `openSessions` in diagnostics-cli.ts:
-// the macOS system SQLite fails a read-only connection on a WAL database without -wal and -shm.
+// Use PRAGMA query_only on a read-write connection. macOS system SQLite needs that open mode to read a WAL
+// database when its -wal and -shm files are absent.
 async function databaseSecrets(file: string) {
   const db = await openCredentialDatabase(file)
   try {
