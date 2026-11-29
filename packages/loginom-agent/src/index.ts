@@ -2,6 +2,7 @@
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { join } from "node:path"
+import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
@@ -11,11 +12,13 @@ import {
   instructionsBytes,
   instructionsMaxBytes,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
+import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
@@ -111,6 +114,17 @@ const writeOutcome = {
     check: {
       input: Schema.toStandardSchemaV1(WriteOutcomeInput),
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
+  },
+  events: {},
+} as const
+
+const work = {
+  id: "loginom.work",
+  methods: {
+    busy: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ busy: Schema.NullOr(Busy) })),
     },
   },
   events: {},
@@ -593,6 +607,14 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       check: async (value) => {
         const code = await ServiceHost.preflight((value as { automation: boolean }).automation)
         return code ? { code } : {}
+      },
+    })
+    await ctx.rpc.register(work, {
+      busy: async ({ sessionID }, call) => {
+        const { location } = await ctx.session.get({ sessionID })
+        if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
+        call.signal.throwIfAborted()
+        return { busy: await LoginomHost.busy(sessionID) }
       },
     })
     // A dashboard's folder before its chat (B2.9h): Desktop and the CLI ask on the Location of their own working directory.

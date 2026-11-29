@@ -52,6 +52,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       new URL("../../loginom-runtime/src/dashboard-storage.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/protected-operation.mjs": await readFile(
+      new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
+    ),
     "runtime/src/browser-window.mjs": await readFile(
       new URL("../../loginom-runtime/src/browser-window.mjs", import.meta.url),
       "utf8",
@@ -105,9 +108,13 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           async detach() {},
         };
         context.newCDPSession = async () => cdp;
-        await onWindowPage?.({ isClosed: () => false, context: () => context, waitForFunction: async () => ({ async dispose() {} }) });
+        const page = Object.assign(new EventEmitter(), {
+          isClosed: () => false, context: () => context, evaluate: async () => {},
+          waitForFunction: async () => ({ async dispose() {} }),
+        });
+        await onWindowPage?.(page);
         context.emit('response', { url: () => 'http://example.test/app/', fromServiceWorker: () => false });
-        return { context };
+        return { context, page };
       };
       export const reauthenticateReloadedPage = async () => { throw Error('work state fixture does not log in again'); };`,
     "runtime/client/package.json": JSON.stringify({ type: "module" }),
@@ -156,7 +163,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
       import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
-      export async function createBridge(_config, _session, {presentNodeReply}) { return {
+      export let protect;
+      export async function createBridge(_config, _session, {presentNodeReply, protectOperation}) {
+       protect = protectOperation;
+       return {
         server: { connect: async () => {} }, close: async () => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
@@ -165,12 +175,16 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
           return { staleForSeconds: busy ? 2 : null };
         },
-        applyWithScanReceipt: reply => presentNodeReply(
-          withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true}),
-          options => {
-            if (reply.structuredContent.projectionError) throw Error('Projection error with password: private-password');
-            return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
-          }),
+        applyWithScanReceipt: async reply => {
+          const end = await protectOperation(reply.structuredContent.operation_id);
+          end();
+          return presentNodeReply(
+            withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true}),
+            options => {
+              if (reply.structuredContent.projectionError) throw Error('Projection error with password: private-password');
+              return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
+            });
+        },
         trackedStep: (_name, _args, dispatch) => dispatch(),
         knowsWriteOperation: id => id === work().checkId,
         checkStepState: async id => id!==work().checkId ? { state: 'unavailable', retryAvailable: false } : {
@@ -190,18 +204,28 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         async listTools() { return { tools: [{ name: 'fixture', inputSchema: { type: 'object' } }, { name: 'dock_node_apply', inputSchema: { type: 'object' } }] }; }
         async callTool(input, _unused, { signal }) {
           if (input.arguments.failAfterDispatch) throw Error('LOGINOM_FILE_CHANGED');
+          if (input.arguments.pendingFixture) {
+            const { protect } = await import('../../../../lib/bridge.mjs');
+            this.endPending = await protect('pending-operation');
+            return { content: [], structuredContent: { state: 'pending' } };
+          }
+          if (input.arguments.settleFixture) this.endPending();
           if (input.arguments.packageFacts) return {
             content: [{ type: 'text', text: 'package prepared' }],
             _meta: { loginomFields: { agentCopy: { originalPath: '/original.lgp', path: '/copy.lgp' } } },
           };
           if (input.arguments.progressFixture) {
             const { stepPhase } = await import('../../../../lib/step-progress.mjs');
-            stepPhase('configuring', 'transform.group_data', { kind: 'fields', index: 2, total: 3 });
-            await new Promise(resolve => setTimeout(resolve, 1700));
-            stepPhase('reading', 'transform.group_data');
+            const { protect } = await import('../../../../lib/bridge.mjs');
+            const end = await protect('progress-operation');
+            try {
+              stepPhase('configuring', 'transform.group_data', { kind: 'fields', index: 2, total: 3 });
+              await new Promise(resolve => setTimeout(resolve, 1700));
+              stepPhase('reading', 'transform.group_data');
             await new Promise(resolve => setTimeout(resolve, 1550));
             setTimeout(() => stepPhase('executing'), 50);
             return { content: [{ type: 'text', text: 'original model result' }] };
+            } finally { await end(); }
           }
           if (!input.arguments.hold) return { content: [] };
           await new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
@@ -253,7 +277,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       { activeWork: false, unsettledWork: false },
     ]) {
       await Bun.write(work, JSON.stringify(state))
-      expect(await runtime.request("work")).toEqual({ ...state, dispatching: false })
+      expect(await runtime.request("work")).toEqual({ ...state, dispatching: false, busy: null })
     }
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
@@ -286,16 +310,20 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       },
     }
     const content = [{ type: "text", text: JSON.stringify(receipt) }]
+    const updates: unknown[] = []
+    const busy = { version: 1, windowId: expect.any(String), operationId: "test-operation", active: false }
     expect(
       await runtime.request("call", {
         name: "dock_node_apply",
         arguments: { content, structuredContent: receipt },
         scanReceipt: {},
-      }),
+        stepProgress: true,
+      }, undefined, update => updates.push(update)),
     ).toMatchObject({
       result: {
         content,
         _meta: {
+          loginomFields: { busy },
           loginom: {
             operationId: "test-operation",
             node: { label: "test node" },
@@ -312,9 +340,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         },
       },
     })
+    expect(updates).toEqual([{ busy: { ...busy, active: true } }, { busy }])
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
-      arguments: { content, structuredContent: { ...receipt, projectionError: true } },
+      arguments: { content, structuredContent: { ...receipt, operation_id: "projection-error", projectionError: true } },
       scanReceipt: {},
     })
     expect(projectionFailure).toMatchObject({ result: { content } })
@@ -326,13 +355,14 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       phase: "feed_projection_failed",
       error: { message: "Projection error with password: [redacted]" },
     })
+    const lastBusy = { ...busy, operationId: "projection-error" }
     const pendingSnapshot = runtime.request("packageState")
     const call = runtime
       .request("call", { name: "fixture", arguments: { hold: true } })
       .catch((error: unknown) => error)
     const platform = process.platform === "win32" ? "manual" : "focused"
     try {
-      expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true })
+      expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true, busy: lastBusy })
       expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2 })
       expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
       expect(await runtime.request("showWindow")).toBe(platform)
@@ -345,7 +375,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     }
     expect(await pendingSnapshot).toEqual({ staleForSeconds: null })
     expect(await call).toMatchObject({ message: "LOGINOM_RUNTIME_FAILED" })
-    expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: false })
+    expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: false, busy: lastBusy })
     const stalled = runtime.request("placeWindow", windowBounds, 2500)
     const tool = runtime.request("call", { name: "fixture", arguments: {} }, 2500)
     expect(await Promise.all([stalled, tool])).toEqual([
@@ -468,15 +498,25 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     const apply = tools.get("loginom_dock_node_apply")
     if (!apply) throw Error("Apply tool not registered")
     const updates: unknown[] = []
-    const result = await tool.execute({ progressFixture: true }, {
+    const entered = Promise.withResolvers<void>()
+    const running = tool.execute({ progressFixture: true }, {
       sessionID, messageID, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("fixture"),
       signal: new AbortController().signal,
-      progress: async (update) => { updates.push(update) },
+      progress: async (update) => { updates.push(update); entered.resolve() },
     })
+    await Promise.race([entered.promise, running])
+    const active = await LoginomHost.busy("file-errors")
+    if (!active) throw Error("Protected operation did not publish a live snapshot")
+    expect(active).toMatchObject({ version: 1, windowId: expect.any(String), operationId: "progress-operation", active: true })
+    const result = await running
+    const settled = { ...active, active: false }
+    expect(await LoginomHost.busy("file-errors")).toEqual(settled)
     expect(result).toEqual({ content: "original model result", metadata: { generation: 1 } })
     expect(updates).toEqual([
-      { loginomStep: { version: 1, phase: "configuring", nodeType: "transform.group_data", substep: { kind: "fields", index: 2, total: 3 }, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
-      { loginomStep: { version: 1, phase: "reading", nodeType: "transform.group_data", substep: null, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
+      { loginom: { busy: active } },
+      { loginom: { busy: active }, loginomStep: { version: 1, phase: "configuring", nodeType: "transform.group_data", substep: { kind: "fields", index: 2, total: 3 }, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
+      { loginom: { busy: active }, loginomStep: { version: 1, phase: "reading", nodeType: "transform.group_data", substep: null, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
+      { loginom: { busy: settled }, loginomStep: { version: 1, phase: "reading", nodeType: "transform.group_data", substep: null, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
     ])
     expect(await tool.execute({ packageFacts: true }, {
       sessionID, messageID, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("package-facts"),
@@ -490,7 +530,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       } },
     })
     await Bun.sleep(1_600)
-    expect(updates).toHaveLength(2)
+    expect(updates).toHaveLength(4)
     for (const [name, code] of [
       ["missing", "LOGINOM_FILE_NOT_FOUND"],
       ["directory", "LOGINOM_FILE_NOT_REGULAR"],
@@ -527,6 +567,17 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       expect(callError).toMatchObject({ message: code })
     }
     fault.name = ""
+    await Bun.write(work, JSON.stringify({ activeWork: true, unsettledWork: true, prepared: true }))
+    expect(await run.call("fixture", { pendingFixture: true }, "msg_original")).toMatchObject({
+      structuredContent: { state: "pending" },
+    })
+    const background = await LoginomHost.busy("file-errors")
+    if (!background) throw Error("Protected operation did not retain its snapshot")
+    expect(background).toMatchObject({ operationId: "pending-operation", active: true })
+    expect(await LoginomHost.busy("different-chat")).toBeNull()
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
+    await run.call("fixture", { settleFixture: true }, "msg_original")
+    expect(await LoginomHost.busy("file-errors")).toEqual({ ...background, active: false })
     const lostArgs = { operation_id: "lost-write", failAfterDispatch: true }
     const blocked = { message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "lost-write" } }
     expect(await run.call("dock_node_apply", lostArgs, "msg_original").catch((error: unknown) => error)).toMatchObject(blocked)
@@ -554,6 +605,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .catch((error: unknown) => error)
     expect(uncertain).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     await run.release()
+    expect(await LoginomHost.busy("file-errors")).toEqual({ ...background, active: false })
   } finally {
     LoginomHost.disconnect()
     await port.close()

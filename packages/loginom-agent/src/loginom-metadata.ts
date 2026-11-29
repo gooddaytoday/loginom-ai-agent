@@ -1,4 +1,5 @@
-import { Step, StepOperationId, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
+import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionID } from "@opencode/schema/session-id"
 import { Option, Schema } from "effect"
 import {
@@ -10,13 +11,6 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
-const busy = Schema.Struct({
-  version: Schema.Literal(1),
-  windowId: Schema.String.check(Schema.isUUID()),
-  operationId: StepOperationId,
-  active: Schema.Boolean,
-})
-
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const graphNode = Schema.Struct({ guid: id, label: Schema.String, type: id, position })
 const graphLink = Schema.Struct({ source: id, output: id, target: id, input: id })
@@ -158,7 +152,7 @@ const identity = Schema.Struct({
 })
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save"]),
-  busy,
+  busy: Busy,
   step: Step,
   manualEdits,
   verificationStale: Schema.Boolean,

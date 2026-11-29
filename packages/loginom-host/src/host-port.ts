@@ -199,6 +199,18 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
+    if (data.method === "busy") {
+      try {
+        const { session } = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString }))(input)
+        const chat = createHash("sha256").update(session).digest("hex")
+        const generation = [...runs.values()].find((run) => run.chat === chat)?.lease?.generation
+          ?? service.recoveries.get(chat)?.generation ?? (await service.api.status()).generation
+        reply({ id: data.id, result: await service.busySnapshot(generation, chat) })
+      } catch (error) {
+        reply({ id: data.id, ...hostFailure(error) })
+      }
+      return
+    }
     if (data.method === "checkStepState") {
       try {
         const check = Schema.decodeUnknownSync(StepCheckRequest)(input)
