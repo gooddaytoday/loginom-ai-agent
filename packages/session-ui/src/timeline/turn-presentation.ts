@@ -55,7 +55,12 @@ export function createTurnPresentationProjection(input: {
       return [
         new TimelineRow.AssistantPart({
           ...row,
-          group: { ...row.group, refs: row.group.refs.filter((ref) => !folded.has(ref)) },
+          // The remaining steps have their own disclosure, so closing them cannot close the whole group.
+          group: {
+            ...row.group,
+            key: `${row.group.key}:turn-summary`,
+            refs: row.group.refs.filter((ref) => !folded.has(ref)),
+          },
         }),
       ]
     })
