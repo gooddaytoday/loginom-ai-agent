@@ -128,6 +128,7 @@ test("upgrading Desktop protects active and pending records and erases secret fi
     await desktop.protectDesktopCredentials()
     expect(await desktop.read()).toEqual(value(2))
     expect(await desktop.pending()).toEqual(value(3))
+    expect(await desktop.pendingForStartup(2)).toEqual({ interruptedGeneration: 3 })
     expect(await desktop.staged(2)).toEqual(value(2))
     expect(await desktop.staged(1)).toBeUndefined()
     await expect(stat(abandoned)).rejects.toThrow("ENOENT")
@@ -142,6 +143,8 @@ test("upgrading Desktop protects active and pending records and erases secret fi
     await reopened.protectDesktopCredentials()
     expect(await reopened.read()).toEqual(value(3))
     expect(await reopened.staged(2)).toBeUndefined()
+    expect(await reopened.pendingForStartup(3)).toEqual({ interruptedGeneration: 3 })
+    await reopened.clearPending()
     expect(await reopened.pending()).toBeUndefined()
     expect(await reopened.latestGeneration()).toBe(3)
   } finally {
