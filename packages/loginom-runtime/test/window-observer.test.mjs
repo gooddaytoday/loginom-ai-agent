@@ -120,3 +120,45 @@ test("an unreadable package keeps its last name and path until closure is confir
   confirmation.resolve(null)
   assert.deepEqual(await closed, [empty])
 })
+
+for (const hang of ["session creation", "bounds request"]) {
+  test(`package updates continue during stalled CDP ${hang}`, async (t) => {
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(Error("Package observation timed out")), 5000)
+    t.after(() => {
+      clearTimeout(deadline)
+      controller.abort()
+    })
+    const cdpResponse = Promise.withResolvers()
+    const detach = t.mock.fn(async () => {})
+    const send = t.mock.fn(() => cdpResponse.promise)
+    const cdp = { send, detach }
+    const newCDPSession = t.mock.fn(async () => hang === "session creation" ? cdpResponse.promise : cdp)
+    const page = new EventEmitter()
+    page.isClosed = () => false
+    page.context = () => ({ newCDPSession })
+    const events = new EventEmitter()
+    const packageInfo = { name: "Sales", path: "/user/Sales.lgp" }
+    let observedPackage = packageInfo
+    const next = () => once(events, "snapshot", { signal: controller.signal })
+    observeLoginomWindow({
+      page,
+      openedAt: 123,
+      busy: () => false,
+      readPackage: async () => observedPackage,
+      publish: (snapshot) => events.emit("snapshot", snapshot),
+      signal: controller.signal,
+    }, 1)
+    assert.deepEqual(await next(), [{ openedAt: 123, state: "open", package: packageInfo }])
+    observedPackage = null
+    assert.deepEqual(await next(), [{ openedAt: 123, state: "open", package: null }])
+    assert.equal(newCDPSession.mock.callCount(), 1)
+    assert.equal(send.mock.callCount(), hang === "bounds request" ? 1 : 0)
+    const closed = next()
+    page.emit("close")
+    assert.deepEqual(await closed, [null])
+    cdpResponse.resolve(hang === "session creation" ? cdp : { bounds: { windowState: "minimized" } })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(detach.mock.callCount(), 1)
+  })
+}

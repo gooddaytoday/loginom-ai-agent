@@ -3,6 +3,7 @@ export function observeLoginomWindow({ page, openedAt, busy, readPackage, publis
   let stopped = false
   let timer
   let cdp
+  let samplingBounds = false
   let minimized = false
   let packageInfo = null
   let previous
@@ -21,15 +22,22 @@ export function observeLoginomWindow({ page, openedAt, busy, readPackage, publis
     clearTimeout(timer)
     page.off("close", stop)
     signal.removeEventListener("abort", stop)
-    void cdp?.detach().catch(() => undefined)
+    detach()
     publish(null)
   }
 
-  async function sample() {
+  function detach() {
+    const session = cdp
+    cdp = undefined
+    void session?.detach().catch(() => undefined)
+  }
+
+  async function sampleBounds() {
+    samplingBounds = true
     try {
       cdp ??= await page.context().newCDPSession(page)
       if (stopped) {
-        await cdp.detach().catch(() => undefined)
+        detach()
         return
       }
       const { bounds } = await cdp.send("Browser.getWindowForTarget")
@@ -37,10 +45,15 @@ export function observeLoginomWindow({ page, openedAt, busy, readPackage, publis
       update()
     } catch {
       // A failed bounds read does not establish that Chromium closed.
-      void cdp?.detach().catch(() => undefined)
-      cdp = undefined
+      detach()
+    } finally {
+      samplingBounds = false
     }
-    if (stopped) return
+  }
+
+  async function sample() {
+    // A stalled native window query must not block package observations.
+    if (!samplingBounds) void sampleBounds()
     if (!busy()) {
       // Undefined means the current package could not be observed.
       const observed = await readPackage().catch(() => undefined)
