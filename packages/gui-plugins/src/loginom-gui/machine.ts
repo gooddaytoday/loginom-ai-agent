@@ -292,14 +292,13 @@ export function transition(state: State, event: Event): Transition {
         const pendingDraft =
           state.type === "saving" || (recovered && !edited) ? { ...state.draft, password: "" } : draft
 
-        // Drains and startup of the retained connection can keep polling while the service responds.
-        const restored = status.state === "starting" && status.failed
-
+        // Restarting the retained connection is a service startup (Host, Runtime, browser, sign-in), so it gets the
+        // startup wait once, when it begins; repeated replies in that state do not extend it.
         const until =
           state.type === "applying" &&
           (restoring(status) ? restoring(state.status) : !waitingTasks(state.status) && !waitingTasks(status))
             ? state.until
-            : event.now + applicationWait
+            : event.now + (restoring(status) ? startupWait : applicationWait)
 
         return pollApplication({ type: "applying", attempt, status, draft: pendingDraft, until, edited }, event.now)
       }
@@ -313,15 +312,12 @@ export function transition(state: State, event: Event): Transition {
 
 function pollApplication(state: Extract<State, { type: "applying" }>, now: number, issue?: Issue): Transition {
   const { attempt, status, draft, until } = state
-  const restored = restoring(status)
-  const remaining = until - now
-  const delay = restored ? Math.min(statusPollDelay, remaining) : statusPollDelay
-  const timeout = remaining - delay
+  const timeout = until - now - statusPollDelay
 
-  if (restored ? remaining <= 0 : timeout <= 0)
-    return { state: { type: "editing", attempt, status, draft, issue: restored ? "restoreTimedOut" : issue }, effects: [] }
+  if (timeout <= 0)
+    return { state: { type: "editing", attempt, status, draft, issue: restoring(status) ? "restoreTimedOut" : issue }, effects: [] }
 
-  return { state, effects: [{ type: "status", attempt, delay, timeout: Math.max(1, timeout) }] }
+  return { state, effects: [{ type: "status", attempt, delay: statusPollDelay, timeout }] }
 }
 
 function waitingTasks(status: Status) {

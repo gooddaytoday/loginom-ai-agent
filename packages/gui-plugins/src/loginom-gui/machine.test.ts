@@ -134,17 +134,17 @@ test("a saved warning stays visible while polling for the original connection an
   expect(view(interrupted.state)).toMatchObject({ message: "pendingNotApplied", busy: true })
 
   const expired = transition(interrupted.state, {
-    type: "status", attempt: interrupted.state.attempt, now: 16_000,
+    type: "status", attempt: interrupted.state.attempt, now: 180_100,
     result: failure,
   })
 
   expect(expired.effects).toEqual([])
 
-  const refreshed = transition(expired.state, { type: "application", revision: 2, generation: 1, now: 17_000 })
+  const refreshed = transition(expired.state, { type: "application", revision: 2, generation: 1, now: 181_000 })
   expect(refreshed.effects).toMatchObject([{ type: "cancel" }, { type: "status" }])
 
   const ready = transition(refreshed.state, {
-    type: "status", attempt: refreshed.state.attempt, now: 17_000,
+    type: "status", attempt: refreshed.state.attempt, now: 181_000,
     result: { ok: true, value: { ...warning, state: "ready" } },
   }).state
 
@@ -157,13 +157,13 @@ test("repeated startup replies for the retained connection time out and allow a 
   const result = { ok: true, value: status } as const
   let state = form(status)
 
-  for (const now of [2_000, 7_000, 14_000, 15_500]) {
+  for (const now of [2_000, 60_000, 120_000, 179_500]) {
     state = transition(state, { type: "status", attempt: state.attempt, now, result }).state
   }
 
   expect(view(state)).toMatchObject({ busy: true, issue: undefined })
 
-  const expired = transition(state, { type: "status", attempt: state.attempt, now: 16_100, result })
+  const expired = transition(state, { type: "status", attempt: state.attempt, now: 180_100, result })
   expect(expired.state.type).toBe("editing")
   expect(expired.effects).toEqual([])
   expect(view(expired.state)).toMatchObject({
@@ -173,9 +173,9 @@ test("repeated startup replies for the retained connection time out and allow a 
     retry: true,
   })
 
-  const retry = transition(expired.state, { type: "refresh", now: 17_000 })
+  const retry = transition(expired.state, { type: "refresh", now: 181_000 })
   expect(retry.effects).toMatchObject([{ type: "status" }])
-  const restarted = transition(retry.state, { type: "status", attempt: retry.state.attempt, now: 18_000, result })
+  const restarted = transition(retry.state, { type: "status", attempt: retry.state.attempt, now: 182_000, result })
   expect(view(restarted.state)).toMatchObject({ busy: true, issue: undefined })
 })
 
@@ -183,11 +183,11 @@ test("the retained connection gets its own wait and can become ready without a t
   const applying = form({ ...fresh, state: "pending" })
   const result = { ok: true, value: { ...fresh, state: "starting", failed: true } } as const
   const restoring = transition(applying, { type: "status", attempt: applying.attempt, now: 14_000, result }).state
-  const starting = transition(restoring, { type: "status", attempt: restoring.attempt, now: 17_000, result }).state
+  const starting = transition(restoring, { type: "status", attempt: restoring.attempt, now: 40_000, result }).state
   expect(view(starting)).toMatchObject({ busy: true, issue: undefined })
 
   const ready = transition(starting, {
-    type: "status", attempt: starting.attempt, now: 28_000,
+    type: "status", attempt: starting.attempt, now: 60_000,
     result: { ok: true, value: { ...fresh, state: "ready" } },
   })
 
