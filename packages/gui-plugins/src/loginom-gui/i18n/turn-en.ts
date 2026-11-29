@@ -6,4 +6,11 @@ export default {
   "turn.duration.seconds": "{{seconds}}s",
   "turn.duration.minutesSeconds": "{{minutes}}m {{seconds}}s",
   "turn.worked": "Worked {{duration}} · {{actions}}",
+  "turn.action.import": "read a table",
+  "turn.action.save": "saved “{{name}}” in {{directory}}",
+  "turn.action.add": "added the node “{{name}}”",
+  "turn.action.configure": "configured the node “{{name}}”",
+  "turn.action.execute": "ran the node “{{name}}”",
+  "turn.action.export": "exported “{{name}}”",
+  "turn.action.read": "read the output of “{{name}}”",
 }

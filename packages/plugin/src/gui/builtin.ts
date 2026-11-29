@@ -226,6 +226,8 @@ export type TurnPresentationValue =
       readonly kind: "summary"
       /** The localized summary shown on the button. */
       readonly label: string
+      /** Tool part IDs accounted for by the displayed summary, eligible to fold into it. */
+      readonly summarizedPartIDs: ReadonlySet<string>
     }
 
 /** Supplies optional plan and summary rows for a built-in plugin's turns. */

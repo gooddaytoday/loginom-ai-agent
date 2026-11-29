@@ -100,5 +100,23 @@
       }
     ],
     "kind": "export"
+  },
+  "running": {
+    "v": 1,
+    "operationId": "pending-sales",
+    "state": "running",
+    "kind": "read"
+  },
+  "regions": {
+    "v": 1,
+    "operationId": "read-regions",
+    "state": "settled",
+    "status": "SUCCEEDED",
+    "node": {
+      "guid": "regions-node",
+      "label": "Регионы",
+      "type": "transform.filter_data"
+    },
+    "kind": "read"
   }
 }

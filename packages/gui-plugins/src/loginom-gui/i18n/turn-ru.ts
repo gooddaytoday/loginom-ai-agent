@@ -6,4 +6,11 @@ export default {
   "turn.duration.seconds": "{{seconds}} с",
   "turn.duration.minutesSeconds": "{{minutes}} мин {{seconds}} с",
   "turn.worked": "Работал {{duration}} · {{actions}}",
+  "turn.action.import": "прочитал таблицу",
+  "turn.action.save": "сохранил «{{name}}» в {{directory}}",
+  "turn.action.add": "добавил узел «{{name}}»",
+  "turn.action.configure": "настроил узел «{{name}}»",
+  "turn.action.execute": "выполнил узел «{{name}}»",
+  "turn.action.export": "выгрузил «{{name}}»",
+  "turn.action.read": "прочитал результат узла «{{name}}»",
 }

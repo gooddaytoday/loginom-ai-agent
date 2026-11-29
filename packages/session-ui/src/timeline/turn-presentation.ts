@@ -5,48 +5,59 @@ import { TimelineRow, type PartRef } from "./timeline-row"
 
 type Projection = ReturnType<typeof createReactiveTimelineProjection>
 
+type Presentation = { kind: "plan" } | { kind: "summary"; summarizedPartIDs: ReadonlySet<string> }
+
 export function createTurnPresentationProjection(input: {
   base: Projection
-  presentation: (id: string) => "plan" | "summary" | undefined
+  presentation: (id: string) => Presentation | undefined
   open: (id: string) => boolean
   setOpen: (id: string, open: boolean) => void
 }) {
   const base = input.base
 
-  const activityRefs = (row: TimelineRow.TimelineRow) => {
-    if (!Predicate.isTagged(row, "AssistantPart") || row.group.type === "file") return
+  const hiddenRefs = (row: TimelineRow.AssistantPart) => {
+    const presentation = input.presentation(row.userMessageID)
+
+    if (presentation?.kind !== "summary" || input.open(row.userMessageID) || row.group.type === "file") return []
 
     const refs = row.group.type === "part" ? [row.group.ref] : row.group.refs
 
-    if (
-      refs.every((ref) => {
-        const content = Timeline.resolveContent(base.messageByID().get(ref.messageID), ref.partID)
+    return refs.filter((ref) => {
+      const content = Timeline.resolveContent(base.messageByID().get(ref.messageID), ref.partID)
 
-        return (
-          content?.type === "reasoning" ||
-          (content?.type === "tool" &&
-            (content.state.status === "completed"
-              ? content.state.content.every((item) => item.type === "text")
-              : content.state.status !== "error"))
-        )
-      })
-    )
-      return refs
+      return (
+        content?.type === "reasoning" ||
+        (presentation.summarizedPartIDs.has(ref.partID) &&
+          content?.type === "tool" &&
+          content.state.status === "completed" &&
+          content.state.content.every((item) => item.type === "text"))
+      )
+    })
   }
-
-  const hiddenRefs = (row: TimelineRow.TimelineRow) =>
-    input.presentation(row.userMessageID) === "summary" && !input.open(row.userMessageID)
-      ? activityRefs(row)
-      : undefined
 
   const rows = createMemo(() => {
     const native = base.rows()
 
-    const displayed = native.flatMap((row) => {
+    const displayed = native.flatMap<TimelineRow.TimelineRow>((row) => {
       if (Predicate.isTagged(row, "UserMessage") && input.presentation(row.userMessageID))
         return [row, new TimelineRow.TurnPresentation({ userMessageID: row.userMessageID })]
 
-      return hiddenRefs(row) ? [] : [row]
+      if (!Predicate.isTagged(row, "AssistantPart")) return [row]
+
+      const hidden = hiddenRefs(row)
+
+      if (!hidden.length) return [row]
+
+      if (row.group.type === "part" || hidden.length === row.group.refs.length) return []
+
+      const folded = new Set(hidden)
+
+      return [
+        new TimelineRow.AssistantPart({
+          ...row,
+          group: { ...row.group, refs: row.group.refs.filter((ref) => !folded.has(ref)) },
+        }),
+      ]
     })
 
     return displayed.length === native.length && displayed.every((row, index) => row === native[index])
@@ -80,7 +91,7 @@ export function createTurnPresentationProjection(input: {
     messageRowIndex: () => index().first,
     messageLastRowIndex: () => index().last,
     revealActivity(matches: (ref: PartRef) => boolean) {
-      const row = base.rows().find((row) => hiddenRefs(row)?.some(matches))
+      const row = base.rows().find((row) => Predicate.isTagged(row, "AssistantPart") && hiddenRefs(row).some(matches))
 
       if (row) input.setOpen(row.userMessageID, true)
     },

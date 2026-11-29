@@ -1,9 +1,7 @@
-import type { SessionMessageAssistantTool } from "@opencode/client/promise"
-import { Option } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
-import { decodeFacts, loginomStepPhrase } from "./step-phrase"
+import { summarizeCall } from "./turn-summary"
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(TurnPresentation, {
@@ -30,33 +28,22 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         }
       }
 
-      const calls = input.messages.flatMap((message) =>
-        message.content.filter(
-          (part): part is SessionMessageAssistantTool => part.type === "tool" && part.name.startsWith("loginom_"),
-        ),
-      )
+      const actions = new Map<string, string>()
 
-      const locale = ctx.locale.locale()
+      for (const message of input.messages) {
+        for (const part of message.content) {
+          if (part.type !== "tool") continue
 
-      const actions = [
-        ...new Set(
-          calls.flatMap((call) => {
-            if (call.state.status !== "completed" || call.state.metadata?.loginomPending === true) return []
+          const phrase = summarizeCall(ctx, part)
 
-            const decoded = decodeFacts(call.state.metadata?.loginom)
-            const facts = Option.getOrUndefined(decoded)
+          if (phrase && !actions.has(phrase)) actions.set(phrase, part.id)
+        }
+      }
 
-            if (facts && (facts.state !== "settled" || (facts.status && facts.status !== "SUCCEEDED"))) return []
-
-            return [loginomStepPhrase(ctx, decoded, { lowercase: true })]
-          }),
-        ),
-      ]
-
-      if (!actions.length) return
+      if (!actions.size) return
 
       const seconds = Math.round(input.durationMs / 1000)
-      const number = new Intl.NumberFormat(locale)
+      const number = new Intl.NumberFormat(ctx.locale.locale())
 
       const duration =
         seconds < 60
@@ -66,13 +53,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               seconds: number.format(seconds % 60),
             })
 
-      const displayed = actions.slice(0, 4)
+      const displayed = [...actions].slice(0, 4)
+      const phrases = displayed.map(([phrase]) => phrase)
 
-      if (actions.length > displayed.length) displayed.push("…")
+      if (actions.size > displayed.length) phrases.push("…")
 
       return {
         kind: "summary",
-        label: ctx.t("turn.worked", { duration, actions: displayed.join(", ") }),
+        label: ctx.t("turn.worked", { duration, actions: phrases.join(", ") }),
+        summarizedPartIDs: new Set(displayed.map(([, id]) => id)),
       }
     },
   })

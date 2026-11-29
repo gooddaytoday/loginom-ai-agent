@@ -193,6 +193,15 @@ for (const [width, newTimeline] of [
             loginomRead(),
             loginomExport(),
             loginomSave(),
+            toolPart("prt_loginom_running", "loginom_dock_node_wait", "completed", {}, {
+              metadata: { loginom: loginomReceipts.running },
+            }),
+            toolPart("prt_loginom_pending", "loginom_dock_node_status", "completed", {}, {
+              metadata: { loginom: loginomReceipts.regions, loginomPending: true },
+            }),
+            toolPart("prt_loginom_help", "loginom_dock_action_describe", "completed", {}, {
+              output: "Описание действия",
+            }),
             textPart(
               "prt_loginom_answer",
               "Готово. Сценарий проверен.\n\n[ABC-анализ.csv](https://example.test/ABC.csv)",
@@ -209,11 +218,27 @@ for (const [width, newTimeline] of [
 
     const step = page.locator('[data-timeline-part-id="prt_loginom_read"]')
 
+    const unsummarized = page.locator(
+      '[data-timeline-part-ids="prt_loginom_running,prt_loginom_pending,prt_loginom_help"]',
+    )
+
     await expect(summary).toHaveText(
       "Работал 37 с · прочитал результат узла «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
     )
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
+    const activity = unsummarized.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
+    await expect(activity).toHaveAttribute("aria-expanded", "false")
+    await activity.click()
+
+    for (const id of ["prt_loginom_running", "prt_loginom_pending", "prt_loginom_help"]) {
+      await expect(unsummarized.locator(`[data-timeline-part-id="${id}"]`)).toBeVisible()
+    }
+
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(step).toHaveCount(0)
+    await activity.click()
+    await expect(activity).toHaveAttribute("aria-expanded", "false")
     await expect(answer).toBeVisible()
     await expect(result).toBeVisible()
     await expect(page.getByRole("list", { name: "План", exact: true })).toHaveCount(0)
@@ -248,12 +273,13 @@ for (const [width, newTimeline] of [
     await summary.click()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
+    await expect(unsummarized).toBeVisible()
     await expect(answer).toBeVisible()
     await expect(result).toBeVisible()
   })
 }
 
-test("a shell notice reveals a hidden call in a completed Loginom turn", async ({ page }) => {
+test("a shell notice locates its call without expanding the Loginom summary", async ({ page }) => {
   await setupTimeline(page, {
     sessionMessages: [
       userMessage(),
@@ -288,8 +314,28 @@ test("a shell notice reveals a hidden call in a completed Loginom turn", async (
   await expect(summary).toHaveAttribute("aria-expanded", "false")
   await expect(call).toHaveCount(0)
   await notice.click()
-  await expect(summary).toHaveAttribute("aria-expanded", "true")
   await expect(call).toBeInViewport()
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
+})
+
+test("a Loginom help call without a receipt does not create a turn summary", async ({ page }) => {
+  await setupTimeline(page, {
+    settings: { timelineDetail: timelinePresets[2].value },
+    messages: [
+      userMessage([userText("Describe the available action.")]),
+      assistantMessage([
+        toolPart("prt_loginom_help_only", "loginom_dock_action_describe", "completed", {}, {
+          output: "Action documentation",
+        }),
+        textPart("prt_loginom_help_reply", "Here is the action description."),
+      ]),
+    ],
+  })
+
+  const activity = page.locator('[data-timeline-part-ids="prt_loginom_help_only"]')
+  await expect(activity).toBeVisible()
+  await expect(page.getByText("Here is the action description.")).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Worked / })).toHaveCount(0)
 })
 
 test("an OpenCode turn keeps its native tools and reply", async ({ page }) => {

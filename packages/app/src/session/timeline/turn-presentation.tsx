@@ -82,7 +82,7 @@ export function createTurnPresentation(
     forcedOpen,
     projection: createTurnPresentationProjection({
       base,
-      presentation: (id) => descriptions().get(id)?.kind,
+      presentation: (id) => descriptions().get(id),
       open,
       setOpen: disclosure.setOpen,
     }),
