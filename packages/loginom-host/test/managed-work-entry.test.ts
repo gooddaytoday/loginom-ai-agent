@@ -332,6 +332,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .catch((error: unknown) => error)
     expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true })
     expect(await runtime.request("packageState")).toEqual({ open: true, modified: null })
+    expect(await runtime.request("packageAction", { decision: "save", path: "/package.lgp", close: false }))
+      .toEqual({ status: "not_attempted" })
     expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
     const platform = process.platform === "win32" ? "manual" : "focused"
     expect(await runtime.request("showWindow")).toBe(platform)

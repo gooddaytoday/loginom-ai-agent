@@ -440,7 +440,10 @@ async function handle(message) {
       return
     }
     if (message.operation === "packageAction") {
-      if (state.controller || state.packageAction || state.packageReleased) throw Error("LOGINOM_REQUEST_INVALID")
+      if (state.controller || state.packageAction || state.packageReleased) {
+        send({ id: message.id, result: { status: message.input.decision === "save" ? "not_attempted" : "blocked" } })
+        return
+      }
       state.packageAction = true
       try {
         await state.packageStateRead

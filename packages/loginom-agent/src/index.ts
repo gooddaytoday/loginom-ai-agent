@@ -602,8 +602,11 @@ export default Plugin.define({
       path: string | null, decision: "clean" | "save" | "discard", close: boolean) => {
       const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close })
         .then(Schema.decodeUnknownPromise(PackageActionReply))
-        .catch(() => undefined)
-      if (!result) return { status: decision === "save" ? "unknown" : "blocked" }
+        .catch((error: unknown): typeof PackageActionReply.Type => {
+          if (decision !== "save") return { status: "blocked" }
+          if (error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY") return { status: "not_attempted" }
+          return { status: "unknown" }
+        })
       const loginom = result.operationId && decodeLoginomMetadata(undefined, {
         toolCallId: result.operationId,
         host: result._meta?.loginomFields,
