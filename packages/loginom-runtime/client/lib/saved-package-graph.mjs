@@ -152,14 +152,14 @@ export async function compareSavedPackageGraph({bytes, before, sorting = new Map
   const savedLabels = [];
   for (const [id, previous] of expected) {
     const node = observed.get(id);
-    if (!node) { changes.push({kind:'node_missing', node_id:id, before:previous.label}); continue; }
+    if (!node) { changes.push({kind:'node_missing', nodeId:id, before:previous.label}); continue; }
     const label = node.label;
     if (!label) throw Error('Saved node name unavailable');
-    savedLabels.push({node_id:id, label});
+    savedLabels.push({nodeId:id, label});
     const previousLabel = intendedLabels.get(id) ?? previous.label;
     if (label !== previousLabel || label !== previous.label) {
       const baseline = label !== previousLabel ? previousLabel : previous.label;
-      changes.push({kind:'node_renamed', node_id:id, before:baseline, saved:label, observed_before_save:previous.label,
+      changes.push({kind:'node_renamed', nodeId:id, before:baseline, saved:label, observedBeforeSave:previous.label,
         repair:{label:'Попросить исправить', prompt:`Проверьте, можно ли восстановить имя ${JSON.stringify(baseline)} у узла ${id}, сейчас сохранённого как ${JSON.stringify(label)}.`}});
     }
     if (!previous.sorting) continue;
@@ -174,7 +174,7 @@ export async function compareSavedPackageGraph({bytes, before, sorting = new Map
       ? child(input, 'ColumnDefs') && names(child(input, 'ColumnDefs')) : savedOutput;
     if (!intended || type(engine) !== 'TBGSortingEngine' || !keys || !fields) { uncheckedSorting.push(id); continue; }
     for (const [kind, prior, saved] of [['sorting_key_order', intended.keys, names(keys)], ['sorting_field_order', intended.fields, fields]]) {
-      if (JSON.stringify(prior) !== JSON.stringify(saved)) changes.push({kind, node_id:id, label, before:prior, saved});
+      if (JSON.stringify(prior) !== JSON.stringify(saved)) changes.push({kind, nodeId:id, label, before:prior, saved});
     }
   }
   const edge = values => values.map(requirePackageGuid).join('/');
@@ -184,7 +184,7 @@ export async function compareSavedPackageGraph({bytes, before, sorting = new Map
   ]).filter(([source,,target]) => observed.has(normalizePackageGuid(source)) && observed.has(normalizePackageGuid(target))).map(edge));
   for (const [kind, left, right] of [['link_removed', oldLinks, savedLinks], ['link_added', savedLinks, oldLinks]])
     for (const link of left) if (!right.has(link)) changes.push({kind, endpoints:link.split('/')});
-  return {scope:'active_workflow', saved_labels:savedLabels, changes, unchecked_sorting:uncheckedSorting};
+  return {scope:'activeWorkflow', savedLabels:savedLabels, changes, uncheckedSorting:uncheckedSorting};
 }
 
 export function savedGraphMessage(report) {
@@ -193,7 +193,7 @@ export function savedGraphMessage(report) {
   const renames = report.changes.filter(change => change.kind === 'node_renamed');
   const order = report.changes.some(change => change.kind.startsWith('sorting_'));
   const links = report.changes.some(change => change.kind.startsWith('link_'));
-  return [...renames.slice(0, 3).map(rename => (report.rename_attribution === 'observed_during_save' && rename.before === rename.observed_before_save
+  return [...renames.slice(0, 3).map(rename => (report.renameAttribution === 'observed_during_save' && rename.before === rename.observedBeforeSave
       ? 'Loginom переименовал узел' : 'В сохранённом пакете имя узла отличается')
       + ` «${label(rename.before)}» → «${label(rename.saved)}».`),
     renames.length > 3 && `Другие переименования: ${renames.length - 3}.`,
@@ -201,6 +201,6 @@ export function savedGraphMessage(report) {
     links && 'В сохранённом пакете изменились связи.',
     !renames.length && !order && !links && (report.changes.length ? 'Сохранённый граф отличается.' : 'В проверенной части сохранённого графа расхождений нет.'),
     report.changes.length > 0 && 'Дальше используйте имена из сохранённого пакета; не исправляйте автоматически.',
-    report.unchecked_sorting.length > 0 && 'Порядок полей проверен не для всех узлов «Сортировки».',
+    report.uncheckedSorting.length > 0 && 'Порядок полей проверен не для всех узлов «Сортировки».',
   ].filter(Boolean).join(' ');
 }

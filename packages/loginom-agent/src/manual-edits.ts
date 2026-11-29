@@ -12,7 +12,7 @@ const caption = (text: string) => {
   return `«${chars.length > 30 ? chars.slice(0, 29).join("") + "…" : clean}»`
 }
 
-export function manualEditNotice(value: unknown, operationId: string, state: "running" | "settled") {
+export function manualEditNotice(value: unknown) {
   if (!Array.isArray(value) || !value.length) return
   const result = decode(value)
   if (result._tag === "None") return
@@ -34,8 +34,5 @@ export function manualEditNotice(value: unknown, operationId: string, state: "ru
     }
   })
   if (manualEdits.length > phrases.length) phrases.push(`ещё ${manualEdits.length - phrases.length}`)
-  return {
-    loginom: { v: 1, operationId, state, manualEdits, verificationStale: true },
-    text: `Учёл ваши правки в Loginom: ${phrases.join(", ")}.`,
-  }
+  return `Учёл ваши правки в Loginom: ${phrases.join(", ")}.`
 }

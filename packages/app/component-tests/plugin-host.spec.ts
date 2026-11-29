@@ -41,6 +41,17 @@ story.beforeEach(async ({ mount }) => {
   await mount("ui-line-comment--editor")
 })
 
+story("only a built-in plugin can add a form to the provider dialog", async ({ page }) => {
+  const [builtin, thirdParty] = await page.evaluate(async (fixture) => {
+    const { canAddProviderSetup } = await import(fixture)
+
+    return [await canAddProviderSetup(true), await canAddProviderSetup(false)]
+  }, fixture)
+
+  expect(builtin).toBe(1)
+  expect(thirdParty).toBe(0)
+})
+
 for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
@@ -96,6 +107,33 @@ for (const viewport of [
     await host.evaluate((dashboard) => dashboard.unmount())
   })
 }
+
+story("a stalled dashboard preview stops loading and leaves editing available", async ({ page }) => {
+  await page.clock.install()
+
+  const host = await page.evaluateHandle(async (fixture) => {
+    const { mountDashboard } = await import(fixture)
+
+    return mountDashboard(
+      {
+        id: "665afd45-1298-4c90-9086-1dd73ca94902",
+        directory: "/data/dashboards/orders/work",
+        nodeName: "Заказы",
+        action: "edit",
+      },
+      "stalled",
+    )
+  }, fixture)
+
+  await expect.poll(() => host.evaluate((dashboard) => dashboard.opens())).toBe(1)
+  await page.clock.fastForward(15_000)
+
+  const panel = page.getByRole("region", { name: "Дашборд", exact: true })
+  await expect(panel.getByText("Не удалось открыть предпросмотр. Дашборд всё ещё можно открыть в чате.")).toBeVisible()
+  await panel.getByRole("button", { name: "Изменить в чате" }).click()
+  await expect.poll(() => host.evaluate((dashboard) => dashboard.drafts.length)).toBe(1)
+  await host.evaluate((dashboard) => dashboard.unmount())
+})
 
 story(
   "a plugin page uses its contribution context and becomes unavailable when its plugin is disabled",
@@ -165,6 +203,7 @@ for (const registry of ["page", "question.renderer"]) {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
       const host = mountPluginHost()
+
       const contribution =
         registry === "page" ? { id: "overview", title: "Third-party page" } : { matches: () => true, render: () => null }
 
@@ -1078,6 +1117,7 @@ story(
 story("the new-session slot renders nothing without a plugin", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { mountPlugins, BuiltinSlot, until } = await import(fixture)
+
     const host = mountPlugins({
       definitions: [
         {
@@ -1088,16 +1128,19 @@ story("the new-session slot renders nothing without a plugin", async ({ page }) 
         },
       ],
     })
+
     try {
       const heading = () => host.container.querySelector('[data-testid="draft-heading"]')
       await until(() => heading()?.textContent === "Draft heading")
       host.define([])
       await until(() => heading()?.textContent === "")
+
       return { elements: heading()?.childElementCount, errors: host.escaped() }
     } finally {
       host.unmount()
     }
   }, fixture)
+
   expect(result).toEqual({ elements: 0, errors: [] })
 })
 

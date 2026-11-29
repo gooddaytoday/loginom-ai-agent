@@ -188,6 +188,9 @@ export async function setupPackageChanges(
   if (options.schema) Object.assign(changes, { schemaUrl })
   const metadata = {
     loginom: {
+      v: 1,
+      operationId: "fixture-package-changes",
+      state: "settled",
       ...(options.diagram === "missing-lineage" ? {} : { agentCopy: { originalPath: original, path: copy } }),
       packageChanges: changes,
     },

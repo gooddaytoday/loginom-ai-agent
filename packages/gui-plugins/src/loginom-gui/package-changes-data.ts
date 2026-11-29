@@ -69,6 +69,7 @@ const AgentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath }
 
 const metadata = Schema.Struct({
   loginom: Schema.Struct({
+    v: Schema.optionalKey(Schema.Unknown),
     agentCopy: Schema.optionalKey(Schema.Unknown),
     packageChanges: Schema.Struct({
       v: Schema.Literal(1),
@@ -102,6 +103,7 @@ export function decodePackageChanges(value: unknown): PackageChanges | undefined
   // Capture paths identify the exact saved files read by the producer. Names and GUIDs can be shared by copies.
   if (
     schemas &&
+    decoded.loginom.v === 1 &&
     Schema.is(AgentCopy)(agentCopy) &&
     agentCopy.originalPath !== agentCopy.path &&
     agentCopy.path === changes.copyPath &&

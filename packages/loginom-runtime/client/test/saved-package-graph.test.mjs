@@ -25,12 +25,12 @@ async function compare({label='Слияние', fixedOrder=true, linked=true, gr
     </WorkFlow></Unit>`));
   const base64 = Buffer.from(await archive.close()).toString('base64');
   const bytes = parseSavedPackageBytes({content:[{type:'text', text:`### Result\n${JSON.stringify({base64})}\n### Ran Playwright code`}]});
-  return {status:'compared', rename_attribution:'observed_during_save', ...await compareSavedPackageGraph({bytes,before:graph,sorting,intendedLabels})};
+  return {status:'compared', renameAttribution:'observed_during_save', ...await compareSavedPackageGraph({bytes,before:graph,sorting,intendedLabels})};
 }
 
 test('a saved rename follows the node GUID and offers a request, not a mutation', async () => {
   const report = await compare({label:'Левое'});
-  assert.deepEqual(report.saved_labels.find(node => node.node_id === join), {node_id:join, label:'Левое'});
+  assert.deepEqual(report.savedLabels.find(node => node.nodeId === join), {nodeId:join, label:'Левое'});
   assert.equal(report.changes.length, 1);
   const [change] = report.changes;
   assert.equal(change.kind, 'node_renamed');
@@ -49,7 +49,7 @@ test('an earlier rename differs from agent intent without attributing it to Save
 
 test('saved autosync falls back to input order, exposing a lost custom output order', async () => {
   const report = await compare({fixedOrder:false});
-  assert.deepEqual(report.changes, [{kind:'sorting_field_order', node_id:sortingNode, label:'Сортировка',
+  assert.deepEqual(report.changes, [{kind:'sorting_field_order', nodeId:sortingNode, label:'Сортировка',
     before:['Region','Revenue'], saved:['Revenue','Region']}]);
   assert.match(savedGraphMessage(report), /изменился порядок полей/);
 });
@@ -61,7 +61,7 @@ test('missing links are identified by both node and port GUIDs', async () => {
 test('the same labels, links and field order produce no discrepancy', async () => {
   const report = await compare();
   assert.deepEqual(report.changes, []);
-  assert.deepEqual(report.unchecked_sorting, []);
+  assert.deepEqual(report.uncheckedSorting, []);
   assert.match(savedGraphMessage(report), /расхождений нет/);
 });
 

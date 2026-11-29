@@ -10,7 +10,7 @@
 Необязательный `schemas: { before, after }` хранит два снимка C3.6 на момент завершения хода. Поставщик карточки
 добавляет к каждому снимку `packagePath` прочитанного файла. `before.packagePath` должен совпадать с
 `metadata.loginom.agentCopy.originalPath`, а `after.packagePath` и `copyPath` — с `metadata.loginom.agentCopy.path`.
-`agentCopy` поступает из C3.17 через сборщик #1471. Для сравнения нужны разные пути исходника и копии и полные
+`agentCopy` поступает из C3.17 через сборщик #1471 с `metadata.loginom.v: 1`. Для сравнения нужны разные пути исходника и копии и полные
 снимки `source: "saved"`, `scope: "package"`, `complete: true` с `workflows` и `submodels`. В подтверждённой паре
 узлы и порты сопоставляются по GUID.
 Из снимков берутся имена портов, связи, условия фильтра, группа и показатели группировки, имя файла/URL и
