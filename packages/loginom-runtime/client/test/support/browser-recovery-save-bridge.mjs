@@ -14,7 +14,7 @@ import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 // bridge owns the save-state reread, the lease and the recovery receipt.
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
-const f={stateReads:0,modified:false};
+const f={stateReads:0,modified:false,saveCalls:0};
 class ExternalClient {
   constructor(identity){this.browser=identity.name==='loginom-dock-browser';}
   async connect(t){this.transport=t;}
@@ -47,8 +47,10 @@ mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExport
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:()=>({
   tools:executor.executorTools,describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
   run:async(key,parameters,{operationId})=>{
-    f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,output:{package_ref:{path:parameters.path}}};
-    return f.lost?{...f.saved,status:'AMBIGUOUS',output:{}}:f.saved;
+    f.saveCalls++;
+    f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,cleanup_complete:true,
+      output:{package_ref:{path:parameters.path,active_identity:parameters.path}}};
+    return f.lost?{...f.saved,status:'AMBIGUOUS',effect_possible:true,output:{}}:f.saved;
   },
   inspect:async({operationId})=>({status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
     output:{state:'resolved',cleanup_confirmed:true,outcome:f.saved}}),
@@ -110,19 +112,66 @@ test('inspection of an ambiguous Save delivers the original saved-package follow
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     await client.callTool({name:'dock_prepare',arguments:{}});
     await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id:'own-save'}});
-    const browser = { pages: () => [] };
-    assert.equal((await bridge.packageState(browser, false)).lastSave, null);
+    assert.equal((await bridge.packageState(undefined, false)).lastSave, null);
     const beforeConfirmation = Date.now();
     const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'own-save'}});
     const blocks=inspected.content.map(c=>{try{return JSON.parse(c.text);}catch{return {};}});
     assert.equal(blocks[0].action_key,'operation.inspect');
     const state=blocks.find(v=>v.kind==='dock_saved_package_state');
     assert.equal(state?.save_operation_id,'own-save',JSON.stringify(inspected));
-    const { lastSave } = await bridge.packageState(browser, false);
+    const { lastSave } = await bridge.packageState(undefined, false);
     assert.equal(lastSave?.path, path);
     assert.ok(lastSave.confirmedAt >= beforeConfirmation && lastSave.confirmedAt <= Date.now());
     assert.equal(state.package_path,path);assert.equal(state.modified,false);assert.equal(f.stateReads,2);
     await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'own-save'}});
-    assert.deepEqual((await bridge.packageState(browser, false)).lastSave, lastSave);
+    assert.deepEqual((await bridge.packageState(undefined, false)).lastSave, lastSave);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test('closing Save dispatches only for the pinned package and publishes only a verified executor receipt',async t=>{
+  f.stateReads=1;f.modified=false;f.lost=false;f.saveCalls=0;
+  const directory=await mkdtemp(join(tmpdir(),'quit-save-bridge-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'quit-save',version:'1'});
+  let observed={open:true,path,modified:true};
+  let foregrounded=false;
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,
+    evaluate:async()=>observed,bringToFront:async()=>{foregrounded=true;}};
+  const save=requested=>bridge.packageAction(page,{decision:'save',path:requested,close:false});
+  try{
+    const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+    await client.callTool({name:'dock_prepare',arguments:{}});
+    assert.deepEqual(await save('/test-2/foreign.lgp'),{status:'not_attempted'});
+    observed={open:true,path:null,modified:true};
+    assert.deepEqual(await save(null),{status:'needs_destination'});
+    assert.equal(foregrounded,true);
+    observed={open:true,path,modified:false};
+    assert.deepEqual(await save(path),{status:'clean'});
+    assert.equal(f.saveCalls,0);
+
+    observed.modified=true;
+    const confirmed=await save(path);
+    assert.equal(confirmed.status,'saved');
+    assert.equal(confirmed.lastSave.path,path);
+    assert.equal(confirmed.operationId,f.saved.operation_id);
+    const fields=confirmed._meta.loginomFields;
+    assert.deepEqual(fields.evidence,[{kind:'saved',path}]);
+    assert.equal(fields.kind,'save');
+    assert.equal(fields.receiptWindow.documentId,'own-doc');
+    assert.ok(fields.receiptWindow.confirmedSequence>fields.receiptWindow.startSequence);
+    const next=(await save(path))._meta.loginomFields.receiptWindow;
+    assert.equal(next.runtimeId,fields.receiptWindow.runtimeId);
+    assert.ok(next.startSequence>fields.receiptWindow.confirmedSequence);
+
+    f.lost=true;
+    assert.deepEqual(await save(path),{status:'unknown'});
+    assert.equal(f.saveCalls,3);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });

@@ -22,10 +22,19 @@ const state = {
   additionalProperties: false,
 } as const
 const errors = { invalid_session: { type: "object", additionalProperties: false } } as const
-const statuses = ["blocked", "clean", "saved", "closed", "cancelled"] as const
+const statuses = ["blocked", "clean", "saved", "closed", "cancelled", "not_attempted", "unknown", "needs_destination"] as const
 const actionOutput = {
   type: "object",
-  properties: { status: { enum: statuses }, lastSave },
+  properties: {
+    status: { enum: statuses },
+    lastSave,
+    metadata: {
+      type: "object",
+      properties: { loginom: { type: "object" } },
+      required: ["loginom"],
+      additionalProperties: false,
+    },
+  },
   required: ["status"],
   additionalProperties: false,
 } as const
@@ -33,6 +42,8 @@ const actionOutput = {
 export const PackageActionReply = Schema.Struct({
   status: Schema.Literals(statuses),
   lastSave: Schema.optional(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
+  operationId: Schema.optional(Schema.String),
+  _meta: Schema.optional(Schema.Struct({ loginomFields: Schema.Unknown })),
 })
 
 export const packageStateRpc = {

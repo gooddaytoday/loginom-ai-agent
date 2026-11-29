@@ -36,7 +36,7 @@ test.each([
     output: { status: "blocked" },
     allow: false,
     requests: ["active", "close"],
-    dialogs: ["unsaved", "discard failed"],
+    dialogs: ["unsaved", "discardFailed"],
   },
   {
     name: "unknown package has no Save choice",
@@ -63,7 +63,25 @@ test.each([
     output: { status: "saved" },
     allow: false,
     requests: ["active", "save"],
-    dialogs: ["unsaved", "save failed"],
+    dialogs: ["unsaved", "saveUnknown"],
+  },
+  {
+    name: "Save was not attempted",
+    modified: true,
+    decision: "save",
+    output: { status: "not_attempted" },
+    allow: false,
+    requests: ["active", "save"],
+    dialogs: ["unsaved", "saveFailed"],
+  },
+  {
+    name: "Save outcome unknown",
+    modified: true,
+    decision: "save",
+    output: { status: "unknown" },
+    allow: false,
+    requests: ["active", "save"],
+    dialogs: ["unsaved", "saveUnknown"],
   },
 ] as const)("Desktop exit: $name", async (row) => {
   const requests: string[] = []
@@ -90,7 +108,7 @@ test.each([
       return row.decision
     },
     failed: async (decision) => {
-      dialogs.push(`${decision} failed`)
+      dialogs.push(decision)
     },
   })
 

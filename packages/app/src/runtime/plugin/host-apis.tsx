@@ -55,7 +55,7 @@ import { terminalFontFamily, useSettings } from "@/settings/model"
 import { useSettingsSurface } from "@/settings/surface"
 import { formatKeybindParts, useCommand } from "@/shell/commands/command"
 import { createMediaQuery } from "@solid-primitives/media"
-import { useIsRouting, useLocation } from "@solidjs/router"
+import { useIsRouting, useLocation, useNavigate } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   createHostApiAttachState,
@@ -119,6 +119,7 @@ type Attached = {
   mode: Accessor<"light" | "dark">
   routing: Accessor<boolean>
   path: Accessor<string>
+  page: (plugin: string, id: string) => void
   keybind: (command: string) => readonly string[]
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
@@ -366,9 +367,10 @@ export function createHostApis() {
       font: () => current()?.font() ?? terminalFontFamily(undefined),
       mode: () => current()?.mode() ?? (systemDark() ? "dark" : "light"),
     }),
-    router: () => ({
+    router: (plugin) => ({
       routing: () => current()?.routing() ?? false,
       path: () => current()?.path() ?? "",
+      openPage: (id) => write((value) => value.page(plugin, id)),
     }),
     keybinds: () => ({
       keybind: (command) => current()?.keybind(command) ?? [],
@@ -523,6 +525,7 @@ export function createPluginAttachment(apis: HostApis) {
   const host = usePluginHost()
   const command = useCommand()
   const location = useLocation()
+  const navigate = useNavigate()
   const platform = usePlatform()
   const theme = useTheme()
   const menu = createSessionPanelMenu()
@@ -1104,13 +1107,12 @@ export function createPluginAttachment(apis: HostApis) {
     return true
   }
 
-  // Follows the user's settings for the app's own notifications: Agent, or Errors for `error`. The coordinator shows a
-  // keyed notification once across windows, and only while none of them has focus.
+  // The coordinator follows the completion or error preference and only notifies once across unfocused windows.
   const notify = async (plugin: string, options: NotifyOptions): Promise<NotifyResult> => {
     const error = options.variant === "error"
 
     const allowed = untrack(() => ({
-      notification: error ? settings.notifications.errors() : settings.notifications.agent(),
+      notification: error ? settings.notifications.errors() : settings.notifications.turnFinished(),
       sound: options.sound !== false && (error ? settings.sounds.errorsEnabled() : settings.sounds.agentEnabled()),
       id: error ? settings.sounds.errors() : settings.sounds.agent(),
     }))
@@ -1139,14 +1141,16 @@ export function createPluginAttachment(apis: HostApis) {
           return playSoundById(allowed.id)
         }),
       allowed.notification &&
-        global.notifications.system(key, () => {
-          result.notification = true
-
-          return platform.notify(
+        global.notifications.system(key, async () => {
+          const sent = await platform.notify(
             options.title,
             options.message,
             session && (() => openSession(session, { focus: true })),
           )
+
+          result.notification = sent === true
+
+          return sent
         }),
     ])
 
@@ -1189,6 +1193,7 @@ export function createPluginAttachment(apis: HostApis) {
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
     routing: useIsRouting(),
     path: () => `${location.pathname}${location.search}`,
+    page: (plugin, id) => navigate(`/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`),
     keybind: command.keybindParts,
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),

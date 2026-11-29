@@ -200,37 +200,6 @@ export const DESKTOP_NATIVE_LOCALE_TAGS: Record<DesktopNativeLocale, string> = {
   uz: "uz-Latn-UZ",
 }
 
-export function detectDesktopNativeLocale(languages: readonly string[]): DesktopNativeLocale {
-  for (const language of languages) {
-    const source = locale(language)
-
-    if (!source) continue
-
-    if (["no", "nb", "nn"].includes(source.language)) return "no"
-
-    const match = DESKTOP_NATIVE_LOCALES.find((candidate) => {
-      const target = locale(DESKTOP_NATIVE_LOCALE_TAGS[candidate])
-
-      return target?.language === source.language && normalizeScript(target.script) === normalizeScript(source.script)
-    })
-
-    if (match) return match
-  }
-
-  return "en"
-}
-
-function locale(value: string) {
-  try {
-    return new Intl.Locale(value).maximize()
-  } catch {
-    return undefined
-  }
-}
-
-// Bun's ICU currently reports Punjabi's Arabic script as the invalid "Aran" code.
-const normalizeScript = (script?: string) => (script === "Aran" ? "Arab" : script)
-
 export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.microphoneUsage": "Loginom AI Agent uses your microphone for voice calls.",
   "desktop.documentsFolderUsage":
@@ -320,6 +289,8 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.loginom.quit.discardFailed": "Quit cancelled: Loginom could not close all open packages.",
   "desktop.loginom.quit.saveFailed":
     "Quit cancelled: Loginom did not confirm all saves. Save the packages in Loginom first. For a new package, use Save As and choose a path.",
+  "desktop.loginom.quit.saveUnknown":
+    "Quit cancelled: the save result could not be verified. Check the package in Loginom before saving it again.",
 
   "desktop.picker.error.notSelected": "File was not selected by the picker",
   "desktop.picker.error.sizeLimit": "Selected attachments exceed the {{limit}} MB limit",

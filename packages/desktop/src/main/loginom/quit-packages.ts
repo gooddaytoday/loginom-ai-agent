@@ -16,7 +16,7 @@ const Inventory = Schema.Array(
 )
 
 const SaveReply = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("clean") }),
+  Schema.Struct({ status: Schema.Literals(["clean", "not_attempted", "needs_destination", "blocked", "unknown"]) }),
   Schema.Struct({
     status: Schema.Literal("saved"),
     lastSave: Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int }),
@@ -29,7 +29,7 @@ const ClosedReply = Schema.Struct({ status: Schema.Literal("closed") })
 export async function confirmPackageQuit(input: {
   rpc: Pick<ReturnType<typeof OpenCode.make>["rpc"], "call">
   ask: (kind: "unsaved" | "unknown", choices: readonly Decision[]) => Promise<Decision>
-  failed: (decision: "save" | "discard") => Promise<void>
+  failed: (key: "saveFailed" | "saveUnknown" | "discardFailed") => Promise<void>
 }) {
   const rpcID = "loginom.package-state"
 
@@ -58,14 +58,14 @@ export async function confirmPackageQuit(input: {
         if (!directory || state?.open !== true || state.modified !== true) return
         const { output } = await input.rpc.call(
           { rpcID, method: "close", location: { directory }, input: { sessionID, path: state.path, decision } },
-          { signal: AbortSignal.timeout(110_000) },
+          { signal: AbortSignal.timeout(145_000) },
         )
         Schema.decodeUnknownSync(ClosedReply)(output)
       }),
     )
 
     if (results.some((result) => result.status === "rejected")) {
-      await input.failed("discard")
+      await input.failed("discardFailed")
       return false
     }
 
@@ -74,34 +74,26 @@ export async function confirmPackageQuit(input: {
 
   if (decision === "cancel" || uncertain) return false
 
-  let saved = 0
-
   for (const { sessionID, directory, state } of candidates) {
-    if (!directory || !state) break
-
-    try {
-      const { output } = await input.rpc.call(
+    if (!directory || !state) return false
+    const result = await input.rpc
+      .call(
         { rpcID, method: "save", location: { directory }, input: { sessionID, path: state.path } },
         { signal: AbortSignal.timeout(58000) },
       )
+      .then(({ output }) => Schema.decodeUnknownSync(SaveReply)(output))
+      .catch(() => undefined)
 
-      const result = Schema.decodeUnknownSync(SaveReply)(output)
-
-      if (
-        result.status !== "clean" &&
-        (state.path === null ? !result.lastSave.path.endsWith(".lgp") : result.lastSave.path !== state.path)
-      )
-        break
-
-      saved++
-    } catch {
-      break
-    }
+    if (result?.status === "clean") continue
+    if (result?.status === "saved" && result.lastSave.path === state.path) continue
+    const unknown = !result || result.status === "unknown" || result.status === "saved"
+    await input.failed(unknown ? "saveUnknown" : "saveFailed")
+    return false
   }
 
-  if (saved === candidates.length && (await read())?.length === 0) return true
+  if ((await read())?.length === 0) return true
 
-  await input.failed("save")
+  await input.failed("saveUnknown")
 
   return false
 }
