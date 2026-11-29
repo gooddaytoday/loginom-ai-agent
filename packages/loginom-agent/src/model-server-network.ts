@@ -93,7 +93,13 @@ export async function resolveModelServer(input: string, signal: AbortSignal) {
               }
               const noBody = request.method === "HEAD" || status === 204 || status === 205
               if (noBody) incoming.resume()
-              resolve(new Response(noBody ? null : Readable.toWeb(incoming), { status, headers }))
+              const stream = noBody ? null : Readable.toWeb(incoming)
+              if (stream !== null && !(stream instanceof ReadableStream)) {
+                incoming.destroy()
+                reject(new Error("Model server response stream is unavailable"))
+                return
+              }
+              resolve(new Response(stream, { status, headers }))
             },
           )
           outgoing.on("error", reject)
