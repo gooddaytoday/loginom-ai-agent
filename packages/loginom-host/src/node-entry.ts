@@ -8,14 +8,18 @@ import { chatId, loginomHostPort, type HostPort } from "./host-port"
 import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
+import { ReadFolder } from "./package-folder"
+import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
+
+declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
 
 if (!process.send) throw new Error("LOGINOM_PRIVATE_IPC_REQUIRED")
 
 const events = new EventEmitter()
 const operations = new Set<Promise<void>>()
-const settingsChecks = new Map<string, AbortController>()
+const cancellable = new Map<string, AbortController>()
 const stopped = Promise.withResolvers<void>()
 const state: {
   starting?: Promise<void>
@@ -42,7 +46,7 @@ const recover = Schema.decodeUnknownOption(Loginom.AcknowledgeRecovery)
 
 process.on("message", (message: unknown) => {
   if (message && typeof message === "object" && "cancel" in message && typeof message.cancel === "string") {
-    settingsChecks.get(message.cancel)?.abort()
+    cancellable.get(message.cancel)?.abort()
     return
   }
   const operation = dispatch(message)
@@ -106,6 +110,7 @@ async function dispatch(message: unknown) {
         !isAbsolute(input.resources) ||
         !("headless" in input) ||
         typeof input.headless !== "boolean" ||
+        ("desktopWindow" in input && typeof input.desktopWindow !== "boolean") ||
         ("resourceVersion" in input && typeof input.resourceVersion !== "string") ||
         ("strictRecovery" in input && typeof input.strictRecovery !== "boolean") ||
         ("desktopWriteOutcomes" in input && typeof input.desktopWriteOutcomes !== "boolean") ||
@@ -117,6 +122,7 @@ async function dispatch(message: unknown) {
         root: input.root,
         resources: input.resources,
         headless: input.headless,
+        desktopWindow: "desktopWindow" in input && input.desktopWindow === true,
         preflightHeadless: input.headless,
         resourceVersion:
           "resourceVersion" in input && typeof input.resourceVersion === "string" ? input.resourceVersion : undefined,
@@ -127,6 +133,10 @@ async function dispatch(message: unknown) {
         browserRecovery: "browserRecovery" in input && input.browserRecovery === true,
         codec: cliCredentials(process.platform, { root: input.root, resources: input.resources }),
         environment: process.env,
+        prepareConnectionSwitch:
+          typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
+            ? (await import("./connection/con08-fixture")).connectionSwitchFixture(input.root)
+            : undefined,
         onConnectionApplication: (outcome, data) => reply({ event: `connection.${outcome}`, data }),
       }
       state.starting = createLoginomHost(options).then(async (host) => {
@@ -140,9 +150,29 @@ async function dispatch(message: unknown) {
       return
     }
     if (!state.host) throw new Error("LOGINOM_HOST_NOT_READY")
+    if (message.method === "window.place") {
+      reply({ id: message.id, result: await state.host.placeWindow(Schema.decodeUnknownSync(WindowPlacement)(input)) })
+      return
+    }
+    if (message.method === "window.show") {
+      reply({ id: message.id, result: await state.host.showWindow(Schema.decodeUnknownSync(WindowChat)(input).sessionID) })
+      return
+    }
     if (message.method === "dashboard.read") {
       const result = await state.host.readDashboard(Schema.decodeUnknownSync(DashboardRead)(input))
       reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "packages.list") {
+      if (!Schema.is(ReadFolder)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        const result = await state.host.readPackageFolders(input, controller.signal)
+        reply({ id: message.id, result })
+      } finally {
+        cancellable.delete(message.id)
+      }
       return
     }
     if (message.method === "loginom.write-outcome.check") {
@@ -157,12 +187,12 @@ async function dispatch(message: unknown) {
       const value = candidate(input)
       if (Option.isNone(value)) throw new Error("LOGINOM_CANDIDATE_INVALID")
       const controller = new AbortController()
-      settingsChecks.set(message.id, controller)
+      cancellable.set(message.id, controller)
       try {
         const result = await state.host.api.check(value.value, true, controller.signal)
         reply({ id: message.id, result })
       } finally {
-        settingsChecks.delete(message.id)
+        cancellable.delete(message.id)
       }
       return
     }
@@ -192,6 +222,11 @@ async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHo
 
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {
   if (method === "connection.status" || method === "connection.read") return host.api.status()
+  if (method === "connection.acknowledge-pending-notice") {
+    const notice = Schema.decodeUnknownOption(Loginom.AcknowledgePendingNotice)(input)
+    if (Option.isNone(notice)) throw Error("LOGINOM_INPUT_INVALID")
+    return host.api.acknowledgePendingNotice(notice.value)
+  }
   if (method === "connection.ready") {
     const before = await host.api.status()
     if (!before.generation) throw new Error("LOGINOM_CONFIG_REQUIRED")
