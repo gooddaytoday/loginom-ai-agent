@@ -21,7 +21,7 @@ type UploadEvent =
   | { type: "choose"; file: File }
   | { type: "reject"; failure: UploadFailure }
   | { type: "start"; attempt: AbortController }
-  | { type: "failed"; attempt: AbortController; failure: UploadFailure }
+  | { type: "failed"; attempt: AbortController; failure?: UploadFailure }
   | { type: "saved"; attempt: AbortController; entry: Package }
 
 export function transitionUpload(state: UploadState, event: UploadEvent): UploadState {

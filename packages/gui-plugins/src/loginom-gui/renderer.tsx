@@ -172,7 +172,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           upload={!!options.upload}
           initialFile={options.file}
           acceptsFile={options.action?.acceptsFile ?? !options.action}
-          recent={() => history.value}
+          recent={(account) => history.value.accounts[account] ?? []}
           refreshSelection={() => setConnectionCheck((value) => value + 1)}
           close={dialog.close}
           showPage={options.showPage}
@@ -185,8 +185,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
                 }
 
                 const recent = options.action ? { ...usage, action: options.action.title } : usage
-                draft.items = remember(draft.connection === input.connection.key ? draft.items : [], recent)
-                draft.connection = input.connection.key
+                const account = input.connection.key
+                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
               })
             }
 
@@ -269,16 +269,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             upload={upload}
             run={async (action, selection) => {
               if (!(await guard.verify(selection)) || selected() !== selection) return
-              const saved = history.value
               const { package: entry, connection } = selection
+              history.update((draft) => {
+                const items = draft.accounts[connection.key]
 
-              if (saved?.connection === connection.key && saved.items.some((item) => item.package.path === entry.path)) {
-                history.update((draft) => {
-                  if (draft.connection === connection.key) {
-                    draft.items = remember(draft.items, { package: entry, usedAt: Date.now(), action: action.title })
-                  }
-                })
-              }
+                if (items?.some((item) => item.package.path === entry.path))
+                  draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+              })
 
               action.run(packageInput(selection))
             }}

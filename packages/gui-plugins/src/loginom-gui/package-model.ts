@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Schema, SchemaGetter } from "effect"
 
 export const Package = Schema.Struct({
   name: Schema.String,
@@ -26,7 +26,16 @@ const Recent = Schema.Struct({ package: Package, usedAt: Schema.Number, action: 
 
 export type Recent = typeof Recent.Type
 
-export const History = Schema.Struct({ connection: Schema.String, items: Schema.Array(Recent) })
+const AccountHistory = Schema.Struct({ accounts: Schema.Record(Schema.String, Schema.Array(Recent)) })
+
+const LegacyHistory = Schema.Struct({ connection: Schema.String, items: Schema.Array(Recent) }).pipe(
+  Schema.decodeTo(AccountHistory, {
+    decode: SchemaGetter.transform(({ connection, items }) => ({ accounts: connection ? { [connection]: items } : {} })),
+    encode: SchemaGetter.forbidden(() => "Legacy package history is read-only"),
+  }),
+)
+
+export const History = Schema.Union([AccountHistory, LegacyHistory])
 
 export function remember(items: readonly Recent[], recent: Recent) {
   return [recent, ...items.filter((item) => item.package.path !== recent.package.path)].slice(0, 3)

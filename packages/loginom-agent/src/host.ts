@@ -202,7 +202,8 @@ export const packageFolders = {
 export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   signal.throwIfAborted()
   const view = await connectionView()
-  if (view.state !== "ready" || view.generation !== input.generation) throw Error("LOGINOM_CONNECTION_NOT_READY")
+  if (view.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+  if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return request("packages.upload", input, 145_000, signal)
 }
 

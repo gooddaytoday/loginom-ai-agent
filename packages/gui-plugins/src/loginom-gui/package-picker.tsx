@@ -2,12 +2,12 @@ import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { MAX_PACKAGE_BYTES, PackageName } from "@loginom-ai-agent/loginom-host/package-upload"
 import { TextField } from "@opencode/ui/text-field"
 import { Schema } from "effect"
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { batch, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import type { PackageSelection } from "./contract"
 import type definition from "./index"
 import { transitionUpload, type UploadState } from "./machine"
-import { matches, visible, type Folder, type History, type Listing, type Package } from "./package-model"
-import { packageConnection } from "./package-rpc"
+import { matches, visible, type Folder, type Recent, type Listing, type Package } from "./package-model"
+import { packageConnection, type Connection } from "./package-rpc"
 import { loginomServer } from "./server"
 
 const PERSONAL = "/user"
@@ -24,14 +24,14 @@ const ConnectionChanged = Schema.is(Schema.Struct({ type: Schema.Literal("connec
 
 const isPackageName = Schema.is(PackageName)
 
-type Search = { text: string; controller: AbortController }
+type Search = { text: string; controller: AbortController; search: Connection["search"] }
 
 export default function Picker(props: {
   title: string
   upload: boolean
   initialFile?: File
   acceptsFile: boolean
-  recent: () => typeof History.Type | undefined
+  recent: (account: string) => readonly Recent[]
   refreshSelection: () => void
   select: (selection: PackageSelection) => void
   showPage?: () => void
@@ -41,8 +41,8 @@ export default function Picker(props: {
   const ui = ctx.ui
   const [trail, setTrail] = createSignal<readonly Folder[]>([{ name: "", path: PERSONAL }])
   const [query, setQuery] = createSignal("")
-  const [deep, setDeep] = createSignal<Search>()
-  const [searchResult, setSearchResult] = createSignal<Listing>()
+  const [searchRequest, setDeep] = createSignal<Search>()
+  const [searchResult, setSearchResult] = createSignal<{ request: Search; items: Listing }>()
   const [searchStatus, setSearchStatus] = createSignal<"running" | "done" | "stopped" | "error" | "session_limit">("done")
   const [byName, setByName] = createSignal(false)
   const [uploadState, setUpload] = createSignal<UploadState>({ kind: "idle", file: props.initialFile })
@@ -72,23 +72,35 @@ export default function Picker(props: {
 
   const server = createMemo(() => loginomServer(ctx))
 
-  const connection = createLatest(
-    () => {
-      const current = server()
+  const target = createMemo(() => {
+    const current = server()
 
-      return current && { current, client: current.client, attempt: retryStatus() }
-    },
-    ({ current }, signal) =>
-      packageConnection(current, AbortSignal.any([signal, AbortSignal.timeout(12_000)])).finally(() => {
+    return current && { current, client: current.client, attempt: retryStatus() }
+  })
+
+  const connection = createLatest(target, async (request, signal) => {
+    const value = await packageConnection(request.current, AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
+      .finally(() => {
         if (!signal.aborted) props.refreshSelection()
-      }),
-  )
+      })
 
-  const connected = () =>
-    server() && !connection.loading && !connection.error && !statusIssue() ? connection.latest : undefined
+    return { value, owns: () => target() === request }
+  })
+
+  const connected = () => {
+    const latest = connection.latest
+
+    return latest?.owns() && !connection.loading && !connection.error && !statusIssue() ? latest.value : undefined
+  }
+
+  const deep = () => {
+    const request = searchRequest()
+
+    return request?.search === connected()?.search ? request : undefined
+  }
 
   createKeyed(
-    () => props.upload ? undefined : connected(),
+    connected,
     (current) => {
       const controller = new AbortController()
       const { signal } = controller
@@ -164,7 +176,7 @@ export default function Picker(props: {
             cursor = page.cursor
             truncated ||= page.truncated === true
             found = { folders: [], packages: [...found.packages, ...page.packages], slow: found.slow || page.slow }
-            setSearchResult(found)
+            setSearchResult({ request: search, items: found })
           } while (cursor)
 
           setSearchStatus(truncated ? "error" : "done")
@@ -179,9 +191,13 @@ export default function Picker(props: {
   )
 
   function startSearch() {
+    const current = connected()
+
+    if (!current) return
+
     setSearchResult(undefined)
     setSearchStatus("running")
-    setDeep({ text: query().trim(), controller: new AbortController() })
+    setDeep({ text: query().trim(), controller: new AbortController(), search: current.search })
   }
 
   function stopSearch() {
@@ -193,18 +209,21 @@ export default function Picker(props: {
     const current = connected()
 
     if (!current) return
+    const request = deep()
+    const found = searchResult()
     const listed = !listing.loading && !listing.error ? listing.latest : undefined
-    const latest = deep() ? searchResult() : listed?.list === current.list && listed.path === folder() ? listed.items : undefined
+
+    const latest = request
+      ? found?.request === request ? found.items : undefined
+      : listed?.list === current.list && listed.path === folder() ? listed.items : undefined
 
     return latest && visible(latest, query(), byName(), ctx.locale.locale())
   })
 
   const recent = createMemo(() => {
-    const saved = props.recent()
+    const current = connected()
 
-    if (!saved || connected()?.identity.key !== saved.connection) return []
-
-    return saved.items.filter((item) => matches(item.package.name, query()))
+    return current ? props.recent(current.identity.key).filter((item) => matches(item.package.name, query())) : []
   })
 
   const listError = () => ctx.t(SessionLimit(listing.error) ? "packages.sessionLimit" : "packages.listFailed")
@@ -231,9 +250,11 @@ export default function Picker(props: {
   }
 
   function refresh() {
-    navigate([{ name: "", path: PERSONAL }])
-    setStatusIssue(undefined)
-    setRetryStatus(retryStatus() + 1)
+    batch(() => {
+      navigate([{ name: "", path: PERSONAL }])
+      setRetryStatus((value) => value + 1)
+      setStatusIssue(undefined)
+    })
   }
 
   async function choose(entry: Package) {
@@ -300,11 +321,28 @@ export default function Picker(props: {
       const entry = await current.upload(candidate, signal)
 
       if (attempt.signal.aborted) return
+
+      if (connected() !== current) {
+        setUpload((state) => transitionUpload(state, { type: "failed", attempt, failure: "uploadUncertain" }))
+
+        return
+      }
+
       const state = setUpload((previous) => transitionUpload(previous, { type: "saved", attempt, entry }))
 
       if (state.kind === "uploaded") props.select({ kind: "loginom", package: state.entry, connection: current.identity })
     } catch (error) {
       if (attempt.signal.aborted) return
+
+      if (ConnectionChanged(error)) {
+        batch(() => {
+          if (connected() === current) setStatusIssue("changed")
+
+          setUpload((state) => transitionUpload(state, { type: "failed", attempt }))
+        })
+
+        return
+      }
 
       const failure = signal.aborted || UploadUncertain(error)
         ? "uploadUncertain"

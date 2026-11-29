@@ -563,11 +563,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
           if (queue?.undoing()) return
 
-          // Confirming an edit re-admits the queued prompt instead of sending
-          // the composer value as a new prompt. Enter keeps it queued in
-          // place; the alternate action sends it as a steer.
           if (queue?.editing()) {
-            if (!modelLimited()) queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue")
+            if (!modelLimited()) queue.confirmEdit()
 
             return
           }

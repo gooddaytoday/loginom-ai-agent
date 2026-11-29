@@ -202,18 +202,19 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
       }
       moved = true
       const info = await storage.GetFileInfo(path)
-      if (!info) return null
+      if (!info) return "uncertain"
       try {
         const sizeBytes = await info.Size
         const time = await info.Time
-        return sizeBytes === bytes.length && ownsSession()
-          ? { kind: "package", name, path, modifiedAt: time instanceof Date ? time.toISOString() : time, sizeBytes }
-          : null
+        const modifiedAt = time instanceof Date ? time.toISOString() : time
+        return sizeBytes === bytes.length && typeof modifiedAt === "string" && ownsSession()
+          ? { kind: "package", name, path, modifiedAt, sizeBytes }
+          : "uncertain"
       } finally {
         await ReleaseObject(info, true)
       }
     } catch {
-      return null
+      return moved ? "uncertain" : null
     } finally {
       if (!moved) {
         try {
@@ -259,6 +260,7 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
     throw error
   }
   if (saved === "cleanup_failed") throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+  if (saved === "uncertain") throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
   signal?.throwIfAborted()
   if (saved === "name_taken") throw Error("LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
   if (!saved) throw Error("LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED")

@@ -70,9 +70,10 @@ for (const viewport of [
     const calls: Schema.Json[] = []
     let status: "ready" | "unconfigured" | "recoverable-error" | "error" = "ready"
     let generation = 1
+    let username = "analyst"
     let holdStatus: Promise<void> | undefined
 
-    const nextSearchPage = Promise.withResolvers<void>()
+    let nextSearchPage = Promise.withResolvers<void>()
     const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
     const directory = "C:/OpenCode/Packages"
     const payload = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
@@ -116,7 +117,7 @@ for (const viewport of [
             revision: generation,
             generation,
             url: "https://loginom.test/",
-            username: generation === 1 ? "analyst" : "another-user",
+            username,
             folder: "/user",
             hasPassword: false,
             state: status,
@@ -128,8 +129,7 @@ for (const viewport of [
       const { input } = payload(route.request().postDataJSON())
       calls.push(input)
 
-      if (method === "upload") return answer(entry(copy))
-      const { folder, cursor, generation: openedGeneration } = filter(input)
+      const { generation: openedGeneration } = Schema.decodeUnknownSync(Schema.Struct({ generation: Schema.Number }))(input)
 
       if (openedGeneration !== generation) {
         return route.fulfill({
@@ -138,21 +138,26 @@ for (const viewport of [
         })
       }
 
+      if (method === "upload") return answer(entry(copy))
+      const { folder, cursor } = filter(input)
+
       if (method === "search") {
+        const found = username === "analyst" ? archive : replacement
+
         if (cursor) {
           await nextSearchPage.promise
 
-          return answer({ folder: "/user/Архив", entries: [], slow: false })
+          return answer({ folder: found.folder, entries: [entry(found)], slow: false })
         }
 
-        return answer({ folder: "/user/Архив", entries: [entry(archive)], slow: false, cursor: searchCursor })
+        return answer({ folder: found.folder, entries: [entry(found)], slow: false, cursor: searchCursor })
       }
 
       if (method !== "list") return route.fallback()
 
       if (folder === "/common") return answer({ folder, entries: [], slow: false })
 
-      if (generation === 2) return answer({ folder, entries: [entry(replacement)], slow: false })
+      if (username === "another-user") return answer({ folder, entries: [entry(replacement)], slow: false })
 
       return answer({
         folder: "/user",
@@ -235,6 +240,7 @@ for (const viewport of [
     const uploadRoute = /\/api\/rpc\/loginom\.package-upload\/upload(?:\?|$)/
     const uploadButton = upload.getByRole("button", { name: "Загрузить копию и открыть" })
     const uncertainUpload = "Не удалось подтвердить загрузку или удаление временного файла."
+    const changed = "Подключение изменилось. Обновите его перед новой попыткой."
 
     for (const [type, message] of [
       ["name_taken", "В «Моей папке» уже есть пакет с таким именем."],
@@ -258,12 +264,20 @@ for (const viewport of [
     await upload
       .locator('input[type="file"]')
       .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
+    await expect(uploadButton).toBeEnabled()
+    generation = 2
+    await uploadButton.click()
+    await expect(upload.getByRole("alert")).toHaveText(changed)
+    await expect(uploadButton).toHaveCount(0)
+    await upload.getByRole("button", { name: "Повторить" }).click()
     await uploadButton.click()
     await expect(page.getByRole("heading", { name: "Копия.lgp" })).toBeVisible()
     expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 1 })
+    expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 2 })
     const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
+    const listRoute = /\/api\/rpc\/loginom\.packages\/list(?:\?|$)/
     const statusResponse = await holdRoute(page, statusRoute)
-    const folderResponse = await holdRoute(page, /\/api\/rpc\/loginom\.packages\/list(?:\?|$)/)
+    const folderResponse = await holdRoute(page, listRoute)
 
     await page.clock.install()
     await page.reload()
@@ -289,11 +303,17 @@ for (const viewport of [
     await page.getByRole("button", { name: "Из Loginom" }).click()
     await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
     await expect(recentCopy).toBeVisible()
-    generation = 2
+    const previousRead = await holdRoute(page, listRoute)
+
+    await picker.getByRole("button", { name: "Общие папки" }).click()
+    await previousRead.arrived
+    username = "another-user"
+    generation = 3
     await page.clock.fastForward(5_000)
-    await expect(picker.getByRole("alert")).toHaveText("Подключение изменилось. Обновите его перед новой попыткой.")
+    await expect(picker.getByRole("alert")).toHaveText(changed)
     await expect(recents).toHaveCount(0)
     await expect(rows).toHaveCount(0)
+    previousRead.release()
     const newAccountStatus = await holdRoute(page, statusRoute)
 
     await picker.getByRole("button", { name: "Повторить" }).click()
@@ -316,11 +336,33 @@ for (const viewport of [
 
     const actionStatus = Promise.withResolvers<void>()
     holdStatus = actionStatus.promise
-    generation = 3
+    generation = 4
     await packageAction.click()
     actionStatus.resolve()
     await expect(packageAction).toHaveCount(0)
     await expect(page.getByText("Package action 2: /user/Другой аккаунт.lgp")).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await expect(recents.getByRole("button")).toHaveText([/Другой аккаунт\.lgp/])
+    nextSearchPage = Promise.withResolvers<void>()
+    await search.fill("Другой")
+    await picker.getByRole("button", { name: "Искать и во вложенных папках" }).click()
+    await expect(rows).toHaveText([/Другой аккаунт\.lgp/])
+    await expect.poll(() => calls).toContainEqual({
+      folder: "/user", text: "Другой", recursive: true, cursor: searchCursor, generation: 4,
+    })
+    username = "analyst"
+    generation = 5
+    await page.clock.fastForward(5_000)
+    await expect(picker.getByRole("alert")).toHaveText(changed)
+    await expect(rows).toHaveCount(0)
+    await expect(recents).toHaveCount(0)
+    nextSearchPage.resolve()
+    await picker.getByRole("button", { name: "Повторить" }).click()
+    await expect(recents.getByRole("button")).toHaveText([/Копия\.lgp/, /Архив\.lgp/])
+    await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
+    await picker.getByRole("button", { name: "Закрыть" }).click()
+    await expect(picker).toBeHidden()
 
     status = "error"
     await page.getByRole("button", { name: "Из Loginom" }).click()

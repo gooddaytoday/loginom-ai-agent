@@ -20,7 +20,7 @@ import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
-import { decodeFolderListings, type FolderReadResult, Package, packageConnectionError, ReadFolder } from "./package-folder"
+import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
 
@@ -672,8 +672,33 @@ export async function createLoginomHost(options: {
     }
   }
   const packageState = join(root, "package-list")
-  let packageRead: { controller: AbortController; pending: Promise<FolderReadResult> } | undefined
-  const packageUploads = new Map<AbortController, Promise<unknown>>()
+  let packageRead: AbortController | undefined
+  let packageTail: Promise<Awaited<ReturnType<typeof performPackageStorage>>> | undefined
+  const packageOperations = new Set<AbortController>()
+
+  function enqueuePackageStorage(input: ReadFolder | UploadInput, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const controller = new AbortController()
+    if ("folder" in input) {
+      packageRead?.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
+      packageRead = controller
+    }
+    const operation = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    const previous = packageTail
+    const pending = (async () => {
+      await previous?.catch(() => undefined)
+      const ready = await performPackageStorage(input, operation)
+      operation.throwIfAborted()
+      return ready
+    })()
+    packageTail = pending
+    packageOperations.add(controller)
+    return pending.finally(() => {
+      packageOperations.delete(controller)
+      if (packageRead === controller) packageRead = undefined
+      if (packageTail === pending) packageTail = undefined
+    })
+  }
   async function retainPackageDiagnostics() {
     const recent = 10
     const files = await readdir(packageState)
@@ -703,7 +728,9 @@ export async function createLoginomHost(options: {
     const chat = randomUUID()
     const lease = service.acquire(chat)
     if (!lease) {
-      throw Error(packageConnectionError(await service.api.status()) ?? "LOGINOM_CONNECTION_NOT_READY")
+      const status = await service.api.status()
+      if (status.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      throw Error(packageConnectionError(status) ?? "LOGINOM_CONNECTION_NOT_READY")
     }
     try {
       const current = generations.get(input.generation)
@@ -722,8 +749,7 @@ export async function createLoginomHost(options: {
     service.beginClose()
     resourceController.abort()
     for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))
-    packageRead?.controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
-    for (const controller of packageUploads.keys()) controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
+    for (const controller of packageOperations) controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
   }
   async function windowRequest(sessionID: string, operation: "placeWindow" | "showWindow", bounds?: WindowBounds) {
     if (options.headless) return "no-window"
@@ -791,44 +817,20 @@ export async function createLoginomHost(options: {
     async readPackageFolders(input: ReadFolder, signal?: AbortSignal) {
       signal?.throwIfAborted()
       if (!Schema.is(ReadFolder)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-      const previous = packageRead
-      previous?.controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
-      const controller = new AbortController()
-      const reading = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-      // The next login waits for the previous worker to finish logout and exit.
-      const pending = (async () => {
-        await previous?.pending.catch(() => undefined)
-        const ready = await performPackageStorage(input, reading)
-        return decodeFolderListings({
-          listings: "listings" in ready ? ready.listings : undefined,
-          skippedFolders: "skippedFolders" in ready ? ready.skippedFolders : undefined,
-          truncated: "truncated" in ready ? ready.truncated : undefined,
-        }, input)
-      })()
-      packageRead = { controller, pending }
-      try {
-        const listings = await pending
-        reading.throwIfAborted()
-        return listings
-      } finally {
-        if (packageRead?.controller === controller) packageRead = undefined
-      }
+      const ready = await enqueuePackageStorage(input, signal)
+      return decodeFolderListings({
+        listings: "listings" in ready ? ready.listings : undefined,
+        skippedFolders: "skippedFolders" in ready ? ready.skippedFolders : undefined,
+        truncated: "truncated" in ready ? ready.truncated : undefined,
+      }, input)
     },
     async uploadPackage(input: UploadInput, signal?: AbortSignal) {
       if (!Schema.is(UploadInput)(input) || !validUpload(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-      const controller = new AbortController()
-      const writing = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-      const pending = performPackageStorage(input, writing)
-      packageUploads.set(controller, pending)
-      try {
-        const ready = await pending
-        const uploaded = "uploaded" in ready ? ready.uploaded : undefined
-        if (!Schema.is(Package)(uploaded) || uploaded.path !== `/user/${input.name}` || uploaded.name !== input.name)
-          throw Error("LOGINOM_REPLY_INVALID")
-        return uploaded
-      } finally {
-        packageUploads.delete(controller)
-      }
+      const ready = await enqueuePackageStorage(input, signal)
+      const uploaded = "uploaded" in ready ? ready.uploaded : undefined
+      if (!Schema.is(Package)(uploaded) || uploaded.path !== "/user/" + input.name || uploaded.name !== input.name)
+        throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
+      return uploaded
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
@@ -859,7 +861,7 @@ export async function createLoginomHost(options: {
     async close() {
       beginClose()
       await verifiedResources
-      await Promise.allSettled([...dashboardOperations.values(), packageRead?.pending, ...packageUploads.values()])
+      await Promise.allSettled([...dashboardOperations.values(), packageTail])
       await service.close()
       // Startup failures and retired or unexpectedly exited children retain
       // cleanup uncertainty even if a later runtime succeeds.

@@ -563,7 +563,8 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       continue
     }
     if (["LOGINOM_ACCOUNT_MISMATCH", "LOGINOM_LOGIN_REJECTED", "LOGINOM_FOCUS_SETUP_FAILED", "LOGINOM_SESSION_LIMIT",
-      "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE", "LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED", "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN"
+      "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE", "LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED", "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN",
+      "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN",
     ].includes(error?.message)) throw error
     throw Error("LOGINOM_LOGIN_UNAVAILABLE", error?.cause?.login ? { cause: error.cause } : undefined)
   } finally {

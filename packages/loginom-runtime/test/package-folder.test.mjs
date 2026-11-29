@@ -50,6 +50,27 @@ test("uploads exact bytes as a copy and never overwrites an existing package", a
   }
 })
 
+for (const readback of ["missing", "wrong size", "failed"]) {
+  test("the moved copy is kept but its upload is uncertain when readback is " + readback, async () => {
+    const f = fixture()
+    const files = new Set()
+    Object.assign(f.storage, {
+      CreateFile(name) { files.add(name); return { WriteBuffer() {} } },
+      MoveFile(from, to) { assert.equal(files.delete(from), true); files.add(to); return true },
+      GetFileInfo() {
+        if (readback === "failed") throw Error("readback failed")
+        if (readback === "missing") return null
+        return { Size: 999, Time: new Date() }
+      },
+      DeleteFile(name) { files.delete(name); return true },
+    })
+    await assert.rejects(uploadPackage(f.page, {
+      origin, username, temporary: "readback", upload: { name: "Copy.lgp", content: "ZGVtbw==" },
+    }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
+    assert.deepEqual([...files], ["/user/Copy.lgp"])
+  })
+}
+
 test("cancelling an active package write removes its temporary file and never moves it", async () => {
   const f = fixture()
   const abort = new AbortController()

@@ -7,7 +7,7 @@ import { History } from "./package-model"
 export default Plugin.define({
   i18n: builtinCatalog({ en, ru: () => import("./i18n/ru") }),
   stores: {
-    recent: Store.global(History, { connection: "", items: [] }, "packages-recent"),
+    recent: Store.global(History, { accounts: {} }, "packages-recent"),
     startExamples: Store.global(Schema.Struct({ dismissed: Schema.Boolean, ownSessions: Schema.Int }), {
       dismissed: false,
       ownSessions: 0,
