@@ -1,8 +1,14 @@
-import { Plugin } from "@opencode/plugin/gui"
-import { dict as en } from "./i18n/en"
-import { dict as ru } from "./i18n/ru"
+import { Plugin, Store } from "@opencode/plugin/gui"
+import { builtinCatalog } from "@opencode/plugin/gui/builtin"
+import { Schema } from "effect"
+import en from "./i18n/en"
 
-import turnEn from "./i18n/turn-en"
-import turnRu from "./i18n/turn-ru"
-
-export default Plugin.define({ i18n: { en: { ...en, ...turnEn }, ru: { ...ru, ...turnRu } } })
+export default Plugin.define({
+  i18n: builtinCatalog({ en, ru: () => import("./i18n/ru") }),
+  stores: {
+    startExamples: Store.global(Schema.Struct({ dismissed: Schema.Boolean, ownSessions: Schema.Int }), {
+      dismissed: false,
+      ownSessions: 0,
+    }),
+  },
+})

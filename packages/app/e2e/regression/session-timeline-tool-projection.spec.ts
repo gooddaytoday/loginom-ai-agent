@@ -112,7 +112,7 @@ const loginomPlan = [
 function loginomRead() {
   return toolPart(
     "prt_loginom_read",
-    "loginom_file_profile",
+    "loginom_dock_node_apply",
     "completed",
     {},
     {
@@ -122,8 +122,9 @@ function loginomRead() {
           operationId: "read",
           state: "settled",
           status: "SUCCEEDED",
-          kind: "import",
-          sourceName: "sales-demo.csv",
+          kind: "execute",
+          node: { guid: "import-node", type: "imports.text", label: "Импорт продаж" },
+          ports: [{ index: 0, guid: "table", rowCount: 2400, columnCount: 6 }],
         },
       },
     },
@@ -138,7 +139,14 @@ function loginomBuild() {
     {},
     {
       metadata: {
-        loginom: { v: 1, operationId: "build", state: "settled", status: "SUCCEEDED", kind: "build", nodeCount: 4 },
+        loginom: {
+          v: 1,
+          operationId: "build",
+          state: "settled",
+          status: "SUCCEEDED",
+          kind: "add",
+          node: { guid: "calculator-node", type: "transform.calculator", label: "Расчёт ABC" },
+        },
       },
     },
   )
@@ -206,7 +214,7 @@ for (const [width, newTimeline] of [
 
     const step = page.locator('[data-timeline-part-id="prt_loginom_read"]')
 
-    await expect(summary).toHaveText("Работал 37 с · прочитал таблицу «sales-demo.csv», собрал сценарий из 4 узлов")
+    await expect(summary).toHaveText("Работал 37 с · прочитал таблицу «Импорт продаж», добавил узел «Расчёт ABC»")
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
     await expect(answer).toBeVisible()

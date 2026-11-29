@@ -932,7 +932,8 @@ test.describe("Working", () => {
 
     await timeline.send(status("retry"))
     const retry = page.locator('[data-timeline-row="Retry"]')
-    await expect(retry).toContainText("Rate limited")
+    // C3.4 (#1465) replaces the raw provider text with the product retry line.
+    await expect(retry).toContainText("Model busy — retrying")
     await expect(working).toHaveCount(0)
     await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(0)
 
@@ -1508,6 +1509,7 @@ test.describe("background work", () => {
 
 test.describe("compaction", () => {
   test("renders compaction progress, summary, and outcome in order", async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 900 })
     const timeline = await setupTimeline(page, {
       settings: { timelineDetail: { ...detailed, notices: { placement: "separate" } } },
       sessionMessages: [user, completed],
@@ -1523,7 +1525,6 @@ test.describe("compaction", () => {
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible()
     await expect(page.locator('[data-component="session-working"]')).toHaveCount(0)
 
-    await page.setViewportSize({ width: 480, height: 900 })
     await expect(compaction.getByText("Session compaction started", { exact: true })).toBeInViewport()
 
     await timeline.send(compactionDelta({ sessionID, text: "## Checkpoint\n\nStreamed implementation details." }))
@@ -1551,7 +1552,7 @@ test.describe("compaction", () => {
     )
     await expect(compaction).toContainText("Final implementation details.")
     await expect(compaction).not.toContainText("Streamed implementation details.")
-    await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
+    await expect(compaction.getByText("Session compaction started", { exact: true })).toHaveCount(0)
     await expect(compaction.getByText("Session compacted", { exact: true })).toBeVisible()
     await expect
       .poll(async () => {
@@ -3432,8 +3433,8 @@ for (const width of [1280, 390]) {
                     operationId: "import",
                     state: "settled",
                     status: "SUCCEEDED",
-                    kind: "import",
-                    sourceName: "sales-demo.csv",
+                    kind: "execute",
+                    node: { guid: "import-node", type: "imports.text", label: "Импорт продаж" },
                     ports: [{ index: 0, guid: "table", rowCount: 2400, columnCount: 6 }],
                   },
                 },
@@ -3452,10 +3453,9 @@ for (const width of [1280, 390]) {
                     operationId: "build",
                     state: "settled",
                     status: "FAILED",
-                    kind: "build",
+                    kind: "execute",
                     attempt: 1,
-                    maxAttempts: 2,
-                    error: { message: "RAW_TIMEOUT", timeoutMs: 30000 },
+                    error: { code: "NODE_TIMEOUT", message: "Loginom не ответил за 30 с", source: "runtime" },
                   },
                   loginomStep: {
                     version: 1,
@@ -3502,11 +3502,11 @@ for (const width of [1280, 390]) {
     const more = imported.getByLabel("Показать детали шага", { exact: true })
 
     await expect(brief).toHaveAttribute("aria-pressed", "true")
-    await expect(imported.getByText("Прочитал таблицу «sales-demo.csv»", { exact: true })).toBeVisible()
+    await expect(imported.getByText("Прочитал таблицу «Импорт продаж»", { exact: true })).toBeVisible()
     await expect(running.getByText("Жду Loginom 12 с", { exact: true })).toBeVisible()
     await expect(running.locator('[data-component="spinner"]')).toBeVisible()
     await expect(failure).toHaveText(
-      "Не удалось собрать сценарий в Loginom · Loginom не ответил за 30 с · попытка 1 из 2",
+      "Не удалось выполнить узел в Loginom · Loginom не ответил за 30 с · попытка 1",
     )
     await expect(failure.locator('[data-component="spinner"]')).toHaveCount(0)
     await expect(more).toHaveText("…")

@@ -1,22 +1,24 @@
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
+import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 
 const text = Schema.NonEmptyString
 
+// #1510 adds this projection to the v1 block. The turn RPC still uses the producer's wire records.
 const receipt = Schema.Struct({
-  artifact_id: text,
-  destination: Schema.String.check(Schema.isPattern(/^\/.+\.(csv|tsv|txt|xls|xlsx|lgd)$/iu)),
+  artifactId: text,
+  destination: text,
   bytes: NonNegativeInt,
-  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
-  verification_id: text,
   name: text,
-  node: Schema.Struct({ document_id: text, workflow_id: text, node_id: text }),
+  node: Schema.Struct({ nodeId: text }),
 })
 
-const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ v: Schema.Literal(1), export: receipt }))
+const { v, operationId, state, status } = LoginomMetadata.fields
+
+const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ v, operationId, state, status, export: receipt }))
 
 const decodeOutputFiles = Schema.decodeUnknownOption(
   Schema.Array(
@@ -45,7 +47,9 @@ export function confirmedExport(tool: string, status: string | undefined, metada
   if (tool !== "loginom_dock_node_apply" && tool !== "loginom_dock_node_wait" && tool !== "loginom_dock_node_status")
     return
 
-  return Option.getOrUndefined(decodeReceipt(metadata?.loginom))?.export
+  const facts = Option.getOrUndefined(decodeReceipt(metadata?.loginom))
+
+  if (facts?.state === "settled" && facts.status === "SUCCEEDED") return facts.export
 }
 
 export function localExportPath(receipt: ExportReceipt, metadata: ToolMetadata) {
@@ -54,7 +58,7 @@ export function localExportPath(receipt: ExportReceipt, metadata: ToolMetadata) 
   // The runtime has already looked up these private paths in this session's output store.
   return files?.find(
     (file) =>
-      file.artifact_id === receipt.artifact_id && file.name === receipt.name && getFilename(file.path) === file.name,
+      file.artifact_id === receipt.artifactId && file.name === receipt.name && getFilename(file.path) === file.name,
   )?.path
 }
 

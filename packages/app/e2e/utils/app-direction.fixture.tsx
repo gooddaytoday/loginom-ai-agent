@@ -21,6 +21,7 @@ export function mount(input: {
   direction: Direction
   held?: boolean
   desktopReveal?: boolean
+  omitWindowPlugin?: string
 }) {
   const root = document.getElementById("root")
 
@@ -93,6 +94,10 @@ export function mount(input: {
 
   function Startup() {
     const host = usePluginHost()
+    const omitted = host.definitions().find((item) => item.id === input.omitWindowPlugin)
+
+    if (omitted) host.reload(omitted.id, { ...omitted, windowEntry: undefined })
+
     const definition = host.definitions().find((item) => item.windowEntry)
     const load = definition?.windowEntry
 
@@ -110,7 +115,9 @@ export function mount(input: {
     return (
       <Show
         when={started()}
-        fallback={<button onClick={() => void preloadRoute(input.route).then(() => setStarted(true))}>Start app</button>}
+        fallback={
+          <button onClick={() => void preloadRoute(input.route).then(() => setStarted(true))}>Start app</button>
+        }
       >
         <DirectedApp />
       </Show>

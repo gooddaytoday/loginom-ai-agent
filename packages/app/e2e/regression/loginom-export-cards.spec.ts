@@ -9,7 +9,7 @@ import {
   userMessage,
   userText,
 } from "../utils/timeline"
-// Capture from #1471 loginomFeedMetadata and the #1510 export receipt projection and SQLite turn lookup.
+// Captured from loginomFeedMetadata, dockToolResult and the #1510 export producer and turn store.
 import receipts from "./fixtures/loginom-export-receipts.json" with { type: "json" }
 
 const exportRequest = { finish: "execute", target: { kind: "existing", type: "exports.text" } }
@@ -65,7 +65,7 @@ async function showActivity(page: Page) {
   await page.getByRole("button", { name: /^Работал / }).click()
 }
 
-test("shows one confirmed export after the step and names the file after the answer", async ({ page }, testInfo) => {
+test("shows the renamed node on the export card and names the file after the answer", async ({ page }, testInfo) => {
   const revealed: string[] = []
   await page.route("**/e2e/reveal-path", async (route) => {
     const request = route.request().postDataJSON()
@@ -93,7 +93,7 @@ test("shows one confirmed export after the step and names the file after the ans
 
   const card = page.getByRole("group", { name: report.name })
   await expect(card.getByText("Узел «Выгрузка продаж»", { exact: true })).toBeVisible()
-  await expect(card.getByText(report.node.node_id, { exact: false })).toHaveCount(0)
+  await expect(card.getByText(report.node.nodeId, { exact: false })).toHaveCount(0)
   await expect(card.getByText(`Путь в Loginom: ${report.destination}`)).toBeVisible()
   await expect(card.getByText(/512\s*Б/)).toBeVisible()
   const open = card.getByRole("button", { name: "Открыть папку" })
