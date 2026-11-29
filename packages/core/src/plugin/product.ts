@@ -2,17 +2,18 @@ export * as PluginProduct from "./product.js"
 
 // Fork seam U1 (catalog CAT-07): the Loginom AI Agent product plugin is built in, runs last in `post`, and its ID is
 // guarded against config removals and reserved against packages that claim it.
-import LoginomAgent, {
+import createLoginomAgent, {
   Dashboard,
   isModelServerID,
   modelServerFetch,
   modelServerHandlers,
+  pluginID,
   ModelServerRpc,
   registerWindowRpc,
 } from "@loginom-ai-agent/loginom-agent"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Semaphore, Stream } from "effect"
+import { Context, Effect, Layer, Schema, Semaphore, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
@@ -20,10 +21,11 @@ import { ManagedPolicy } from "../managed-policy.js"
 import { ModelResolver } from "../model-resolver.js"
 import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
+import { Session } from "../session.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 
-const product = PluginPromise.fromPromise(LoginomAgent)
+const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 const modelServerWrites = Semaphore.makeUnsafe(1)
 
 ModelResolver.registerTransportFetch((model) => {
@@ -39,16 +41,29 @@ ModelResolver.registerTransportFetch((model) => {
 // writes. The Promise API has no formatter domain, so the product plugin's activation, the last, removes them all.
 export const plugins: readonly InternalPlugin[] = [
   {
-    id: product.id,
+    id: pluginID,
     effect: (ctx) =>
       Effect.gen(function* () {
+        const sessions = yield* Session.Service
         const formatter = yield* Formatter.Service
         const dashboard = Dashboard.latch(ctx.location.directory)
         yield* formatter.transform((editor) => {
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
-        yield* product.effect(ctx)
+        // The public session representation omits workspaceID.
+        const product = createLoginomAgent((id) =>
+          Effect.runPromise(
+            decodeSessionID(id).pipe(
+              Effect.flatMap(sessions.get),
+              Effect.map(({ location }) =>
+                location.directory === ctx.location.directory && location.workspaceID === ctx.location.workspaceID,
+              ),
+              Effect.orElseSucceed(() => false),
+            ),
+          ),
+        )
+        yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service
