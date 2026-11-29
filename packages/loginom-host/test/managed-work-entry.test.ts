@@ -630,7 +630,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       loginom: { operationId: "lost-write", step: { outcome: "check_required", retryAvailable: false } },
     } })
     expect(await checkStepState(sessionID, "lost-write"))
-      .toEqual({ state: "unavailable", retryAvailable: false })
+      .toMatchObject({ state: "observed", retryAvailable: true })
+    expect(await run.call("dock_node_apply", { operation_id: "next" }, "msg_original")).toMatchObject({ content: [] })
+    await expect(run.call("fixture", { failAfterDispatch: true }, "msg_original")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await checkStepState(sessionID, "lost-write")).toEqual({ state: "unavailable", retryAvailable: false })
     await run.release()
     const next = await LoginomHost.acquire(sessionID)
     if (!next) throw Error("Adapter did not retire the stale runtime")
