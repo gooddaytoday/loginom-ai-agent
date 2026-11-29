@@ -620,7 +620,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     })
     await ctx.rpc.register(packageAccessRpc, {
       recheck: async (input) => {
-        await ctx.session.get({ sessionID: input.sessionID })
+        if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")
         const value = await ServiceHost.recheckPackage(input).catch(() => undefined)
         return (await visiblePackageAccess(value, (sessionID) => ctx.session.get({ sessionID })))
           ?? { packagePath: input.packagePath, kind: "unavailable" as const }

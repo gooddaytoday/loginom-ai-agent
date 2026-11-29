@@ -7,7 +7,9 @@ import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
+import { Model } from "@opencode/core/model"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
+import { Provider } from "@opencode/core/provider"
 import { Schedule } from "@opencode/core/schedule"
 import { Session } from "@opencode/core/session"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -376,6 +378,19 @@ it.live(
       })
       expect(access.status).toBe(200)
       expect(yield* Effect.promise(() => access.json())).toEqual({ output: { kind: "unavailable", packagePath } })
+      const other = yield* tmpdirScoped("package-access-other-")
+      const foreign = yield* test.sessions
+        .create({
+          title: "another location",
+          agent: Agent.ID.make("build"),
+          model: { providerID: Provider.ID.make("test"), id: Model.ID.make("fixture") },
+          location: Location.Ref.make({ directory: AbsolutePath.make(other.path) }),
+        })
+        .pipe(Effect.map((session) => session.id))
+      const denied = yield* test.post(`/api/rpc/loginom.package-access/recheck?${at}`, {
+        input: { sessionID: foreign, packagePath },
+      })
+      expect(denied.status).not.toBe(200)
       const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: {} })
       expect(schema.status).toBe(200)
       expect(yield* Effect.promise(() => schema.json())).toEqual({ output: "schema response" })
