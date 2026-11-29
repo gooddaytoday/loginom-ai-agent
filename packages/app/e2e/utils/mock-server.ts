@@ -16,6 +16,7 @@ import {
   MockPtyFeatureUnsupported,
   MockPtyNotFound,
   MockServiceUnavailable,
+  MockSessionNotFound,
   MockShellNotFound,
   MockUnauthorized,
   MockUnsupported,
@@ -83,6 +84,7 @@ export interface MockServerConfig {
     sessionId: string,
     limit: number,
     before?: string,
+    type?: string,
   ) => {
     items: SessionMessageInfo[]
     cursor?: string
@@ -101,6 +103,7 @@ export interface MockServerConfig {
   onMessage?: (input: { sessionID: string; messageID: string }) => void
   onRevertStage?: (input: { sessionID: string; messageID: string }) => void
   onSession?: (sessionID: string) => void
+  promptSearchFailures?: () => boolean
   onRpc?: (request: {
     rpcID: string
     method: string
@@ -1190,6 +1193,9 @@ function mockHandlers(
             })),
           ),
         sessionList: (ctx) => {
+          if (ctx.query.searchField === "prompt" && config.promptSearchFailures?.())
+            return Effect.fail(new MockInternal({ message: "Prompt search failed" }))
+
           const sessions = config.sessions
             .filter(
               (session) =>
@@ -1291,7 +1297,7 @@ function mockHandlers(
 
             return session
               ? Effect.succeed({ data: currentSession(session, config.directory) })
-              : Effect.fail(new MockNotFound({ message: "Session not found" }))
+              : Effect.fail(new MockSessionNotFound({ sessionID: ctx.params.sessionID, message: "Session not found" }))
           }),
         sessionRemove: () => noContent,
         sessionShell: () => noContent,
@@ -1497,7 +1503,7 @@ function mockHandlers(
               yield* Effect.promise(() => config.beforeMessagesResponse!({ sessionID: ctx.params.sessionID, before }))
             }
 
-            const pageData = config.pageMessages(ctx.params.sessionID, ctx.query.limit ?? 50, before)
+            const pageData = config.pageMessages(ctx.params.sessionID, ctx.query.limit ?? 50, before, ctx.query.type)
             config.onMessages?.({ sessionID: ctx.params.sessionID, before, phase: "end" })
             const cursor = pageData.cursor ? `cursor_${++state.nextCursor}` : undefined
 

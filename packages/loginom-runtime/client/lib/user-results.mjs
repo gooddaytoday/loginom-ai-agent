@@ -209,9 +209,9 @@ function projectSavedPackageGraph(graph, knownSecrets) {
   const {text} = createRedactor(knownSecrets);
   const packagePath = text(graph.package_path).toWellFormed();
   const identity = {saveOperationId:graph.save_operation_id, packagePath};
-  if (graph.status === 'unavailable') return {status:'unavailable', ...identity};
-  const result = {status:'compared', ...identity, scope:'active_workflow', renameAttribution:graph.rename_attribution,
-    changes:[], savedLabels:[], uncheckedSorting:[], truncated:true};
+  if (graph.status === 'unavailable') return {graph:{status:'unavailable', ...identity}};
+  const result = {status:'compared', ...identity, scope:'activeWorkflow', renameAttribution:graph.rename_attribution,
+    changes:[], savedLabels:[], uncheckedSorting:[]};
   const safe = value => Array.isArray(value) ? value.map(safe) : text(value).toWellFormed();
   const append = (target, value) => {
     target.push(value);
@@ -228,9 +228,12 @@ function projectSavedPackageGraph(graph, knownSecrets) {
   }
   for (const item of labels.slice(0, 32)) append(result.savedLabels, {nodeId:item.node_id, label:safe(item.label)});
   for (const id of graph.unchecked_sorting.slice(0, 32)) append(result.uncheckedSorting, id);
-  result.truncated = result.changes.length !== graph.changes.length || result.savedLabels.length !== labels.length
-    || result.uncheckedSorting.length !== graph.unchecked_sorting.length;
-  return result;
+  const omitted = Object.fromEntries([
+    ['savedPackageGraph.changes', graph.changes.length - result.changes.length],
+    ['savedPackageGraph.savedLabels', labels.length - result.savedLabels.length],
+    ['savedPackageGraph.uncheckedSorting', graph.unchecked_sorting.length - result.uncheckedSorting.length],
+  ].filter(([, count]) => count > 0));
+  return {graph:result, omitted};
 }
 
 export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, busy, save, savedPackageGraph}) {
@@ -244,9 +247,12 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     const graph = save.status === 'SUCCEEDED' && savedPackageGraph?.save_operation_id === save.operation_id
       && savedPackageGraph.package_path === save.output?.package_ref?.path
       ? projectSavedPackageGraph(savedPackageGraph, knownSecrets) : undefined;
-    const bounded = graph && loginomMetadataBytes(graph) <= SAVED_GRAPH_MAX_BYTES ? graph : undefined;
-    return signal || bounded ? {v:1, operationId:save.operation_id, state:'settled', status:save.status,
-      ...(signal ? {busy:signal} : {}), ...(bounded ? {savedPackageGraph:bounded} : {})} : undefined;
+    const bounded = graph && loginomMetadataBytes(graph.graph) <= SAVED_GRAPH_MAX_BYTES ? graph : undefined;
+    const path = save.status === 'SUCCEEDED' && save.output?.save_completed === true && save.output.package_ref?.path;
+    const savedPath = typeof path === 'string' && path ? createRedactor(knownSecrets).text(path) : undefined;
+    return {v:1, operationId:save.operation_id, state:'settled', status:save.status, kind:'save',
+      ...(savedPath ? {evidence:[{kind:'saved',path:savedPath}]} : {}),
+      ...(signal ? {busy:signal} : {}), ...(bounded ? {savedPackageGraph:bounded.graph, ...(bounded.omitted && {omitted:bounded.omitted})} : {})};
   }
   const receipt = reply.structuredContent;
   if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
@@ -265,9 +271,10 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const execution = receipt.execution ?? receipt.progress?.execution;
   const state = receipt.state;
   const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
+  const signal = busyFor(receipt.operation_id);
   const result = {
     v: 1, operationId: receipt.operation_id, state,
-    busy: busyFor(receipt.operation_id),
+    ...(signal && {busy:signal}),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,
@@ -277,6 +284,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     nextStep: typeof receipt.next_step?.instruction === 'string'
       ? {tool: text(receipt.next_step.tool, 128), instruction: text(receipt.next_step.instruction)} : undefined,
   };
+  const limitationsOmitted = (receipt.limitations?.length ?? 0) - (result.limitations?.length ?? 0);
+  if (limitationsOmitted) result.omitted = {limitations: limitationsOmitted};
   const error = receipt.error;
   const native = error?.native;
   const afterLaunch = native?.source === 'loginom_post_launch_error_toast' && native.attribution === 'own_action_wait';
@@ -323,11 +332,14 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   while (blockRemaining < 0 && result.limitations?.length) {
     result.limitations.pop();
+    result.omitted = {limitations: (result.omitted?.limitations ?? 0) + 1};
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
-  for (const key of ['ports', 'files']) {
+  for (const key of ['files', 'ports']) {
     if (blockRemaining >= 0) break;
+    if (!result[key]) continue;
     delete result[key];
+    (result.dropped ??= []).push(key);
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
   if (blockRemaining < 0) return;

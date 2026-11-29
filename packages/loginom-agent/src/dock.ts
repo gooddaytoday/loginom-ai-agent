@@ -6,11 +6,12 @@
 // a tool the registry does not have. So the plugin keeps the tools of the current connection generation in its registry
 // (`registry`), reloads it when the catalog changes, and each session sees only what its own Host run offers
 // (`catalogs`); the access gate (B2.2) still decides by the task's profile.
-import { randomUUID } from "node:crypto"
+import { createHash } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
 import { extname, join, resolve } from "node:path"
-import { hostError, hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
-import { StepOperationId, unknownWriteStep } from "@loginom-ai-agent/loginom-host/step-state"
+import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
+import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
+import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
@@ -20,13 +21,11 @@ import type { Model } from "@opencode/schema/model"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
-import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
 import { local, type Profile } from "./access"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
-import { LoginomMetadata } from "./loginom-metadata"
+import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 
 type Lease = ServiceHost.Lease
@@ -50,7 +49,7 @@ const Reply = Schema.Struct({
 })
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(Reply)
-const decodeMetadata = Schema.decodeUnknownOption(LoginomMetadata)
+const decodeStep = Schema.decodeUnknownOption(StepFields)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
 const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
@@ -259,16 +258,13 @@ export async function dockTools(input: {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
     const forwarded = { ...args }
-    const writesStep = stepWriteTool(name, forwarded)
-    if (writesStep && name === "dock_action_run" && forwarded.operation_id === undefined)
-      forwarded.operation_id = randomUUID()
     const packageInput = packagePath
       ? await (async () => {
           const source = await input.files.snapshot(packagePath, call)
           if (extname(source.file.name).toLowerCase() !== ".lgp")
             throw Error("local_package_path requires a .lgp file. Путь: " + source.sourcePath)
           delete forwarded.local_package_path
-          if (forwarded.operation_id === undefined) forwarded.operation_id = randomUUID()
+          if (forwarded.operation_id === undefined) forwarded.operation_id = prepareOperationId(call.id)
           return { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: source.file }
         })()
       : undefined
@@ -301,19 +297,19 @@ export async function dockTools(input: {
             })
             .catch(() => undefined)
         },
+        { turn: call.messageID, call: call.id },
       )
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
         const message = hostErrorText(error)
-        if (writesStep && hostError(error) === "LOGINOM_CALL_UNCERTAIN" && Schema.is(StepOperationId)(forwarded.operation_id))
-          return withLoginomMetadata(
-            { isError: true, content: [{ type: "text", text: message }] },
-            { operationId: forwarded.operation_id, state: "settled", step: unknownWriteStep },
-          )
+        const { details } = hostFailure(error)
+        if (details && "operationId" in details && details.operationId) throw new Tool.Error({
+          message, metadata: { generation: lease.generation, isError: true, loginom: decodeLoginomMetadata(uncertainStep(details.operationId)) },
+        })
         throw Error(message)
       })
-    return dockToolResult(result, lease.generation)
+    return dockToolResult(result, lease.generation, { toolCallId: call.id })
   }
 
   // Inline attachments of the session's user messages reach a Dock call as eager admissions, as 0.4 admitted `data:`
@@ -335,7 +331,15 @@ export async function dockTools(input: {
   }
 }
 
-export async function dockToolResult(result: typeof Reply.Type, generation: Lease["generation"]): Promise<Tool.Result> {
+export function prepareOperationId(callId: string) {
+  return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
+}
+
+export async function dockToolResult(
+  result: typeof Reply.Type,
+  generation: Lease["generation"],
+  feed?: LoginomMetadataInput,
+): Promise<Tool.Result> {
   const text = result.content
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("\n\n")
@@ -348,7 +352,12 @@ export async function dockToolResult(result: typeof Reply.Type, generation: Leas
     summary && outputPath
       ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
       : text
-  const loginom = Option.getOrUndefined(decodeMetadata(result._meta?.loginom))
+  const fields = result._meta?.loginomFields
+  const loginom = decodeLoginomMetadata(
+    result._meta?.loginom,
+    feed && { ...feed, host: feed.host ?? fields },
+    Option.getOrUndefined(decodeStep(fields)),
+  )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })

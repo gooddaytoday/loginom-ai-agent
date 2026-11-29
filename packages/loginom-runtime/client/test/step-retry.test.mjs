@@ -36,8 +36,9 @@ function fixture() {
       {operationId:id,state:'settled',verificationStale:true});
     const reply=await retry.finish(name,args,original,admission.step,signal);
     assert.equal(reply._meta.loginom.verificationStale,true);
-    assert.equal(reply._meta.loginom.v,1);
-    return reply._meta.loginom.step;
+    assert.deepEqual(reply._meta.loginom,original._meta.loginom);
+    assert.equal(reply._meta.loginomFields.operationId,id);
+    return reply._meta.loginomFields.step;
   };
   return {retry,window,receipts,saves,finish,verifyDone:()=>{doneVerified=true;},noWrite:()=>{canProveNoWrite=true;}};
 }
@@ -108,6 +109,9 @@ test('a lost reply later confirmed successful cannot be replayed',async()=>{
   assert.equal(checked.step.outcome,'completed');
   assert.equal(checked.window.nodeCount,2);
   assert.equal(checked.retryAvailable,false);
+  assert.equal(f.retry.admit(apply,{operation_id:'write'}),undefined);
+  const replay=await f.retry.finish(apply,{operation_id:'write'},{content:[]},undefined,signal);
+  assert.equal(replay._meta.loginomFields.step.outcome,'completed');
   assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
 });
 
@@ -138,7 +142,7 @@ test('verified Calculator Done can authorize the original continuation despite a
   assert.ok(f.retry.admit('dock_node_resume',resume).blocked);
   f.receipts.set('write',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
   const reply=await f.retry.finish('dock_node_resume',resume,{content:[]},undefined,signal);
-  assert.equal(reply._meta.loginom.step.outcome,'completed');
+  assert.equal(reply._meta.loginomFields.step.outcome,'completed');
   assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
 });
 

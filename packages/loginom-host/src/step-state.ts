@@ -1,6 +1,7 @@
 import { Schema } from "effect"
+import { stepOperationIdPattern } from "./step-operation-id"
 
-export const StepOperationId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
+export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
 const Label = Schema.String.check(Schema.isMaxLength(240))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const StepRef = Schema.Struct({ operationId: StepOperationId, label: Label })
@@ -12,6 +13,14 @@ export const Step = Schema.Struct({
   persistence: Schema.Literals(["saved_through", "step_unsaved", "unknown"]),
   save: Schema.NullOr(Save),
 })
+
+export const StepFields = Schema.Struct({
+  operationId: StepOperationId,
+  state: Schema.Literal("settled"),
+  step: Step,
+})
+
+export const StepMetadata = Schema.Struct({ v: Schema.Literal(1), ...StepFields.fields })
 
 export const StepCheckRequest = Schema.Struct({
   sessionID: Schema.NonEmptyString,
@@ -46,3 +55,7 @@ export const unknownWriteStep = {
   persistence: "unknown",
   save: null,
 } as const satisfies typeof Step.Type
+
+export function uncertainStep(operationId: string) {
+  return StepMetadata.make({ v: 1, operationId, state: "settled", step: unknownWriteStep })
+}

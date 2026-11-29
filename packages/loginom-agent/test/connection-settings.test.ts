@@ -1,6 +1,64 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { ConnectionSettingsRpc, type Candidate, type Issue } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { connectionSettings } from "../src/connection-settings"
+import { ServiceHost, type Connection } from "../src/host"
+
+test("the settings RPC answers while the Host handshake is pending", async () => {
+  const data = await mkdtemp(join(tmpdir(), "settings-handshake-"))
+  const handshake = Promise.withResolvers<Connection>()
+  const connection: Connection = {
+    port: { postMessage() {}, on() {}, start() {} },
+    close: async () => {},
+    request: async () => ({
+      revision: 1,
+      generation: 1,
+      url: "https://loginom.example/app/",
+      username: "analyst",
+      folder: "/analyst",
+      hasPassword: true,
+      state: "ready",
+    }),
+  }
+  await ServiceHost.start({ data, connect: () => handshake.promise })
+  try {
+    const settings = connectionSettings()
+    const status = await Promise.race([settings.status(), Bun.sleep(300).then(() => "waiting for handshake")])
+    expect(status).toEqual({ ok: true, state: "starting" })
+
+    handshake.resolve(connection)
+    await handshake.promise
+    expect(await settings.status()).toMatchObject({ ok: true, value: { state: "ready", username: "analyst" } })
+  } finally {
+    handshake.resolve(connection)
+    await ServiceHost.close()
+    await rm(data, { recursive: true, force: true })
+  }
+})
+
+test.each([
+  ["LOGINOM_HOST_TIMEOUT", "LOGINOM_HOST_TIMEOUT"],
+  ["private startup detail", "LOGINOM_HOST_REQUEST_FAILED"],
+])("the settings RPC reports a rejected handshake with a safe reason (%s)", async (message, reason) => {
+  const data = await mkdtemp(join(tmpdir(), "settings-handshake-"))
+  const handshake = Promise.withResolvers<Connection>()
+  await ServiceHost.start({ data, connect: () => handshake.promise })
+  try {
+    handshake.reject(new NodeHostStartupError(new Error(message), true))
+    await handshake.promise.catch(() => undefined)
+
+    const result = await connectionSettings().status()
+    const unavailable = { ok: false, issue: "unavailable", reason } as const
+    expect(result).toEqual(unavailable)
+    expect(await ConnectionSettingsRpc.methods.status.output["~standard"].validate(result)).toEqual({ value: unavailable })
+  } finally {
+    await ServiceHost.close()
+    await rm(data, { recursive: true, force: true })
+  }
+})
 
 test("the settings RPC emits only the display status, even for a migrated address", async () => {
   const settings = connectionSettings(async () => ({
@@ -10,7 +68,8 @@ test("the settings RPC emits only the display status, even for a migrated addres
     username: "analyst",
     folder: "/analyst",
     hasPassword: true,
-    state: "ready",
+    state: "pending",
+    application: { state: "pending", tasks: 2 },
     password: "synthetic-password",
     apiKey: "synthetic-key",
   }))
@@ -24,9 +83,42 @@ test("the settings RPC emits only the display status, even for a migrated addres
       username: "analyst",
       folder: "/analyst",
       hasPassword: true,
-      state: "ready",
+      state: "pending",
+      application: { state: "pending", tasks: 2 },
       failed: false,
     },
+  })
+})
+
+test.each([
+  ["LOGINOM_PENDING_CLEAR_FAILED", { pendingOutcome: "pendingCleanupFailed" }],
+  ["LOGINOM_PENDING_RESUME_FAILED", { pendingOutcome: "pendingResumeFailed" }],
+  ["LOGINOM_PENDING_NOT_APPLIED", { pendingOutcome: "pendingNotApplied" }],
+])("settings report %s while the original connection is ready", async (failure, outcome) => {
+  const settings = connectionSettings(async () => ({
+    revision: 2,
+    generation: 1,
+    url: "https://loginom.example/app/",
+    username: "analyst",
+    folder: "/analyst",
+    hasPassword: true,
+    state: "ready",
+    failure,
+  }))
+  const result = await settings.status()
+  const validated = await ConnectionSettingsRpc.methods.status.output["~standard"].validate(result)
+  expect(validated).toMatchObject({
+    value: { ok: true, value: { generation: 1, state: "ready", failed: true, ...outcome } },
+  })
+})
+
+test("settings keep the write failure alongside the cleanup warning", async () => {
+  const settings = connectionSettings(async () => ({
+    revision: 2, generation: 1, url: "https://loginom.example/app/", username: "analyst", folder: "/analyst",
+    hasPassword: true, state: "ready", failure: "LOGINOM_STORE_WRITE_FAILED", cleanupFailure: "LOGINOM_PENDING_CLEAR_FAILED",
+  }))
+  expect(await settings.status()).toMatchObject({
+    ok: true, value: { pendingOutcome: "pendingWriteFailed", pendingCleanupFailed: true },
   })
 })
 

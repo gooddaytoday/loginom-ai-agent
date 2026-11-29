@@ -1,5 +1,4 @@
 import {isDeepStrictEqual} from 'node:util';
-import {withLoginomMetadata} from './loginom-feed-metadata.mjs';
 import {sameDomainGraph} from './node-target.mjs';
 
 const idPattern=/^[A-Za-z0-9_.:-]{1,128}$/;
@@ -20,6 +19,10 @@ function replyReceipt(reply,id) {
     if(value?.operation_id===id)return value;
   }catch{ /* A non-JSON refusal carries no operation receipt. */ }
 }
+export function withStepFields(reply, fields) {
+  return {...reply,_meta:{...reply._meta,loginomFields:{...reply._meta?.loginomFields,...fields}}};
+}
+
 const saveMismatch=receipt=>receipt?.error?.code==='SAVE_RESULT_MISMATCH';
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
@@ -60,7 +63,7 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
   async function finish(name,args,reply,admitted,signal) {
     const value=reply?.structuredContent;
     // Status and wait carry the original ID even when their own request was refused.
-    const id=admitted?.id??(['dock_node_status','dock_node_wait','dock_node_resume','dock_operation_inspect','dock_operation_recover'].includes(name)
+    const id=admitted?.id??((stepWriteTool(name,args)||['dock_node_status','dock_node_wait','dock_operation_inspect','dock_operation_recover'].includes(name))
       ?args?.operation_id:undefined);
     const step=steps.get(id);
     if(!step)return reply;
@@ -108,7 +111,7 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
         else blocked=step;
       }
     }
-    return reply?withLoginomMetadata(reply,facts(step)):reply;
+    return reply?withStepFields(reply,facts(step)):reply;
   }
 
   async function check(id,signal) {
@@ -147,5 +150,5 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
       step:facts(step).step};
   }
 
-  return {admit,finish,check};
+  return {admit,finish,check,has:id=>steps.has(id)};
 }
