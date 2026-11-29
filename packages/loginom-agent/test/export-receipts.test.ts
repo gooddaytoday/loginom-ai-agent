@@ -1,54 +1,48 @@
 import { expect, test } from "bun:test"
+import { mkdir } from "node:fs/promises"
+import { join } from "node:path"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { exportMetadata, exportReceipts } from "../src/export-receipts"
+import { exportReceipts } from "../src/export-receipts"
 import { temporaryData } from "./fixture/temporary-data"
 
 const node = { document_id: "doc", workflow_id: "workflow", node_id: "node" }
-const artifact = {
+const receipt = {
   artifact_id: "artifact",
   destination: "/exports/отчёт.txt",
   bytes: 0,
   sha256: "a".repeat(64),
   verification_id: "op:export-download",
-  execution_id: "exec",
-  freshness_basis: "native_absence_check_and_completed_execution",
+  name: "отчёт.txt",
+  node,
 }
 
-test("an artifact not bound to the completed execution is not a confirmed export", () => {
-  const receipt = {
-    result_version: "user-v1",
-    operation_id: "op",
-    state: "settled",
-    status: "SUCCEEDED",
-    action_key: "node.apply",
-    cleanup_complete: true,
-    error: null,
-    node,
-    execution: { status: "completed", execution_id: "exec" },
-    output: { status: "complete", file_artifacts: [artifact] },
-  }
-  expect(exportMetadata("dock_node_status", receipt)?.export.bytes).toBe(0)
-  expect(
-    exportMetadata("dock_node_status", { ...receipt, execution: { ...receipt.execution, execution_id: "other" } }),
-  ).toBeUndefined()
-  expect(exportMetadata("dock_node_status", { ...receipt, cleanup_complete: false })).toBeUndefined()
-  expect(exportMetadata("file_sample", receipt)).toBeUndefined()
-})
-
-test("the first confirming turn keeps the receipt after reopening the store", async () => {
+test("the first confirming turn keeps the artifact; a recreated runtime can reuse its native verification ID", async () => {
   await using temp = await temporaryData()
   const sessionID = Session.ID.create()
   const first = SessionMessage.ID.make("msg_first")
   const repeated = SessionMessage.ID.make("msg_repeated")
-  const { execution_id, freshness_basis, ...file } = artifact
-  const receipt = { ...file, name: "отчёт.txt", node }
-  expect(exportReceipts(temp.directory).record(sessionID, first, receipt)).toBe(true)
+  expect(exportReceipts(temp.directory).record(sessionID, first, receipt)).toBe("recorded")
 
   const reopened = exportReceipts(temp.directory)
-  expect(reopened.record(sessionID, repeated, { ...receipt, artifact_id: "another-cache" })).toBe(false)
+  expect(reopened.record(sessionID, repeated, receipt)).toBe("duplicate")
   expect(reopened.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
   expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [] })
+  const next = { ...receipt, artifact_id: "recreated-runtime-artifact" }
+  expect(reopened.record(sessionID, repeated, next)).toBe("recorded")
+  expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [next] })
   reopened.remove(sessionID)
   expect(reopened.turn({ sessionID, messageID: first })).toBeUndefined()
+})
+
+test("journal start, record, lookup and removal are best effort on storage failure", async () => {
+  await using temp = await temporaryData()
+  await mkdir(join(temp.directory, "exports.sqlite"))
+  const sessionID = Session.ID.create()
+  const messageID = SessionMessage.ID.make("msg_turn")
+  const store = exportReceipts(temp.directory)
+  expect(() => store.start(sessionID, messageID)).not.toThrow()
+  expect(store.record(sessionID, messageID, receipt)).toBeUndefined()
+  expect(store.turn({ sessionID, messageID })).toBeUndefined()
+  expect(() => store.remove(sessionID)).not.toThrow()
 })

@@ -569,9 +569,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
       Effect.gen(function* () {
         const destination = "/server/exports/отчёт.csv"
         const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
+        const operation = (id: string) => id === "third" ? "second" : id
         const expected = (id: string) => ({
           artifact_id: `artifact-${id}`,
-          verification_id: `${id}:export-download`,
+          verification_id: `${operation(id)}:export-download`,
           node: { document_id: "doc", workflow_id: "flow", node_id: `node-${id}` },
           destination,
           name: "отчёт.csv",
@@ -598,7 +599,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                   }
             const reply = nodeResultReply(
               {
-                operation_id: id,
+                operation_id: operation(id),
                 state: "settled",
                 outcome: {
                   status: "SUCCEEDED",
@@ -609,7 +610,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               },
               { userProfile: true },
             )
-            const receipt = { operationId: id, state: "settled", status: "SUCCEEDED" } as const
+            const receipt = {
+              operationId: operation(id),
+              state: "settled",
+              status: "SUCCEEDED",
+              files: [{ artifactId: file.artifact_id, name, bytes: file.bytes }],
+            } as const
             return tool === "dock_node_read"
               ? reply
               : withLoginomMetadata(
@@ -617,12 +623,36 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                     ...reply,
                     _meta: {
                       outputFiles: [{ artifact_id: file.artifact_id, path: "/runtime/private.csv", name }],
+                      loginomFields: {
+                        step,
+                        export: {
+                          artifactId: file.artifact_id,
+                          verificationId: file.verification_id,
+                          name,
+                          destination,
+                          bytes: file.bytes,
+                          sha256: file.sha256,
+                          node: { documentId: node.document_id, workflowId: node.workflow_id, nodeId: node.node_id },
+                        },
+                      },
                     },
                   },
-                  { receipt, step },
+                  { receipt },
                 )
           },
         })
+        const journal = (yield* tmpdirScoped("loginom-export-journal-")).path
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = Global.Path.data
+            Global.Path.data = journal
+            return previous
+          }),
+          (previous) =>
+            Effect.sync(() => {
+              Global.Path.data = previous
+            }),
+        )
         const test = yield* boot(host)
         const id = yield* test.create("exports")
         const call = (action: string, id: string) => ({ tool: `loginom_dock_node_${action}`, input: { path: id } })
@@ -640,6 +670,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           state: "settled",
           status: "SUCCEEDED",
           step,
+          files: [{ artifactId: "artifact-first", name: "отчёт.csv", bytes: 24 }],
           export: {
             artifactId: "artifact-first",
             verificationId: "first:export-download",
@@ -652,6 +683,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         })
         expect(feed[3]).toEqual({ v: 1, operationId: "first", state: "settled", status: "SUCCEEDED", step })
         expect(feed.filter((item) => item && typeof item === "object" && "export" in item)).toHaveLength(3)
+        expect(feed.filter((item) => item && typeof item === "object" && "files" in item)).toHaveLength(3)
         expect(feed[7]).toBeUndefined()
         const messages = yield* test.sessions.messages({ sessionID: id, order: "asc", type: "user" })
         yield* test.sessions.compact({ sessionID: id })
@@ -664,6 +696,20 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         }
         const other = yield* test.create("another conversation")
         expect((yield* turn(messages[0].id, other)).body).toMatchObject({ type: "not_found" })
+
+        yield* Effect.promise(async () => {
+          const root = path.join(journal, "loginom", "export-receipts")
+          await fs.rename(root, path.join(journal, "journal-backup"))
+          await fs.writeFile(root, "not a directory")
+        })
+        yield* test.wizard(id, script(call("apply", "journal-unavailable")))
+        const unavailable = (yield* test.calls(id)).at(-1)
+        expect(unavailable?.state).toMatchObject({
+          status: "completed",
+          metadata: { loginom: { step, export: { artifactId: "artifact-journal-unavailable" } } },
+        })
+        yield* test.prompt(id, script({ text: "chat is still working" }))
+        expect((yield* test.answers(id)).at(-1)).toEqual({ text: "chat is still working", finish: "stop" })
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

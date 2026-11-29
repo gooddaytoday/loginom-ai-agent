@@ -6,9 +6,12 @@
 // a tool the registry does not have. So the plugin keeps the tools of the current connection generation in its registry
 // (`registry`), reloads it when the catalog changes, and each session sees only what its own Host run offers
 // (`catalogs`); the access gate (B2.2) still decides by the task's profile.
+import { createHash } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
 import { extname, join, resolve } from "node:path"
-import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
+import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
+import { uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
@@ -17,14 +20,13 @@ import { Identifier } from "@opencode/schema/identifier"
 import type { Model } from "@opencode/schema/model"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
-import { Schema } from "effect"
-import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
-import { exportMetadata, type exportReceipts } from "./export-receipts"
+import { exportRecord, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
-import { decodeLoginomMetadata, type LoginomMetadataFields, type LoginomMetadataInput } from "./loginom-metadata"
+import { decodeLoginomMetadata, ExportMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 
 type Lease = ServiceHost.Lease
@@ -48,6 +50,8 @@ const Reply = Schema.Struct({
 })
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(Reply)
+const decodeHostFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
 const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
@@ -263,7 +267,7 @@ export async function dockTools(input: {
           if (extname(source.file.name).toLowerCase() !== ".lgp")
             throw Error("local_package_path requires a .lgp file. Путь: " + source.sourcePath)
           delete forwarded.local_package_path
-          if (forwarded.operation_id === undefined) forwarded.operation_id = call.id
+          if (forwarded.operation_id === undefined) forwarded.operation_id = prepareOperationId(call.id)
           return { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: source.file }
         })()
       : undefined
@@ -294,33 +298,26 @@ export async function dockTools(input: {
             })
             .catch(() => undefined)
         },
+        { turn: call.messageID, call: call.id },
       )
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
-        throw Error(hostErrorText(error))
+        const message = hostErrorText(error)
+        const { details } = hostFailure(error)
+        if (details && "operationId" in details && details.operationId) throw new Tool.Error({
+          message, metadata: { generation: lease.generation, isError: true, loginom: decodeLoginomMetadata(uncertainStep(details.operationId)) },
+        })
+        throw Error(message)
       })
-    const confirmation = !result.isError && task ? exportMetadata(name, result.structuredContent) : undefined
-    const file = confirmation?.export
-    const reply =
-      confirmation && file && input.recordExport(call.sessionID, task, file)
-        ? withLoginomMetadata(result, {
-            operationId: confirmation.operationId,
-            state: confirmation.state,
-            export: {
-              artifactId: file.artifact_id,
-              verificationId: file.verification_id,
-              name: file.name,
-              destination: file.destination,
-              bytes: file.bytes,
-              sha256: file.sha256,
-              node: { documentId: file.node.document_id, workflowId: file.node.workflow_id, nodeId: file.node.node_id },
-            } satisfies NonNullable<LoginomMetadataFields["export"]>,
-          })
-        : result
-    return dockToolResult(reply, lease.generation, {
+    const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
+    const { export: candidate, ...host } = fields
+    const file = !result.isError && task ? Option.getOrUndefined(decodeExport(candidate)) : undefined
+    const recorded = file ? input.recordExport(call.sessionID, task, exportRecord(file)) : undefined
+    return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
-      host: result._meta?.loginomFields,
+      host,
+      ...(file && (recorded === "duplicate" ? { duplicateArtifactId: file.artifactId } : { agent: { export: file } })),
     })
   }
 
@@ -341,6 +338,10 @@ export async function dockTools(input: {
       return files.length ? [{ userMessage: message.id, files }] : []
     })
   }
+}
+
+export function prepareOperationId(callId: string) {
+  return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
 }
 
 export async function dockToolResult(

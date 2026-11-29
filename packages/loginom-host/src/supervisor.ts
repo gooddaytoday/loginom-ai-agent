@@ -1,10 +1,14 @@
 import { fork } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
+import { tmpdir } from "node:os"
 import { hostError, hostException } from "./errors"
+import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
+import { runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { recordLocalDiagnostics } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
+import type { WindowBounds } from "./browser-window"
 
 export type Launch = {
   node: string
@@ -17,10 +21,14 @@ export type Launch = {
   actionManifestUri?: string
   actionManifestSha256?: string
   validation?: boolean
+  packageFolder?: string
+  packageQuery?: string
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
   headless?: boolean
+  desktopWindow?: boolean
+  windowBounds?: WindowBounds
   environment?: NodeJS.ProcessEnv
   // Acceptance-only: exact saved package path the runtime closes and logs out of during
   // its own shutdown (bridge acceptanceCleanupPackage). Product code never sets it.
@@ -46,6 +54,19 @@ export class RuntimeStartupError extends Error {
     super(cause instanceof Error ? cause.message : "LOGINOM_RUNTIME_FAILED", { cause })
     this.name = "RuntimeStartupError"
   }
+}
+
+function closeAuditError(value: unknown) {
+  if (!value || typeof value !== "object" || !("code" in value)) return undefined
+  const code = value.code
+  if (code === "ARTIFACT_DELIVERY_AUDIT_WRITE_FAILED") {
+    const phase = "phase" in value ? value.phase : undefined
+    if (phase === "transfer_completed" || phase === "verification_completed" || phase === "artifact_delivery_completed")
+      return { code, phase }
+  }
+  if (code === "ARTIFACT_DELIVERY_AUDIT_DEADLINE" || code === "CLEANUP_AUDIT_DEADLINE" || code === "CLEANUP_AUDIT_WRITE_FAILED")
+    return { code }
+  return undefined
 }
 
 export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = process.platform) {
@@ -79,6 +100,32 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
     "NODE_USE_ENV_PROXY",
     "LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT",
   ]
+  const runtimeNoProxy = environment[runtimeNoProxyKey]
+  const runtimeProxy = () => {
+    if (!runtimeNoProxy) return env
+    let marker: unknown
+    try {
+      marker = JSON.parse(runtimeNoProxy)
+    } catch {
+      return env
+    }
+    if (!Array.isArray(marker) || marker.length !== 4) return env
+    const [http, https, systemBypass, userBypass] = marker
+    if (typeof http !== "string" || typeof https !== "string" || typeof systemBypass !== "string" || typeof userBypass !== "string") return env
+    let removed = false
+    for (const [key, value] of Object.entries(env)) {
+      const name = key.toUpperCase()
+      if ((name === "HTTP_PROXY" && value === http) || (name === "HTTPS_PROXY" && value === https)) {
+        delete env[key]
+        removed = true
+      }
+    }
+    if (!removed) return env
+    for (const key of ["NO_PROXY", "no_proxy"]) if (env[key] === systemBypass) env[key] = userBypass
+    if (env.NODE_USE_ENV_PROXY === "1" && !["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].some((key) => env[key]))
+      delete env.NODE_USE_ENV_PROXY
+    return env
+  }
   if (platform === "linux")
     keys.push(
       "DISPLAY",
@@ -100,33 +147,44 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
         const name = key.toUpperCase()
         if (allowed.has(name) && environment[key] && !(name in env)) env[name] = environment[key]
       })
-    return env
+    return runtimeProxy()
   }
   keys.forEach((key) => {
     if (environment[key]) env[key] = environment[key]
   })
-  return env
+  return runtimeProxy()
 }
 
 // One browser child per generation/chat; knowledge has one child per generation.
 // Both use the same private transport and acknowledged cleanup contract.
 export async function supervise(input: Launch, signal?: AbortSignal) {
   if (!isAbsolute(input.resources)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
+  const picker = input.packageFolder !== undefined
+  if (picker && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
+    throw Error("LOGINOM_START_INVALID")
+  const packageBrowserProfile = picker && process.platform === "win32" ? join(tmpdir(), "lb" + randomUUID()) : undefined
+  const pickerProfiles = picker ? [
+    join(input.stateDir, "generations", String(input.generation), "chats", input.chat),
+    ...(packageBrowserProfile ? [packageBrowserProfile] : []),
+  ] : []
   // Browser validation follows the separate local Help check in Host.
   const runtime = await superviseProcess(
     { ...input, diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, environment: undefined, protocol: 1 },
+    { ...input, packageBrowserProfile, environment: undefined, protocol: 1 },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
-    // Windows browser/resource teardown can outlast 5s even after native Close/logout.
-    // Leave headroom for the exit grace inside the outer Host's 30s close budget.
-    input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? 45_000 : 15_000,
+    // Both short sessions may have already submitted a login when cancelled.
+    picker || input.validationLogout ? shortLoginShutdownTimeout - runtimeExitTimeout
+      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? 45_000 : 15_000,
+    pickerProfiles,
   )
   const ready = runtime.ready
   if (
-    input.validation
-      ? !("checked" in ready) || ready.checked !== true
-      : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
+    input.packageFolder !== undefined
+      ? !("listings" in ready)
+      : input.validation
+        ? !("checked" in ready) || ready.checked !== true
+        : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
   ) {
     const cleanupConfirmed = await runtime.close().then(
       () => true,
@@ -166,6 +224,7 @@ async function superviseProcess(
   timeout = 120_000,
   signal?: AbortSignal,
   closeTimeout = 5000,
+  pickerProfiles: readonly string[] = [],
 ) {
   signal?.throwIfAborted()
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
@@ -180,12 +239,15 @@ async function superviseProcess(
   })
   const pending = new Map<
     string,
-    { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; progress?(value: unknown): void }
+    { operation: string; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; progress?(value: unknown): void }
   >()
   const startupFailure: { value?: ReturnType<typeof knowledgeStartupFailure> } = {}
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }))
-    child.once("error", () => resolve({ code: 1, signal: null }))
+    child.on("error", () => {
+      // An IPC or kill error after spawn does not prove the worker exited.
+      if (child.pid === undefined) resolve({ code: 1, signal: null })
+    })
   })
   function fail() {
     pending.forEach((request) => {
@@ -227,6 +289,8 @@ async function superviseProcess(
     }
     if ("error" in message) {
       startupFailure.value ??= knowledgeStartupFailure("startupFailure" in message ? message.startupFailure : undefined)
+      if (request.operation === "close" && message.error === "LOGINOM_RUNTIME_CLEANUP_FAILED" && "audit_error" in message)
+        closing.auditError = closeAuditError(message.audit_error)
       request.reject(
         hostError(message) !== "LOGINOM_HOST_REQUEST_FAILED"
           ? hostException(message)
@@ -248,25 +312,25 @@ async function superviseProcess(
         pending.delete(id)
         reject(new Error("LOGINOM_RUNTIME_TIMEOUT"))
       }, timeout)
-      pending.set(id, { resolve, reject, timer, progress })
+      pending.set(id, { operation, resolve, reject, timer, progress })
       child.send({ id, operation, input: value }, (error) => {
         if (error) fail()
       })
     })
   }
-  const closing: { promise?: Promise<void> } = {}
+  const closing: { promise?: Promise<void>; auditError?: ReturnType<typeof closeAuditError> } = {}
   function close() {
     if (closing.promise) return closing.promise
     closing.promise = (async () => {
       const started = new Date().toISOString()
       // Native guarded package close/logout precedes resource close in this mode.
       // This shutdown allowance does not extend an admitted operation deadline.
-      const response = await request("close", undefined, closeTimeout)
+      const response = await request("close", { deadline: Date.now() + closeTimeout }, closeTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
             "LOGINOM_RUNTIME_CLEANUP_FAILED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
       const reply = response.result
-      const timer = setTimeout(() => child.kill("SIGKILL"), 5000)
+      const timer = setTimeout(() => child.kill("SIGKILL"), runtimeExitTimeout)
       try {
         const outcome = await exited
         // Private transport evidence, not a cleanup receipt. Never include the
@@ -274,11 +338,15 @@ async function superviseProcess(
         await writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
           version: 1, pid: child.pid, started_at: started, completed_at: new Date().toISOString(),
           request_error: response.error,
+          ...(closing.auditError ? { audit_error: closing.auditError } : {}),
           closed_ack: !!reply && typeof reply === "object" && "closed" in reply && reply.closed === true,
           exit_code: outcome.code, exit_signal: outcome.signal,
           ...(startupFailure.value ? { startup_failure: startupFailure.value } : {}),
         }) + "\n", { mode: 0o600, flag: "wx" }).catch(() => undefined)
+        const profiles = await Promise.allSettled(pickerProfiles.map((path) =>
+          rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })))
         if (
+          profiles.some((result) => result.status === "rejected") ||
           !reply ||
           typeof reply !== "object" ||
           !("closed" in reply) ||
@@ -286,7 +354,8 @@ async function superviseProcess(
           outcome.code !== 0 ||
           outcome.signal
         )
-          throw new Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+          throw Object.assign(new Error("LOGINOM_RUNTIME_CLEANUP_FAILED"), closing.auditError
+            ? { code: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: closing.auditError } : {})
       } finally {
         clearTimeout(timer)
       }
@@ -321,8 +390,9 @@ async function superviseProcess(
       () => true,
       () => false,
     )
-    // Cancellation may replace the request failure only after cleanup is confirmed.
-    throw new RuntimeStartupError(signal?.aborted && cleanupConfirmed ? signal.reason : cause, cleanupConfirmed)
+    // A closed worker does not certify server logout.
+    const logoutUnconfirmed = pickerProfiles.length > 0 && cause instanceof Error && cause.message === "LOGINOM_LOGOUT_UNCONFIRMED"
+    throw new RuntimeStartupError(signal?.aborted && cleanupConfirmed && !logoutUnconfirmed ? signal.reason : cause, cleanupConfirmed)
   } finally {
     signal?.removeEventListener("abort", cancel)
   }
