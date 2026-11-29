@@ -67,6 +67,9 @@ describe("one job per distro", () => {
       version: "1",
       installed: true,
       button: { label: "server.updating", disabled: true },
+      canStop: false,
+      setupReady: false,
+      reinstall: false,
       retry: false,
       removable: false,
     })
@@ -199,6 +202,9 @@ describe("updates", () => {
       version: "2",
       installed: true,
       button: null,
+      canStop: true,
+      setupReady: false,
+      reinstall: true,
       retry: false,
       removable: true,
     })

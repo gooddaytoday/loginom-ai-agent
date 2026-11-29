@@ -112,7 +112,15 @@ export function setupWslRenderer(ctx: Parameters<Plugin.Setup<typeof definition>
       remove: () => Promise.try(() => api().removeServer({ id: item.config.id })),
       row: (row) => (
         <Suspense>
-          <Row row={row} distro={item.config.distro} state={state} api={client} run={run} setupCommand={setupCommand} />
+          <Row
+            row={row}
+            distro={item.config.distro}
+            serverId={item.config.id}
+            state={state}
+            api={client}
+            run={run}
+            setupCommand={setupCommand}
+          />
         </Suspense>
       ),
     }

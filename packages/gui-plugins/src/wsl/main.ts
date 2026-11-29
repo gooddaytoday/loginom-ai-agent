@@ -93,6 +93,7 @@ export function setupWsl(ctx: MainContext, cli: WslCliAdapter) {
     addServer: (input) => controller.addServer(input.distro),
     removeServer: (input) => controller.removeServer(input.id),
     startServer: (input) => controller.startServer(input.id),
+    stopServer: (input) => controller.stopServer(input.id),
   })
 
   ctx.onCleanup(controller.subscribe(() => provider.changed()))

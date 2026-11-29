@@ -47,6 +47,7 @@ export function mount(input: {
   const ready = () => ({ kind: "ready" as const, url: endpoint.url, password: null })
   const held = Promise.withResolvers<void>()
   const distros = input.distros?.split(",").filter(Boolean) ?? []
+  const cliVersion = input.cli === "current" ? "current" : "old"
 
   const storage = (name?: string) => {
     const item = (key: string) => (name ? `${name}:${key}` : key)
@@ -133,9 +134,9 @@ export function mount(input: {
           Ubuntu: {
             distro: "Ubuntu",
             resolvedPath: input.cli === "missing" ? null : "/usr/bin/loginom-ai-agent-cli",
-            version: input.cli === "missing" ? null : "old",
+            version: input.cli === "missing" ? null : cliVersion,
             expectedVersion: "current",
-            matchesDesktop: input.cli === "missing" ? null : false,
+            matchesDesktop: input.cli === "missing" ? null : input.cli === "current",
             error: null,
           },
         },
@@ -188,6 +189,10 @@ export function mount(input: {
       startServer(value) {
         setStore("calls", (calls) => [...calls, `start:${value.id}`])
         setRuntime(value.id, ready())
+      },
+      stopServer(value) {
+        setStore("calls", (calls) => [...calls, `stop:${value.id}`])
+        setRuntime(value.id, { kind: "stopped" })
       },
       removeServer(value) {
         setStore("calls", (calls) => [...calls, `remove:${value.id}`])

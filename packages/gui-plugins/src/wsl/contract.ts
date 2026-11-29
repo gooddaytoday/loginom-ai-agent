@@ -43,7 +43,7 @@ export const WslServerRuntime = Schema.Union([
 export type WslServerRuntime = typeof WslServerRuntime.Type
 
 /** The one job a distro runs; a distro missing from `distroJobs` runs none. */
-export const WslDistroJob = Schema.Literals(["probing", "installing", "updating", "starting", "removing"])
+export const WslDistroJob = Schema.Literals(["probing", "installing", "updating", "starting", "stopping", "removing"])
 
 export type WslDistroJob = typeof WslDistroJob.Type
 
@@ -124,5 +124,6 @@ export const Wsl = Ipc.define({
     addServer: { input: Schema.Struct({ distro: Schema.NonEmptyString }), output: WslServerConfig },
     removeServer: { input: Id },
     startServer: { input: Id },
+    stopServer: { input: Id },
   },
 })

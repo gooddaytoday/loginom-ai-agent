@@ -17,7 +17,7 @@ export type WslServer =
 
 /**
  * The one job a distro runs at a time. Its `attempt` fences completions: a result for any other attempt is stale.
- * `updating`, `starting` and `removing` own the distro's server until they settle; it is down meanwhile.
+ * `updating`, `starting`, `stopping` and `removing` own the distro's server until they settle; it is down meanwhile.
  */
 export type WslDistro =
   | { readonly status: "idle"; readonly server: WslServer }
@@ -25,6 +25,7 @@ export type WslDistro =
   | { readonly status: "installing"; readonly attempt: string }
   | { readonly status: "updating"; readonly attempt: string }
   | { readonly status: "starting"; readonly attempt: string }
+  | { readonly status: "stopping"; readonly attempt: string }
   | { readonly status: "removing"; readonly attempt: string }
 
 /** WSL itself: probing the runtime, listing distros or installing WSL, one at a time. */
@@ -61,6 +62,7 @@ export type WslMachineEvent =
   | { readonly type: "update"; readonly distro: string; readonly attempt: string }
   | { readonly type: "add"; readonly config: WslServerConfig; readonly attempt: string }
   | { readonly type: "start"; readonly id: string; readonly attempt: string }
+  | { readonly type: "stop"; readonly id: string; readonly attempt: string }
   | { readonly type: "remove"; readonly id: string; readonly attempt: string }
   | { readonly type: "close" }
   | { readonly type: "runtime.probed"; readonly attempt: string; readonly runtime: WslRuntimeCheck }
@@ -224,6 +226,8 @@ export function transitionWslMachine(state: WslMachineState, event: WslMachineEv
 
   if (event.type === "start") return start(state, event.id, event.attempt)
 
+  if (event.type === "stop") return stop(state, event.id, event.attempt)
+
   if (event.type === "remove") return remove(state, event.id, event.attempt)
 
   if (event.type === "server.stopped") return serverStopped(state, event.distro, event.attempt)
@@ -269,6 +273,7 @@ function closed(state: WslMachineState, event: WslMachineEvent): WslMachineTrans
     event.type === "update" ||
     event.type === "add" ||
     event.type === "start" ||
+    event.type === "stop" ||
     event.type === "remove"
   ) {
     return next(state, [reject(event.attempt, { kind: "unavailable" })])
@@ -494,6 +499,26 @@ function start(state: OpenState, id: string, attempt: string) {
   ])
 }
 
+function stop(state: OpenState, id: string, attempt: string) {
+  const distro = state.configured.find((item) => item.id === id)?.distro
+
+  if (!distro) return next(state, [resolve(attempt)])
+  const current = distroOf(state, distro)
+  const stopping = put(state, distro, { status: "stopping", attempt })
+
+  if (current.status === "starting") {
+    return next(stopping, [resolve(current.attempt), { type: "stop", distro, attempt, server: current.attempt }])
+  }
+
+  if (current.status !== "idle") return next(state, [reject(attempt, { kind: "busy", distro })])
+
+  if (current.server.kind === "ready") {
+    return next(stopping, [{ type: "stop", distro, attempt, server: current.server.attempt }])
+  }
+
+  return next(state, [resolve(attempt)])
+}
+
 function remove(state: OpenState, id: string, attempt: string) {
   const distro = state.configured.find((item) => item.id === id)?.distro
 
@@ -526,6 +551,8 @@ function serverStopped(state: OpenState, distro: string, attempt: string) {
   if (current.status === "starting") return next(state, [{ type: "spawn", distro, attempt }])
 
   if (current.status === "updating") return next(state, [{ type: "install-cli", distro, attempt }])
+
+  if (current.status === "stopping") return next(put(state, distro, idleDistro()), [resolve(attempt)])
 
   if (current.status !== "removing") return next(state)
   const removed = withoutDistro(state, distro)

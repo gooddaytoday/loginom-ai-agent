@@ -1,7 +1,13 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
-import type { ConfigEntry, OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@opencode/client/promise"
-import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session } from "../utils/app"
+import type {
+  ConfigEntry,
+  OpenCodeEvent,
+  PermissionRequest,
+  SessionMessageInfo,
+  WorktreeDirectory,
+} from "@opencode/client/promise"
+import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session, sessionHref } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
@@ -10,6 +16,7 @@ import { installSseTransport } from "../utils/sse-transport"
 import {
   loginomAddress,
   loginomDiagnosticKey,
+  loginomProductPlugin,
   loginomSettingsFixture,
   openLoginomSettings,
 } from "../utils/loginom-settings"
@@ -53,6 +60,81 @@ function open(page: Page, input: Partial<WorkspaceInput> = {}) {
 }
 
 const loginomPassword = "fixture-wrong-password"
+
+test("Loginom settings recover from a cold Location, a slow Host and one dropped status request", async ({ page }) => {
+  let registered = false
+  let host: "handshake" | "catalog" | "ready" = "handshake"
+  let earlyStatusCalls = 0
+  const fixture = loginomSettingsFixture()
+
+  await mockWorkspace(page, {
+    name: "Loginom first start",
+    directory,
+    sessions: [],
+    provider: NO_PROVIDER,
+    seed: { locale: "ru" },
+    plugins: () => (registered ? [loginomProductPlugin] : []),
+    onRpc(request) {
+      if (request.rpcID !== "loginom.connection" || request.method !== "status") return
+
+      if (!registered) {
+        earlyStatusCalls++
+
+        return { unavailable: true }
+      }
+
+      if (host === "handshake") return { output: { ok: true, state: "starting" } }
+
+      if (host === "catalog")
+        return { output: { ok: true, value: { ...fixture.status, state: "starting" } } }
+
+      return fixture.onRpc?.(request)
+    },
+  })
+
+  await page.clock.install()
+  await page.goto("/settings?tab=loginom")
+  const settings = page.getByRole("tabpanel").filter({ has: page.getByRole("heading", { name: "Loginom", exact: true }) })
+  const notice = settings.getByRole("status")
+  await expect(notice).toHaveText("Запускаем службу…")
+  expect(earlyStatusCalls).toBe(0)
+
+  const now = await page.evaluate(() => Date.now())
+  await page.clock.pauseAt(now + 1_000)
+  await page.clock.fastForward(36_000)
+  await page.clock.resume()
+
+  const statusPath = "/api/rpc/loginom.connection/status"
+
+  const nextStatus = () =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === statusPath,
+    )
+
+  const handshakeStatus = nextStatus()
+  registered = true
+  expect((await handshakeStatus).status()).toBe(200)
+  await expect(notice).toHaveText("Запускаем службу…")
+
+  const interrupted = page.waitForEvent("requestfailed", {
+    predicate: (request) => new URL(request.url()).pathname === statusPath,
+  })
+
+  await page.route((url) => url.pathname === statusPath, (route) => route.abort("connectionreset"), { times: 1 })
+  await interrupted
+  await expect(notice).toHaveText("Запускаем службу…")
+
+  const catalogStatus = nextStatus()
+  host = "catalog"
+  expect((await catalogStatus).status()).toBe(200)
+  await expect(notice).toHaveText("Запускаем службу…")
+
+  host = "ready"
+  await expect(notice).toHaveText("Подключён как analyst · папка /analyst")
+  await expect(settings.getByRole("textbox", { name: "Адрес" })).toHaveValue(loginomAddress)
+})
 
 for (const [issue, text, address] of [
   ["knowledgeAuthFailed", "The knowledge service rejected its access key.", loginomAddress],
@@ -154,6 +236,7 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
     sessions: [],
     directory: serviceDirectory,
     provider: NO_PROVIDER,
+    plugins: [loginomProductPlugin],
     onRpc: (request) => {
       if (request.rpcID !== "loginom.connection") return
 
@@ -239,6 +322,7 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
     sessions: [],
     directory,
     provider: NO_PROVIDER,
+    plugins: [loginomProductPlugin],
     seed: { locale: "ru" },
     onRpc: (request) => {
       if (request.rpcID !== "loginom.connection") return
@@ -312,6 +396,75 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
     await expect(notice.getByText("Применено", { exact: true })).toBeVisible()
     await expect(address).toHaveValue(newUrl)
   }
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom keeps polling with a saved warning and acknowledges it at width ${width}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 })
+    const directory = "/test/loginom"
+    let reads = 0
+    let ready = false
+    let acknowledged = false
+    const current = {
+      revision: 1,
+      generation: 1,
+      url: loginomAddress,
+      username: "analyst",
+      folder: "/analyst",
+      hasPassword: true,
+    }
+    const { push } = await mockWorkspace(page, {
+      directory, name: "Loginom demo", provider: NO_PROVIDER,
+      plugins: [loginomProductPlugin],
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID !== "loginom.connection") return
+        if (method === "acknowledgePendingNotice") {
+          expect(body).toMatchObject({ input: { id: "notice" } })
+          acknowledged = true
+        }
+        if (method !== "status" && method !== "acknowledgePendingNotice") return
+        if (method === "status" && ++reads === 2) return { unavailable: true }
+        return {
+          output: {
+            ok: true,
+            value: {
+              ...current,
+              state: ready ? "ready" : "starting",
+              failed: !acknowledged,
+              ...(acknowledged ? {} : { pendingOutcome: "pendingNotApplied", pendingNotice: "notice" }),
+            },
+          },
+        }
+      },
+    })
+    const now = new Date()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now)
+    await page.goto("/settings?tab=loginom")
+    const form = page.getByRole("tabpanel", { name: "Loginom", exact: true }).locator("form")
+    const warning = form.getByText("The new settings were not applied. Save them again.")
+    const connected = form.getByRole("status").getByText(/Connected as analyst/)
+    await expect(warning).toBeVisible()
+    await page.clock.fastForward(1_000)
+    await expect.poll(() => reads).toBe(2)
+    await page.clock.fastForward(1_000)
+    await expect.poll(() => reads).toBe(3)
+
+    ready = true
+    await push([{
+      id: "evt_loginom_connection_ready", created: 1, type: "rpc.loginom.connection.ready",
+      location: { directory }, data: { revision: current.revision, generation: current.generation },
+    }])
+    await expect(connected).toBeVisible()
+    await expect(warning).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("connection-warning.png"), animations: "disabled" })
+    await form.getByRole("button", { name: "Got it" }).click()
+    await expect(warning).toHaveCount(0)
+    await expect(connected).toBeVisible()
+    await page.reload()
+    await expect(connected).toBeVisible()
+    await expect(warning).toHaveCount(0)
+  })
 }
 
 test("settings has its own route and returns through app history", async ({ page }) => {
@@ -391,69 +544,67 @@ test("a language whose chunk fails to load keeps English and says so", async ({ 
   await expect(settings.locator('[data-action="settings-language"]')).toContainText("English")
 })
 
-test("Questions settings default independently of old Permissions settings and survive reload", async ({ page }) => {
+test("General notification settings migrate old preferences and survive reload", async ({ page }) => {
   const { settings } = await open(page, {
     seed: {
       settings: {
-        notifications: { agent: false, permissions: false, errors: true },
+        notifications: { agent: false, permissions: false, questions: true, errors: true },
         sounds: { permissionsEnabled: false, permissions: "alert-05" },
       },
     },
   })
 
+  const notifications = settings.getByRole("region", { name: "Desktop notifications" })
+  const finished = notifications.getByRole("switch", { name: "Turn finished" })
+  const decision = notifications.getByRole("switch", { name: "Your decision is needed" })
+  await expect(notifications.getByRole("switch")).toHaveCount(2)
+  await expect(finished).not.toBeChecked()
+  await expect(decision).not.toBeChecked()
+  await finished.press("Space")
+  await decision.press("Space")
+  await expect(finished).toBeChecked()
+  await expect(decision).toBeChecked()
+  await page.reload()
+  await expect(finished).toBeChecked()
+  await expect(decision).toBeChecked()
+  const search = settings.getByRole("combobox", { name: "Search", exact: true })
+  await search.fill("Your decision")
+  await expect(settings.locator('[data-setting-target="settings-notifications-decision"]')).toBeVisible()
+  await search.press("Escape")
   await settings.getByRole("tab", { name: "Notifications", exact: true }).click()
-  await expect(settings.locator('[data-slot="settings-row-title"]')).toHaveText([
-    "Agent",
-    "Permissions",
-    "Questions",
-    "Errors",
-    "Agent",
-    "Permissions",
-    "Questions",
-    "Errors",
-    "Interface",
-  ])
-  const questions = settings.getByRole("switch", { name: "Questions", exact: true })
-
-  const permissions = settings.locator('[data-action="settings-notifications-permissions"]').getByRole("switch")
-
+  await expect(settings.locator('[data-action="settings-notifications-errors"]').getByRole("switch")).toBeChecked()
   const questionSound = settings.locator('[data-action="settings-sounds-questions"]')
-
   const permissionSound = settings.locator('[data-action="settings-sounds-permissions"]')
-
-  await expect(questions).toBeChecked()
-  await expect(permissions).not.toBeChecked()
   await expect(questionSound).toHaveText("Staplebops 05")
   await expect(permissionSound).toHaveText("None")
-  await questions.locator("..").locator('[data-slot="switch-control"]').click()
-  await expect(questions).not.toBeChecked()
   await questionSound.click()
   await page.getByRole("option", { name: "Alert 02", exact: true }).click()
   await expect(questionSound).toHaveText("Alert 02")
 
   await page.reload()
-  await expect(questions).not.toBeChecked()
   await expect(questionSound).toHaveText("Alert 02")
-  await expect(permissions).not.toBeChecked()
   await expect(permissionSound).toHaveText("None")
-  await questions.locator("..").locator('[data-slot="switch-control"]').click()
   await questionSound.click()
   await page.getByRole("option", { name: "None", exact: true }).click()
-  await expect(questions).toBeChecked()
   await expect(questionSound).toHaveText("None")
-  await settings.getByRole("combobox", { name: "Search", exact: true }).fill("Questions")
-  await expect(settings.locator('[data-setting-target="settings-notifications-questions"]')).toBeVisible()
+  await search.fill("Questions")
   await expect(settings.locator('[data-setting-target="settings-sounds-questions"]')).toBeVisible()
 })
 
-test("request events use real Questions settings without disabling Permissions alerts", async ({ page }) => {
+test("decision notifications share a setting and open the conversation with the request", async ({ page }) => {
   const recorded = await recordNotifications(page)
-
   const transport = await installSseTransport(page, { server: SERVER })
+  const pending: PermissionRequest[] = []
 
   const workspace = await openSession(page, {
     name: "Request notifications",
-    seed: { settings: { sounds: { agentEnabled: false, permissions: "alert-01", questions: "alert-02" } } },
+    permissions: () => pending,
+    seed: {
+      settings: {
+        notifications: { turnFinished: true },
+        sounds: { agentEnabled: false, permissions: "alert-01", questions: "alert-02" },
+      },
+    },
   })
 
   await transport.waitForConnection()
@@ -461,10 +612,17 @@ test("request events use real Questions settings without disabling Permissions a
   await page.getByRole("button", { name: "Settings", exact: true }).click()
   const settings = page.getByTestId("settings-screen")
 
-  await settings.getByRole("tab", { name: "Notifications", exact: true }).click()
-  const questions = settings.getByRole("switch", { name: "Questions", exact: true })
-
-  await expect(questions).toBeChecked()
+  const decision = settings.getByRole("switch", { name: "Your decision is needed" })
+  await expect(decision).toBeChecked()
+  const privatePath = "/private/demo-package.lgp"
+  const permission = (index: number): PermissionRequest => ({
+    id: `per_request_${index}`,
+    sessionID: workspace.session.id,
+    action: "loginom_dock_action_run",
+    resources: [privatePath],
+    message: `Save ${privatePath}`,
+    metadata: { input: { package_path: privatePath, credential: "fixture-value" } },
+  })
 
   const event = (
     kind: "question" | "mcp-elicitation" | "websearch.provider" | "permission",
@@ -480,13 +638,7 @@ test("request events use real Questions settings without disabling Permissions a
       return {
         ...base,
         type: "permission.asked",
-        data: {
-          id: `per_request_${index}`,
-          sessionID: workspace.session.id,
-          action: "shell",
-          resources: ["echo hello"],
-          metadata: {},
-        },
+        data: permission(index),
       }
 
     return {
@@ -496,9 +648,9 @@ test("request events use real Questions settings without disabling Permissions a
         form: {
           id: `frm_request_${index}`,
           sessionID: workspace.session.id,
-          title: "Input",
+          title: `Continue using ${privatePath}?`,
           metadata: { kind },
-          fields: [{ key: "answer", type: "string", title: "Continue?" }],
+          fields: [{ key: "answer", type: "string", title: `Proceed with ${privatePath}?` }],
         },
       },
     }
@@ -510,26 +662,170 @@ test("request events use real Questions settings without disabling Permissions a
     .toEqual([{ title: "Question requires an answer", body: "Request notifications" }])
   await expect.poll(() => recorded.sounds).toEqual([expect.stringContaining("alert-02")])
 
-  await settings.locator('[data-action="settings-sounds-questions"]').click()
-  await page.getByRole("option", { name: "None", exact: true }).click()
-  await expect(settings.locator('[data-action="settings-sounds-questions"]')).toHaveText("None")
-  const previews = recorded.sounds.slice()
-
   await transport.send(event("mcp-elicitation", 2))
   await expect
     .poll(() => recorded.notifications.map((item) => item.title))
     .toEqual(["Question requires an answer", "Input requested"])
 
-  await questions.locator("..").locator('[data-slot="switch-control"]').click()
-  await expect(questions).not.toBeChecked()
-  await transport.burst([event("question", 3), event("permission", 4), event("websearch.provider", 5)])
+  pending.push(permission(3))
+  await transport.send(event("permission", 3))
   await expect
-    .poll(() => recorded.notifications.map((item) => item.title))
-    .toEqual(["Question requires an answer", "Input requested", "Permission required", "Permission required"])
+    .poll(() => recorded.notifications)
+    .toEqual([
+      { title: "Question requires an answer", body: "Request notifications" },
+      { title: "Input requested", body: "Request notifications" },
+      { title: "Allow writing to the package?", body: "Request notifications" },
+    ])
+  await recorded.clickLatest()
+  await expect(page).toHaveURL(sessionHref(workspace.session.id))
+  await expect(page.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+
+  await page.getByRole("button", { name: "Home", exact: true }).click()
+  await page.getByRole("button", { name: "Settings", exact: true }).click()
+  await decision.press("Space")
+  await expect(decision).not.toBeChecked()
+  await transport.burst([
+    event("question", 4),
+    event("permission", 5),
+    event("websearch.provider", 6),
+    {
+      id: "evt_request_execution_succeeded",
+      created: 1700000001010,
+      type: "session.execution.succeeded",
+      durable: { aggregateID: workspace.session.id, seq: 1, version: 1 },
+      data: { sessionID: workspace.session.id },
+    },
+    {
+      id: "evt_request_execution_idle",
+      created: 1700000001011,
+      type: "session.status",
+      data: { sessionID: workspace.session.id, status: { type: "idle" } },
+    },
+  ])
   await expect
     .poll(() => recorded.sounds)
-    .toEqual([...previews, expect.stringContaining("alert-01"), expect.stringContaining("alert-01")])
+    .toEqual([
+      expect.stringContaining("alert-02"),
+      expect.stringContaining("alert-02"),
+      expect.stringContaining("alert-01"),
+      expect.stringContaining("alert-02"),
+      expect.stringContaining("alert-01"),
+      expect.stringContaining("alert-01"),
+    ])
+  await expect
+    .poll(() => recorded.notifications.map((item) => item.title))
+    .toEqual(["Question requires an answer", "Input requested", "Allow writing to the package?", "Turn finished"])
 })
+
+test("a second page delivers a notification when the first closes the conversation tab", async ({ page, context }) => {
+  const second = await context.newPage()
+  const firstRecorded = await recordNotifications(page)
+  const secondRecorded = await recordNotifications(second)
+  const firstEvents = await installSseTransport(page, { server: SERVER })
+  const secondEvents = await installSseTransport(second, { server: SERVER })
+
+  const input = {
+    name: "Shared conversation",
+    seed: { settings: { notifications: { turnFinished: true }, sounds: { agentEnabled: false } } },
+  }
+
+  const { session } = await openSession(page, input)
+  await openSession(second, input)
+  await Promise.all([firstEvents.waitForConnection(), secondEvents.waitForConnection()])
+
+  const idle: OpenCodeEvent = {
+    type: "session.status",
+    id: "evt_shared_conversation_idle",
+    created: 1700000001000,
+    data: { sessionID: session.id, status: { type: "idle" } },
+  }
+
+  const tab = (window: Page) => window.locator(`[data-titlebar-tab-link][href="${sessionHref(session.id)}"]`)
+  const pending = () => page.evaluate(() => navigator.locks.query().then((state) => state.pending?.map((lock) => lock.name)))
+
+  // Hold system delivery long enough for both pages to receive the same event before the first tab closes.
+  await page.evaluate(() => {
+    const acquired = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    window.addEventListener("test:release-notification-delivery", () => released.resolve(), { once: true })
+    void navigator.locks.request("opencode:notification-delivery", () => {
+      acquired.resolve()
+
+      return released.promise
+    })
+
+    return acquired.promise
+  })
+
+  try {
+    await firstEvents.send(idle)
+    await expect.poll(pending).toContain("opencode:notification-delivery")
+    await secondEvents.send(idle)
+    await expect.poll(pending).toContainEqual(expect.stringMatching(/:system:.*evt_shared_conversation_idle$/))
+    await page
+      .locator("[data-titlebar-tab-slot]")
+      .filter({ has: tab(page) })
+      .getByRole("button", { name: "Close tab" })
+      .click()
+    await expect(tab(page)).toHaveCount(0)
+    await expect(tab(second)).toBeVisible()
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("test:release-notification-delivery")))
+  }
+
+  await expect.poll(() => secondRecorded.notifications).toEqual([{ title: "Turn finished", body: session.title }])
+  expect(firstRecorded.notifications).toEqual([])
+})
+
+for (const outcome of ["a system error", "a silent transport times out"]) {
+  test(`a second page shows a notification after ${outcome}`, async ({ page, context }) => {
+    const second = await context.newPage()
+    const firstRecorded = await recordNotifications(page, { autoShow: false })
+    const secondRecorded = await recordNotifications(second)
+    const firstEvents = await installSseTransport(page, { server: SERVER })
+    const secondEvents = await installSseTransport(second, { server: SERVER })
+
+    const input = {
+      name: "Shared conversation",
+      seed: { settings: { notifications: { turnFinished: true }, sounds: { agentEnabled: false } } },
+    }
+
+    const { session } = await openSession(page, input)
+    await openSession(second, input)
+    await Promise.all([firstEvents.waitForConnection(), secondEvents.waitForConnection()])
+
+    const idle: OpenCodeEvent = {
+      type: "session.status",
+      id: "evt_shared_conversation_notification_retry",
+      created: 1700000001000,
+      data: { sessionID: session.id, status: { type: "idle" } },
+    }
+
+    const expected = [{ title: "Turn finished", body: session.title }]
+
+    await firstEvents.send(idle)
+    await expect.poll(() => firstRecorded.attempts).toEqual(expected)
+
+    // Make sure the second page has received the event while the first is still waiting for the OS result.
+    await secondEvents.send(idle)
+    await expect
+      .poll(() =>
+        second.evaluate(
+          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name.endsWith(id)),
+          idle.id,
+        ),
+      )
+      .toBe(true)
+
+    expect(secondRecorded.attempts).toEqual([])
+
+    if (outcome === "a system error") await firstRecorded.failLatest()
+
+    await expect.poll(() => secondRecorded.notifications).toEqual(expected)
+    expect(secondRecorded.attempts).toEqual(expected)
+    expect(firstRecorded.notifications).toEqual([])
+  })
+}
 
 for (const locale of ["en", "ar"]) {
   test(`background activity alignment stays physical and persists (${locale})`, async ({ page }) => {

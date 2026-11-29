@@ -42,17 +42,29 @@ export async function spawnWslSidecar(
     "export WSLENV=",
     "export LOGINOM_AI_AGENT_EXPERIMENTAL_DISABLE_FILEWATCHER=true",
     "export LOGINOM_AI_AGENT_CLIENT=desktop",
-    `export LOGINOM_AI_AGENT_SERVER_PASSWORD=${shellEscape(password)}`,
     'export XDG_STATE_HOME="$HOME/.local/state"',
-    `exec ${shellEscape(opencode)} --log-level ${opts.packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port}`,
+    'IFS= read -r LOGINOM_AI_AGENT_SERVER_PASSWORD',
+    'export LOGINOM_AI_AGENT_SERVER_PASSWORD',
+    // Keep stdin for stop requests. Killing wsl.exe alone cannot confirm the Linux process has exited.
+    'exec 3<&0',
+    `${shellEscape(opencode)} --log-level ${opts.packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port} </dev/null 3<&- &`,
+    'server=$!',
+    'supervisor=$BASHPID',
+    `trap 'kill -TERM "$server" 2>/dev/null || true; wait "$server" || true; exit 0' USR1`,
+    '( IFS= read -r _ || true; kill -USR1 "$supervisor" ) <&3 &',
+    'reader=$!',
+    `trap 'kill "$reader" 2>/dev/null || true' EXIT`,
+    'wait "$server"',
   ].join("\n")
 
-  const child = spawn("wsl", wslArgs(["bash", "-se"], distro), {
+  const child = spawn("wsl", wslArgs(["bash", "-c", script], distro), {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   })
 
-  child.stdin.end(script)
+  // The launcher may exit before a write finishes; the exit handler below observes that failure.
+  child.stdin.on("error", () => undefined)
+  child.stdin.write(password + "\n")
 
   const recentOutput: string[] = []
 
@@ -118,13 +130,13 @@ export async function spawnWslSidecar(
   }
 }
 
-function stop(child: ChildProcess) {
+function stop(child: ChildProcess & { stdin: NodeJS.WritableStream }) {
   // A process that never started or already exited has nothing to wait for.
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
 
   return new Promise<void>((resolve) => {
     child.once("exit", () => resolve())
-    child.kill()
+    child.stdin.end("stop\n")
   })
 }
 

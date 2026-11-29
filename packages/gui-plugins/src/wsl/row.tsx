@@ -11,6 +11,7 @@ import { wslRowView } from "./row-view"
 export default function WslRow(props: {
   row: ServerRow
   distro: string
+  serverId: string
   state: () => WslServersState | undefined
   api: () => IpcClient<(typeof Wsl)["spec"]> | undefined
   setupCommand: string
@@ -68,6 +69,16 @@ export default function WslRow(props: {
                   <Menu.Group>
                     <Menu.GroupLabel>{plugin.t("server.menu.label")}</Menu.GroupLabel>
                     <props.row.Items />
+                    <Show when={view().canStop}>
+                      <Menu.Item onSelect={() => props.run(() => api().stopServer({ id: props.serverId }))}>
+                        {plugin.t("server.stop")}
+                      </Menu.Item>
+                    </Show>
+                    <Show when={view().reinstall}>
+                      <Menu.Item onSelect={() => props.run(() => api().installOpencode({ name: props.distro }))}>
+                        {plugin.t("server.reinstall")}
+                      </Menu.Item>
+                    </Show>
                     <Menu.Separator />
                     <Menu.Item disabled={!view().removable} onSelect={() => props.run(() => props.row.remove())}>
                       {plugin.t("menu.remove")}
@@ -79,8 +90,8 @@ export default function WslRow(props: {
           </div>
           <Show when={view().installed}>
             <div class="flex w-full flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-xs text-v2-text-text-muted">
-              <span>{plugin.t("server.setupHint")}</span>
-              <Button variant="ghost-muted" size="small" onClick={copySetup}>
+              <span>{plugin.t(view().setupReady ? "server.setupHint" : "server.setupStopHint")}</span>
+              <Button variant="ghost-muted" size="small" disabled={!view().setupReady} onClick={copySetup}>
                 {plugin.t("server.copySetup")}
               </Button>
             </div>

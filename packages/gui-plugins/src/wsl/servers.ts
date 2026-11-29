@@ -281,6 +281,10 @@ export function createWslServersController(options: WslServersControllerOptions)
       return request((attempt) => ({ type: "start", id, attempt }))
     },
 
+    stopServer(id: string) {
+      return request((attempt) => ({ type: "stop", id, attempt }))
+    },
+
     async stopServers() {
       dispatch({ type: "close" })
       await Promise.all([...new Set([...starts.keys(), ...running.keys(), ...halts.keys()])].map(halt))

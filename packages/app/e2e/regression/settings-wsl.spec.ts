@@ -18,6 +18,7 @@ test("desktop settings offer WSL while SSH and pairing stay hidden", async ({ pa
       server: SERVER,
       mode: "stopped",
       locale: "ru",
+      cli: "current",
       distros: "Ubuntu-24.04",
       ssh: REMOTE_SERVER,
     })}`,
@@ -25,6 +26,7 @@ test("desktop settings offer WSL while SSH and pairing stay hidden", async ({ pa
   const settings = page.getByTestId("settings-screen")
   const server = settings.getByRole("tab", { name: /^Серверы?$/ })
 
+  await expect(settings).toBeVisible({ timeout: 30_000 })
   await expect(server).toBeVisible()
   await expect(settings.getByRole("tab", { name: "Общие", exact: true })).toBeVisible()
   await expect(settings.getByRole("tab", { name: "Сопряжение", exact: true })).toHaveCount(0)
@@ -39,15 +41,17 @@ test("desktop settings offer WSL while SSH and pairing stay hidden", async ({ pa
   await expect(page.getByRole("menuitem", { name: /SSH/ })).toHaveCount(0)
 
   await settings.getByRole("button", { name: "Добавить сервер", exact: true }).click()
-  await settings
-    .getByRole("region", { name: "Ubuntu", exact: true })
-    .getByRole("button", { name: "Дополнительные опции" })
-    .click()
+  const ubuntu = settings.getByRole("region", { name: "Ubuntu", exact: true })
+  const rowMenu = ubuntu.getByRole("button", { name: "Дополнительные опции" })
+  await rowMenu.click()
   await page.getByRole("menuitem", { name: "Запустить сервер" }).click()
   await expect(page.getByLabel("WSL actions")).toHaveText("start:wsl:Ubuntu")
+  await rowMenu.click()
+  await page.getByRole("menuitem", { name: "Переустановить Loginom AI Agent CLI" }).click()
+  await expect(page.getByLabel("WSL actions")).toHaveText("start:wsl:Ubuntu,update:Ubuntu")
 })
 
-test("a narrow WSL row offers a runnable Loginom setup command after installing the CLI", async ({ page, context }) => {
+test("a narrow WSL row unlocks the setup command after stopping and lets the user start again", async ({ page, context }) => {
   await page.setViewportSize({ width: 500, height: 900 })
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
   await mockOpenCodeServer(page, {
@@ -67,10 +71,20 @@ test("a narrow WSL row offers a runnable Loginom setup command after installing 
   const hint = ubuntu.getByText("Чтобы инструменты Loginom работали в WSL, выполните loginom setup в дистрибутиве")
   await expect(hint).toHaveCount(0)
   await ubuntu.getByRole("button", { name: "Установить Loginom AI Agent CLI" }).click()
+  const copy = ubuntu.getByRole("button", { name: "Скопировать команду" })
+  await expect(ubuntu.getByText(/Остановите сервер WSL перед выполнением loginom setup/)).toBeVisible()
+  await expect(copy).toBeDisabled()
+
+  const rowMenu = ubuntu.getByRole("button", { name: "Дополнительные опции" })
+  await rowMenu.click()
+  await page.getByRole("menuitem", { name: "Остановить сервер" }).click()
   await expect(hint).toBeVisible()
-  await ubuntu.getByRole("button", { name: "Скопировать команду" }).click()
+  await copy.click()
   await expect(page.getByText("Команда скопирована", { exact: true })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     '"$HOME/.local/share/loginom-ai-agent-wsl/current/bin/loginom-ai-agent-cli" loginom setup',
   )
+  await rowMenu.click()
+  await page.getByRole("menuitem", { name: "Запустить сервер" }).click()
+  await expect(page.getByLabel("WSL actions")).toHaveText("update:Ubuntu,stop:wsl:Ubuntu,start:wsl:Ubuntu")
 })
