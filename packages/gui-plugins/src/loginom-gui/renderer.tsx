@@ -19,12 +19,14 @@ import { LoginomRepeatDock } from "./repeat-dock"
 import { registerStartScreen } from "./start-screen"
 import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
+import windowSetup from "./window-renderer"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupSteps(ctx)
   registerStartScreen(ctx)
+  windowSetup(ctx)
 
   const ModelServer = lazy(() => import("./model-server"))
 

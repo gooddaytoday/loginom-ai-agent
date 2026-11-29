@@ -13,6 +13,7 @@ import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
+import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
@@ -41,7 +42,12 @@ const decodeRecord = Schema.decodeUnknownOption(
 const decodeStatus = Schema.decodeUnknownOption(
   Schema.Struct({ generation: Schema.Number, recoveries: Schema.optional(Schema.Array(Schema.String)) }),
 )
-const decodeView = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String, generation: Schema.Number }))
+const decodeView = Schema.decodeUnknownOption(Schema.Struct({
+  url: Schema.String,
+  generation: Schema.Number,
+  state: Schema.optional(Schema.String),
+  failure: Schema.optional(Schema.String),
+}))
 const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSource), { onExcessProperty: "error" })
 
 /**
@@ -133,11 +139,7 @@ export async function preflight(automation: boolean) {
  * rejects with `LOGINOM_HOST_NOT_READY`.
  */
 export const dashboard = {
-  status: async () => {
-    const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
-    if (!view) throw new Error("LOGINOM_REPLY_INVALID")
-    return view
-  },
+  status: connectionView,
   settled: async () => {
     await state.current?.ready
   },
@@ -175,11 +177,37 @@ export const connectionSettings = {
   },
 }
 
+async function connectionView() {
+  const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
+  if (!view) throw new Error("LOGINOM_REPLY_INVALID")
+  return view
+}
+
+export const packageFolders = {
+  async generation() {
+    const view = await connectionView()
+    const reason = packageConnectionError(view)
+    if (reason) throw Error(reason)
+    return view.generation
+  },
+  async read(input: ReadFolder, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const reply = await request("packages.list", input, undefined, signal)
+    signal.throwIfAborted()
+    return decodeFolderListings(reply, input)
+  },
+}
+
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current
   const connection = await current?.ready
   if (!connection?.request || current?.closing) throw new Error("LOGINOM_HOST_NOT_READY")
   return connection.request(method, input, timeout, signal)
+}
+
+export async function windowRequest(method: "window.place" | "window.show", input: unknown) {
+  if (!connected()) return
+  return request(method, input).catch(() => undefined)
 }
 
 export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {
@@ -256,6 +284,7 @@ function nodeHost(root: string, resources: string) {
       // recovery holds for a server of a CLI profile started with it, as for each process of 0.4's CLI; never for
       // Desktop's (`loginom-host/AGENTS.md`).
       headless: process.env.LOGINOM_AI_AGENT_HEADLESS === "1",
+      desktopWindow: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
       // Desktop's service gets the application version (B4.9), as 0.4's Desktop Host did; a built CLI's Host reads its
       // version from `cli-manifest.json`, so a profile's service ignores the value a Desktop terminal passed down.
       resourceVersion:
