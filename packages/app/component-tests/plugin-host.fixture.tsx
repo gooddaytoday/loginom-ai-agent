@@ -63,6 +63,9 @@ import { persistedHandle } from "../src/runtime/plugin/stores"
 import { LanguageProvider } from "../src/runtime/i18n/language"
 import { ExtensionPlugins } from "../src/runtime/plugin/extension-plugins"
 import { SessionPluginPills } from "../src/session/composer/plugin-pills"
+
+export { ComposerAddItem } from "@opencode/plugin/gui/builtin"
+
 import { ui } from "../src/runtime/plugin/ui"
 import { PluginPageNav, PluginPageRoute } from "../src/runtime/plugin/pages"
 import { pagePlugin } from "./page-plugin.fixture"
@@ -146,6 +149,7 @@ function fakeApis(storage: (plugin: string) => Storage): HostApiFactories {
     sessions: () => ({ list: () => [], current: () => undefined }),
     screen: () => ({ current: () => undefined }),
     layout: () => layout,
+    timeline: () => ({ detail: () => "compact", setDetail() {} }),
     storage,
     system: () => ({ copy: async () => {}, save: async () => false, openExternal() {} }),
     embeds: () => ({ View: () => null, capture: async () => undefined }),
@@ -667,6 +671,7 @@ function standIn(overrides: Partial<Interface>): Interface {
       scroll: { get: () => undefined, set() {} },
     },
     settings() {},
+    timeline: { detail: () => "compact", setDetail() {} },
     project() {},
     draft() {},
     command() {},
