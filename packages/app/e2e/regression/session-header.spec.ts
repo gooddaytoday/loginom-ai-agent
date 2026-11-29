@@ -893,19 +893,32 @@ test.describe("revert", () => {
 for (const width of [1280, 390]) {
   test(`Loginom package state and window menu at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await page.clock.install()
     const loginom = await openLoginomWindowFixture(page)
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
     await expect(row).toBeInViewport()
     await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
+    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText(/Правка обнаружена: .+/)).toBeVisible()
+    await expect(row.getByText("окно открыто", { exact: true })).toBeVisible()
+    expect(loginom.snapshotRequests[0]).toEqual({
+      directory: fixture.directory,
+      body: { input: { sessionID: fixture.targetID } },
+    })
 
-    await loginom.save()
+    loginom.save()
     await expect(row.getByText("сохранено", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toHaveCount(0)
+    await expect(row.getByText(/Сохранение подтверждено: .+/)).toBeVisible()
 
-    await loginom.setReadOnlyAndBusy()
-    await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
+    loginom.setBusy()
     await expect(row.getByText("Агент работает в окне", { exact: true })).toBeVisible()
+    loginom.setUnavailable(true)
+    await expect(row.getByText(/данные устарели/)).toBeVisible()
+    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    loginom.setUnavailable(false)
+    await expect(row.getByText(/данные устарели/)).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`package-row-${width}.png`) })
 
     const trigger = page.getByRole("button", { name: "Loginom", exact: true })
@@ -915,7 +928,8 @@ for (const width of [1280, 390]) {
     const other = menu.getByRole("menuitem", { name: /Проверка импорта.*Показать окно/ })
     await expect(menu.getByRole("menuitem")).toHaveCount(2)
     await expect(own).toContainText("Продажи.lgp")
-    await expect(other).toContainText("Продажи.lgp")
+    await expect(other).toContainText("Нет открытого пакета")
+    await expect(other).not.toContainText("не сохранено")
     await expect(other).toContainText("свёрнуто")
     await expect(own.getByText("Показать окно", { exact: true })).toBeInViewport({ ratio: 1 })
     await expect(other.getByText("Показать окно", { exact: true })).toBeInViewport({ ratio: 1 })
@@ -923,16 +937,34 @@ for (const width of [1280, 390]) {
 
     await other.click()
     await expect(page.getByText("Выберите окно Loginom на панели задач", { exact: true })).toBeVisible()
-    expect(loginom.focusRequests).toEqual([{ sessionID: fixture.sourceID }])
+    expect(JSON.parse((await loginom.showRequest()) ?? "")).toEqual({
+      sessionID: fixture.sourceID,
+      location: { directory: fixture.directory },
+      generation: 7,
+      fromSessionID: fixture.targetID,
+    })
 
     await trigger.click()
     await expect(other).toBeVisible()
-    await loginom.finishAndCloseOther()
+    loginom.replaceOther()
+    await other.click()
+    await expect(page.getByText("Для этого разговора пока нет окна Loginom.", { exact: true })).toBeVisible()
+    expect(JSON.parse((await loginom.showRequest()) ?? "").generation).toBe(7)
+    await trigger.click()
+    await loginom.closePackage()
     await expect(menu.getByRole("menuitem")).toHaveCount(1)
     await expect(own).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(menu).toBeHidden()
+    await expect(row.getByText("Нет открытого пакета", { exact: true })).toBeVisible()
+    await expect(row.getByText("Пакет без имени", { exact: true })).toHaveCount(0)
     await expect(row.getByText("Агент работает в окне", { exact: true })).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Главная", exact: true }).click()
+    await expect(row).toHaveCount(0)
+    const calls = loginom.snapshotRequests.length
+    await page.clock.fastForward(10_000)
+    expect(loginom.snapshotRequests).toHaveLength(calls)
   })
 }
 

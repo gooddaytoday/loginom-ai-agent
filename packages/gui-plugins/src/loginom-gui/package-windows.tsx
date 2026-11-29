@@ -1,0 +1,351 @@
+import { createKeyed, createLatest, Slot, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
+import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
+import { Menu } from "@opencode/ui/menu"
+import { getFilename } from "@opencode/util/path"
+import { Schema } from "effect"
+import { batch, createSignal, For, onCleanup, Show } from "solid-js"
+import { LoginomWindow, type WindowFeedback } from "./contract"
+import type definition from "./index"
+import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
+import {
+  BusySnapshot,
+  PackageSnapshot,
+  PackageState,
+  WindowList,
+  Windows,
+  Work,
+  type ListedWindow,
+} from "./package-window-rpc"
+import { showWindowFeedback } from "./window-renderer"
+import { windowTarget } from "./window-request"
+
+const decodeSnapshot = Schema.decodeUnknownSync(PackageSnapshot)
+const decodeBusy = Schema.decodeUnknownSync(BusySnapshot)
+const decodeWindows = Schema.decodeUnknownSync(WindowList)
+const pollDelay = 2_000
+
+function observe(session: MountedSession) {
+  const lifetime = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    lifetime.abort()
+    clearTimeout(timer)
+  })
+
+  const [revision, refresh] = createSignal(0)
+  const [state, setState] = createSignal(initial)
+  const [busy, setBusy] = createSignal(false)
+  const target = { sessionID: session.id }
+
+  function list(signal: AbortSignal) {
+    return session.server.client
+      .rpc(Windows)
+      .list(
+        {},
+        {
+          location: session.location,
+          signal: AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(8_000)]),
+        },
+      )
+      .then(decodeWindows)
+      .catch(() => undefined)
+  }
+
+  const listed = createLatest(
+    () => (session.location && session.server.connected ? revision() : undefined),
+    (_revision, signal) => list(signal),
+  )
+  createKeyed(
+    () => listed.latest,
+    (entries) => {
+      const data = session.server.data.session
+      for (const entry of entries)
+        if (!data.get(entry.sessionID)) void data.sync(entry.sessionID).catch(() => undefined)
+    },
+  )
+  createKeyed(
+    () => session.server.client,
+    (client) => {
+      refresh((value) => value + 1)
+      onCleanup(
+        client.rpc(Windows).events.on("changed", () => {
+          refresh((value) => value + 1)
+        }),
+      )
+    },
+  )
+
+  async function poll() {
+    const location = session.location
+    if (!location || !session.server.connected) {
+      setState((previous) => (previous.type === "loading" ? previous : updatePackage(previous, undefined, Date.now())))
+      setBusy(false)
+      return
+    }
+    const client = session.server.client
+
+    const request = {
+      location,
+      headers: { "x-opencode-session": session.id },
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)]),
+    }
+    const [snapshot, work] = await Promise.all([
+      client
+        .rpc(PackageState)
+        .snapshot(target, request)
+        .then(decodeSnapshot)
+        .catch(() => undefined),
+      client
+        .rpc(Work)
+        .busy(target, request)
+        .then(decodeBusy)
+        .catch(() => undefined),
+    ])
+    if (lifetime.signal.aborted) return
+
+    batch(() => {
+      setState((previous) => updatePackage(previous, snapshot, Date.now()))
+      setBusy(work?.busy?.active === true)
+    })
+  }
+
+  function tick() {
+    void poll().finally(() => {
+      if (!lifetime.signal.aborted) timer = setTimeout(tick, pollDelay)
+    })
+  }
+  tick()
+
+  return {
+    visit: session.visit,
+    state,
+    busy,
+    windows: () => listed.latest,
+    async targetFor(window: ListedWindow) {
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)])
+      const cached = session.server.data.session.get(window.sessionID)
+      const location =
+        window.sessionID === session.id
+          ? session.location
+          : (
+              cached ??
+              (await session.server.client.session
+                .get({ sessionID: window.sessionID }, { signal })
+                .catch(() => undefined))
+            )?.location
+      const input = windowTarget({ id: window.sessionID, pending: false, location })
+      if (!input) return
+
+      const latest = await list(signal)
+      if (
+        !latest?.some(
+          (entry) =>
+            entry.sessionID === window.sessionID &&
+            entry.generation === window.generation &&
+            entry.openedAt === window.openedAt,
+        )
+      ) {
+        refresh((value) => value + 1)
+        return
+      }
+
+      if (!lifetime.signal.aborted) return { ...input, generation: window.generation, fromSessionID: session.id }
+    },
+    signal: lifetime.signal,
+  }
+}
+
+export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+  const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
+  const ipc = ctx.use(LoginomWindow)
+  createKeyed(
+    () => {
+      const session = ctx.sessions.current()
+      if (session && !session.pending) return session
+    },
+    (session) => setObservation(observe(session)),
+    { equals: (previous, next) => previous.visit === next.visit, otherwise: () => setObservation(undefined) },
+  )
+
+  function data(input: { session: MountedSession; active: boolean }) {
+    const current = observation()
+    if (input.active && current?.visit === input.session.visit) return current
+  }
+
+  function time(value: number) {
+    return new Intl.DateTimeFormat(ctx.locale.locale(), { dateStyle: "short", timeStyle: "medium" }).format(value)
+  }
+
+  ctx.add(BuiltinSlot, {
+    at: "session.header.below",
+    render(input) {
+      const current = () => data(input)
+      const status = () => current()?.state()
+      const window = () =>
+        current()
+          ?.windows()
+          ?.find((item) => item.sessionID === input.session.id)
+      const snapshot = () => {
+        const value = status()
+        if (value && "snapshot" in value) return value.snapshot
+      }
+      const saved = () => {
+        const value = snapshot()
+        if (value) return lastSave(value)
+      }
+      const stale = () => {
+        const value = status()
+        if (value?.type === "stale") return value
+      }
+      const name = () => {
+        const value = snapshot()
+        const entry = window()?.package
+        if (!value) return entry?.name || (entry?.path ? getFilename(entry.path) : undefined)
+        if (value.open)
+          return (
+            (entry?.path === value.path && entry.name) ||
+            (value.path ? getFilename(value.path) : ctx.t("package.untitled"))
+          )
+      }
+
+      return (
+        <Show when={status() && (snapshot()?.open !== false || window() || saved() || current()?.busy())}>
+          <div
+            role="status"
+            aria-label={ctx.t("package.working")}
+            class="mx-3 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-v2-border-border-base px-2 py-1.5 text-xs text-v2-text-text-base md:mx-6"
+          >
+            <Show when={name()}>{(label) => <strong class="min-w-0 break-words">{label()}</strong>}</Show>
+            <Show when={snapshot() ? snapshot()?.path : window()?.package?.path}>
+              {(path) => <span class="min-w-0 max-w-full break-all text-v2-text-text-muted">{path()}</span>}
+            </Show>
+            <Show when={window()}>{(item) => <span>{ctx.t(`windows.${item().state}`)}</span>}</Show>
+            <Show when={snapshot()?.open === false || (window()?.package === null && !snapshot()?.open)}>
+              <span>{ctx.t("package.none")}</span>
+            </Show>
+            <Show when={snapshot()?.open && snapshot()}>{(value) => <span>{ctx.t(savedState(value()))}</span>}</Show>
+            <Show when={snapshot()?.modifiedDetectedAt ?? undefined}>
+              {(at) => <span>{ctx.t("package.modifiedAt", { time: time(at()) })}</span>}
+            </Show>
+            <Show when={saved()}>
+              {(save) => <span>{ctx.t("package.savedAt", { time: time(save().confirmedAt) })}</span>}
+            </Show>
+            <Show when={status()?.type === "loading"}>
+              <span>{ctx.t("package.loading")}</span>
+            </Show>
+            <Show when={status()?.type === "unavailable"}>
+              <span>{ctx.t("package.unavailable")}</span>
+            </Show>
+            <Show when={stale()}>
+              {(value) => (
+                <span>
+                  {ctx.t("package.stale")} · {time(value().observedAt)}
+                </span>
+              )}
+            </Show>
+            <Show when={current()?.busy()}>
+              <strong>{ctx.t("package.busy")}</strong>
+            </Show>
+          </div>
+        </Show>
+      )
+    },
+  })
+
+  function renderWindows(input: { session: MountedSession; active: boolean }) {
+    const current = () => data(input)
+    const canShow = () => !!ctx.desktop && input.session.server.builtin && ipc().status === "active"
+
+    async function show(window: ListedWindow) {
+      const observer = current()
+      const bridge = ipc()
+      if (!observer || !canShow() || bridge.status !== "active") return
+
+      const target = await observer.targetFor(window)
+      if (observer.signal.aborted) return
+
+      const result = target
+        ? await bridge.value
+            .show(target, { signal: observer.signal })
+            .catch((): typeof WindowFeedback.Type => ({ focus: "manual" }))
+        : { focus: "no-window" as const }
+      if (!observer.signal.aborted) showWindowFeedback(ctx, result)
+    }
+
+    return (
+      <Show when={current()?.windows()}>
+        {(windows) => (
+          <Menu appearance="standard" gutter={6} placement="bottom-end">
+            <Menu.Trigger as={Button} size="small" variant="ghost-muted">
+              {ctx.t("windows.menu")}
+              <Icon name="outline-chevron-down" />
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Content class="w-80 max-w-[calc(100vw-16px)] max-h-[60vh]" style={{ "overflow-y": "auto" }}>
+                <Menu.Group>
+                  <Menu.GroupLabel>{ctx.t("windows.heading")}</Menu.GroupLabel>
+                  <For each={windows()} fallback={<Menu.Item disabled>{ctx.t("windows.empty")}</Menu.Item>}>
+                    {(window) => {
+                      const status = () => {
+                        if (window.sessionID !== input.session.id || !window.package) return
+                        const value = current()?.state()
+                        if (
+                          value &&
+                          "snapshot" in value &&
+                          value.snapshot.open &&
+                          value.snapshot.path === window.package.path
+                        )
+                          return value.type === "stale" ? "package.stale" : savedState(value.snapshot)
+                      }
+
+                      return (
+                        <Menu.Item class="min-w-0" disabled={!canShow()} onSelect={() => void show(window)}>
+                          <span class="flex min-w-0 flex-col items-start py-1">
+                            <strong class="max-w-full truncate">
+                              {input.session.server.data.session.get(window.sessionID)?.title || window.sessionID}
+                            </strong>
+                            <span class="max-w-full break-words text-v2-text-text-muted">
+                              {window.package
+                                ? window.package.name ||
+                                  (window.package.path ? getFilename(window.package.path) : ctx.t("package.untitled"))
+                                : ctx.t("package.none")}
+                              {" · "}
+                              {ctx.t(`windows.${window.state}`)}
+                              <Show when={status()}>
+                                {(value) => (
+                                  <>
+                                    {" · "}
+                                    {ctx.t(value())}
+                                  </>
+                                )}
+                              </Show>
+                              <Show when={window.sessionID === input.session.id && current()?.busy()}>
+                                {" · "}
+                                {ctx.t("package.busy")}
+                              </Show>
+                            </span>
+                            <Show when={window.package?.path}>
+                              {(path) => <span class="max-w-full break-all text-v2-text-text-muted">{path()}</span>}
+                            </Show>
+                            <Show when={canShow()}>
+                              <span>{ctx.t("windows.show")}</span>
+                            </Show>
+                          </span>
+                        </Menu.Item>
+                      )
+                    }}
+                  </For>
+                </Menu.Group>
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu>
+        )}
+      </Show>
+    )
+  }
+
+  ctx.add(Slot, { at: "session.header", render: renderWindows })
+  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderWindows })
+}

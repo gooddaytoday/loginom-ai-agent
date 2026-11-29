@@ -35,6 +35,7 @@ export function mount(input: {
   busy?: string | null
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
   updater?: string | null
+  loginomWindow?: string | null
 }) {
   const root = document.getElementById("root")
 
@@ -233,6 +234,13 @@ export function mount(input: {
     const bridge: Bridge = {
       packaged: false,
       async call(request) {
+        if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
+          if (request.method === "track") return
+          if (request.method === "show") {
+            setStore("calls", (calls) => [...calls, JSON.stringify(request.input)])
+            return { focus: input.loginomWindow }
+          }
+        }
         if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
         const method = methods.get(request.ipc)?.[request.method]
 
@@ -244,6 +252,7 @@ export function mount(input: {
         return result ?? null
       },
       async subscribe(ipc) {
+        if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
 
         if (ipc === "wsl" || ipc === "ssh") return { available: true, state: snapshot(ipc) }
@@ -276,7 +285,9 @@ export function mount(input: {
       platform: "desktop",
       os: "windows",
       windowID: "settings-wsl-test",
-      openExternal: () => undefined,
+      openExternal: (url) => {
+        window.open(url, "_blank", "noopener,noreferrer")
+      },
       openDirectoryPickerDialog: async () => null,
       notify: async () => undefined,
       restart: unused,
@@ -302,9 +313,9 @@ export function mount(input: {
 
     return (
       <PlatformProvider value={platform}>
-        <AppBaseProviders locale="en">
-          <div>
-            <output aria-label="WSL actions">{store.calls.join(",")}</output>
+        <AppBaseProviders locale={input.loginomWindow ? "ru" : "en"}>
+          <div hidden={!!input.loginomWindow}>
+            <output aria-label={input.loginomWindow ? "Loginom actions" : "WSL actions"}>{store.calls.join(",")}</output>
             {/* The WSL plugin's main side going away, as on a reload or failure, and coming back. */}
             <label>
               <input

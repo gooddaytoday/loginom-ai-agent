@@ -1,246 +1,244 @@
-import type { MountedSession, Plugin } from "@opencode/plugin/gui"
-import { createKeyed, createLatest, Slot } from "@opencode/plugin/gui"
-import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
-import { Button } from "@opencode/ui/button"
-import { Icon } from "@opencode/ui/icon"
-import { Menu } from "@opencode/ui/menu"
-import { showToast } from "@opencode/ui/toast"
-import { getFilename } from "@opencode/util/path"
-import { Schema } from "effect"
-import { createSignal, For, onCleanup, Show } from "solid-js"
-import { createStore } from "solid-js/store"
+import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
+import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
-  FocusStatus,
-  PackageSnapshot,
-  PackageState,
-  WindowFocus,
-  WindowList,
-  Windows,
-  type LoginomWindow,
-} from "./contract"
+  builtinContext,
+  BuiltinProviderSetup,
+  Page,
+  QuestionRenderer,
+  subscribeBuiltinDeepLinks,
+  type ProviderSetupProps,
+} from "@opencode/plugin/gui/builtin"
+import { Option, Schema } from "effect"
+import { lazy, onCleanup, Show, Suspense } from "solid-js"
+import { unwrap } from "solid-js/store"
+import { DashboardLink } from "./contract"
+import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
+import { LoginomRepeatDock } from "./repeat-dock"
+import { registerPackageWindows } from "./package-windows"
+import { registerStartScreen } from "./start-screen"
+import { registerSystemProxy } from "./system-proxy"
+import windowSetup from "./window-renderer"
 
-function saveStatus(modified: boolean | null | undefined, path: string | undefined, open: boolean) {
-  if (modified === true || (open && !path)) return "package.unsaved"
-
-  if (modified === false && path) return "package.saved"
-
-  return "package.unknown"
-}
-
-function observe(session: MountedSession, client: MountedSession["server"]["client"]) {
-  const lifetime = new AbortController()
-  const [refresh, setRefresh] = createStore({ snapshot: 0, windows: 0 })
-  onCleanup(() => lifetime.abort())
-
-  const request = (signal = lifetime.signal) => ({
-    location: { directory: session.directory },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-  })
-
-  const packages = client.rpc(PackageState)
-  const windowList = client.rpc(Windows)
-
-  const snapshot = createLatest(
-    () => refresh.snapshot,
-    (_revision, signal) =>
-      packages
-        .snapshot({ sessionID: session.id }, request(signal))
-        .then(Schema.decodeUnknownSync(PackageSnapshot))
-        .catch(() => undefined),
-  )
-
-  const list = createLatest(
-    () => refresh.windows,
-    (_revision, signal) =>
-      windowList
-        .list({}, request(signal))
-        .then(Schema.decodeUnknownSync(WindowList))
-        .catch(() => undefined),
-  )
-
-  packages.events.on(
-    "changed",
-    ({ data }) => {
-      setRefresh((previous) => ({
-        snapshot: previous.snapshot + (data.sessionID === session.id ? 1 : 0),
-        windows: previous.windows + 1,
-      }))
-    },
-    lifetime,
-  )
-  windowList.events.on(
-    "changed",
-    () => {
-      setRefresh((previous) => ({ snapshot: previous.snapshot + 1, windows: previous.windows + 1 }))
-    },
-    lifetime,
-  )
-
-  return {
-    key: session.key,
-    snapshot: () => snapshot.latest,
-    windows: () => list.latest?.windows,
-    async show(window: LoginomWindow) {
-      const current = list.latest?.windows.some(
-        (item) => item.windowID === window.windowID && item.sessionID === window.sessionID,
-      )
-
-      if (!current) return "no-window"
-
-      const result = await client
-        .rpc(WindowFocus)
-        .show({ sessionID: window.sessionID }, request())
-        .then(Schema.decodeUnknownSync(FocusStatus))
-        .catch((): "failed" => "failed")
-
-      if (lifetime.signal.aborted) return
-
-      if (result === "no-window") setRefresh("windows", (revision) => revision + 1)
-
-      return result
-    },
-  }
-}
+const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
-  createKeyed(
-    () => {
-      const session = ctx.sessions.current()
+  registerStartScreen(ctx)
+  windowSetup(ctx)
+  registerPackageWindows(ctx)
 
-      if (!session?.server.connected || session.pending) return
+  const ModelServer = lazy(() => import("./model-server"))
 
-      return { session, client: session.server.client }
+  ctx.add(BuiltinProviderSetup, {
+    id: "loginom-own-model-server",
+    get title() {
+      return ctx.t("modelServerTitle")
     },
-    ({ session, client }) => setObservation(observe(session, client)),
-    {
-      equals: (previous, next) =>
-        previous.session.key === next.session.key &&
-        previous.session.directory === next.session.directory &&
-        previous.client === next.client,
-      otherwise: () => setObservation(undefined),
-    },
-  )
+    matchesProvider: isModelServerID,
+    async preferFirst(client, directory, signal, report, listen) {
+      const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
 
-  function data(input: { session: MountedSession; active: boolean }) {
-    const current = observation()
+      if (signal.aborted) return
 
-    if (input.active && current?.key === input.session.key) return current
-  }
+      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
+      let revision = 0
 
-  const packageName = (name: string | null | undefined, path: string | undefined) =>
-    name || getFilename(path) || ctx.t("package.untitled")
+      const refresh = async () => {
+        const requested = ++revision
 
-  ctx.add(BuiltinSlot, {
-    at: "session.header.below",
-    render(input) {
-      const state = () => {
-        const current = data(input)
-        const snapshot = current?.snapshot()
-        const window = current?.windows()?.find((item) => item.sessionID === input.session.id)
+        const result = await client().rpc(ModelServerRpc).catalogAvailable(
+          {},
+          {
+            location: directory ? { directory } : undefined,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+          },
+        )
 
-        if (!window && snapshot?.open !== true && !snapshot?.lastSave && !snapshot?.path) return
-
-        const closed = snapshot?.open === false && !window
-        const path = snapshot?.path ?? window?.path ?? (closed ? snapshot?.lastSave?.path : undefined)
-        const modified = snapshot?.modified ?? window?.modified
-
-        return {
-          name: packageName(window?.packageName, path),
-          path,
-          status: saveStatus(modified, path, snapshot?.open === true || !!window),
-          closed,
-          readOnly: window?.readOnly === true,
-          busy: window?.busy === true,
-        }
+        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
       }
 
-      return (
-        <Show when={state()}>
-          {(value) => (
-            <div
-              role="status"
-              aria-label={ctx.t("package.working")}
-              class="mx-3 mb-2 flex min-w-0 shrink-0 items-start gap-2 rounded-md border border-v2-border-border-base px-3 py-2 text-12-regular md:mx-6"
-            >
-              <Icon name="file-document" class="mt-0.5 shrink-0 text-v2-icon-icon-muted" />
-              <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <strong class="max-w-full truncate" title={value().path}>
-                  {value().name}
-                </strong>
-                <span class="text-v2-text-text-muted">{ctx.t(value().status)}</span>
-                <Show when={value().closed}>
-                  <span>{ctx.t("package.closed")}</span>
-                </Show>
-                <Show when={value().readOnly}>
-                  <span>{ctx.t("package.readOnly")}</span>
-                </Show>
-                <Show when={value().busy}>
-                  <strong>{ctx.t("package.busy")}</strong>
-                </Show>
-              </div>
-            </div>
-          )}
-        </Show>
-      )
+      const unsubscribe = listen((event) => {
+        if (event.type === "server.connected") return void refresh().catch(() => undefined)
+
+        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
+
+        if (!isAvailability(event.data)) return
+
+        revision++
+        report(!event.data.available)
+      })
+
+      signal.addEventListener("abort", unsubscribe, { once: true })
+
+      await refresh()
     },
+    removal: {
+      get title() {
+        return ctx.t("modelServerRemove")
+      },
+      async run(client, provider, directory, signal) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("modelServerRemove"),
+          description: ctx.t("modelServerRemoveConfirm", { server: provider.name }),
+          confirm: ctx.t("modelServerRemove"),
+          danger: true,
+        })
+
+        if (!confirmed || signal.aborted) return false
+
+        try {
+          const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+          while (!signal.aborted) {
+            const result = await client
+              .rpc(ModelServerRpc)
+              .remove(
+                { providerID: provider.id },
+                {
+                  location: directory ? { directory } : undefined,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+                },
+              )
+
+            if (result.ok) return true
+
+            if (result.issue !== "modelServerRemoveProfileFailed") break
+
+            if (signal.aborted) return false
+
+            const retry = await ctx.dialogs.confirm({
+              title: ctx.t("modelServerRemoveProfileFailed"),
+              confirm: ctx.t("modelServerRemoveRetry"),
+            })
+
+            if (!retry) return false
+          }
+        } catch {}
+
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("modelServerRemoveFailed") })
+
+        return false
+      },
+    },
+    render: bindPlugin((props: ProviderSetupProps) => (
+      <Suspense>
+        <ModelServer {...props} />
+      </Suspense>
+    )),
   })
 
-  function renderWindows(input: { session: MountedSession; active: boolean }) {
-    async function show(window: LoginomWindow) {
-      const result = await data(input)?.show(window)
+  const Catalog = lazy(() => import("./catalog-page"))
 
-      if (result === "focus-unconfirmed") showToast(ctx.t("windows.focusUnconfirmed"))
+  ctx.add(Page, {
+    id: "catalog",
+    nav: {},
+    get title() {
+      return ctx.t("catalog.title")
+    },
+    render: () => (
+      <Suspense>
+        <Catalog />
+      </Suspense>
+    ),
+  })
 
-      if (result === "no-window") showToast(ctx.t("windows.noWindow"))
+  const Settings = lazy(() => import("./page"))
 
-      if (result === "failed") showToast({ variant: "error", title: ctx.t("windows.showFailed") })
-    }
+  ctx.add(SettingsPage, {
+    id: "loginom",
+    icon: "arrow-up-right",
+    get title() {
+      return ctx.t("title")
+    },
+    render: () => (
+      <Suspense>
+        <Settings />
+      </Suspense>
+    ),
+  })
 
-    return (
-      <Show when={data(input)?.windows()}>
-        {(windows) => (
-          <Menu appearance="standard" gutter={6} placement="bottom-end">
-            <Menu.Trigger as={Button} size="small" variant="ghost-muted">
-              {ctx.t("windows.menu")}
-              <Icon name="outline-chevron-down" />
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Content class="w-72 max-w-[calc(100vw-16px)] max-h-[60vh]" style={{ "overflow-y": "auto" }}>
-                <Menu.Group>
-                  <Menu.GroupLabel>{ctx.t("windows.heading")}</Menu.GroupLabel>
-                  <For each={windows()} fallback={<Menu.Item disabled>{ctx.t("windows.empty")}</Menu.Item>}>
-                    {(window) => (
-                      <Menu.Item class="min-w-0" onSelect={() => void show(window)}>
-                        <span class="flex min-w-0 flex-col items-start py-1">
-                          <strong class="max-w-full truncate">
-                            {window.sessionTitle ||
-                              input.session.server.data.session.get(window.sessionID)?.title ||
-                              window.sessionID}
-                          </strong>
-                          <span class="max-w-full break-words text-v2-text-text-muted" title={window.path ?? undefined}>
-                            {packageName(window.packageName, window.path ?? undefined)} ·{" "}
-                            {ctx.t(saveStatus(window.modified, window.path ?? undefined, true))}
-                            {window.state === "minimized" ? ` · ${ctx.t("windows.minimized")}` : ""}
-                            {window.busy ? ` · ${ctx.t("package.busy")}` : ""}
-                          </span>
-                          <span>{ctx.t("windows.show")}</span>
-                        </span>
-                      </Menu.Item>
-                    )}
-                  </For>
-                </Menu.Group>
-              </Menu.Content>
-            </Menu.Portal>
-          </Menu>
-        )}
-      </Show>
-    )
+  ctx.add(QuestionRenderer, {
+    matches: (request) => request.metadata?.loginomRepeat === true,
+    render: (props) => <LoginomRepeatDock {...props} />,
+  })
+
+  if (!ctx.desktop) return
+
+  registerSystemProxy(ctx)
+
+  const Dashboard = lazy(() => import("./dashboard"))
+  const router = builtinContext(ctx).router
+
+  const [store, setStore] = ctx.storage.memory<{ dashboard: DashboardState }>("dashboard", {
+    initial: { dashboard: { nextAttempt: 1 } },
+  })
+
+  const dashboard: DashboardStore = {
+    state: () => store.dashboard,
+    dispatch(event) {
+      const previous = unwrap(store.dashboard)
+      const next = transitionDashboard(previous, event)
+
+      if (next === previous) return
+
+      setStore((draft) => {
+        draft.dashboard = next
+      })
+
+      return next
+    },
   }
 
-  ctx.add(Slot, { at: "session.header", render: renderWindows })
-  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderWindows })
+  ctx.add(Page, {
+    id: "dashboard",
+    get title() {
+      return ctx.t("dashboard")
+    },
+    render: () => (
+      <Suspense>
+        <Show
+          when={dashboard.state().current?.link}
+          keyed
+          fallback={
+            <p class="p-4" role="status">
+              {ctx.t("dashboardOpenStudio")}
+            </p>
+          }
+        >
+          {(link) => <Dashboard link={link} dashboard={dashboard} />}
+        </Show>
+      </Suspense>
+    ),
+  })
+
+  onCleanup(subscribeBuiltinDeepLinks(dashboardLinkChannel, (data) => {
+    const decoded = decodeLink(data)
+
+    if (Option.isNone(decoded)) return
+
+    const link = decoded.value
+
+    if ("code" in link) {
+      const issue =
+        link.code === "DASHBOARD_SNAPSHOT_UNAVAILABLE" || link.code === "DASHBOARD_SNAPSHOT_INVALID"
+          ? "dashboardSnapshotGone"
+          : link.code === "LOGINOM_CONFIG_REQUIRED"
+            ? "dashboardConnect"
+            : "dashboardOpenFailed"
+
+      if (router.path().split("?")[0] === `/page/${ctx.id}/dashboard`) {
+        if (dashboard.dispatch({ type: "link.failed", id: link.id, issue })) return
+      }
+
+      ctx.toast.show({ variant: "error", title: ctx.t(issue) })
+
+      return
+    }
+
+    dashboard.dispatch({ type: "link.opened", link })
+    router.openPage("dashboard")
+  }))
 }
 
 export default setup

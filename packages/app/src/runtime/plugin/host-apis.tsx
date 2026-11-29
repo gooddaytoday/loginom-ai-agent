@@ -55,7 +55,7 @@ import { terminalFontFamily, useSettings } from "@/settings/model"
 import { useSettingsSurface } from "@/settings/surface"
 import { formatKeybindParts, useCommand } from "@/shell/commands/command"
 import { createMediaQuery } from "@solid-primitives/media"
-import { useIsRouting, useLocation } from "@solidjs/router"
+import { useIsRouting, useLocation, useNavigate } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   createHostApiAttachState,
@@ -119,6 +119,7 @@ type Attached = {
   mode: Accessor<"light" | "dark">
   routing: Accessor<boolean>
   path: Accessor<string>
+  page: (plugin: string, id: string) => void
   keybind: (command: string) => readonly string[]
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
@@ -366,9 +367,10 @@ export function createHostApis() {
       font: () => current()?.font() ?? terminalFontFamily(undefined),
       mode: () => current()?.mode() ?? (systemDark() ? "dark" : "light"),
     }),
-    router: () => ({
+    router: (plugin) => ({
       routing: () => current()?.routing() ?? false,
       path: () => current()?.path() ?? "",
+      openPage: (id) => write((value) => value.page(plugin, id)),
     }),
     keybinds: () => ({
       keybind: (command) => current()?.keybind(command) ?? [],
@@ -523,6 +525,7 @@ export function createPluginAttachment(apis: HostApis) {
   const host = usePluginHost()
   const command = useCommand()
   const location = useLocation()
+  const navigate = useNavigate()
   const platform = usePlatform()
   const theme = useTheme()
   const menu = createSessionPanelMenu()
@@ -965,6 +968,20 @@ export function createPluginAttachment(apis: HostApis) {
 
   const listedServer = (id: string) => servers.list.find((conn) => ServerConnection.key(conn) === id)
 
+  const pickProjectDraft = (server: ServerConnection.Any, title?: string, prompt?: string) =>
+    picker({
+      server,
+      title,
+      onSelect: (value) => {
+        const directory = Array.isArray(value) ? value[0] : value
+
+        if (!directory) return
+        const key = ServerConnection.key(server)
+        void global.serverCtx(key)?.projects.add(directory)
+        void tabs.newDraft({ server: key, directory }, prompt)
+      },
+    })
+
   const dispatchProject = (event: ProjectRequestEvent) => {
     const next = transitionProjectRequest(untrack(projectState), event)
 
@@ -980,20 +997,7 @@ export function createPluginAttachment(apis: HostApis) {
       const server = untrack(() => listedServer(effect.server))
 
       if (!server) return
-      untrack(() =>
-        picker({
-          server,
-          title: effect.title,
-          onSelect: (value) => {
-            const directory = Array.isArray(value) ? value[0] : value
-
-            if (!directory) return
-            const key = ServerConnection.key(server)
-            void global.serverCtx(key)?.projects.add(directory)
-            void tabs.newDraft({ server: key, directory })
-          },
-        }),
-      )
+      untrack(() => pickProjectDraft(server, effect.title))
     })
   }
 
@@ -1103,13 +1107,12 @@ export function createPluginAttachment(apis: HostApis) {
     return true
   }
 
-  // Follows the user's settings for the app's own notifications: Agent, or Errors for `error`. The coordinator shows a
-  // keyed notification once across windows, and only while none of them has focus.
+  // The coordinator follows the completion or error preference and only notifies once across unfocused windows.
   const notify = async (plugin: string, options: NotifyOptions): Promise<NotifyResult> => {
     const error = options.variant === "error"
 
     const allowed = untrack(() => ({
-      notification: error ? settings.notifications.errors() : settings.notifications.agent(),
+      notification: error ? settings.notifications.errors() : settings.notifications.turnFinished(),
       sound: options.sound !== false && (error ? settings.sounds.errorsEnabled() : settings.sounds.agentEnabled()),
       id: error ? settings.sounds.errors() : settings.sounds.agent(),
     }))
@@ -1138,14 +1141,16 @@ export function createPluginAttachment(apis: HostApis) {
           return playSoundById(allowed.id)
         }),
       allowed.notification &&
-        global.notifications.system(key, () => {
-          result.notification = true
-
-          return platform.notify(
+        global.notifications.system(key, async () => {
+          const sent = await platform.notify(
             options.title,
             options.message,
             session && (() => openSession(session, { focus: true })),
           )
+
+          result.notification = sent === true
+
+          return sent
         }),
     ])
 
@@ -1165,14 +1170,30 @@ export function createPluginAttachment(apis: HostApis) {
     project: (server, title) =>
       dispatchProject({ type: "request", server, title, listed: !!untrack(() => listedServer(server)) }),
     draft: (input) => {
-      const server = servers.list.find((conn) => ServerConnection.key(conn) === input.server)
+      const selection = layout.home.selection()
 
-      if (server) void tabs.newDraft({ server: ServerConnection.key(server), directory: input.directory }, input.prompt)
+      const server = input.server
+        ? listedServer(input.server)
+        : ((selection.server && listedServer(selection.server)) || servers.visible[0])
+
+      if (!server) return
+      const key = ServerConnection.key(server)
+
+      const selected =
+        key === selection.server
+          ? global.serverCtx(key)?.projects.used().find((project) => project.worktree === selection.directory)
+          : undefined
+
+      const directory = input.directory ?? selected?.worktree
+
+      if (directory) return void tabs.newDraft({ server: key, directory }, input.prompt)
+      pickProjectDraft(server, undefined, input.prompt)
     },
     command: (id) => void run(id),
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
     routing: useIsRouting(),
     path: () => `${location.pathname}${location.search}`,
+    page: (plugin, id) => navigate(`/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`),
     keybind: command.keybindParts,
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),
