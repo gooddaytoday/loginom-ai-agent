@@ -47,7 +47,7 @@ test("variables RPC reads a saved file only in the conversation's location and h
         { name: "GroupLimit", scope: "control", kind: "binding", parameter: "SlidingUniqueValuesLimit.Engine.Root." },
         { name: "CategoryNames", scope: "control", kind: "binding", parameter: "UniqueValueNames.Engine.Root." },
       ] })
-    expect(decodeLoginomMetadata({ v: 1, operationId: "read", state: "settled", packageVariables })?.packageVariables)
+    expect(decodeLoginomMetadata(undefined, { toolCallId: "read", host: { packageVariables } })?.packageVariables)
       .toEqual(packageVariables)
   } finally {
     await rm(directory, { recursive: true, force: true })

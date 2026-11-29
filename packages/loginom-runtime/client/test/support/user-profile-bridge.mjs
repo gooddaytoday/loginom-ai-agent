@@ -483,6 +483,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
       {artifactID:artifact.artifact_id,uploadGrantID:artifact.upload.grant_id},{signal:new AbortController().signal});
     assert.notEqual(local.isError,true,JSON.stringify(local));
     assert.equal(Object.hasOwn(local._meta?.loginom ?? {}, 'packageVariables'),false);
+    assert.equal(Object.hasOwn(local._meta?.loginomFields ?? {}, 'packageVariables'),false);
     const opened=JSON.parse(local.content[0].text);
     assert.equal(packageDeliveries.length,1);assert.equal(packageDeliveries[0].artifact_id,artifact.artifact_id);
     assert.equal(packageDeliveries[0].upload_grant_id,artifact.upload.grant_id);
@@ -504,6 +505,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.notEqual(resumed.isError,true,JSON.stringify(resumed));
     assert.equal(JSON.parse(resumed.content[0].text).prepared,true);
     assert.equal(resumed._meta?.loginom?.packageVariables,undefined);
+    assert.equal(Object.hasOwn(resumed._meta?.loginomFields ?? {}, 'packageVariables'),false);
     assert.equal(packageDeliveries.length,deliveriesBefore,'server-path continuation must not upload again');
     const opening=browserCalls.filter(call=>call.arguments.code.includes('async function prepareWorkspace(')).at(-1);
     assert.match(opening.arguments.code,/"recoverOnly":false/);
