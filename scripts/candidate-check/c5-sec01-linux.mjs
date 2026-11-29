@@ -118,10 +118,12 @@ try {
   await recordReplies()
   const scanned = await scanFiles(root)
   require(!matches.length, "plaintext found")
-  require(logManifest.knownSecrets === "ok", "LOG-01 export did not confirm access to profile secrets")
   console.log(
-    `SEC-01: 0 matches — profile/config/logs (${scanned.length} files), API (${replyCount} responses), LOG-01 ZIP`,
+    `SEC-01: 0 matches — profile/config/logs (${scanned.length} files), API (${replyCount} responses), exported ZIP`,
   )
+  require(logManifest.knownSecrets !== undefined, "LOG-01 manifest missing knownSecrets (requires LOG-01 export)")
+  require(logManifest.knownSecrets === "ok", "LOG-01 export did not confirm access to profile secrets")
+  console.log("SEC-01: LOG-01 manifest confirms access to profile secrets: OK")
 } catch (error) {
   console.error(`SEC-01 FAIL: ${step}: ${withoutCanary(error.message).slice(0, 900)}`)
   for (const path of new Set(matches)) {
@@ -213,7 +215,8 @@ async function exportLogs(page) {
   await page.keyboard.press("Escape")
   await page.keyboard.press("Control+Shift+P")
   const palette = page.getByRole("dialog").filter({ has: page.getByRole("combobox") })
-  await palette.getByRole("combobox").fill("Export logs")
+  const locale = await page.locator("html").getAttribute("lang")
+  await palette.getByRole("combobox").fill(locale?.startsWith("ru") ? "Экспортировать журналы" : "Export logs")
   await palette.getByRole("option", { name: /^(Export logs|Экспортировать журналы)/ }).click()
   const downloads = await desktop.evaluate(({ app }) => app.getPath("downloads"))
   require(!relative(root, downloads).startsWith(".."), "Desktop downloads escaped the isolated profile")
