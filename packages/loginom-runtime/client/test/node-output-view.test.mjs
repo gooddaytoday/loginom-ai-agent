@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {sampleFromReceipt} from '../lib/node-output-view.mjs';
 import {linkedInputReceipt,loginomFeedMetadata} from '../lib/user-results.mjs';
+import {LOGINOM_METADATA_MAX_BYTES,loginomMetadataBytes,withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 
 const makeCell=value=>({type:'string',value,is_null:value===null,precision:'source_text'});
@@ -32,7 +33,6 @@ test('wait publishes the final model rows and explicit sample limit without chan
  assert.deepEqual(port.details,{delivered:{kind:'preview'},sampleLimitation:'more_rows_not_delivered'});
  assert.deepEqual(port.preview.sample,delivered.sample);
  assert.equal(port.preview.schema[0].name,'item');
- assert.deepEqual(metadata.evidence,[{kind:'tableRead',port:0,portGuid:port.guid,rowsRead:2,rowCount:120,executionId:metadata.executionId}]);
  assert.equal(metadata.outputConfiguration.kind,'confirmed');
  assert.deepEqual(metadata.outputConfiguration.readback.conditions,['confirmed']);
 });
@@ -73,12 +73,35 @@ test('detail stores one copy of all delivered rows when they fit without the ten
  const receipt=makeReceipt({values});
  const [delivered]=JSON.parse(nodeResultReply(receipt,options).content[0].text).output.ports;
  assert.equal(delivered.sample.length,11);
- const metadata=project(receipt);
+ const reply=nodeResultReply(receipt,options);
+ const {outputConfiguration,...projection}=project(receipt);
+ const step={outcome:'completed',retryAvailable:false,persistence:'step_unsaved',save:null};
+ const withStep=withLoginomMetadata(reply,{operationId:projection.operationId,state:'settled',step,verificationStale:true});
+ const metadata=withLoginomMetadata(withStep,{receipt:projection,outputConfiguration})._meta.loginom;
  const [port]=metadata.ports;
  assert.ok(!port.preview);
  assert.deepEqual(port.details.delivered,{kind:'rows',rows:delivered.sample});
  assert.equal(port.details.columns[0].name,'item');
- assert.ok(Buffer.byteLength(JSON.stringify(metadata))<=16384);
+ assert.deepEqual(metadata.step,step);
+ assert.equal(metadata.verificationStale,true);
+ assert.equal(metadata.outputConfiguration.kind,'confirmed');
+ assert.ok(loginomMetadataBytes(metadata)<=LOGINOM_METADATA_MAX_BYTES);
+});
+
+test('the shared budget never presents a shortened or dropped table as the original delivered rows',()=>{
+ const manualEdits={edits:[{kind:'node_renamed',guid:'node',from:'Item',to:'я'.repeat(1800)}],omitted:0};
+ const savedPackageGraph={saveOperationId:'save',packagePath:'я'.repeat(3200),status:'unavailable'};
+ for(const length of [8,11]){
+  const receipt=project(makeReceipt({values:Array.from({length},(_,index)=>index+'я'.repeat(464))}));
+  assert.equal(receipt.ports[0].details.delivered.kind,length===8?'preview':'rows');
+  const reply=withLoginomMetadata({content:[]},{receipt});
+  const {_meta:{loginom}}=withLoginomMetadata(reply,{manualEdits,savedPackageGraph});
+  assert.deepEqual(loginom.manualEdits,manualEdits);
+  assert.deepEqual(loginom.savedPackageGraph,savedPackageGraph);
+  assert.equal(loginom.ports[0].rowCount,length);
+  assert.deepEqual(loginom.ports[0].details.delivered,{kind:'unavailable',reason:'projection_limit'});
+  assert.ok(loginomMetadataBytes(loginom)<=LOGINOM_METADATA_MAX_BYTES);
+ }
 });
 
 test('detail does not expose redacted cells',()=>{

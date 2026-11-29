@@ -3,7 +3,8 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 import {createRedactor} from './redact.mjs';
-import {confirmedTablePort,redactOutputRows,sensitiveOutputColumn} from './node-output-view.mjs';
+import {confirmedTablePort,redactOutputRows} from './node-output-view.mjs';
+import {LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
@@ -203,21 +204,7 @@ export function compactKnowledgeBundle(description) {
   };
 }
 
-const FEED_MAX_BYTES = 16 * 1024;
 const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
-
-export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow} = {}) {
-  const path = outcome.output?.package_ref?.path;
-  if (outcome.status !== 'SUCCEEDED' || !['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key)
-      || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
-  const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
-    && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
-  const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets).text(path).toWellFormed()].slice(0, 1000).join('')}];
-  if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
-    evidence.push({kind:'savedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
-  return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
-    ...(receiptWindow?.documentId && {receiptWindow})};
-}
 
 export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, inputReceipt}) {
   const receipt = reply.structuredContent;
@@ -249,6 +236,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     nextStep: typeof receipt.next_step?.instruction === 'string'
       ? {tool: text(receipt.next_step.tool, 128), instruction: text(receipt.next_step.instruction)} : undefined,
   };
+  const limitationsOmitted = (receipt.limitations?.length ?? 0) - (result.limitations?.length ?? 0);
+  if (limitationsOmitted) result.omitted = {limitations: limitationsOmitted};
   const error = receipt.error;
   const native = error?.native;
   const afterLaunch = native?.source === 'loginom_post_launch_error_toast' && native.attribution === 'own_action_wait';
@@ -292,37 +281,19 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   });
   if (tables.length) result.ports = tables.map(({table}) => table);
 
-  const evidence = [];
-  if (state === 'settled' && execution?.status === 'completed' && result.executionId
-      && matchingFacts?.launchedExecutionId === result.executionId) {
-    evidence.push({kind:'executed', executionId:result.executionId, scope:'workspace'});
-    if (safeCount(matchingFacts.executionWindow?.startedAt) && safeCount(matchingFacts.executionWindow?.confirmedAt))
-      result.receiptWindow = matchingFacts.executionWindow;
-  }
-  if (succeeded) for (const port of matchingFacts?.readPorts ?? ports ?? []) {
-    if (!boundTable(port)) continue;
-    const rowsRead = port.read_coverage?.rows_read ?? port.sample?.length;
-    if (!safeCount(rowsRead) || rowsRead > port.row_count) continue;
-    evidence.push({kind:'tableRead', port:port.port, portGuid:port.port_guid, rowsRead, rowCount:port.row_count,
-      executionId:result.executionId});
-  }
-  if (evidence.length) result.evidence = evidence;
-
-  const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8');
   // Reserve space for the receipt and table summaries before adding rows.
-  let blockRemaining = FEED_MAX_BYTES - bytes(result);
+  let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   while (blockRemaining < 0 && result.limitations?.length) {
     result.limitations.pop();
-    blockRemaining = FEED_MAX_BYTES - bytes(result);
+    result.omitted = {limitations: (result.omitted?.limitations ?? 0) + 1};
+    blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
-  for (const key of ['ports', 'files']) {
+  for (const key of ['files', 'ports']) {
     if (blockRemaining >= 0) break;
+    if (!result[key]) continue;
     delete result[key];
-    blockRemaining = FEED_MAX_BYTES - bytes(result);
-  }
-  while (blockRemaining < 0 && result.evidence?.length) {
-    result.evidence.pop();
-    blockRemaining = FEED_MAX_BYTES - bytes(result);
+    (result.dropped ??= []).push(key);
+    blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
   if (blockRemaining < 0) return;
   if (!result.ports) return result;
@@ -336,11 +307,15 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     if (remaining <= 0) break;
     const rows = port.sample ?? [];
     if (!rows.length && (table.rowCount !== 0 || !port.sample_complete)) continue;
-    const sensitive = port.schema.map(sensitiveOutputColumn);
+    const sensitive = port.schema.map(column => [column.name, column.label].some(name => {
+      if (typeof name !== 'string') return false;
+      const words = name.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
+      return /(?:^|[^\p{L}\p{N}])(?:api[\s_-]?key|secret|token|password|pwd|pass|пароль|ключ[\s_-]+(?:api|доступа)|credential)(?=$|[^\p{L}\p{N}])/iu.test(words);
+    }));
     const schema = columns(port);
     const sample = [];
     const preview = {schema, sample, sampleComplete: false};
-    if (bytes(preview) > remaining) continue;
+    if (loginomMetadataBytes(preview) > remaining) continue;
     for (const row of rows.slice(0, 10)) {
       if (row.length !== schema.length) break;
       sample.push(row.map((cell, index) => {
@@ -350,11 +325,11 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
           value === null || ['string', 'number', 'boolean'].includes(typeof value)
             ? [[key, typeof value === 'string' ? redactor.text(value) : value]] : []));
       }));
-      if (bytes(preview) > remaining) { sample.pop(); break; }
+      if (loginomMetadataBytes(preview) > remaining) { sample.pop(); break; }
     }
     if (rows.length && !sample.length) continue;
     preview.sampleComplete = port.sample_complete === true && sample.length === rows.length && sample.length === table.rowCount;
-    const previewBytes = bytes(preview);
+    const previewBytes = loginomMetadataBytes(preview);
     previewRemaining -= previewBytes;
     blockRemaining -= previewBytes + previewKeyBytes;
     table.preview = preview;
@@ -362,7 +337,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   if (execution?.status !== 'completed' || receipt.cleanup_complete !== true) return result;
   const confirmed = tables.filter(({port}) => confirmedTablePort(port, result.executionId));
   if (!confirmed.length) return result;
-  const fits = () => bytes(result) <= FEED_MAX_BYTES;
+  const fits = () => loginomMetadataBytes(result) <= LOGINOM_METADATA_MAX_BYTES;
   const configuration = matchingFacts?.configuration ?? receipt.configuration;
   const readback = configuration?.status === 'applied' ? configuration.readback : undefined;
   result.outputConfiguration = {kind:'unavailable', reason:readback ? 'projection_limit' : 'configuration_not_confirmed'};
@@ -399,7 +374,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     }
     const fallback = details.delivered;
     if (samePreview) details.delivered = {kind:'preview'};
-    else if (bytes(rows) <= FEED_MAX_BYTES) {
+    else if (loginomMetadataBytes(rows) <= LOGINOM_METADATA_MAX_BYTES) {
       const safeRows = JSON.stringify(redactOutputRows(rows,port.schema,redactor)) === JSON.stringify(rows);
       if (!safeRows) details.delivered = {kind:'unavailable',reason:'rows_redacted'};
       else {
