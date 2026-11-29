@@ -63,6 +63,9 @@ import { persistedHandle } from "../src/runtime/plugin/stores"
 import { LanguageProvider } from "../src/runtime/i18n/language"
 import { ExtensionPlugins } from "../src/runtime/plugin/extension-plugins"
 import { SessionPluginPills } from "../src/session/composer/plugin-pills"
+
+export { ComposerAddItem } from "@opencode/plugin/gui/builtin"
+
 import { ui } from "../src/runtime/plugin/ui"
 import { PluginPageNav, PluginPageRoute } from "../src/runtime/plugin/pages"
 import { pagePlugin } from "./page-plugin.fixture"

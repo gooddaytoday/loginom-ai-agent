@@ -3,6 +3,8 @@
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { join } from "node:path"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
+import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import {
   ConnectionSettingsRpc,
   InstructionsDefinition,
@@ -604,6 +606,26 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(Packages, packageListHandlers())
+    await ctx.rpc.register(UploadRpc, {
+      async upload(input, call) {
+        try {
+          const result = await ServiceHost.uploadPackage(input, call.signal)
+          if (Schema.is(Package)(result)) return result
+        } catch (error) {
+          call.signal.throwIfAborted()
+          if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
+            return call.error("connection_changed", "Loginom connection changed")
+          if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+            return call.error("name_taken", "Package name is already in use")
+          if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
+            return call.error("session_limit", "All Loginom sessions are in use")
+          if (error instanceof Error && [
+            "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
+          ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
+        }
+        return call.error("unavailable", "Package upload not confirmed")
+      },
+    })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
         await bound(input.sessionID)

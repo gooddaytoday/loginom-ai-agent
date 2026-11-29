@@ -8,6 +8,43 @@ import {
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Schema } from "effect"
+import type { Package } from "./package-model"
+
+export type UploadFailure = "invalidFile" | "fileTooLarge" | "nameTaken" | "sessionLimit" | "uploadFailed" | "uploadUncertain"
+
+export type UploadState =
+  | { kind: "idle"; file?: File; failure?: UploadFailure }
+  | { kind: "uploading"; file: File; attempt: AbortController }
+  | { kind: "uploaded"; file: File; entry: Package }
+
+type UploadEvent =
+  | { type: "choose"; file: File }
+  | { type: "reject"; failure: UploadFailure }
+  | { type: "start"; attempt: AbortController }
+  | { type: "failed"; attempt: AbortController; failure?: UploadFailure }
+  | { type: "saved"; attempt: AbortController; entry: Package }
+
+export function transitionUpload(state: UploadState, event: UploadEvent): UploadState {
+  if (state.kind === "uploaded") return state
+
+  if (state.kind === "uploading") {
+    if (event.type === "saved" && state.attempt === event.attempt)
+      return { kind: "uploaded", file: state.file, entry: event.entry }
+
+    if (event.type === "failed" && state.attempt === event.attempt)
+      return { kind: "idle", file: state.file, failure: event.failure }
+
+    return state
+  }
+
+  if (event.type === "choose") return { kind: "idle", file: event.file }
+
+  if (event.type === "reject") return { kind: "idle", failure: event.failure }
+
+  if (event.type === "start" && state.file) return { kind: "uploading", file: state.file, attempt: event.attempt }
+
+  return state
+}
 
 type Draft = { url: string; username: string; password: string; noPassword: boolean }
 
@@ -123,6 +160,7 @@ export function transition(state: State, event: Event): Transition {
       return refresh(state, attempt)
     case "acknowledge":
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
+
       return {
         state: { ...state, type: "refreshing", attempt, edited: false },
         effects: [{ type: "acknowledge", attempt, id: state.status.pendingNotice }],
@@ -248,6 +286,7 @@ export function transition(state: State, event: Event): Transition {
 
         // Drains and startup of the retained connection can keep polling while the service responds.
         const restored = status.state === "starting" && status.failed
+
         const until =
           state.type === "applying" && !restored && !waitingTasks(state.status) && !waitingTasks(status)
             ? state.until
@@ -302,6 +341,7 @@ function message(state: State) {
   if (state.type === "verified") return "verified"
 
   if (!("status" in state)) return
+
   if (state.status.pendingOutcome) return state.status.pendingOutcome
 
   if (state.status.failed) return "activationFailed"
