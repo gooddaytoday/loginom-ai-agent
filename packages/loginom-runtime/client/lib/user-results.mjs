@@ -248,11 +248,10 @@ export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, 
   maskSavedGraph = createRedactor(knownSecrets, {minimumLength:1}).text} = {}) {
   if (!['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key) || !outcome.operation_id) return;
   const signal = busyFor(busy, outcome.operation_id);
-  const receipt = {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status,
-    ...(signal && {busy:signal})};
+  const receipt = {operationId:outcome.operation_id, state:'settled', status:outcome.status};
   const path = outcome.output?.package_ref?.path;
   if (outcome.status !== 'SUCCEEDED' || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity)
-    return signal ? receipt : undefined;
+    return signal ? {receipt, busy:signal} : undefined;
   const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
     && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
   const evidence = [{kind:'saved', path:[...maskSavedGraph(path).toWellFormed()].slice(0, 1000).join('')}];
@@ -263,7 +262,7 @@ export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, 
     evidence.push({kind:'savedFilePresence', fileExists:savedFile.fileExists});
     if (savedFile.evidence) evidence.push(savedFile.evidence);
   }
-  return {...receipt, kind:'save', evidence,
+  return {receipt, ...(signal && {busy:signal}), kind:'save', evidence,
     ...(matchesSave && {savedPackageGraph:projectSavedPackageGraph(savedPackageGraph, maskSavedGraph)}),
     ...(validReceiptWindow(receiptWindow) && {receiptWindow})};
 }
@@ -300,6 +299,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     nextStep: typeof receipt.next_step?.instruction === 'string'
       ? {tool: text(receipt.next_step.tool, 128), instruction: text(receipt.next_step.instruction)} : undefined,
   };
+  const limitationsOmitted = (receipt.limitations?.length ?? 0) - (result.limitations?.length ?? 0);
+  if (limitationsOmitted) result.omitted = {limitations: limitationsOmitted};
   const error = receipt.error;
   const native = error?.native;
   const afterLaunch = native?.source === 'loginom_post_launch_error_toast' && native.attribution === 'own_action_wait';
@@ -362,11 +363,14 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   while (blockRemaining < 0 && result.limitations?.length) {
     result.limitations.pop();
+    result.omitted = {limitations: (result.omitted?.limitations ?? 0) + 1};
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
-  for (const key of ['ports', 'files']) {
+  for (const key of ['files', 'ports']) {
     if (blockRemaining >= 0) break;
+    if (!result[key]) continue;
     delete result[key];
+    (result.dropped ??= []).push(key);
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
   if (blockRemaining < 0) return;
