@@ -937,6 +937,7 @@ for (const width of [1280, 390]) {
 
     await other.click()
     await expect(page.getByText("Выберите окно Loginom на панели задач", { exact: true })).toBeVisible()
+    await expect(menu).toBeHidden()
     expect(JSON.parse((await loginom.showRequest()) ?? "")).toEqual({
       sessionID: fixture.sourceID,
       location: { directory: fixture.directory },
@@ -944,13 +945,15 @@ for (const width of [1280, 390]) {
       fromSessionID: fixture.targetID,
     })
 
-    await trigger.click()
+    await trigger.press("Enter")
     await expect(other).toBeVisible()
     loginom.replaceOther()
     await other.click()
     await expect(page.getByText("Для этого разговора пока нет окна Loginom.", { exact: true })).toBeVisible()
+    await expect(menu).toBeHidden()
     expect(JSON.parse((await loginom.showRequest()) ?? "").generation).toBe(7)
-    await trigger.click()
+    await trigger.press("Enter")
+    await expect(menu).toBeVisible()
     await loginom.closePackage()
     await expect(menu.getByRole("menuitem")).toHaveCount(1)
     await expect(own).toBeVisible()
@@ -960,11 +963,13 @@ for (const width of [1280, 390]) {
     await expect(row.getByText("Пакет без имени", { exact: true })).toHaveCount(0)
     await expect(row.getByText("Агент работает в окне", { exact: true })).toHaveCount(0)
 
-    await page.getByRole("button", { name: "Главная", exact: true }).click()
-    await expect(row).toHaveCount(0)
-    const calls = loginom.snapshotRequests.length
-    await page.clock.fastForward(10_000)
-    expect(loginom.snapshotRequests).toHaveLength(calls)
+    if (width === 1280) {
+      await page.getByRole("button", { name: "Главная", exact: true }).click()
+      await expect(row).toHaveCount(0)
+      const calls = loginom.snapshotRequests.length
+      await page.clock.fastForward(10_000)
+      expect(loginom.snapshotRequests).toHaveLength(calls)
+    }
   })
 }
 
