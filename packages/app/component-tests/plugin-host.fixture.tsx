@@ -1,6 +1,7 @@
 import { createMemoryHistory, MemoryRouter, useLocation } from "@solidjs/router"
 import { OpenCode, type PluginInfo, type SessionMessageInfo } from "@opencode/client/promise"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
+import { DashboardPreview } from "@opencode/gui-plugins/loginom-gui/contract"
 import { builtins } from "@opencode/gui-plugins/renderer"
 import { DialogProvider, useDialog } from "@opencode/ui/context/dialog"
 import { Menu } from "@opencode/ui/menu"
@@ -551,8 +552,10 @@ export function mountDashboard(initialLink: typeof Schema.Json.Type, preview: "r
     definitions: [definition],
     builtins: new Set([definition.id]),
     locale: "ru",
-    ipc: () =>
-      Object.assign(
+    ipc: (token) => {
+      if (token.id !== DashboardPreview.id) return
+
+      return Object.assign(
         Object.fromEntries([
           [
             "open",
@@ -572,7 +575,8 @@ export function mountDashboard(initialLink: typeof Schema.Json.Type, preview: "r
           ["close", async () => undefined],
         ]),
         { state: () => undefined, on: () => () => undefined },
-      ),
+      )
+    },
     apiOverrides: {
       desktop: () => ({
         os: "linux",
