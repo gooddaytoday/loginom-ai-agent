@@ -644,6 +644,9 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           if (page.length < limit) return turn
         }
       }),
+      experimental: {
+        activePrompt: (input) => sessions.activePrompt(input.sessionID),
+      },
       instructions: {
         entry: {
           list: Effect.fn(function* (input) {
