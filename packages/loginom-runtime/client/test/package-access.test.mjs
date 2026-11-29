@@ -69,6 +69,9 @@ test("retains read-only when storage denies access and drops observations for a 
   assert.equal(await observePackages(f.page, binding, "/user/other.lgp"), null)
   assert.equal(await observePackages(f.page, { ...binding, account: "other" }, packagePath), null)
   assert.equal(await observePackages(f.page, { ...binding, pathname: "/other-app/" }, packagePath), null)
+  f.node.ReadOnly = undefined
+  assert.equal(await observePackages(f.page, binding), null)
+  f.node.ReadOnly = true
   f.storage.FileExists = async () => {
     f.connection.Session = {}
     f.nodes.shift()

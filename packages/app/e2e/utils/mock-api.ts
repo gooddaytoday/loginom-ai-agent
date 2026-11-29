@@ -32,6 +32,7 @@ const Query = Schema.Struct({
   parentID: Schema.optional(Schema.String),
   archived: Schema.optional(Schema.String),
   search: Schema.optional(Schema.String),
+  searchField: Schema.optional(Schema.Literals(["title", "project", "prompt"])),
   order: Schema.optional(Schema.String),
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
@@ -49,6 +50,11 @@ const PtyParams = { ptyID: Pty.ID }
 const NoContent = HttpApiSchema.NoContent
 
 export class MockNotFound extends Schema.TaggedError<MockNotFound>()("MockNotFound", {
+  message: Schema.String,
+}) {}
+
+export class MockSessionNotFound extends Schema.TaggedError<MockSessionNotFound>()("SessionNotFoundError", {
+  sessionID: Schema.String,
   message: Schema.String,
 }) {}
 
@@ -359,7 +365,7 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.get("sessionList", "/api/session", {
       query: Query,
       success: Json,
-      error: MockBadRequest.pipe(HttpApiSchema.status(400)),
+      error: [MockBadRequest.pipe(HttpApiSchema.status(400)), MockInternal.pipe(HttpApiSchema.status(500))],
     }),
   )
   .add(HttpApiEndpoint.post("sessionCreate", "/api/session", { payload: JsonPayload, success: Json }))
@@ -376,7 +382,7 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.get("sessionGet", "/api/session/:sessionID", {
       params: SessionParams,
       success: Json,
-      error: MockNotFound.pipe(HttpApiSchema.status(404)),
+      error: MockSessionNotFound.pipe(HttpApiSchema.status(404)),
     }),
   )
   .add(

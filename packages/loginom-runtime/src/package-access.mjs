@@ -26,7 +26,9 @@ export async function observePackages(page, binding, packagePath) {
     for (let i = 0; i < packages.Count; i++) {
       const node = packages.Items(i)
       const path = pathOf(node)
-      if (path && typeof node.ReadOnly === "boolean") observed.push({ index: i, node, path, readOnly: node.ReadOnly })
+      if (!path) continue
+      if (typeof node.ReadOnly !== "boolean") return null
+      observed.push({ index: i, node, path, readOnly: node.ReadOnly })
     }
     if (!packagePath) return { packages: observed.map(({ path, readOnly }) => ({ path, readOnly })) }
 
