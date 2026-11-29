@@ -152,7 +152,8 @@ function Step(props: ToolRendererProps & { openNode: OpenNode }) {
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
-  const node = createMemo(() => Option.getOrUndefined(readStepNode(props.metadata.loginomNode)))
+
+  const node = createMemo(() => Option.getOrUndefined(readStepNode(props.metadata)))
 
   const failed = () =>
     props.status === "error" ||

@@ -9,21 +9,13 @@ test("manual edits invalidate prior verification and keep the model notice conci
     sourceLabel: "Импорт",
     targetLabel: "Группировка",
   }
-  expect(manualEditNotice([rename, removeLink], "call", "settled")).toEqual({
-    text: "Учёл ваши правки в Loginom: переименовали «Импорт» → «Продажи», удалили связь «Импорт» → «Группировка».",
-    loginom: {
-      v: 1,
-      operationId: "call",
-      state: "settled",
-      manualEdits: [rename, removeLink],
-      verificationStale: true,
-    },
-  })
+  expect(manualEditNotice({ manualEdits: { edits: [rename, removeLink], omitted: 0 } })).toBe(
+    "Учёл ваши правки в Loginom: переименовали «Импорт» → «Продажи», удалили связь «Импорт» → «Группировка».",
+  )
   const edits = Array.from({ length: 20 }, () => ({ ...rename, to: "a\nb".repeat(1000) }))
-  const notice = manualEditNotice(edits, "call", "running")
-  expect(notice?.loginom.manualEdits).toEqual(edits)
-  expect(notice?.text.length).toBeLessThan(320)
-  expect(notice?.text).not.toContain("\n")
-  expect(notice?.text).toEndWith("ещё 17.")
-  expect(manualEditNotice([], "call", "settled")).toBeUndefined()
+  const notice = manualEditNotice({ manualEdits: { edits, omitted: 2 } })
+  expect(notice?.length).toBeLessThan(320)
+  expect(notice).not.toContain("\n")
+  expect(notice).toEndWith("ещё 19.")
+  expect(manualEditNotice({ manualEdits: { edits: [], omitted: 0 } })).toBeUndefined()
 })

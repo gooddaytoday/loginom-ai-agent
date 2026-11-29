@@ -245,3 +245,16 @@ export function savedGraphMessage(report) {
     report.unchecked_sorting.length > 0 && 'Порядок полей проверен не для всех узлов «Сортировки».',
   ].filter(Boolean).join(' ');
 }
+
+export function savedGraphMetadata(report) {
+  const identity = {saveOperationId:report.save_operation_id, packagePath:report.package_path};
+  if (report.status !== 'compared') return {...identity, status:'unavailable'};
+  const changes = report.changes.map(({node_id, observed_before_save, ...change}) => ({
+    ...change,
+    ...(node_id ? {nodeId:node_id} : {}),
+    ...(observed_before_save !== undefined ? {observedBeforeSave:observed_before_save} : {}),
+  }));
+  return {...identity, status:'compared', scope:'activeWorkflow', changes,
+    savedLabels:report.saved_labels.map(({node_id, label}) => ({nodeId:node_id, label})),
+    uncheckedSorting:report.unchecked_sorting, renameAttribution:report.rename_attribution};
+}

@@ -1,4 +1,5 @@
 import { Ipc } from "@opencode/plugin/gui"
+import { Location } from "@opencode/schema/location"
 import { Rpc } from "@opencode/schema/rpc"
 import { Option, Schema } from "effect"
 
@@ -109,7 +110,15 @@ const StepNode = Schema.Struct({
 
 export type StepNode = typeof StepNode.Type
 
-export const readStepNode = Schema.decodeUnknownOption(StepNode)
+const readFeedStepNode = Schema.decodeUnknownOption(Schema.Struct({ stepNode: StepNode }))
+
+const readLegacyStepNode = Schema.decodeUnknownOption(StepNode)
+
+export function readStepNode(metadata: { loginom?: unknown; loginomNode?: unknown }) {
+  return Option.map(readFeedStepNode(metadata.loginom), ({ stepNode }) => stepNode).pipe(
+    Option.orElse(() => readLegacyStepNode(metadata.loginomNode)),
+  )
+}
 
 export const PackageSchema = Rpc.define({
   id: "loginom.package",
@@ -161,6 +170,25 @@ export function readFinding(code: string): Finding | undefined {
 
   return { text, nodeGuids: [...new Set(nodeGuids)], packageGuid }
 }
+
+const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
+
+export const WindowTarget = Schema.Struct({ sessionID: Session, location: Location.Ref })
+
+export const Focus = Schema.Literals(["focused", "no-window", "starting", "taskbar", "manual", "workspace-unavailable"])
+
+export const WindowFeedback = Schema.Struct({
+  focus: Focus,
+  layout: Schema.optional(Schema.Literals(["layout-unavailable", "split-incomplete"])),
+})
+
+export const LoginomWindow = Ipc.define({
+  id: "loginom-gui.window",
+  methods: {
+    track: { input: Schema.Union([Session, Schema.Literal(false), Schema.Null]) },
+    show: { input: WindowTarget, output: WindowFeedback },
+  },
+})
 
 const ProxyStatus = Schema.Literals(["none", "timeout", "failed", "unreachable", "socks-only"])
 

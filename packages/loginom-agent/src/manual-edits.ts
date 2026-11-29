@@ -1,7 +1,7 @@
 import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
 import { Schema } from "effect"
 
-const decode = Schema.decodeUnknownOption(ManualEdits)
+const decode = Schema.decodeUnknownOption(Schema.Struct({ manualEdits: Schema.Struct({ edits: ManualEdits, omitted: Schema.Int }) }))
 const caption = (text: string) => {
   const clean = text
     .replace(/[\s\p{Cc}\p{Cf}]+/gu, " ")
@@ -12,11 +12,11 @@ const caption = (text: string) => {
   return `«${chars.length > 30 ? chars.slice(0, 29).join("") + "…" : clean}»`
 }
 
-export function manualEditNotice(value: unknown, operationId: string, state: "running" | "settled") {
-  if (!Array.isArray(value) || !value.length) return
+export function manualEditNotice(value: unknown) {
   const result = decode(value)
   if (result._tag === "None") return
-  const manualEdits = result.value
+  const { edits: manualEdits, omitted } = result.value.manualEdits
+  if (!manualEdits.length) return
   const phrases = manualEdits.slice(0, 3).map((edit) => {
     switch (edit.kind) {
       case "node_added":
@@ -33,9 +33,7 @@ export function manualEditNotice(value: unknown, operationId: string, state: "ru
         return `удалили связь ${caption(edit.sourceLabel)} → ${caption(edit.targetLabel)}`
     }
   })
-  if (manualEdits.length > phrases.length) phrases.push(`ещё ${manualEdits.length - phrases.length}`)
-  return {
-    loginom: { v: 1, operationId, state, manualEdits, verificationStale: true },
-    text: `Учёл ваши правки в Loginom: ${phrases.join(", ")}.`,
-  }
+  const remaining = manualEdits.length - phrases.length + omitted
+  if (remaining > 0) phrases.push(`ещё ${remaining}`)
+  return `Учёл ваши правки в Loginom: ${phrases.join(", ")}.`
 }

@@ -8,7 +8,11 @@ for (const width of [1280, 390]) {
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-    await openLoginomNodeConversation(page, { packageState: "saved", newTimeline: width === 1280 })
+    await openLoginomNodeConversation(page, {
+      packageState: "saved",
+      newTimeline: width === 1280,
+      legacyStepNode: width === 390,
+    })
     const readClipboard = () => page.evaluate(() => navigator.clipboard.readText())
     const actions = page.getByRole("button", { name: "Действия шага" })
     await actions.click()

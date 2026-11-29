@@ -170,6 +170,7 @@ export type NodeLinksFixture = {
   packageState: "saved" | "draft" | "dirty" | "resaved"
   graph?: "submodel" | "parent" | "removed" | "savedRemoved" | "other"
   copyFromOtherPackage?: boolean
+  legacyStepNode?: boolean
   newTimeline?: boolean
 }
 
@@ -181,6 +182,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
   let copyFromOtherPackage = options.copyFromOtherPackage
   const packageName = () => (packageState === "resaved" ? "Продажи — версия 2.lgp" : "Продажи.lgp")
   const branch = ["Сценарий продаж", "Контроль качества"]
+  const stepNode = { ...target, label: ["Продажи.lgp", ...branch, node.label].join(" › ") }
   const selectedNode = { ...node, position: point(405, 100) }
   const sameName = { ...node, guid: id(9), position: point(25, 30) }
   const foreign = options.graph === "other"
@@ -199,6 +201,10 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
       nodes: parent ? [sameName] : options.graph === "removed" ? [sameName] : [sameName, selectedNode],
     },
   }
+
+  const loginom = { v: 1, operationId: "node-step", state: "settled", status: "SUCCEEDED", kind: "execute", node }
+
+  const metadata = options.legacyStepNode ? { loginom, loginomNode: stepNode } : { loginom: { ...loginom, stepNode } }
 
   const messages: SessionMessageInfo[] = [
     { id: "msg_node_user", type: "user", time: { created: T0 }, text: "Выполни внутреннюю проверку" },
@@ -221,10 +227,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
             status: "completed",
             input: {},
             content: [{ type: "text", text: "Результат выполнения" }],
-            metadata: {
-              loginom: { v: 1, state: "settled", status: "SUCCEEDED", kind: "execute", node },
-              loginomNode: { ...target, label: ["Продажи.lgp", ...branch, node.label].join(" › ") },
-            },
+            metadata,
           },
         },
       ],
