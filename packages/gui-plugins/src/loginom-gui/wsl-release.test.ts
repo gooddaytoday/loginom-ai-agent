@@ -126,3 +126,59 @@ test.each(["github", "s3", "missing", "interrupted", "bad-signature"] as const)(
     }
   },
 )
+
+// Owner decision on LAB-2374: `updates: "off"` stops automatic downloads only. A user's WSL install or repair still
+// downloads from the configured source, the built-in mirror or the policy's `feedUrl`, the same way.
+test.each([
+  { source: "built-in", policy: { updates: "off" }, release: "https://bucket.store.example.test/releases/" },
+  {
+    source: "feedUrl",
+    policy: { updates: "off", feedUrl: "https://admin.example.test/feed" },
+    release: "https://admin.example.test/feed/releases/",
+  },
+])("with updates off the WSL install downloads from the configured source ($source)", async (input) => {
+  const dir = await mkdtemp(join(tmpdir(), "wsl-release-off-"))
+  const policyPath = join(dir, "policy.json")
+  const s3Path = join(dir, "updates-s3.json")
+  const destination = join(dir, archive)
+  await writeFile(policyPath, JSON.stringify(input.policy))
+  await writeFile(s3Path, JSON.stringify(mirror))
+
+  const settings = readUpdateSettings({
+    policyPath,
+    s3Path,
+    feed: "https://bucket.store.example.test/",
+    github: null,
+    preference: null,
+  })
+
+  const seen: URL[] = []
+
+  try {
+    expect(settings.enabled).toBe(false)
+    expect(
+      await downloadWslRelease({
+        version,
+        sources: settings.sources,
+        destination,
+        keys,
+        get: async (target) => {
+          const url = new URL(target)
+          seen.push(url)
+          const file = url.pathname.split("/").at(-1)
+
+          if (file === assets[0]) return new Response(checksum)
+
+          if (file === assets[1]) return new Response(sign(null, Buffer.from(checksum), privateKey).toString("base64"))
+
+          return new Response(bytes)
+        },
+      }),
+    ).toBe(hash)
+    expect(seen.map((url) => url.origin + url.pathname)).toEqual(
+      assets.map((name) => `${input.release}${version}/${name}`),
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

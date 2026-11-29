@@ -57,7 +57,8 @@ export function readUpdateSettings(input: {
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
   }
 
-  if (policy.updates === "off") return updateSources(null, null, input.preference, policy)
+  // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
+  // asks for, such as installing the CLI into WSL (owner decision, LAB-2374).
   let s3: UpdateS3Config | null = null
 
   if (!policy.feedUrl) {
