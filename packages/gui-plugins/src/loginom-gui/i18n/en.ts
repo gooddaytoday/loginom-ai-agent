@@ -82,6 +82,7 @@ export default {
   serviceUnavailable: "Loginom service unavailable",
   serviceStarting: "Starting the Loginom service…",
   activationFailed: "The service could not apply the connection. Check the settings and try again.",
+  restoreTimedOut: "The previous connection took too long to restart. Reload its status or try saving the settings again.",
   pendingCleanupFailed: "Pending settings could not be deleted. The service will retry deletion on the next start.",
   pendingResumeFailed: "Pending settings could not be applied on startup. Check profile write permissions and restart the service.",
   pendingNotApplied: "The new settings were not applied. Save them again.",

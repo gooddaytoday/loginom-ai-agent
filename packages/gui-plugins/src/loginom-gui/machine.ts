@@ -53,7 +53,7 @@ type Form = { status: Status; draft: Draft }
 type State = { attempt: number } & (
   | { type: "unavailable" | "disposed" }
   | { type: "loading"; until: number; starting: boolean }
-  | (Form & { type: "editing"; issue?: Issue })
+  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut" })
   | (Form & { type: "checking"; submit: "check" | "save" })
   | (Form & { type: "verified"; validation: Validation })
   | (Form & { type: "saving" })
@@ -110,6 +110,10 @@ function waiting(status: Status) {
   return status.state === "starting" || (status.state === "pending" && !status.failed)
 }
 
+function restoring(status: Status) {
+  return status.state === "starting" && status.failed
+}
+
 function draftCandidate(current: Form): Candidate | { issue: Issue } {
   const { status, draft } = current
   const url = draft.url.trim()
@@ -158,13 +162,17 @@ export function transition(state: State, event: Event): Transition {
       if (state.type !== "editing") return keep
 
       return refresh(state, attempt)
-    case "acknowledge":
+    case "acknowledge": {
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
+      const issue = state.issue === "restoreTimedOut" ? undefined : state.issue
+
 
       return {
-        state: { ...state, type: "refreshing", attempt, edited: false },
+        state: { ...state, type: "refreshing", attempt, issue, edited: false },
         effects: [{ type: "acknowledge", attempt, id: state.status.pendingNotice }],
       }
+    }
+
     case "application":
       if (state.type !== "applying" && state.type !== "editing") return keep
 
@@ -288,7 +296,8 @@ export function transition(state: State, event: Event): Transition {
         const restored = status.state === "starting" && status.failed
 
         const until =
-          state.type === "applying" && !restored && !waitingTasks(state.status) && !waitingTasks(status)
+          state.type === "applying" &&
+          (restoring(status) ? restoring(state.status) : !waitingTasks(state.status) && !waitingTasks(status))
             ? state.until
             : event.now + applicationWait
 
@@ -304,11 +313,15 @@ export function transition(state: State, event: Event): Transition {
 
 function pollApplication(state: Extract<State, { type: "applying" }>, now: number, issue?: Issue): Transition {
   const { attempt, status, draft, until } = state
-  const timeout = until - now - statusPollDelay
+  const restored = restoring(status)
+  const remaining = until - now
+  const delay = restored ? Math.min(statusPollDelay, remaining) : statusPollDelay
+  const timeout = remaining - delay
 
-  if (timeout <= 0) return { state: { type: "editing", attempt, status, draft, issue }, effects: [] }
+  if (restored ? remaining <= 0 : timeout <= 0)
+    return { state: { type: "editing", attempt, status, draft, issue: restored ? "restoreTimedOut" : issue }, effects: [] }
 
-  return { state, effects: [{ type: "status", attempt, delay: statusPollDelay, timeout }] }
+  return { state, effects: [{ type: "status", attempt, delay, timeout: Math.max(1, timeout) }] }
 }
 
 function waitingTasks(status: Status) {
@@ -373,6 +386,7 @@ export function view(state: State) {
       password: issue === "passwordRequired" || issue === "credentialsRejected" ? issue : undefined,
     },
     issue:
+      issue === "restoreTimedOut" ||
       issue === "unavailable" ||
       issue === "changed" ||
       issue === "expired" ||
