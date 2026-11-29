@@ -28,6 +28,8 @@ export async function spawnWslSidecar(
     healthTimeoutMs?: number
     /** How long a stop waits for the server to exit. The standalone CLI tears down within 10 s of SIGTERM. */
     stopTimeoutMs?: number
+    /** Variables the server must not inherit from the distro's environment. */
+    unset?: readonly string[]
   },
 ): Promise<WslSidecar> {
   const t = opts.t
@@ -48,6 +50,7 @@ export async function spawnWslSidecar(
     "export LOGINOM_AI_AGENT_EXPERIMENTAL_DISABLE_FILEWATCHER=true",
     "export LOGINOM_AI_AGENT_CLIENT=desktop",
     'export XDG_STATE_HOME="$HOME/.local/state"',
+    ...(opts.unset?.length ? [`unset ${opts.unset.join(" ")}`] : []),
     'IFS= read -r LOGINOM_AI_AGENT_SERVER_PASSWORD',
     'export LOGINOM_AI_AGENT_SERVER_PASSWORD',
     // Keep stdin for stop requests. Killing wsl.exe alone cannot confirm the Linux process has exited. Every request,

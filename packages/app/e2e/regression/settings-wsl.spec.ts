@@ -82,7 +82,7 @@ test("a narrow WSL row unlocks the setup command after stopping and lets the use
   await copy.click()
   await expect(page.getByText("Команда скопирована", { exact: true })).toBeVisible()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    '"$HOME/.local/share/loginom-ai-agent-wsl/current/bin/loginom-ai-agent-cli" loginom setup',
+    'env -u LOGINOM_AI_AGENT_CLI_PROFILE -u XDG_CONFIG_HOME "$HOME/.local/share/loginom-ai-agent-wsl/current/bin/loginom-ai-agent-cli" loginom setup',
   )
   await rowMenu.click()
   await page.getByRole("menuitem", { name: "Запустить сервер" }).click()
