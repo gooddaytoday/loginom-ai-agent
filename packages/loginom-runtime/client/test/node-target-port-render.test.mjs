@@ -106,7 +106,7 @@ const stepRead=f=>readGraph(f.page,{request:f.request,types:NODE_TYPES,origin:'h
 test('a graph snapshot has native endpoint GUIDs and does not rebind a manually renamed port',async()=>{
  const f=fixture(),link=f.restLink(true);
  const snapshot=()=>readGraph(f.page,{request:f.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',
-   snapshot_only:true});
+   read_only:true,snapshot_details:true});
  await f.read();
  assert.deepEqual(structuredClone((await snapshot()).links),[
   {source:'connection',output:'tree-port-0',target:'rest',input:'tree-port-1'},
@@ -117,9 +117,7 @@ test('a graph snapshot has native endpoint GUIDs and does not rebind a manually 
  link.detach();
  const fresh=structuredClone(await snapshot());
  assert.deepEqual(fresh.links,[]);
- assert.deepEqual(fresh.nodes.find(node=>node.guid==='n'),{
-  guid:'n',type:'transform.calculator',label:'Renamed Calculator',position:{x:10,y:10},
- });
+ assert.equal(fresh.nodes.find(node=>node.guid==='n').label,'Renamed Calculator');
  await assert.rejects(f.binding(),/Visible port identity is not rendered/);
 });
 

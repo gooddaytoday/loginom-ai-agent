@@ -3,7 +3,6 @@
 export type XmlElement = Element
 
 export function normalizePackageGuid(value: string): string
-export function requirePackageGuid(value: string): string
 export function children(parent?: XmlElement): XmlElement[]
 export function child(parent: XmlElement | undefined, name: string): XmlElement | undefined
 export function items(parent?: XmlElement): XmlElement[]

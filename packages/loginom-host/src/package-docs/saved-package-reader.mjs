@@ -5,13 +5,6 @@ export function normalizePackageGuid(value) {
   return uuid.test(bare)?bare.toLowerCase():value;
 }
 
-export function requirePackageGuid(value) {
-  if(typeof value!=='string')throw Error('Missing package GUID');
-  const guid=normalizePackageGuid(value);
-  if(!uuid.test(guid))throw Error('Missing package GUID');
-  return guid;
-}
-
 const normalized = name => name.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase();
 export const children = parent => Array.from(parent?.childNodes??[]).filter(element=>element.nodeType===1);
 export const child = (parent,name) => children(parent).find(element=>element.localName===name);
