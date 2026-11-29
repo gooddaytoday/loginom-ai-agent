@@ -1,6 +1,13 @@
-/// <reference lib="dom" />
-
-export type XmlElement = Element
+export type XmlElement = {
+  localName: string
+  textContent: string | null
+  childNodes: ArrayLike<{ nodeType: number; nodeValue: string | null }>
+  attributes: ArrayLike<{ localName: string; namespaceURI: string | null; value: string }>
+  getAttribute(name: string): string | null
+  getAttributeNS(namespace: string, name: string): string | null
+  hasAttribute(name: string): boolean
+  getElementsByTagName(name: string): ArrayLike<XmlElement>
+}
 
 export function normalizePackageGuid(value: string): string
 export function children(parent?: XmlElement): XmlElement[]

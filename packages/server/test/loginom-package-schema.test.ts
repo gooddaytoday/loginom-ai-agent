@@ -14,10 +14,10 @@ import { TestLLM } from "../../ai/src/testing"
 import { llmClient } from "../../core/src/effect/app-node-platform"
 import { Session } from "../../core/src/session"
 import { SessionRunnerModel } from "../../core/src/session/runner/model"
-import { createEmbeddedRoutes } from "../../server/src/routes"
-import { scriptedHost } from "../../server/test/fixture/loginom-dock-host"
-import { pluginsLoaded } from "../../server/test/fixture/routes"
-import { ServiceHost } from "../src/host"
+import { createEmbeddedRoutes } from "../src/routes"
+import { scriptedHost } from "./fixture/loginom-dock-host"
+import { pluginsLoaded } from "./fixture/routes"
+import { ServiceHost } from "../../loginom-agent/src/host"
 
 const fixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
 
