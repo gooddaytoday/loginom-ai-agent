@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createServer } from "node:http"
 import { runtimeEnvironment } from "../src/supervisor"
-import { desktopServiceProxy, onceDesktopServiceProxy, serviceProxyStatus } from "../src/system-proxy"
+import { desktopServiceProxy, serviceProxyStatus } from "../src/system-proxy"
 
 const inherited = { NO_PROXY: "private.example", no_proxy: "another.example" }
 const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"]
@@ -19,7 +19,10 @@ test("WinINET reaches the Desktop service but not its Loginom runtime", async ()
     },
   })
   expect(proxy.state).toBe("applied")
-  expect(serviceProxyStatus(proxy.environment)).toEqual({ source: "windows", hosts: ["proxy.example:8080", "secure.example:8080"] })
+  expect(serviceProxyStatus(proxy.environment)).toEqual({
+    source: "windows",
+    hosts: ["proxy.example:8080", "secure.example:8080"],
+  })
   expect(proxy.environment.HTTPS_PROXY).toBe("http://secure.example:8080")
   expect(proxy.environment.NO_PROXY?.split(",")).toEqual(
     expect.arrayContaining([...loopback, "private.example", "another.example", "internal.example"]),
@@ -57,11 +60,7 @@ test("proxy status attributes only the configured routes selected by the service
 })
 
 test("explicit HTTPS_PROXY skips system and PAC readers and survives in the runtime", async () => {
-  const environment = {
-    ...inherited,
-    HTTPS_PROXY: "http://sample-user:sample-pass@explicit.example:8080",
-    NODE_USE_ENV_PROXY: "1",
-  }
+  const environment = { ...inherited, HTTPS_PROXY: "http://explicit.example:8080", NODE_USE_ENV_PROXY: "1" }
   const proxy = await desktopServiceProxy({
     platform: "linux",
     environment,
@@ -73,7 +72,10 @@ test("explicit HTTPS_PROXY skips system and PAC readers and survives in the runt
     },
   })
   expect(proxy.state).toBe("environment")
-  expect(serviceProxyStatus({ ...environment, ...proxy.environment })).toEqual({ source: "environment", hosts: ["explicit.example:8080"] })
+  expect(serviceProxyStatus({ ...environment, ...proxy.environment })).toEqual({
+    source: "environment",
+    hosts: ["explicit.example:8080"],
+  })
   const noProxy = [...loopback, "private.example", "another.example"].join(",")
   expect(runtimeEnvironment({ ...environment, ...proxy.environment }, "linux")).toEqual({
     ...environment,
@@ -100,22 +102,14 @@ test.each(["win32", "linux"] as const)("a terminal CLI preserves its new explici
   expect(runtime.https_proxy).toBeUndefined()
 })
 
-test("Desktop shares one detection across startup and reconnect and exposes unreachable without going direct", async () => {
-  let probes = 0
-  const detect = onceDesktopServiceProxy(() => ({
+test("Desktop exposes unreachable without going direct", async () => {
+  const proxy = await desktopServiceProxy({
     platform: "win32",
     windows,
-    probe: async () => {
-      probes++
-      return "closed"
-    },
-  }))
-  const [startup, reconnect] = await Promise.all([detect(), detect()])
-  expect(reconnect).toEqual(startup)
-  expect(await detect()).toEqual(startup)
-  expect(startup.notices).toContain("unreachable")
-  expect(startup.environment.HTTPS_PROXY).toBe("http://proxy.example:8080")
-  expect(probes).toBe(1)
+    probe: async () => "closed",
+  })
+  expect(proxy.notices).toContain("unreachable")
+  expect(proxy.environment.HTTPS_PROXY).toBe("http://proxy.example:8080")
 })
 
 test("Desktop does not resolve system routes when the imported preference is off", async () => {

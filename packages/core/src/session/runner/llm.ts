@@ -199,6 +199,8 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
+                  // An inbox mutation can remove the last eligible input during preparation.
+                  if (promoted === 0 && !force && !continuing) return undefined
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
@@ -265,6 +267,7 @@ const layer = Layer.effect(
           tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
+          includeMetadataOnly: true,
         })
         const prepared = yield* context.request
           .primary({

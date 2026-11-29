@@ -59,8 +59,8 @@ type PlatformBase = {
   /** Restart the app  */
   restart(): Promise<void>
 
-  /** Send a system notification */
-  notify(title: string, description?: string, onClick?: () => void): Promise<void>
+  /** Return true when the system notification fires show. */
+  notify(title: string, description?: string, onClick?: () => void): Promise<true | void>
 
   /** Open a native attachment picker and read selected files sequentially (desktop only) */
   openAttachmentPickerDialog?<Value>(
@@ -115,9 +115,6 @@ type PlatformBase = {
 
   /** Turn the native spellchecker on or off (desktop only) */
   setSpellcheckEnabled?(enabled: boolean): Promise<void>
-
-  getSystemProxySetting?(): Promise<{ enabled: boolean; unreachable: boolean; socksOnly: boolean }>
-  setSystemProxyEnabled?(enabled: boolean): Promise<void>
 
   /** Run a desktop-only menu action from the app chrome */
   runDesktopMenuAction?(action: DesktopMenuAction): Promise<void> | void

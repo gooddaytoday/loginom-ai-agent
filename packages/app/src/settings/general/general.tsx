@@ -247,18 +247,6 @@ export const SettingsGeneral: Component = () => {
     write: (checked) => platform.setSpellcheckEnabled?.(checked),
   })
 
-  const systemProxy = createOptimisticSetting({
-    source: () => platform.getSystemProxySetting,
-    initial: true,
-    initialMeta: { unreachable: false, socksOnly: false },
-    load: async (read) => {
-      const { enabled, ...status } = await read()
-
-      return { value: enabled, meta: status }
-    },
-    write: (enabled) => platform.setSystemProxyEnabled?.(enabled),
-  })
-
   const GeneralSection = () => (
     <div class="settings-section">
       <h3 class="settings-section-title">{language.t("settings.general.section.general")}</h3>
@@ -302,23 +290,6 @@ export const SettingsGeneral: Component = () => {
           </SettingsRow>
         </Show>
 
-        <Show when={platform.getSystemProxySetting}>
-          <SettingsRow
-            title={language.t("settings.general.row.systemProxy.title")}
-            description={[
-              language.t("settings.general.row.systemProxy.description"),
-              systemProxy.meta().unreachable && language.t("settings.general.row.systemProxy.unreachable"),
-              systemProxy.meta().socksOnly && language.t("settings.general.row.systemProxy.socksOnly"),
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            <Switch checked={systemProxy.value()} onChange={systemProxy.select} hideLabel>
-              {language.t("settings.general.row.systemProxy.title")}
-            </Switch>
-          </SettingsRow>
-        </Show>
-
         <PluginSettingsSections page="general" section="general" />
 
         <Show when={mobile()}>
@@ -352,6 +323,40 @@ export const SettingsGeneral: Component = () => {
       </div>
       <div class="settings-tab-body settings-tab-body--sectioned">
         <GeneralSection />
+
+        <section class="settings-section" aria-label={language.t("settings.general.section.notifications")}>
+          <h3 class="settings-section-title">{language.t("settings.general.section.notifications")}</h3>
+          <SettingsList>
+            <SettingsRow
+              title={language.t("settings.general.notifications.turnFinished.title")}
+              description={language.t("settings.general.notifications.turnFinished.description")}
+            >
+              <div data-action="settings-notifications-turn-finished">
+                <Switch
+                  hideLabel
+                  checked={settings.notifications.turnFinished()}
+                  onChange={settings.notifications.setTurnFinished}
+                >
+                  {language.t("settings.general.notifications.turnFinished.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
+            <SettingsRow
+              title={language.t("settings.general.notifications.decision.title")}
+              description={language.t("settings.general.notifications.decision.description")}
+            >
+              <div data-action="settings-notifications-decision">
+                <Switch
+                  hideLabel
+                  checked={settings.notifications.decision()}
+                  onChange={settings.notifications.setDecision}
+                >
+                  {language.t("settings.general.notifications.decision.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
+          </SettingsList>
+        </section>
 
         <section class="settings-section" aria-label={language.t("settings.timeline.title")}>
           <h3 class="settings-section-title">{language.t("settings.timeline.title")}</h3>
