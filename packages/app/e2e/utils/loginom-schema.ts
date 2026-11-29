@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test"
-import type { SessionMessageInfo } from "@opencode/client/promise"
+import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { pageMessagesFrom, T0 } from "./app"
 import { openSession } from "./workspace"
 
@@ -204,7 +204,9 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
 
   const loginom = { v: 1, operationId: "node-step", state: "settled", status: "SUCCEEDED", kind: "execute", node }
 
-  const metadata = options.legacyStepNode ? { loginom, loginomNode: stepNode } : { loginom: { ...loginom, stepNode } }
+  const metadata: Record<string, JsonValue> = options.legacyStepNode
+    ? { loginom, loginomNode: stepNode }
+    : { loginom: { ...loginom, stepNode } }
 
   const messages: SessionMessageInfo[] = [
     { id: "msg_node_user", type: "user", time: { created: T0 }, text: "Выполни внутреннюю проверку" },
