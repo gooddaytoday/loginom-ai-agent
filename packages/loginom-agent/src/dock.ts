@@ -341,7 +341,7 @@ export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
 }
 
-type DockMetadataInput = Pick<LoginomMetadataInput, "toolCallId" | "agent"> & {
+type DockMetadataInput = LoginomMetadataInput & {
   hasSession?: (id: SessionID) => Promise<unknown>
 }
 
