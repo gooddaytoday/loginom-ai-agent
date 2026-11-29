@@ -16,7 +16,8 @@ export async function packageConnection(server: LoginomServer, signal: AbortSign
   const status = async (signal: AbortSignal) => {
     const result = await client.rpc(ConnectionSettingsRpc).status({}, { location, signal })
 
-    if (!result.ok || result.value.failed) throw Error("Loginom status unavailable")
+    if (!result.ok || !("value" in result) || (result.value.failed && result.value.state !== "ready"))
+      throw Error("Loginom status unavailable")
 
     return result.value
   }
@@ -50,7 +51,12 @@ export async function packageConnection(server: LoginomServer, signal: AbortSign
     search: async (folder: string, text: string, cursor: string | undefined, signal: AbortSignal) => {
       const page = await rpc.search({ folder, text, recursive: true, cursor, generation }, { location, signal })
 
-      return { cursor: page.cursor, packages: page.entries.map((item) => toPackage(item, page.folder)), slow: page.slow }
+      return {
+        cursor: page.cursor,
+        packages: page.entries.map((item) => toPackage(item, page.folder)),
+        slow: page.slow,
+        truncated: page.truncated,
+      }
     },
     upload: async (file: File, signal: AbortSignal) => {
       const content = new Uint8Array(await file.arrayBuffer()).toBase64()

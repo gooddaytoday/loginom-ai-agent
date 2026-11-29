@@ -24,10 +24,12 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BuiltinProviderSetup,
   BuiltinSlot,
   ComposerAddItem,
   ComposerFileType,
   Page,
+  QuestionRenderer,
   ToolRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
@@ -841,8 +843,14 @@ function createHost(input: HostInput) {
         if (registry.id === ComposerFileType.id && !builtin)
           throw new Error("Only built-in plugins can add composer file types")
 
+        if (registry.id === QuestionRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add question renderers")
+
         if (registry.id === Page.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add pages")
+
+        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add provider setup forms")
 
         let active = toolRenderer
         let claimed: string | undefined

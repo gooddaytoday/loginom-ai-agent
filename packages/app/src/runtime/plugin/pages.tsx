@@ -60,6 +60,7 @@ function PagePending() {
   const route = useCurrentRoute()
   const host = usePluginHost()
   const language = useLanguage()
+
   const loading = () => {
     const target = route()
 
