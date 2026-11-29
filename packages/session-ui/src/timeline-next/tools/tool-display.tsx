@@ -60,7 +60,7 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
 
   const renderer = useToolDisplayRenderer(
-    () => props.tool,
+    props,
     (title) => (
       <ErrorCard
         tool={props.tool}

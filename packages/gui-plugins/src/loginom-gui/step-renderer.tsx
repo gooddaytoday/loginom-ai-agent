@@ -44,6 +44,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("step.label")
     },
     separate: true,
+    matches: (status, metadata) =>
+      Option.isSome(decodeFacts(metadata.loginom)) ||
+      ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
     render: (props) => <Step {...props} />,
   })

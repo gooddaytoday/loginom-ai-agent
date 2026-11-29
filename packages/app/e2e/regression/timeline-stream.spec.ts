@@ -1511,6 +1511,7 @@ test.describe("background work", () => {
 test.describe("compaction", () => {
   test("renders compaction progress, summary, and outcome in order", async ({ page }) => {
     await page.setViewportSize({ width: 480, height: 900 })
+
     const timeline = await setupTimeline(page, {
       settings: { timelineDetail: { ...detailed, notices: { placement: "separate" } } },
       sessionMessages: [user, completed],
@@ -3464,6 +3465,7 @@ for (const width of [1280, 390]) {
                 error: "Loginom connection closed",
               },
             ),
+            toolPart("prt_loginom_profile", "loginom_file_profile", "completed", { path: "sales.csv" }),
             toolPart(
               "prt_loginom_live",
               "loginom_dock_node_apply",
@@ -3486,6 +3488,13 @@ for (const width of [1280, 390]) {
     const failure = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_failure")}"]`)
     const saved = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_save")}"]`)
     const legacyFailure = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_legacy_failure")}"]`)
+    const profile = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_profile")}"]`)
+
+    const activity = page
+      .locator('[data-component="context-tool-group-trigger"]')
+      .and(page.getByLabel(/loginom_file_profile/))
+
+    const profileTitle = profile.locator('[data-slot="basic-tool-tool-title"]')
 
     const details = imported.getByText("Выход 1 · строк: 2400, столбцов: 1", { exact: true })
     const tableRead = imported.getByText("Выход 1 · прочитано 1 из 2400 строк", { exact: true })
@@ -3496,7 +3505,11 @@ for (const width of [1280, 390]) {
     await expect(brief).toHaveAttribute("aria-pressed", "true")
     await expect(imported.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
     await expect(saved.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
-    await expect(legacyFailure.getByText("Шаг Loginom", { exact: true })).toBeVisible()
+    await expect(activity).toBeVisible()
+    await activity.click()
+    await expect(profileTitle).toBeVisible()
+    await expect(profileTitle).toContainText("Вызван `loginom_file_profile`")
+    await expect(legacyFailure.getByText("loginom_dock_node_wait", { exact: true })).toBeVisible()
 
     if (width === 1280) {
       const disclosure = legacyFailure.locator('[data-slot="collapsible-trigger"]')
@@ -3507,6 +3520,7 @@ for (const width of [1280, 390]) {
       await expect(legacyReason).toBeVisible()
     }
 
+    await activity.click()
     await expect(running.getByText("Жду Loginom 12 с", { exact: true })).toBeVisible()
     await expect(running.locator('[data-component="spinner"]')).toBeVisible()
     await expect(
@@ -3563,7 +3577,7 @@ test("Loginom updates the current step when live progress arrives", async ({ pag
   const progress = page.locator(`[data-timeline-part-id="${id}"]`)
 
   await timeline.send(partUpdated(toolPart(id, name, "streaming", {})))
-  await expect(progress.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
+  await expect(page.getByLabel(/loginom_dock_node_wait/)).toBeVisible()
 
   await timeline.send(
     partUpdated(toolPart(id, name, "running", {}, { metadata: { loginomStep: receipts.configuring } })),

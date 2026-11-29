@@ -157,13 +157,19 @@ export interface ToolRendererProps {
 export interface ToolRenderer {
   /**
    * The exact tool name, or a namespace prefix ending in `*`. Native names are reserved.
-   * The timeline picks an exact renderer first, then the longest matching prefix.
+   * The timeline picks an eligible exact renderer first, then the longest eligible matching prefix.
    */
   readonly tool: string
   /** A display title. Use a getter for a localized title. */
   readonly title: string
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
+  /**
+   * Restricts this renderer to calls with matching data. Other calls use the usual renderer and grouping.
+   * @param status - The call's current status.
+   * @param metadata - The call's current metadata.
+   */
+  matches?(status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]): boolean
   /**
    * Return true when the call metadata can explain a failure. The timeline otherwise uses its standard error card.
    * @param metadata - The metadata recorded on the failed tool call.
