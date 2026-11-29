@@ -42,4 +42,4 @@ export default {
   "export.unavailable": "Локальная копия недоступна",
   "export.turnFiles": "Файлы этого хода: {{names}}",
   "export.noFiles": "Файлы не создавались",
-} satisfies Record<keyof typeof en | "step.build.few" | "step.build.many", string>
+} satisfies Record<keyof typeof en, string>
