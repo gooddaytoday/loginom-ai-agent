@@ -197,14 +197,15 @@ export const packageFolders = {
     signal.throwIfAborted()
     return decodeFolderListings(reply, input)
   },
-  async references(input: ReadReferences, signal: AbortSignal) {
-    signal.throwIfAborted()
-    const reply = await request("packages.references", input, undefined, signal)
-    signal.throwIfAborted()
-    const decoded = Schema.decodeUnknownOption(ReferenceResult, { onExcessProperty: "error" })(reply)
-    if (Option.isNone(decoded)) throw Error("LOGINOM_REPLY_INVALID")
-    return decoded.value
-  },
+}
+
+export async function readPackageReferences(input: ReadReferences, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const reply = await request("packages.references", input, undefined, signal)
+  signal.throwIfAborted()
+  const decoded = Schema.decodeUnknownOption(ReferenceResult, { onExcessProperty: "error" })(reply)
+  if (Option.isNone(decoded)) throw Error("LOGINOM_REPLY_INVALID")
+  return decoded.value
 }
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {

@@ -22,7 +22,7 @@ export function registerPackageReferencesRpc(ctx: Pick<Plugin.Context, "location
             const generation = await ServiceHost.packageFolders.generation()
             signal.throwIfAborted()
             if (!generation) return referencesNotChecked("not_connected")
-            return await ServiceHost.packageFolders.references({ sessionID, generation }, signal)
+            return await ServiceHost.readPackageReferences({ sessionID, generation }, signal)
           } catch (error) {
             signal.throwIfAborted()
             const disconnected =
