@@ -172,7 +172,7 @@ async function openQueue(
   revert?: string,
   status: "idle" | "running" = "running",
   model = { id: "queue-model", name: "Queue Model" },
-  config: Pick<WorkspaceInput, "beforeAgentsResponse" | "seed"> = {},
+  config: Pick<WorkspaceInput, "beforeAgentsResponse" | "seed" | "onRpc"> = {},
 ) {
   const options: Parameters<typeof openSession>[1] = {
     name: "SessionQueueRegression",
@@ -802,7 +802,21 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
     const mock = createQueueMock([reference])
 
     mock.rows[0].payload.metadata = { displayText: "", comments: [comment] }
-    const view = await openQueue(page, mock, "queue", undefined, "running", undefined, { seed: { locale: "en" } })
+    let path = "/Other.lgp"
+    let checks = 0
+
+    const view = await openQueue(page, mock, "queue", undefined, "running", undefined, {
+      seed: { locale: "en" },
+      onRpc(request) {
+        if (request.rpcID !== "loginom.package-state" || request.method !== "snapshot") return
+
+        expect(request.body).toEqual({ input: { sessionID } })
+        checks++
+
+        return { output: { open: true, path, staleForSeconds: null } }
+      },
+    })
+
     const chip = page.getByRole("group", { name: `${node.name} · ${node.package}`, exact: true })
 
     await expect(view.rows).toHaveCount(1)
@@ -814,12 +828,29 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
     if (delivery === "remove chip") await chip.getByRole("button", { name: "Remove node", exact: true }).click()
 
     const edit = "Explain the calculation."
+    const submit = delivery === "steer" ? "ControlOrMeta+Enter" : "Enter"
 
     await view.input.fill(edit)
-    await view.input.press(delivery === "steer" ? "ControlOrMeta+Enter" : "Enter")
+
+    if (delivery !== "remove chip") {
+      await view.input.press(submit)
+      await expect(
+        page.getByText("This conversation is linked to a different Loginom package. Remove the node to send."),
+      ).toBeVisible()
+      await expect(view.input).toHaveText(edit)
+      await expect(chip).toBeVisible()
+      await expect(view.rows).toHaveCount(1)
+      expect(checks).toBe(1)
+      expect(mock.prompts).toEqual([])
+      expect(mock.changes).toEqual([])
+      path = node.path
+    }
+
+    await view.input.press(submit)
     await expect(view.input).toHaveText("my existing draft")
     await expect(chip).toHaveCount(0)
     await expect.poll(() => mock.changes).toEqual([{ inboxID: "inb_seed_1", action: "cancel" }])
+    expect(checks).toBe(delivery === "remove chip" ? 0 : 2)
     expect(mock.prompts).toHaveLength(1)
     expect(mock.prompts[0]).toMatchObject({
       delivery: delivery === "steer" ? "steer" : "queue",

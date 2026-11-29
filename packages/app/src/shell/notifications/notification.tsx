@@ -1,9 +1,11 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import { Schema } from "effect"
 import { isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
+import { ComposerNoteHandler } from "@opencode/plugin/gui/builtin"
 import type { ServerSDK } from "@/runtime/server/client"
 import type { Data } from "@opencode/client/solid"
 import { showToast } from "@/shell/notifications/toast"
+import { useOptionalPluginHost } from "@/runtime/plugin/host"
 import { usePlatform } from "@/runtime/platform/platform"
 import en from "@/runtime/i18n/en"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -122,6 +124,7 @@ export function createServerNotificationState(input: {
   const settings = useSettings()
   const language = useLanguage()
   const tabs = useTabs()
+  const plugins = useOptionalPluginHost()
   const disposed = { value: false }
   const connected = createMemo(() => input.sdk.connection.status() === "connected")
 
@@ -470,11 +473,17 @@ export function createServerNotificationState(input: {
 
   const unsub = input.sdk.event.listen((event) => {
     if (event.type === "session.inbox.cancelled" && event.data.reason) {
+      const reason = event.data.reason
+
+      const description = plugins
+        ?.items(ComposerNoteHandler)
+        .map((item) => item.value.deliveryWarning?.(reason))
+        .find((message) => message !== undefined)
+
       showToast({
         variant: "error",
         title: language.t("prompt.toast.promptSendFailed.title"),
-        description:
-          event.data.reason === "loginom.package-changed" ? language.t("prompt.toast.loginomPackageChanged") : undefined,
+        description,
       })
 
       return

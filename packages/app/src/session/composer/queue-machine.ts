@@ -411,6 +411,10 @@ export function editingID(state: QueueState) {
   return editOf(state)?.id
 }
 
+export function editingAttempt(state: QueueState) {
+  return editOf(state)?.pin
+}
+
 function synced(state: LiveQueueState, items: readonly QueuedPrompt[]): QueueTransition {
   if (items === state.items) return unchanged(state)
   const listed = new Set(items.map((item) => item.id))

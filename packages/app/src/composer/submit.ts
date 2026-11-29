@@ -8,6 +8,7 @@ import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt 
 import type {
   ComposerAdapter,
   ComposerDelivery,
+  ComposerQueueEdit,
   ComposerSelection,
   ComposerSession,
   ComposerSubmissionHandle,
@@ -30,6 +31,7 @@ import {
   type SubmitSnapshot,
 } from "./machine"
 import { retryFingerprint } from "./retry"
+import type { ComposerStateTarget } from "./submission-state"
 import {
   SERVER_PROMPT_STATUS,
   transitionPromptStatus,
@@ -89,6 +91,15 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
 
   const run = (effect: ComposerSubmitEffect) => {
     if (effect.type === "done") return effect.done(effect.sent)
+
+    if (effect.type === "edit.check") {
+      void effect.check().then(
+        (sent) => dispatch({ type: "run.settled", attempt: effect.attempt, sent }),
+        () => dispatch({ type: "run.settled", attempt: effect.attempt, sent: false }),
+      )
+
+      return
+    }
 
     if (effect.type === "notify.missing-selection") return input.notify.missingSelection()
 
@@ -279,6 +290,24 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
         }),
       )
     },
+    checkEdit(edit: ComposerQueueEdit) {
+      const adapter = input.adapter
+
+      if (adapter.kind !== "active-session") return
+
+      const session = adapter.session()
+      const signal = noteChecks.signal
+      const unchanged = draftUnchanged(input, adapter.state, session, signal)
+      const isCurrent = () => edit.isCurrent() && unchanged()
+
+      dispatch({
+        type: "edit.check",
+        check: () => checkDraftNotes(input, edit.notes, session, signal, isCurrent),
+        done: (accepted) => {
+          if (accepted && isCurrent()) edit.confirm()
+        },
+      })
+    },
     submitQuote(key: string, comment: string) {
       const adapter = input.adapter
 
@@ -371,6 +400,46 @@ async function runClientCommand(input: ComposerSubmitInput, prompt: Prompt, run:
   await run()
 }
 
+function draftUnchanged(
+  input: ComposerSubmitInput,
+  target: ComposerStateTarget,
+  session: ComposerSession | undefined,
+  signal: AbortSignal,
+) {
+  const draft = () => JSON.stringify([target.current(), target.context.items(), target.mode.current()])
+  const original = draft()
+  const directory = session?.directory
+
+  return () =>
+    !signal.aborted &&
+    (input.adapter.kind !== "active-session" || directory === input.adapter.session().directory) &&
+    draft() === original
+}
+
+async function checkDraftNotes(
+  input: ComposerSubmitInput,
+  notes: readonly Extract<ContextItem, { type: "note" }>[],
+  session: ComposerSession | undefined,
+  signal: AbortSignal,
+  isCurrent: () => boolean,
+) {
+  if (!input.checkNote || !isCurrent()) return false
+
+  for (const note of notes) {
+    const message = await input.checkNote(note, session, signal)
+
+    if (!isCurrent()) return false
+
+    if (message) {
+      input.notify.failed("prompt", new Error(message))
+
+      return false
+    }
+  }
+
+  return true
+}
+
 async function startSession(
   input: ComposerSubmitInput,
   submission: ComposerSubmission,
@@ -385,25 +454,9 @@ async function startSession(
       : []
 
   if (notes.length) {
-    const target = handle.target()
-    const draft = () => JSON.stringify([target.current(), target.context.items(), target.mode.current()])
-    const original = draft()
+    const unchanged = draftUnchanged(input, handle.target(), active, signal)
 
-    if (!input.checkNote) return
-
-    for (const note of notes) {
-      const message = await input.checkNote(note, active, signal)
-
-      if (signal.aborted || draft() !== original) return
-
-      if (message) {
-        input.notify.failed("prompt", new Error(message))
-
-        return
-      }
-    }
-
-    if (input.adapter.kind === "active-session" && active?.directory !== input.adapter.session().directory) return
+    if (!(await checkDraftNotes(input, notes, active, signal, unchanged))) return
   }
 
   input.adapter.beforeSubmit?.()

@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptAttachment } from "@opencode/client/promise"
 import { SessionMessage } from "@opencode/schema/session-message"
-import type { ComposerDelivery, ComposerSession } from "@/composer/adapter"
+import type { ComposerDelivery, ComposerQueue, ComposerSession } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
 import { contextItemKey, type NoteContextItem } from "@/composer/schema"
 import type { ImageAttachmentPart, Prompt } from "@/composer/state"
@@ -18,6 +18,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import {
   createQueueState,
+  editingAttempt,
   editingID,
   isComposerAttachment,
   isPristine,
@@ -465,20 +466,33 @@ export function createSessionQueue(input: {
     return editingID(state()) === id
   }
 
-  return {
-    count: () => view().rows.length,
-    delivery: () => view().delivery,
-    alternate: () => view().alternate,
-    editing: () => view().editing,
-    confirmEdit: (delivery: ComposerDelivery) =>
+  const confirmEdit: ComposerQueue["confirmEdit"] = (delivery, check) => {
+    const attempt = editingAttempt(state())
+
+    if (attempt === undefined) return
+    const notes = draftNotes()
+    const isCurrent = () => editingAttempt(state()) === attempt
+
+    const confirm = () =>
       dispatch({
         type: "edit.confirm",
         delivery,
         reverted: reverted(),
         prompt: clonePrompt(input.draft.current()),
-        notes: draftNotes(),
+        notes,
         ids: queued().map(() => SessionMessage.ID.create()),
-      }),
+      })
+
+    if (notes.length) return check({ notes, isCurrent, confirm })
+    confirm()
+  }
+
+  return {
+    count: () => view().rows.length,
+    delivery: () => view().delivery,
+    alternate: () => view().alternate,
+    editing: () => view().editing,
+    confirmEdit,
     cancelEdit: () => dispatch({ type: "edit.cancel" }),
     editFirst: () => {
       const first = view().rows[0]

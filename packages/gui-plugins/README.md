@@ -174,8 +174,8 @@ Only the process-bound `live` reference is dropped when a stored draft or sent m
 A built-in can call `builtinContext(ctx).screen.attachNote(note)` with durable `data` and register a
 `ComposerNoteHandler` from `@opencode/plugin/gui/builtin`. The host sets the note's `origin` to the calling built-in.
 The handler renders the draft chip and checks its data against the receiving session before sending. A rejection or
-unavailable handler blocks sending and leaves the draft in the composer. The model receives `subject`. The handler's
-data stays in the draft and message metadata.
+unavailable handler blocks sending and leaves the draft in the composer, including when confirming a queued edit.
+The model receives `subject`. The handler's data stays in the draft and message metadata.
 
 When a note action starts outside the conversation, `builtinContext(ctx).tabs.open` can focus the existing session
 and reveal an optional `messageID`. Wait for the matching mounted session before writing to its composer.
@@ -185,6 +185,8 @@ and the public tab API focuses sessions.
 
 When a note depends on state that can change while a prompt waits in the durable inbox, the server must check it
 again at delivery. The Loginom product check reads the current package in the receiving session's Location.
+The optional `deliveryWarning` method translates a server cancellation code the built-in recognizes. The app shows
+a generic send warning when no handler supplies a translation.
 
 ### Quoting selected content
 

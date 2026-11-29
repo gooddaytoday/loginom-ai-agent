@@ -5,6 +5,7 @@ export default {
   "node.stalePackage": "The package state is out of date. Try again when the open package can be verified.",
   "node.differentConversation": "This Loginom node belongs to another conversation. Remove the node to send.",
   "node.sourceUnavailable": "Could not open the original conversation.",
+  "node.deliveryPackageChanged": "The Loginom package changed, closed, or could not be verified before delivery.",
   "window.show": "Show Loginom Window",
   "window.no-window": "There is no Loginom window for this conversation yet.",
   "window.workspace-unavailable": "Unavailable in this workspace.",

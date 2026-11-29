@@ -212,6 +212,11 @@ export const ComposerNoteHandler = Registry.define<{
    * @param signal - Aborts the check when its composer closes.
    */
   check(data: string, session: MountedSession | undefined, signal: AbortSignal): Promise<string | undefined>
+  /**
+   * Translates a server delivery rejection this plugin recognizes.
+   * @param reason - The cancellation reason code returned by the server.
+   */
+  deliveryWarning?(reason: string): string | undefined
 }>("composer.note")
 
 /** Live question data and the host's draft and reply controls. */

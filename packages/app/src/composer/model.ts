@@ -316,7 +316,11 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
       if (!handler || note.data === undefined) return language.t("common.requestFailed")
 
-      return handler.check(note.data, session, signal).catch(() => language.t("common.requestFailed"))
+      try {
+        return await handler.check(note.data, session, signal)
+      } catch {
+        return language.t("common.requestFailed")
+      }
     },
     adapter,
     mode,
@@ -580,7 +584,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
           // the composer value as a new prompt. Enter keeps it queued in
           // place; the alternate action sends it as a steer.
           if (queue?.editing()) {
-            if (!modelLimited()) queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue")
+            if (!modelLimited() && submitView().canSubmit)
+              queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue", submission.checkEdit)
 
             return
           }

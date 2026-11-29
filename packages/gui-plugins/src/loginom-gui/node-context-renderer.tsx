@@ -121,6 +121,9 @@ export const registerNodeContext: Plugin.Setup<typeof definition> = (ctx) => {
         </Show>
       )
     },
+    deliveryWarning(reason) {
+      if (reason === "loginom.package-changed") return ctx.t("node.deliveryPackageChanged")
+    },
     async check(data, session, signal) {
       const context = readNodeContext(data)
 

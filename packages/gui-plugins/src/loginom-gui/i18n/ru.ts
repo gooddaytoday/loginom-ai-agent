@@ -5,6 +5,7 @@ export default {
   "node.stalePackage": "Состояние пакета устарело. Повторите отправку, когда открытый пакет можно будет проверить.",
   "node.differentConversation": "Этот узел Loginom добавлен из другого разговора. Уберите узел, чтобы отправить сообщение.",
   "node.sourceUnavailable": "Не удалось открыть исходный разговор.",
+  "node.deliveryPackageChanged": "Пакет Loginom сменился, закрылся или его не удалось проверить перед отправкой.",
   "window.show": "Показать окно Loginom",
   "window.no-window": "Для этого разговора пока нет окна Loginom.",
   "window.workspace-unavailable": "Недоступно в этом рабочем пространстве",
