@@ -1116,6 +1116,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         try { if(!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))return null; }
         catch { return null; }
       }
+      if((mode==='rebind'||mode==='reconcile')&&!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))
+        throw Error('Saved graph changed before rebinding');
       const rebound=[];
       for(const prior of previous){
         for(const {record:r} of recordsBefore.filter(p=>p.record.workflowId===prior.workflow_ref.workflow_id)){
