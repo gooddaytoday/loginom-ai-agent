@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
@@ -1055,6 +1055,42 @@ describe("loginom local file admission (B2.5a)", () => {
         expect(JSON.stringify(grantedRequests[1].messages)).not.toContain("LOGINOM_SCOPE_DENIED")
         for (const sessionID of [plain, docs]) expect(test.asked(sessionID)).toEqual([])
         expect(test.asked(granted)).toEqual(["loginom_file_admit", "read"])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "file admissions reuse the delivered task ID without reading assistant history",
+    () =>
+      Effect.gen(function* () {
+        yield* preparedDock
+        const test = yield* boot
+        using activePrompt = spyOn(test.sessions, "activePrompt")
+        const paths = Array.from({ length: 12 }, (_, index) => `input-${index}.csv`)
+        yield* Effect.promise(() =>
+          Promise.all(paths.map((file) => Bun.write(path.join(test.dir, file), "amount\n10\n"))),
+        )
+        const run = (tool: string) =>
+          Effect.gen(function* () {
+            const sessionID = yield* test.create()
+            yield* test.wizard(
+              sessionID,
+              "loginom-automation",
+              script(...paths.map((path) => ({ tool, input: { path } })), { text: "end" }),
+            )
+            const requests = yield* test.requests(sessionID)
+            expect(requests).toHaveLength(paths.length + 1)
+            return { sessionID, requests, reads: activePrompt.mock.calls.filter(([id]) => id === sessionID).length }
+          })
+        // Both tools go through the same step preparation and permission checks. Only file admission needs the task ID.
+        const profile = yield* run("loginom_file_profile")
+        const admit = yield* run("loginom_file_admit")
+        expect(test.asked(admit.sessionID).filter((action) => action === "loginom_file_admit")).toHaveLength(
+          paths.length,
+        )
+        expect(JSON.stringify(admit.requests.at(-1)?.messages)).toContain("artifact-")
+        expect(profile.reads).toBeGreaterThan(0)
+        expect(admit.reads).toBe(profile.reads)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

@@ -163,7 +163,9 @@ export default Plugin.define({
     const catalog = await bundled(resources)
     await ctx.skill.transform((editor) => apply(editor, catalog, hub))
     const activePrompt = (sessionID: string) => ctx.session.experimental.activePrompt({ sessionID })
-    const task = async (sessionID: string) => (await activePrompt(sessionID)).user?.id ?? ""
+    // Step preparation records the latest delivered prompt, including a queue entry or steer when it takes over.
+    const tasks = new Map<string, string>()
+    const task = async (sessionID: string) => tasks.get(sessionID) ?? (await activePrompt(sessionID)).user?.id ?? ""
     const attached = (current: Profile, id: unknown) =>
       catalog.some((entry) => entry.id === id) ? next(current, id) : current
     const deliveredProfile = async (
@@ -247,6 +249,7 @@ export default Plugin.define({
     const drop = async (sessionID: string) => {
       const current = runs.get(sessionID)
       runs.delete(sessionID)
+      tasks.delete(sessionID)
       refused.delete(sessionID)
       offered.delete(sessionID)
       deleted.delete(sessionID)
@@ -383,7 +386,6 @@ export default Plugin.define({
       ask: ctx.tool.ask,
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID }),
     })
-    const repeatTasks = new Map<string, string>()
     await ctx.tool.transform((editor) => {
       editor.add(
         repeats.wrap(
@@ -422,7 +424,6 @@ export default Plugin.define({
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.execution.started") void hold(event.data.sessionID)
         else {
-          repeatTasks.delete(event.data.sessionID)
           repeats.reset(event.data.sessionID)
           await drop(event.data.sessionID)
         }
@@ -433,8 +434,8 @@ export default Plugin.define({
       if (dashboard()) return
       const active = await activePrompt(event.sessionID)
       const taskID = active.user?.id ?? ""
-      if (repeatTasks.get(event.sessionID) !== taskID) {
-        repeatTasks.set(event.sessionID, taskID)
+      if (tasks.get(event.sessionID) !== taskID) {
+        tasks.set(event.sessionID, taskID)
         repeats.reset(event.sessionID)
       }
       void hold(event.sessionID)
