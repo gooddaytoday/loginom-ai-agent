@@ -401,8 +401,28 @@ function fixture({release:releaseDriver,type='imports.text',browserRecovery=fals
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,execute,browserRecovery,receiptSequence,
   nodeTargetAdapterFactory:()=>adapter,nodeApplyHandlers:new Map([[type,handler]]),nodeApplyDriverFactory:value=>{context=value;return drivers;},
   onRecord:async e=>{events.push(e);return e;}});
- return {runtime,calls,events,drivers,handler,context:()=>context};
+ return {runtime,calls,events,drivers,handler,adapter,context:()=>context};
 }
+for(const nativeStatus of ['NOT_APPLIED','AMBIGUOUS'])test('check releases a lost first graph gesture only with a no-write receipt: '+nativeStatus,async()=>{
+ const f=fixture();
+ const graph={...graphOf(),nodes:[],interaction_ready:true};
+ const adapter=f.adapter;
+ Object.assign(adapter,{
+  observe:async()=>structuredClone(graph),
+  mutate:async()=>{f.calls.push('dispatch');throw Error('Reply lost');},
+  reconcile:async()=>({completed:true,cleanup_complete:true,receipt:{status:nativeStatus,effect_possible:nativeStatus!=='NOT_APPLIED'}}),
+ });
+ f.runtime.startNodeApply(request());
+ const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+ assert.equal(job.outcome.status,'AMBIGUOUS');
+ assert.equal(f.runtime.hasUnsettledWork(),true);
+ const released=await f.runtime.settleUnappliedStep('apply',graph,{deadline:Date.now()+1000});
+ assert.equal(released,nativeStatus==='NOT_APPLIED');
+ assert.equal(f.runtime.hasUnsettledWork(),!released);
+ assert.equal(f.calls.filter(call=>call==='dispatch').length,1);
+ assert.deepEqual(graph.nodes,[]);
+ if(released)assert.equal(f.runtime.nodeApplyStatus('apply').outcome.status,'NOT_APPLIED');
+});
 const proved=({wizard_closed=false,read_view_restored=false}={})=>()=>({verified:true,cleanup_complete:true,effect_possible:wizard_closed||read_view_restored,
  node_context:{...node,verified:true,surface:'graph',locked:false},graph:graphOf(),cleanup:{wizard_closed,read_view_restored,views_returned:false}});
 
@@ -423,7 +443,8 @@ test('a settled runtime wait exposes the node observed by the target phase, not 
 
 test('execution evidence retains the same runtime ordinal range when polled again', async()=>{
  let ordinal=40;
- const {runtime}=fixture({receiptSequence:{id:'fixture-runtime',next:()=>++ordinal}});
+ const runtimeId='11ee1723-3fb8-4d78-9175-e0ac53bf2af2';
+ const {runtime}=fixture({receiptSequence:{id:runtimeId,next:()=>++ordinal}});
  const input=request();
  runtime.startNodeApply(input);
  const tool='dock_node_wait';
@@ -433,10 +454,10 @@ test('execution evidence retains the same runtime ordinal range when polled agai
   return loginomFeedMetadata(reply,{tool,facts:runtime.nodeFeedFacts(input.operation_id)});
  };
  const first=await project();
- assert.deepEqual(first.evidence,[{kind:'executed',executionId:'exec',scope:'workspace'}]);
- assert.deepEqual(first.receiptOrder,{runtimeId:'fixture-runtime',documentId:'doc',started:41,confirmed:42});
+ assert.deepEqual(first.evidence,[{kind:'executed',executionId:'exec',scope:'activeWorkflow'}]);
+ assert.deepEqual(first.receiptWindow,{runtimeId,documentId:'doc',startSequence:41,confirmedSequence:42});
  assert.equal(++ordinal,43);
- assert.deepEqual((await project()).receiptOrder,first.receiptOrder);
+ assert.deepEqual((await project()).receiptWindow,first.receiptWindow);
 });
 const stop=async(f,phase)=>{
  const key=phase==='read'?'readOutput':'finish',original=f.drivers[key];let first=true;

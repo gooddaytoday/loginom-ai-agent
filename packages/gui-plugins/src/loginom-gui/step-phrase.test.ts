@@ -47,6 +47,21 @@ test("uses the C3.1 node and port facts to identify an import with a read result
   expect(loginomStepPhrase(copy, facts)).toBe("Прочитал таблицу")
 })
 
+test("distinguishes a saved file read from reopening the graph", () => {
+  expect(
+    loginomStepPhrase(copy, {
+      kind: "savedFileRead",
+      scope: "package",
+      nodeCount: 4,
+      workflowGuidMatch: true,
+      file: { mtime: "2026-11-29T12:00:00.000Z", size: 128, hash: "a".repeat(64) },
+    }),
+  ).toBe("Сохранённый файл пакета прочитан · узлов 4")
+  expect(loginomStepPhrase(copy, { kind: "reopenedGraphRead", scope: "activeWorkflow", nodeCount: 4 })).toBe(
+    "Схема сохранённого пакета перечитана · узлов 4",
+  )
+})
+
 test("falls back for an older receipt and distinguishes pending work", () => {
   expect(loginomStepPhrase(copy, decodeFacts(undefined))).toBe("Выполнил шаг в Loginom")
   expect(loginomStepPhrase(copy, decodeFacts({ v: 1, state: "running", kind: "build", nodeCount: 4 }))).toBe(

@@ -64,4 +64,5 @@ export const dict = {
   "verified.executed": "Запуск в рабочем пакете завершён",
   "verified.saved": "Пакет сохранён по пути {{path}}",
   "verified.savedGraphRead": "Схема сохранённого пакета перечитана · узлов {{nodeCount}}",
+  "verified.savedFileRead": "Сохранённый файл пакета прочитан · узлов {{nodeCount}}",
 } satisfies Record<keyof typeof en | "step.build.few" | "step.build.many", string>

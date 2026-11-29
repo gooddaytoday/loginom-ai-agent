@@ -24,7 +24,9 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BuiltinProviderSetup,
   Page,
+  QuestionRenderer,
   ToolRenderer,
   TurnResultRenderer,
   type BuiltinCatalog,
@@ -150,8 +152,12 @@ const inactive = {
 
 const HostContext = createContext<ReturnType<typeof createHost>>()
 
+export function useOptionalPluginHost() {
+  return useContext(HostContext)
+}
+
 export function usePluginHost() {
-  const host = useContext(HostContext)
+  const host = useOptionalPluginHost()
 
   if (!host) throw new Error("Plugin host is unavailable")
 
@@ -827,11 +833,17 @@ function createHost(input: HostInput) {
         if (toolRenderer && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add tool renderers")
 
+        if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add question renderers")
+
         if (registry.id === Page.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add pages")
 
         if (registry.id === TurnResultRenderer.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add turn result renderers")
+
+        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add provider setup forms")
 
         let active = toolRenderer
         let claimed: string | undefined

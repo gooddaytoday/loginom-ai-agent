@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect"
 import { Definition, type gap, Report, request, type summaryFact } from "./app-verified-contract"
-import { LoginomMetadata } from "./loginom-metadata"
+import { decodeLoginomMetadata, type LoginomMetadata } from "./loginom-metadata"
 
 const schema = (value: typeof request | typeof Report) =>
   Schema.toJsonSchemaDocument(value, { referencePolicy: () => undefined }).schema
@@ -12,7 +12,7 @@ export const appVerifiedRpc = {
 } as const
 
 const decodeRequest = Schema.decodeUnknownSync(request)
-const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ generation: Schema.Int, loginom: LoginomMetadata }))
+const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ generation: Schema.Int, loginom: Schema.Unknown }))
 
 type Message = {
   type: string
@@ -28,9 +28,7 @@ type Message = {
   )[]
 }
 
-type Location = { directory: string; workspaceID?: string }
 type SummarySessions = {
-  get(input: { sessionID: string }): Promise<{ id: string; location: Location }>
   turn(input: { sessionID: string; promptID: string }): Promise<readonly Message[]>
 }
 
@@ -39,16 +37,10 @@ const unavailable = (): typeof Report.Type => ({
   notVerified: [{ reason: "promptUnavailable", status: "unconfirmed" }],
 })
 
-export function appVerifiedHandler(sessions: SummarySessions, location: Location) {
+export function appVerifiedHandler(sessions: SummarySessions, ownsSession: (sessionID: string) => Promise<boolean>) {
   return async (value: unknown) => {
     const { sessionID, promptID } = decodeRequest(value)
-    const session = await sessions.get({ sessionID })
-    if (
-      session.id !== sessionID ||
-      session.location.directory !== location.directory ||
-      session.location.workspaceID !== location.workspaceID
-    )
-      return unavailable()
+    if (!(await ownsSession(sessionID))) return unavailable()
     return appVerifiedSummary(await sessions.turn({ sessionID, promptID }), promptID)
   }
 }
@@ -62,7 +54,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
     string,
     {
       fact: typeof summaryFact.Type
-      order?: LoginomMetadata["receiptOrder"]
+      window?: LoginomMetadata["receiptWindow"]
     }
   >()
   for (const message of messages.slice(start + 1)) {
@@ -95,12 +87,14 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       }
       if (part.state.status !== "completed" && part.state.status !== "error") continue
       const receipt = Option.getOrUndefined(decodeReceipt(part.state.metadata))
-      if (receipt?.loginom.state !== "settled") continue
-      const { operationId, attempt, node, status } = receipt.loginom
-      for (const evidence of receipt.loginom.evidence ?? []) {
+      if (!receipt) continue
+      const loginom = decodeLoginomMetadata(receipt.loginom)
+      if (loginom?.state !== "settled") continue
+      const { operationId, attempt, node, status, receiptWindow } = loginom
+      for (const evidence of loginom.evidence ?? []) {
         if (evidence.kind !== "executed" && status !== "SUCCEEDED") continue
         const key = JSON.stringify([
-          receipt.loginom.receiptOrder?.runtimeId ?? receipt.generation,
+          receiptWindow?.runtimeId ?? receipt.generation,
           evidence.kind,
           ...(evidence.kind === "executed"
             ? [evidence.executionId]
@@ -108,7 +102,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
         ])
         if (!facts.has(key))
           facts.set(key, {
-            order: receipt.loginom.receiptOrder,
+            window: receiptWindow,
             fact: {
               evidence,
               source: { operationId, attempt, messageID: message.id, toolCallID: part.id, nodeGuid: node?.guid },
@@ -120,15 +114,19 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
 
   const entries = [...facts.values()]
   const saves = entries
-    .filter(({ fact, order }) => fact.evidence.kind === "saved" && order !== undefined)
-    .sort((left, right) => (right.order?.confirmed ?? 0) - (left.order?.confirmed ?? 0))
+    .filter(({ fact, window }) => fact.evidence.kind === "saved" && window !== undefined)
+    .sort((left, right) => (right.window?.confirmedSequence ?? 0) - (left.window?.confirmedSequence ?? 0))
   const linked = entries.map((entry): typeof summaryFact.Type => {
-    const { fact, order } = entry
-    if (fact.evidence.kind !== "executed" || !order) return fact
+    const { fact, window } = entry
+    if (fact.evidence.kind !== "executed" || !window) return fact
     for (const save of saves) {
-      if (save.order?.runtimeId !== order.runtimeId || save.order.documentId !== order.documentId) continue
+      if (save.window?.runtimeId !== window.runtimeId || save.window.documentId !== window.documentId) continue
       const timing =
-        order.confirmed < save.order.started ? "before" : order.started > save.order.confirmed ? "after" : undefined
+        window.confirmedSequence < save.window.startSequence
+          ? "before"
+          : window.startSequence > save.window.confirmedSequence
+            ? "after"
+            : undefined
       if (timing) return { ...fact, relativeToSave: { timing, source: save.fact.source } }
     }
     return fact

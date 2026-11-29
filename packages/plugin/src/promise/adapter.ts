@@ -514,6 +514,7 @@ export function fromPromise(plugin: Plugin) {
             scan: (options) => run(host.storage.scan(options)),
           },
           tool: {
+            ask: (form, context, signal) => Effect.runPromiseWith(runtime)(host.tool.ask(form, context), { signal }),
             reload: () => run(host.tool.reload()),
             list: () =>
               run(host.tool.list()).then((tools) =>
@@ -651,6 +652,10 @@ export function fromPromise(plugin: Plugin) {
             context: adaptApiMethod(SessionEndpoints["session.context"], host.session.context),
             turn: async ({ sessionID, promptID }) =>
               run(host.session.turn({ sessionID: Session.ID.make(sessionID), promptID: SessionMessage.ID.make(promptID) })),
+            experimental: {
+              activePrompt: ({ sessionID }) =>
+                run(host.session.experimental.activePrompt({ sessionID: Session.ID.make(sessionID) })),
+            },
             instructions: {
               entry: {
                 list: adaptApiMethod(

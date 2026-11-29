@@ -76,6 +76,8 @@ function completedTitle(copy: Copy, input: PhraseFact, pending = false) {
         return copy.t("verified.saved", { path: input.path })
       case "reopenedGraphRead":
         return copy.t("verified.savedGraphRead", { nodeCount: input.nodeCount })
+      case "savedFileRead":
+        return copy.t("verified.savedFileRead", { nodeCount: input.nodeCount })
     }
   }
 

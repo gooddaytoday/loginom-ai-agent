@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { dockToolResult } from "../src/dock"
+import { dockToolResult, prepareOperationId } from "../src/dock"
+import type { LoginomMetadataFields } from "../src/loginom-metadata"
 
 const receipt = { operation_id: "operation", state: "settled", status: "SUCCEEDED" }
 const node = { guid: "node-guid", label: "Фильтр", type: "transform.filter_data" }
@@ -63,7 +64,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     persistence: "saved_through",
     save: { operationId: "save", path: "/package.lgp", throughStep: { operationId: "operation", label: "Фильтр" } },
   }
-  const manualEdits = [
+  const edits = [
     { kind: "node_added", node: { ...node, position: { x: 0, y: 0 } } },
     { kind: "node_removed", node: { ...node, position: { x: 3, y: 8 } } },
     { kind: "node_renamed", guid: node.guid, from: node.label, to: "Новый фильтр" },
@@ -75,11 +76,12 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
       targetLabel: node.label,
     },
   ]
+  const manualEdits = { edits, omitted: 2 }
   const savedPackageGraph = {
     saveOperationId: "save",
     packagePath: "/package.lgp",
     status: "compared",
-    scope: "active_workflow",
+    scope: "activeWorkflow",
     savedLabels: [{ nodeId: node.guid, label: "Новый фильтр" }],
     changes: [
       { kind: "node_missing", nodeId: "missing", before: "Источник" },
@@ -97,68 +99,119 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     uncheckedSorting: ["another-sort"],
     renameAttribution: "observed_during_save",
   }
-  const saved = { kind: "saved", path: "/package.lgp" }
-  const graph = { kind: "reopenedGraphRead", nodeCount: 3, scope: "activeWorkflow" }
+  const runtimeEvidence = [
+    { kind: "tableRead", port: 0, portGuid: "port-guid", rowsRead: 2, rowCount: 5, executionId: "exec" },
+    { kind: "executed", executionId: "exec", scope: "activeWorkflow" },
+    { kind: "saved", path: "/package.lgp" },
+    { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" },
+  ]
+  const receiptWindow = {
+    runtimeId: "e27791d5-b776-4f78-8fea-a93aefc13028",
+    documentId: "document",
+    startSequence: 8,
+    confirmedSequence: 9,
+  }
+  const host = {
+    evidence: [
+      {
+        kind: "savedFileRead",
+        nodeCount: 2,
+        scope: "package",
+        workflowGuidMatch: true,
+        file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
+      },
+    ],
+    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "unknown" },
+    packageVariables: {
+      source: "saved",
+      definitionsCoverage: "complete",
+      defaultsCoverage: "unavailable",
+      usagesCoverage: "partial",
+      definitions: [{ name: "Region", type: "String" }],
+      defaults: null,
+      usages: [],
+    },
+  } as const
+  const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
   const updates = [
     { busy },
-    { receipt: { ...feed, state: "settled" as const, evidence: [saved] } },
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
-    { receipt: { ...feed, state: "settled" as const, evidence: [saved, graph] } },
+    { kind: "save", evidence: runtimeEvidence, receiptWindow },
   ]
   const result = updates.reduce((current, update) => withLoginomMetadata(current, update), reply(receipt, feed))
-  expect(await dockToolResult(result, 4)).toEqual({
+  const loginom = {
+    ...feed,
+    busy,
+    step,
+    manualEdits,
+    verificationStale: true,
+    savedPackageGraph,
+    ...host,
+    kind: "save",
+    evidence: [...runtimeEvidence, ...host.evidence],
+    receiptWindow,
+    agentCopy,
+  }
+  expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThanOrEqual(16 * 1024)
+  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host, agent: { agentCopy } })).toEqual({
     content: JSON.stringify(receipt),
-    metadata: {
-      generation: 4,
-      loginom: {
-        ...feed,
-        busy,
-        step,
-        manualEdits,
-        verificationStale: true,
-        savedPackageGraph,
-        evidence: [saved, graph],
-      },
-    },
+    metadata: { generation: 4, loginom },
   })
 })
 
-test("Dock rejects a field that exceeds its own UTF-8 budget even when the block fits", async () => {
-  const invalid = [
-    {
-      busy: {
-        version: 1,
-        windowId: "32ef40ff-08d2-476a-ad73-1ef3feb17ce8",
-        operationId: "a".repeat(256),
-        active: true,
-      },
-    },
-    {
-      step: {
-        outcome: "completed",
-        retryAvailable: false,
-        persistence: "saved_through",
-        save: { operationId: "save", path: "Ж".repeat(1024), throughStep: { operationId: "operation", label: "" } },
-      },
-    },
-    { manualEdits: [{ kind: "node_renamed", guid: node.guid, from: "", to: "Ж".repeat(2048) }] },
-    { verificationStale: "invalid" },
-    { savedPackageGraph: { status: "unavailable", saveOperationId: "save", packagePath: "Ж".repeat(4096) } },
-  ]
-  for (const field of invalid) {
-    const loginom = { ...feed, ...field }
-    expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThan(16 * 1024)
-    expect(await dockToolResult(reply(receipt, loginom), 4)).toEqual({
-      content: JSON.stringify(receipt),
-      metadata: { generation: 4 },
-    })
-  }
+test("Dock uses the explicit tool call ID for package metadata without a runtime receipt", async () => {
+  const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
+  const host = { packageAccess: { kind: "writable", packagePath: "/copy.lgp" } }
+  const input = { toolCallId: "call_prepare", host, agent }
+  const result = await dockToolResult({ content: [{ type: "text", text: "prepared" }] }, 4, input)
+  expect(result).toEqual({
+    content: "prepared",
+    metadata: { generation: 4, loginom: { v: 1, operationId: "call_prepare", state: "settled", ...host, ...agent } },
+  })
 })
 
-test("Dock accepts older or malformed private metadata without affecting the tool result", async () => {
-  for (const loginom of [undefined, { ...feed, v: 2 }, { ...feed, ports: [{ rowCount: -1 }] }]) {
+test("Dock discards invalid fields individually and lists their names", async () => {
+  const busy = { version: 1, windowId: "32ef40ff-08d2-476a-ad73-1ef3feb17ce8", operationId: "operation", active: true }
+  const ports = [
+    {
+      index: 0,
+      guid: "port",
+      rowCount: 1,
+      columnCount: 1,
+      preview: {
+        schema: [{ index: 0, name: "Amount", type: "integer" }],
+        sample: [[{ type: "integer", value: 42 }]],
+        sampleComplete: true,
+      },
+    },
+  ]
+  const oversizedGraph = { status: "unavailable", saveOperationId: "save", packagePath: "Ж".repeat(4096) }
+  const loginom = {
+    ...feed,
+    busy,
+    ports,
+    verificationStale: null,
+    step: { outcome: "done" },
+    savedPackageGraph: oversizedGraph,
+  }
+  expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThan(16 * 1024)
+  expect(await dockToolResult(reply(receipt, loginom), 4)).toEqual({
+    content: JSON.stringify(receipt),
+    metadata: {
+      generation: 4,
+      loginom: { ...feed, busy, ports, dropped: ["step", "verificationStale", "savedPackageGraph"] },
+    },
+  })
+  expect(await dockToolResult(reply(receipt, { ...feed, ports: [{ rowCount: -1 }] }), 4)).toEqual({
+    content: JSON.stringify(receipt),
+    metadata: { generation: 4, loginom: { ...feed, dropped: ["ports"] } },
+  })
+})
+
+test("Dock keeps tool text on missing or unsupported feed identities", async () => {
+  for (const loginom of [undefined, { ...feed, v: 2 }]) {
     expect(await dockToolResult(reply(receipt, loginom), 4)).toEqual({
       content: JSON.stringify(receipt),
       metadata: { generation: 4 },
@@ -180,6 +233,61 @@ test("Dock enforces the metadata byte budget for multibyte JSON", async () => {
   })
   expect(await dockToolResult(reply(receipt, oversized), 4)).toEqual({
     content: JSON.stringify(receipt),
-    metadata: { generation: 4 },
+    metadata: { generation: 4, loginom: { ...feed, limitations: [], omitted: { limitations: 1 } } },
   })
+})
+
+test("Dock preserves the verified-write step and independent metadata for the same operation", async () => {
+  const step = {
+    outcome: "check_required",
+    retryAvailable: false,
+    reason: "unknown_write",
+    persistence: "unknown",
+    save: null,
+  }
+  const value = reply(receipt, { ...feed, limitations: ["Available"] })
+  const result = await dockToolResult(
+    {
+      ...value,
+      _meta: { ...value._meta, loginomStep: { v: 1, operationId: feed.operationId, state: "settled", step } },
+    },
+    4,
+  )
+  expect(result).toEqual({
+    content: JSON.stringify(receipt),
+    metadata: { generation: 4, loginom: { ...feed, limitations: ["Available"], step } },
+  })
+})
+
+test("Dock keeps valid evidence and producer omissions and reports unknown metadata", async () => {
+  const saved = { kind: "saved", path: "/package.lgp" }
+  const executed = { kind: "executed", scope: "activeWorkflow", executionId: "exec" }
+  const value = reply(receipt, { ...feed, evidence: [saved, null], unknownReceiptField: true })
+  const result = await dockToolResult(value, 4, {
+    toolCallId: "call-1",
+    host: { evidence: [executed, { kind: "unsupportedEvidence" }], omitted: { evidence: 3, limitations: 999 } },
+    agent: { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" }, omitted: { agentCopy: 2 } },
+  })
+  expect(result).toEqual({
+    content: JSON.stringify(receipt),
+    metadata: {
+      generation: 4,
+      loginom: {
+        ...feed,
+        evidence: [saved, executed],
+        agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" },
+        omitted: { evidence: 5, agentCopy: 2 },
+        dropped: ["unknownReceiptField"],
+      },
+    },
+  })
+})
+
+test("local package preparation derives a stable wire ID from arbitrary tool call IDs", () => {
+  expect(prepareOperationId("call:valid-1")).toBe("call:valid-1")
+  const raw = "неподходящий id/" + "x".repeat(150)
+  const first = prepareOperationId(raw)
+  expect(first).toMatch(/^[a-zA-Z0-9_.:-]{1,128}$/)
+  expect(prepareOperationId(raw)).toBe(first)
+  expect(prepareOperationId(raw + "1")).not.toBe(first)
 })

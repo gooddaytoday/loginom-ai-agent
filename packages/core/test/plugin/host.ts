@@ -146,6 +146,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       hook: () => Effect.die("unused shell.hook"),
     },
     tool: overrides.tool ?? {
+      ask: () => Effect.die("unused tool.ask"),
       transform: () => Effect.die("unused tool.transform"),
       reload: () => Effect.die("unused tool.reload"),
       list: () => Effect.die("unused tool.list"),
@@ -195,6 +196,9 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       wait: overrides.session?.wait ?? (() => Effect.die("unused session.wait")),
       context: overrides.session?.context ?? (() => Effect.die("unused session.context")),
       turn: overrides.session?.turn ?? (() => Effect.die("unused session.turn")),
+      experimental: overrides.session?.experimental ?? {
+        activePrompt: () => Effect.die("unused session.experimental.activePrompt"),
+      },
       instructions: overrides.session?.instructions ?? {
         entry: {
           list: () => Effect.die("unused session.instructions.entry.list"),

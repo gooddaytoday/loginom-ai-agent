@@ -60,4 +60,5 @@ export const dict = {
   "verified.executed": "Execution completed in the working package",
   "verified.saved": "Package saved to {{path}}",
   "verified.savedGraphRead": "Saved workflow read back · {{nodeCount}} nodes",
+  "verified.savedFileRead": "Saved package file read · {{nodeCount}} nodes",
 }

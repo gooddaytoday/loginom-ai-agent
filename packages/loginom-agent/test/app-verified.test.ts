@@ -1,29 +1,33 @@
 import { expect, test } from "bun:test"
+import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { appVerifiedHandler, appVerifiedSummary } from "../src/app-verified"
-import type { LoginomEvidence } from "../src/loginom-metadata"
+import type { LoginomEvidence, LoginomMetadata } from "../src/loginom-metadata"
 
 type Evidence = typeof LoginomEvidence.Type
 
 const user = (id: string) => ({ type: "user", id })
-const step = (id: string, operationId: string, evidence: Evidence, receiptOrder?: unknown) => ({
-  type: "assistant",
-  id,
-  content: [
-    {
-      type: "tool" as const,
-      id: `${id}-tool`,
-      name: evidence.kind === "saved" ? "loginom_dock_action_run" : "loginom_dock_node_wait",
-      state: {
-        status: "completed",
-        metadata: {
-          generation: 4,
-          loginom: { v: 1, operationId, state: "settled", status: "SUCCEEDED", evidence: [evidence], receiptOrder },
+const step = (id: string, operationId: string, evidence: Evidence, receiptWindow?: LoginomMetadata["receiptWindow"]) => {
+  const receipt = { operationId, state: "settled", status: "SUCCEEDED" } as const
+  return {
+    type: "assistant",
+    id,
+    content: [
+      {
+        type: "tool" as const,
+        id: `${id}-tool`,
+        name: evidence.kind === "saved" ? "loginom_dock_action_run" : "loginom_dock_node_wait",
+        state: {
+          status: "completed",
+          metadata: {
+            generation: 4,
+            loginom: withLoginomMetadata({}, { receipt, evidence: [evidence], receiptWindow })._meta?.loginom,
+          },
         },
       },
-    },
-  ],
-})
-const executed = { kind: "executed", executionId: "execution", scope: "workspace" } satisfies Evidence
+    ],
+  }
+}
+const executed = { kind: "executed", executionId: "execution", scope: "activeWorkflow" } satisfies Evidence
 const saved = { kind: "saved", path: "/analyst/result.lgp" } satisfies Evidence
 type Gap = ReturnType<typeof appVerifiedSummary>["notVerified"][number]
 const notRequested = (reason: Gap["reason"]): Gap => ({ reason, status: "notRequested" })
@@ -82,16 +86,16 @@ test("save and workspace execution are separate and do not prove the saved versi
 })
 
 test("only disjoint receipt ranges in the same runtime and document prove order relative to Save", () => {
-  const order = { runtimeId: "runtime-one", documentId: "doc" }
-  const launch = (id: string, started: number, confirmed: number, identity = order) =>
-    step(id, id, { ...executed, executionId: id }, { ...identity, started, confirmed })
-  const save = step("save", "save-op", saved, { ...order, started: 20, confirmed: 30 })
+  const order = { runtimeId: "11ee1723-3fb8-4d78-9175-e0ac53bf2af2", documentId: "doc" }
+  const launch = (id: string, startSequence: number, confirmedSequence: number, identity = order) =>
+    step(id, id, { ...executed, executionId: id }, { ...identity, startSequence, confirmedSequence })
+  const save = step("save", "save-op", saved, { ...order, startSequence: 20, confirmedSequence: 30 })
   const history = [
     user("prompt"),
     save,
     launch("old-poll", 10, 19),
     launch("foreign-doc", 31, 35, { ...order, documentId: "other" }),
-    launch("new-runtime", 31, 35, { ...order, runtimeId: "runtime-two" }),
+    launch("new-runtime", 31, 35, { ...order, runtimeId: "11ee1723-3fb8-4d78-9175-e0ac53bf2af3" }),
     launch("overlap", 19, 25),
     launch("new", 31, 35),
   ]
@@ -136,25 +140,34 @@ test("an attempted check without a receipt is unconfirmed, not unrequested", () 
   ])
 })
 
-test("summary RPC reads only the exact session in its Location", async () => {
-  const location = { directory: "/project", workspaceID: "one" }
+test("reading the saved file proves neither a reopened graph nor execution of the saved version", () => {
+  const file = {
+    kind: "savedFileRead",
+    nodeCount: 4,
+    scope: "package",
+    workflowGuidMatch: true,
+    file: { mtime: "2026-11-29T12:00:00.000Z", size: 128, hash: "a".repeat(64) },
+  } satisfies Evidence
+  const result = appVerifiedSummary([user("prompt"), step("read-file", "read-file-op", file)], "prompt")
+  expect(result.facts.map(({ evidence }) => evidence)).toEqual([file])
+  expect(result.notVerified).toContainEqual(notRequested("noReopenedGraphReadReceipt"))
+  expect(result.notVerified).toContainEqual(notRequested("noSavedVersionExecutionReceipt"))
+})
+
+test("summary RPC returns receipts only for an owned session", async () => {
   const input = { sessionID: "session", promptID: "prompt" }
-  const run = (session: { id: string; location: typeof location }) =>
-    appVerifiedHandler(
-      {
-        get: async () => session,
-        turn: async (turn) => {
-          expect(turn).toEqual(input)
-          return [user("prompt"), step("save", "save-op", saved)]
-        },
+  const run = appVerifiedHandler(
+    {
+      turn: async (turn) => {
+        expect(turn).toEqual(input)
+        return [user("prompt"), step("save", "save-op", saved)]
       },
-      location,
-    )(input)
-  expect((await run({ id: input.sessionID, location })).facts.map(({ evidence }) => evidence)).toEqual([saved])
-  for (const foreign of [
-    { id: "another", location },
-    { id: input.sessionID, location: { ...location, workspaceID: "two" } },
-    { id: input.sessionID, location: { ...location, directory: "/another" } },
-  ])
-    expect(await run(foreign)).toEqual({ facts: [], notVerified: [unconfirmed("promptUnavailable")] })
+    },
+    async (sessionID) => sessionID === input.sessionID,
+  )
+  expect((await run(input)).facts.map(({ evidence }) => evidence)).toEqual([saved])
+  expect(await run({ ...input, sessionID: "another" })).toEqual({
+    facts: [],
+    notVerified: [unconfirmed("promptUnavailable")],
+  })
 })
