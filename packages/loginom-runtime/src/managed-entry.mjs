@@ -256,10 +256,11 @@ async function handle(message) {
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
-        onWindowPage: input.desktopWindow ? async (page) => {
+        onWindowPage: async (page) => {
           state.windowPage = page
-          state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
-        } : undefined,
+          if (input.desktopWindow && !login.headless)
+            state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
+        },
         onContextCreated: context => {
           state.browser = context
           observeLoginomReplies(context, new URL(input.connection.url).origin, () => {
@@ -267,11 +268,15 @@ async function handle(message) {
           })
         } })
       state.browser = authenticated.context
-      state.owner.origin = new URL(input.connection.url).origin
+      const loginomUrl = loginomAddress(input.connection.url)
+      const address = new URL(loginomUrl)
+      state.owner.origin = address.origin
+      state.owner.pathname = address.pathname
+      state.owner.account = input.connection.username
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
-        loginomUrl: loginomAddress(input.connection.url),
+        loginomUrl,
         stateDir: input.stateDir,
         agent: "loginom-ai-agent",
         adapterRevision: "1",
@@ -364,6 +369,14 @@ async function handle(message) {
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     if (!state.client) throw Error("LOGINOM_NOT_READY")
+    if (message.operation === "packageAccess") {
+      const { observePackages } = await import("./package-access.mjs")
+      const page = state.windowPage
+      const binding = { origin: state.owner.origin, pathname: state.owner.pathname, account: state.owner.account }
+      const result = page ? await observePackages(page, binding, message.input?.packagePath) : null
+      send({ id: message.id, result })
+      return
+    }
     if (message.operation === "showWindow") {
       send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
       return
@@ -568,11 +581,16 @@ async function handle(message) {
       }, controller.signal))
       const outputFiles = result._meta?.loginom && Array.isArray(result._meta.outputFiles)
         ? result._meta.outputFiles : await state.session.artifactStore.outputFiles(result.structuredContent)
+      const pkg = state.session.metadata.workspacePreparation?.state?.package_ref
+      const packagePath = message.input.name === "dock_prepare" && result.isError !== true
+        && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
+        ? pkg.path : undefined
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
       send({
         id: message.id,
         result: {
           result: outputFiles.length ? { ...result, _meta: { ...result._meta, outputFiles } } : result,
+          ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending: state.bridge.hasUnsettledWork(),
           activeWork: state.bridge.hasActiveWork(),
           ...(writeVerdict ? { writeVerdict } : {}),

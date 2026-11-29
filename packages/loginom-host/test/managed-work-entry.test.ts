@@ -11,7 +11,7 @@ import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
 import { createLoginomHost } from "../src/host"
-import { loginomHostPort } from "../src/host-port"
+import { chatId, loginomHostPort } from "../src/host-port"
 import { LoginomHost } from "../src/adapter"
 import { transport } from "../src/transport"
 import { HostTaskScope } from "../src/task-scope"
@@ -57,6 +57,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     ),
     "runtime/src/browser-window.mjs": await readFile(
       new URL("../../loginom-runtime/src/browser-window.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/package-access.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-access.mjs", import.meta.url),
       "utf8",
     ),
     "runtime/src/resources.mjs": `export async function verifyResources() {
@@ -109,7 +113,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         };
         context.newCDPSession = async () => cdp;
         const page = Object.assign(new EventEmitter(), {
-          isClosed: () => false, context: () => context, evaluate: async () => {},
+          isClosed: () => false, context: () => context, evaluate: async (_fn, { packagePath }) => ({ packages: [{ path: packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
         await onWindowPage?.(page);
@@ -261,6 +265,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
     )
+    const packagePath = "/user/window.lgp"
+    expect(await runtime.request("packageAccess", { packagePath })).toEqual({
+      packages: [{ path: packagePath, readOnly: true }],
+    })
     for (const prepared of [false, true, false]) {
       await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared }))
       expect(await runtime.request("list")).toEqual({
@@ -453,15 +461,22 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   }
   try {
     await waitForKnowledge(host)
-    const run = await LoginomHost.acquire("file-errors")
+    const sessionID = Session.ID.make("ses_file_errors")
+    const run = await LoginomHost.acquire(sessionID)
     if (!run) throw Error("Adapter unavailable")
     await run.scope(
       "bind",
       Schema.decodeUnknownSync(HostTaskScope.Info)({ taskMessageID: "msg_original", profile: "loginom-automation" }),
     )
+    await host.runtime(1, chatId(sessionID))
+    await run.tools()
+    expect(await host.packageAccess({ sessionID, packagePath: "/user/reattached.lgp" })).toEqual({
+      packagePath: "/user/reattached.lgp",
+      kind: "read_only",
+      lockMarker: "unknown",
+    })
     await run.call("dock_prepare", {}, "msg_original")
     await run.tools()
-    const sessionID = Session.ID.make("ses_file_errors")
     const messageID = SessionMessage.ID.make("msg_original")
     type DockPlugin = Parameters<typeof dockTools>[0]["plugin"]
     const captured: { transform?: Parameters<DockPlugin["tool"]["transform"]>[0] } = {}
@@ -476,7 +491,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           reload: async () => undefined,
         },
         model: { list: async () => { throw Error("No model access in fixture") } },
-        session: { context: async () => [] },
+        session: { context: async () => [], get: async () => { throw Error("Unexpected session lookup") } },
       },
       files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
       profiles: directory,
@@ -593,7 +608,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true, checkId: "lost-write" }))
     expect(await privateHost.request("checkStepState", { sessionID: "foreign-chat", operationId: "lost-write" }))
       .toEqual({ state: "unavailable", retryAvailable: false })
-    expect(await privateHost.request("checkStepState", { sessionID: "file-errors", operationId: "lost-write" }))
+    expect(await privateHost.request("checkStepState", { sessionID, operationId: "lost-write" }))
       .toMatchObject({ state: "observed", retryAvailable: true })
     expect(await run.call("dock_node_apply", { operation_id: "next" }, "msg_original")).toMatchObject({ content: [] })
 

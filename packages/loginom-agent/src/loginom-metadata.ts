@@ -1,6 +1,6 @@
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
+import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
 import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
-import { SessionID } from "@opencode/schema/session-id"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -113,15 +113,6 @@ const packagePath = Schema.String.check(
   Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i),
   Schema.makeFilter((path) => !path.split("/").some((part) => part === "." || part === "..")),
 )
-const packageAccess = Schema.Union([
-  Schema.Struct({ packagePath, kind: Schema.Literals(["unavailable", "writable", "other_loginom_session"]) }),
-  Schema.Struct({ packagePath, kind: Schema.Literal("other_conversation"), sessionId: SessionID }),
-  Schema.Struct({
-    packagePath,
-    kind: Schema.Literal("read_only"),
-    lockMarker: Schema.Literals(["not_observed", "unknown"]),
-  }),
-])
 const coverage = Schema.Literals(["complete", "partial", "unavailable"])
 const packageVariables = Schema.Struct({
   source: Schema.Literal("saved"),
@@ -159,7 +150,7 @@ const extensionFields = {
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
-  packageAccess,
+  packageAccess: PackageAccess,
   packageVariables,
   agentCopy,
 }

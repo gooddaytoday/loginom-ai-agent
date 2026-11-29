@@ -35,6 +35,7 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
+import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
 import {
   classify,
@@ -615,6 +616,14 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
         call.signal.throwIfAborted()
         return { busy: await LoginomHost.busy(sessionID) }
+      },
+    })
+    await ctx.rpc.register(packageAccessRpc, {
+      recheck: async (input) => {
+        await ctx.session.get({ sessionID: input.sessionID })
+        const value = await ServiceHost.recheckPackage(input).catch(() => undefined)
+        return (await visiblePackageAccess(value, (sessionID) => ctx.session.get({ sessionID })))
+          ?? { packagePath: input.packagePath, kind: "unavailable" as const }
       },
     })
     // A dashboard's folder before its chat (B2.9h): Desktop and the CLI ask on the Location of their own working directory.

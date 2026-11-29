@@ -528,7 +528,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     const loginStarted = performance.now()
     await phase({ phase: "login", status: "starting", attempt: attempt + 1 })
     const page = context.pages()[0] ?? (await context.newPage())
-    if (!headless) await onWindowPage?.(page)
+    await onWindowPage?.(page)
     let rejected = false, result
     try {
       try {
