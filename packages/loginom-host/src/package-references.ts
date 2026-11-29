@@ -24,7 +24,7 @@ const CopyState = Schema.Struct({
   })),
 })
 
-export async function readReferenceTarget(root: string, input: ReadReferences, signal: AbortSignal) {
+export async function readReferenceTarget(root: string, input: ReadReferences, signal?: AbortSignal) {
   const chat = createHash("sha256").update(input.sessionID).digest("hex")
   const file = join(root, "runtime", "generations", String(input.generation), "chats", chat, "package-copy.json")
   const content = await readFile(file, { encoding: "utf8", signal }).catch((error: NodeJS.ErrnoException) => {

@@ -130,17 +130,16 @@ afterEach(async () => {
   await Promise.all(scratch.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-test("uses only the session's confirmed C3.17 replacement source in the current generation", async () => {
+test("reads only the current generation's session copy and rejects a pending transaction", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-references-"))
   scratch.push(root)
   const sessionID = SessionID.create()
   const chat = createHash("sha256").update(sessionID).digest("hex")
   const file = join(root, "runtime", "generations", "7", "chats", chat, "package-copy.json")
-  const version = "/analyst/Исходный — v2.lgp"
   const signal = new AbortController().signal
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify({ versions: {}, backups: {}, copy: { original: originalPath, path: copyPath, version } }))
-  expect(await readReferenceTarget(root, { sessionID, generation: 7 }, signal)).toEqual({ originalPath, copyPath: version })
+  await writeFile(file, JSON.stringify({ copy: { original: originalPath, path: copyPath } }))
+  expect(await readReferenceTarget(root, { sessionID, generation: 7 }, signal)).toEqual({ originalPath, copyPath })
   expect(await readReferenceTarget(root, { sessionID, generation: 8 }, signal)).toBeUndefined()
   expect(await readReferenceTarget(root, { sessionID: SessionID.create(), generation: 7 }, signal)).toBeUndefined()
   await writeFile(file, JSON.stringify({ pending: { action: "replace-original" }, copy: { original: originalPath, path: copyPath } }))

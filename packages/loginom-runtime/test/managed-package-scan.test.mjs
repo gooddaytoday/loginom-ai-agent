@@ -7,15 +7,21 @@ import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import test from "node:test"
+import { pathToFileURL } from "node:url"
 
-async function loginomFixture({ candidate, keepOpen }) {
-  const { runInNewContext } = await import("node:vm")
-  const { default: assert } = await import("node:assert/strict")
-  assert.equal(keepOpen, true)
+async function loginomFixture(evidence, logoutFails) {
+  const { runInNewContext } = require("node:vm")
+  const assert = require("node:assert/strict")
+  const { appendFile } = require("node:fs/promises")
+  let url, loggedIn = true
+  class PrivilegeError extends Error {}
   const archive = [0x50, 0x4b, 0x03, 0x04, 0xff]
   const storage = {
     FileInfoList: {
-      GetDirectoryItems: () => [],
+      GetDirectoryItems(path) {
+        if (path === "/common/denied/") throw new PrivilegeError()
+        return []
+      },
       GetFileInfoItemsEx: () => [{ FileName: "Example.lgp", Time: "2026-01-02T03:04:05Z", Size: archive.length }],
     },
     GetFileInfo(path) {
@@ -28,30 +34,55 @@ async function loginomFixture({ candidate, keepOpen }) {
       return { ReadBuffer: (output) => output.set(archive) }
     },
   }
-  const connection = { Connected: true, UserName: candidate.username, Session: { get_FileStorage: () => storage } }
-  const app = {
-    FServerConnection: connection,
-    FMainForm: { FMapTree: { FServerConnection: connection } },
-    LogOut() {
-      this.FServerConnection = null
-      this.FMainForm = null
+  const connection = { Connected: true, UserName: "fixture", Session: { get_FileStorage: () => storage } }
+  const app = { get FMainForm() { return loggedIn ? { FMapTree: { FServerConnection: connection } } : undefined } }
+  const evaluate = (fn, input) => runInNewContext(`(${fn})(input)`, {
+    Date, btoa, input, location: new URL(url), ReleaseObject: () => {},
+    document: { querySelectorAll: () => [] },
+    bg: {
+      EPrivilege: PrivilegeError,
+      app: { Application: { FInstance: app } },
+      TBGFileOpenMode: { fomRead: 0 },
+      selectAllAsync: (items) => (consume) => consume(items),
+      forEach: (items, consume) => items.forEach(consume),
     },
-  }
+  })
   const page = {
-    evaluate: (fn, input) => runInNewContext(`(${fn})(input)`, {
-      Date, btoa, input, location: new URL(candidate.url), ReleaseObject: () => {},
-      bg: {
-        app: { Application: { FInstance: app } },
-        TBGFileOpenMode: { fomRead: 0 },
-        selectAllAsync: (items) => (consume) => consume(items),
-        forEach: (items, consume) => items.forEach(consume),
+    goto: (destination) => { url = destination },
+    url: () => url,
+    evaluate,
+    waitForFunction: async (fn, input) => {
+      assert.ok(evaluate(fn, input))
+      return { dispose: async () => {} }
+    },
+    locator: (selector) => ({
+      or: () => ({ first: () => ({ waitFor: async () => {} }) }),
+      isVisible: async () => loggedIn,
+      click: async () => {
+        assert.equal(loggedIn, true)
+        if (selector.includes("btnLogOut")) {
+          if (logoutFails) throw Error("Fixture refused logout")
+          loggedIn = false
+          await appendFile(evidence, "logout\n")
+        } else assert.match(selector, /btnAvatar/)
+      },
+      waitFor: async ({ state }) => {
+        assert.equal(loggedIn, false)
+        assert.match(selector, state === "visible" ? /edtUsername/ : /btnAvatar/)
       },
     }),
   }
-  return { context: { pages: () => [page], async close() { assert.equal(app.FServerConnection, null) } } }
+  return {
+    addInitScript: async () => {},
+    pages: () => [page],
+    close: () => appendFile(evidence, "browser closed\n"),
+  }
 }
 
-test("managed scan serves package storage over IPC without a workspace client", { timeout: 20_000 }, async (context) => {
+for (const logoutFails of [false, true]) test(
+  logoutFails ? "managed scan refuses a close ACK when guarded logout fails"
+    : "managed scan serves read-only storage over IPC and confirms logout before close",
+  { timeout: 20_000 }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "managed-package-scan-"))
   let child, exited
   context.after(async () => {
@@ -60,6 +91,11 @@ test("managed scan serves package storage over IPC without a workspace client", 
   })
   const node = basename(process.execPath)
   const browser = "browser-fixture"
+  const evidence = join(directory, "browser-events")
+  const fixture = pathToFileURL(join(directory, "playwright-fixture.cjs"))
+  await writeFile(fixture, `exports.chromium = {
+    launchPersistentContext: () => (${loginomFixture})(${JSON.stringify(evidence)}, ${logoutFails})
+  };`)
   await copyFile(process.execPath, join(directory, node), constants.COPYFILE_FICLONE)
   await writeFile(join(directory, browser), "")
   const files = await Promise.all([node, browser].map(async (path) => ({
@@ -68,16 +104,11 @@ test("managed scan serves package storage over IPC without a workspace client", 
   await writeFile(join(directory, "resource-manifest.json"), JSON.stringify({
     protocol: 1, nodeVersion: process.versions.node, node, browser, files,
   }))
-  const loginom = new URL("../src/connection-check.mjs", import.meta.url).href
   const preload = `import { registerHooks } from 'node:module';
-    registerHooks({ load(url, context, nextLoad) {
-      if (url === ${JSON.stringify(loginom)})
-        return { format: 'module', shortCircuit: true, source: ${JSON.stringify(
-          `export const loginBrowser = ${loginomFixture};
-          export const loginomAddress = String;
-          export const reauthenticateReloadedPage = () => { throw Error("unexpected login recovery") };`
-        )} };
-      return nextLoad(url, context);
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      if (specifier === 'playwright-core')
+        return { url: ${JSON.stringify(fixture.href)}, format: 'commonjs', shortCircuit: true };
+      return nextResolve(specifier, context);
     } });`
   child = fork(new URL("../src/managed-entry.mjs", import.meta.url), [], {
     execPath: join(directory, node),
@@ -103,7 +134,16 @@ test("managed scan serves package storage over IPC without a workspace client", 
     { kind: "package", name: "Example.lgp", path: "/common/Example.lgp", sizeBytes: 5, modifiedAt: "2026-01-02T03:04:05.000Z" },
   ] } })
   assert.deepEqual(archive, { id: "packageRead", result: "UEsDBP8=" })
+  assert.deepEqual(await request("packageList", "/common/denied"), {
+    id: "packageList", error: "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED",
+  })
+  assert.deepEqual(await request("packageRead", "/other/Example.lgp"), {
+    id: "packageRead", error: "LOGINOM_PACKAGE_FOLDER_INVALID",
+  })
   assert.deepEqual(await request("list"), { id: "list", error: "LOGINOM_REQUEST_INVALID" })
-  assert.deepEqual(await request("close"), { id: "close", result: { closed: true } })
-  assert.deepEqual(await exited, [0, null])
+  assert.deepEqual(await request("close"), logoutFails
+    ? { id: "close", error: "LOGINOM_RUNTIME_CLEANUP_FAILED" }
+    : { id: "close", result: { closed: true } })
+  assert.equal(await readFile(evidence, "utf8"), logoutFails ? "browser closed\n" : "logout\nbrowser closed\n")
+  assert.deepEqual(await exited, [logoutFails ? 1 : 0, null])
 })

@@ -4,11 +4,14 @@
 import { join } from "node:path"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
+import { Schema } from "effect"
 import { grants, next, permits, type Grant, type Profile } from "./access"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
@@ -16,8 +19,6 @@ import { Dashboard } from "./dashboard"
 import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
-import { Definition as PackageReferences } from "./package-references-contract"
-import { packageReferencesHandlers } from "./package-references"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
 import { fileTools } from "./file-profile"
@@ -45,6 +46,12 @@ import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
 
 export { Dashboard }
+export { registerWindowRpc } from "./browser-window"
+export { registerPackageReferencesRpc } from "./package-references"
+export { modelServerHandlers } from "./model-server"
+export { modelServerFetch } from "./model-server-network"
+export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 
 // The wizard's RPC: grant a profile to one prompt and admit it. The UI is stage C.
 const runner = {
@@ -85,6 +92,28 @@ const preflight = {
   events: {},
 } as const
 
+const writeOutcome = {
+  id: "loginom.write-outcome",
+  methods: {
+    check: {
+      input: Schema.toStandardSchemaV1(WriteOutcomeInput),
+      output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
+  },
+  events: {},
+} as const
+
+const loginomStep = {
+  id: "loginom.step",
+  methods: {
+    checkState: {
+      input: Schema.toStandardSchemaV1(StepCheckRequest),
+      output: Schema.toStandardSchemaV1(StepCheckResult),
+    },
+  },
+  events: {},
+} as const
+
 // Prompt metadata key that carries the wizard's one-time token to the `prompt` hook; the hook removes it.
 const token = "loginom.runner"
 // Permission request metadata key of the product's own check of the rules (B2.6b).
@@ -112,10 +141,8 @@ const permission = {
   events: {},
 } as const
 
-export const pluginID = "loginom.product"
-
-export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
-  id: pluginID,
+export default Plugin.define({
+  id: "loginom.product",
   setup: async (ctx) => {
     // Access grants (G1), keyed by the exact session ID: a subsession, a fork and a scheduled wake run in another
     // session or arrive as a new prompt, so none of them inherits a grant. A grant lives for one task, as in 0.4: from the
@@ -187,7 +214,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     const hold = (sessionID: string) => {
       const current = runs.get(sessionID)
       if (current) return current.lease
-      const endTurn = ServiceHost.connectionSettings.holdTurn()
+      const endTurn = ServiceHost.connectionSettings.holdTurn(sessionID)
       const lease = dashboard()
         ? Promise.resolve(undefined)
         : ServiceHost.acquire(sessionID).then(
@@ -346,7 +373,10 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const repeats = repeatGuard(async () => (await ctx.tool.list()).find((tool) => tool.id === "question"))
+    const repeats = repeatGuard({
+      ask: ctx.tool.ask,
+      interrupt: (sessionID) => ctx.session.interrupt({ sessionID }),
+    })
     await ctx.tool.transform((editor) => {
       editor.add(
         repeats.wrap(
@@ -431,7 +461,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       hide(event)
     })
     await ctx.tool.hook("execute.before", async (event) => {
-      if (!repeats.tracks(event.tool)) repeats.reset(event.sessionID)
+      repeats.before(event.sessionID, event.tool)
       await bound(event.sessionID)
       if (!permits(profile(event.sessionID), event.tool))
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
@@ -524,7 +554,15 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return { granted: true }
       },
     })
-    await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    await ctx.rpc.register(loginomStep, {
+      checkState: async (input, call) => {
+        await bound(input.sessionID)
+        await ctx.session.get({ sessionID: input.sessionID })
+        call.signal.throwIfAborted()
+        return ServiceHost.checkStepState(input)
+      },
+    })
+    const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
     await ctx.rpc.register(preflight, {
       check: async (value) => {
         const code = await ServiceHost.preflight((value as { automation: boolean }).automation)
@@ -542,7 +580,14 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(Packages, packageListHandlers())
-    await ctx.rpc.register(PackageReferences, packageReferencesHandlers(ownsSession))
+    await ctx.rpc.register(writeOutcome, {
+      check: async (input, call) => {
+        await bound(input.sessionID)
+        await ctx.session.get({ sessionID: input.sessionID })
+        call.signal.throwIfAborted()
+        return ServiceHost.checkWriteOutcome(input)
+      },
+    })
     await ctx.rpc.register(permission, {
       conversation: async (value, call) => {
         const input = value as { sessionID: string; requestID: string }
@@ -580,7 +625,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
 
+    const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
+      void settingsRpc.events.emit(outcome, event).catch(() => undefined)
+    })
     return async () => {
+      unsubscribeApplication()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

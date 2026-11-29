@@ -69,7 +69,11 @@ async function nativeRows(page, input) {
 // Open the same Files window as dock_storage_list, then let its controller
 // navigate and load its FileStore. Reading the store includes virtualized rows.
 async function filesRows(page, input) {
-  await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({ timeout: 8000 })
+  const alreadyOpen = await page.evaluate(() => {
+    const workspace = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace
+    return workspace?.getActiveTab?.()?.Controller?.FController?.constructor?.name === "FileStorageForm"
+  })
+  if (!alreadyOpen) await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({ timeout: 8000 })
   const ready = await page.waitForFunction(({ origin, username }) => {
     const main = globalThis.bg?.app?.Application?.FInstance?.FMainForm
     const connection = main?.FMapTree?.FServerConnection
@@ -138,11 +142,12 @@ function listing(folder, rows, slow, validPath) {
   return { folder, entries: [...directories, ...packages], slow }
 }
 
-async function readPackageFolder(page, input, signal, validPath) {
+async function readPackageFolder(page, input, signal, scanPath) {
+  const validPath = scanPath ?? isPackageFolder
   if (!validPath(input.folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
   try {
     const rows = await bounded(() => nativeRows(page, input), 15_000, signal)
-    if (rows === "denied") throw Error(denied)
+    if (scanPath && rows === "denied") throw Error(denied)
     return listing(input.folder, rows, false, validPath)
   } catch (error) {
     signal?.throwIfAborted()
@@ -185,43 +190,51 @@ async function readPackageFile(page, { path, origin, username }, signal) {
   return bytes
 }
 
-export async function openPackageStorage({ login, origin, username, signal, scan = false }) {
-  const { context } = await login()
-  const page = context.pages()[0]
-  const validPath = scan ? (path) => typeof path === "string" && path.length <= 1024 && path.isWellFormed()
-    && packageStoragePath.test(path) && [username, "common"].includes(path.split("/")[1]) : isPackageFolder
+export function packageScanStorage(page, { origin, username, signal }) {
+  const validPath = (path) => typeof path === "string" && path.length <= 1024 && path.isWellFormed()
+    && packageStoragePath.test(path) && [username, "common"].includes(path.split("/")[1])
   return {
     list: (folder) => readPackageFolder(page, { folder, origin, username }, signal, validPath),
     read: (path) => {
       if (!validPath(path) || !/\.lgp$/i.test(path)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       return readPackageFile(page, { path, origin, username }, signal)
     },
-    async close() {
-      try {
-        const loggedOut = await bounded(() => page.evaluate(async ({ origin, username }) => {
-          const app = globalThis.bg?.app?.Application?.FInstance
-          const connection = app?.FMainForm?.FMapTree?.FServerConnection
-          if (location.origin !== origin || connection?.Connected !== true || connection.UserName !== username) return false
-          await app.LogOut()
-          return !app.FServerConnection && !app.FMainForm
-        }, { origin, username }), 6000)
-        if (!loggedOut) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
-      } catch {
-        throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
-      } finally {
-        await context.close().catch(() => { throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED") })
-      }
-    },
   }
 }
 
-export async function withPackageFolderSession(input) {
-  const storage = await openPackageStorage(input)
-  try {
-    const started = performance.now()
-    const listing = await storage.list(input.folder)
-    return { listing, readMs: Math.round(performance.now() - started) }
-  } finally {
-    await storage.close()
+const maxSearchFolders = 40
+const maxSearchMs = 60_000
+
+export async function readPackageFolders(page, { folder, query, origin, username, signal, deadline = Infinity }) {
+  const remaining = Math.max(1, Math.min(maxSearchMs, deadline - Date.now()))
+  const budget = AbortSignal.timeout(remaining)
+  const reading = signal ? AbortSignal.any([signal, budget]) : budget
+  if (query === undefined) {
+    return { listings: [await readPackageFolder(page, { folder, origin, username }, reading)], skippedFolders: [], truncated: false }
   }
+  const listings = [], skippedFolders = []
+  const pending = [folder]
+  const normalize = text => text.normalize("NFC").toLocaleLowerCase("ru")
+  const match = normalize(query.trim())
+  let attempted = 0
+  while (pending.length && attempted < maxSearchFolders) {
+    const current = pending.pop()
+    attempted++
+    try {
+      const listing = await readPackageFolder(page, { folder: current, origin, username }, reading)
+      for (const entry of listing.entries.filter(entry => entry.kind === "folder").reverse()) pending.push(entry.path)
+      listings.push({ ...listing, entries: listing.entries.filter(entry =>
+        entry.kind === "package" && normalize(entry.name).includes(match)) })
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (budget.aborted && error === budget.reason) {
+        if (current === folder) throw Error(unavailable)
+        return { listings, skippedFolders, truncated: true }
+      }
+      if (current === folder || error?.message !== unavailable) throw error
+      skippedFolders.push(current)
+    }
+  }
+  signal?.throwIfAborted()
+  return { listings, skippedFolders, truncated: pending.length > 0 || skippedFolders.length > 0 }
 }

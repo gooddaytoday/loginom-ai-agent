@@ -22,7 +22,12 @@ import {
   type StoreOptions,
   type Workspaces,
 } from "@opencode/plugin/gui"
-import { deliverBuiltinDeepLink, type BuiltinLayout, type BuiltinLocale } from "@opencode/plugin/gui/builtin"
+import {
+  BuiltinProviderSetup,
+  deliverBuiltinDeepLink,
+  type BuiltinLayout,
+  type BuiltinLocale,
+} from "@opencode/plugin/gui/builtin"
 import {
   createComponent,
   createMemo,
@@ -78,6 +83,8 @@ export {
 } from "@opencode/plugin/gui"
 
 export { Schema }
+
+export { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 
 type PluginHost = ReturnType<typeof usePluginHost>
 
@@ -241,6 +248,26 @@ export function mountPluginHost(input?: {
   }
 }
 
+export async function canAddProviderSetup(builtin: boolean) {
+  const host = mountPluginHost(builtin ? { builtins: new Set(["fixture"]) } : undefined)
+  const registered = Promise.withResolvers<void>()
+
+  try {
+    host.load((ctx) => {
+      try {
+        ctx.add({ ...BuiltinProviderSetup }, { id: "fixture-setup", title: "Fixture setup", render: () => null })
+      } finally {
+        registered.resolve()
+      }
+    })
+    await registered.promise
+
+    return host.entries(BuiltinProviderSetup.id)
+  } finally {
+    host.unmount()
+  }
+}
+
 /**
  * Mounts the real host over these definitions, before any session mounts, with the HostApis faked at their
  * boundary. Storage is the real persisted store of a desktop window whose reads wait until `release()`; `stored` seeds
@@ -321,6 +348,9 @@ export function mountPlugins(input: {
           )}
         </Show>
         <PluginSlot at="window.bottom" input={{}} />
+        <div data-testid="draft-heading">
+          <PluginSlot at="session.new.heading" input={{}} />
+        </div>
         {input.surface?.()}
       </Show>
     )
@@ -579,6 +609,8 @@ export function mountDashboard(initialLink: typeof Schema.Json.Type) {
       </MemoryRouter>
     ),
   })
+
+  host.release()
 
   return {
     drafts,

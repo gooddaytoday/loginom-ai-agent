@@ -1,28 +1,41 @@
 import { referencesNotChecked } from "@loginom-ai-agent/loginom-host/package-references-contract"
-import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
-import type { SessionID } from "@opencode/schema/session-id"
+import { Location, type Plugin } from "@opencode/plugin/effect"
+import { Effect, Schema } from "effect"
 import { ServiceHost } from "./host"
-import type { Definition } from "./package-references-contract"
+import { Definition } from "./package-references-contract"
 
-export function packageReferencesHandlers(
-  ownsSession: (sessionID: SessionID) => Promise<boolean>,
-  host: Pick<typeof ServiceHost.packageFolders, "generation" | "references"> = ServiceHost.packageFolders,
-): RpcHandlers<typeof Definition> {
-  return {
-    async references({ sessionID }, { signal }) {
-      signal.throwIfAborted()
-      try {
-        if (!(await ownsSession(sessionID))) return referencesNotChecked("no_copy")
-        signal.throwIfAborted()
-        const generation = await host.generation()
-        signal.throwIfAborted()
-        if (!generation) return referencesNotChecked("not_connected")
-        return await host.references({ sessionID, generation }, signal)
-      } catch (error) {
-        signal.throwIfAborted()
-        return referencesNotChecked(error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY"
-          ? "not_connected" : "unavailable")
-      }
-    },
-  }
+export function registerPackageReferencesRpc(ctx: Pick<Plugin.Context, "location" | "rpc" | "session">) {
+  return ctx.rpc.register(Definition, {
+    references: ({ sessionID }) =>
+      Effect.gen(function* () {
+        const session = yield* ctx.session.get({ sessionID }).pipe(Effect.orElseSucceed(() => undefined))
+        if (
+          !session ||
+          !Schema.is(Location.Ref)(session.location) ||
+          session.location.directory !== ctx.location.directory ||
+          session.location.workspaceID !== ctx.location.workspaceID ||
+          session.projectID !== ctx.location.project.id
+        )
+          return referencesNotChecked("no_copy")
+        return yield* Effect.promise(async (signal) => {
+          try {
+            const generation = await ServiceHost.packageFolders.generation()
+            signal.throwIfAborted()
+            if (!generation) return referencesNotChecked("not_connected")
+            return await ServiceHost.packageFolders.references({ sessionID, generation }, signal)
+          } catch (error) {
+            signal.throwIfAborted()
+            const disconnected =
+              error instanceof Error &&
+              [
+                "LOGINOM_HOST_NOT_READY",
+                "LOGINOM_CONFIG_REQUIRED",
+                "LOGINOM_CONNECTION_NOT_READY",
+                "LOGINOM_RECOVERY_REQUIRED",
+              ].includes(error.message)
+            return referencesNotChecked(disconnected ? "not_connected" : "unavailable")
+          }
+        })
+      }),
+  })
 }

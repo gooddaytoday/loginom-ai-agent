@@ -22,6 +22,7 @@ it.live("only reads package references for a conversation in the caller's Locati
     const foreignDirectory = AbsolutePath.make((yield* tmpdirScoped()).path)
     const data = (yield* tmpdirScoped()).path
     const calls: { method: string; input: unknown }[] = []
+    let connected = true
     const result = {
       status: "scanned",
       complete: true,
@@ -40,7 +41,12 @@ it.live("only reads package references for a conversation in the caller's Locati
             ...(await host.connect()),
             request: async (method, input) => {
               calls.push({ method, input })
-              if (method === "connection.status") return { url: "http://127.0.0.1/app/", generation: 17, state: "ready" }
+              if (method === "connection.status")
+                return {
+                  url: "http://127.0.0.1/app/",
+                  generation: connected ? 17 : 0,
+                  state: connected ? "ready" : "unconfigured",
+                }
               if (method === "packages.references") return result
               throw Error(`Unexpected Host request: ${method}`)
             },
@@ -73,11 +79,14 @@ it.live("only reads package references for a conversation in the caller's Locati
       for (const session of [local, foreign, otherWorkspace]) {
         expect(yield* read(session.id)).toMatchObject({ status: "not_checked", reason: "no_copy", packages: [] })
       }
+      connected = false
+      expect(yield* read(own.id)).toMatchObject({ status: "not_checked", reason: "not_connected", packages: [] })
     }).pipe(Effect.provide(locations.get(workspace)))
 
     expect(calls).toEqual([
       { method: "connection.status", input: {} },
-      { method: "packages.references", input: { sessionID: own.id, generation: 17, requestId: expect.any(String) } },
+      { method: "packages.references", input: { sessionID: own.id, generation: 17 } },
+      { method: "connection.status", input: {} },
     ])
     expect(Definition.id).toBe("loginom.package-references")
   }),
