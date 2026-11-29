@@ -115,31 +115,85 @@ test("a saved warning stays visible while polling for the original connection an
   const warning = { ...fresh, revision: 2, generation: 1, failed: true, pendingOutcome: "pendingNotApplied", pendingNotice: "notice" } as const
   const starting = form({ ...warning, state: "starting" })
   expect(view(starting)).toMatchObject({ message: "pendingNotApplied", busy: true })
+
   const stillStarting = transition(starting, {
-    type: "status", attempt: starting.attempt, now: 20_000,
+    type: "status", attempt: starting.attempt, now: 2_000,
     result: { ok: true, value: { ...warning, state: "starting" } },
   })
+
   expect(stillStarting.effects).toMatchObject([{ type: "status" }])
+
   const failure = { ok: false, issue: "unavailable" } as const
+
   const interrupted = transition(stillStarting.state, {
-    type: "status", attempt: stillStarting.state.attempt, now: 21_000,
+    type: "status", attempt: stillStarting.state.attempt, now: 3_000,
     result: failure,
   })
+
   expect(interrupted.effects).toMatchObject([{ type: "status", delay: 1000 }])
   expect(view(interrupted.state)).toMatchObject({ message: "pendingNotApplied", busy: true })
+
   const expired = transition(interrupted.state, {
-    type: "status", attempt: interrupted.state.attempt, now: 35_000,
+    type: "status", attempt: interrupted.state.attempt, now: 16_000,
     result: failure,
   })
+
   expect(expired.effects).toEqual([])
-  const refreshed = transition(expired.state, { type: "application", revision: 2, generation: 1, now: 36_000 })
+
+  const refreshed = transition(expired.state, { type: "application", revision: 2, generation: 1, now: 17_000 })
   expect(refreshed.effects).toMatchObject([{ type: "cancel" }, { type: "status" }])
+
   const ready = transition(refreshed.state, {
-    type: "status", attempt: refreshed.state.attempt, now: 36_000,
+    type: "status", attempt: refreshed.state.attempt, now: 17_000,
     result: { ok: true, value: { ...warning, state: "ready" } },
   }).state
+
   expect(view(ready)).toMatchObject({ connected: { generation: 1 }, message: "pendingNotApplied", canAcknowledge: true })
   expect(transition(ready, { type: "acknowledge" }).effects).toMatchObject([{ type: "acknowledge", id: "notice" }])
+})
+
+test("repeated startup replies for the retained connection time out and allow a retry", () => {
+  const status = { ...fresh, state: "starting", failed: true, pendingOutcome: "pendingNotApplied" } satisfies Status
+  const result = { ok: true, value: status } as const
+  let state = form(status)
+
+  for (const now of [2_000, 7_000, 14_000, 15_500]) {
+    state = transition(state, { type: "status", attempt: state.attempt, now, result }).state
+  }
+
+  expect(view(state)).toMatchObject({ busy: true, issue: undefined })
+
+  const expired = transition(state, { type: "status", attempt: state.attempt, now: 16_100, result })
+  expect(expired.state.type).toBe("editing")
+  expect(expired.effects).toEqual([])
+  expect(view(expired.state)).toMatchObject({
+    busy: false,
+    issue: "restoreTimedOut",
+    message: "pendingNotApplied",
+    retry: true,
+  })
+
+  const retry = transition(expired.state, { type: "refresh", now: 17_000 })
+  expect(retry.effects).toMatchObject([{ type: "status" }])
+  const restarted = transition(retry.state, { type: "status", attempt: retry.state.attempt, now: 18_000, result })
+  expect(view(restarted.state)).toMatchObject({ busy: true, issue: undefined })
+})
+
+test("the retained connection gets its own wait and can become ready without a timeout error", () => {
+  const applying = form({ ...fresh, state: "pending" })
+  const result = { ok: true, value: { ...fresh, state: "starting", failed: true } } as const
+  const restoring = transition(applying, { type: "status", attempt: applying.attempt, now: 14_000, result }).state
+  const starting = transition(restoring, { type: "status", attempt: restoring.attempt, now: 17_000, result }).state
+  expect(view(starting)).toMatchObject({ busy: true, issue: undefined })
+
+  const ready = transition(starting, {
+    type: "status", attempt: starting.attempt, now: 28_000,
+    result: { ok: true, value: { ...fresh, state: "ready" } },
+  })
+
+  expect(ready.state.type).toBe("editing")
+  expect(ready.effects).toEqual([])
+  expect(view(ready.state)).toMatchObject({ connected: { username: fresh.username }, busy: false, issue: undefined })
 })
 
 test("the form shows primary write and secondary cleanup failures together", () => {
