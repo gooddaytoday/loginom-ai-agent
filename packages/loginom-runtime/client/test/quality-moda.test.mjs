@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {setTimeout as delay} from 'node:timers/promises';
 import {readQualityModa} from '../lib/quality-moda.mjs';
 import {decodeVariantFrame} from '../lib/variant-native-decode.mjs';
 import {nativeCellSchema} from '../lib/variant-native-schema.mjs';
@@ -72,4 +73,26 @@ test('cancelling Quality Moda drains the acquired frames before a subsequent rea
  args.stable=()=>{};
  assert.equal((await run()).length,2);
  assert.deepEqual([stats().requests,stats().released],[3,6]);
+});
+
+test('a late native Moda response still releases both frames for a timed-out sample',async()=>{
+ const {args,run,stats}=fixture();
+ const session=args.source.$S,dispatch=session.DispatchMessageAsync;
+ const nativeReply=Promise.withResolvers();
+ session.DispatchMessageAsync=(...input)=>({continueWith:callback=>
+  dispatch(...input).continueWith(response=>{nativeReply.promise.then(()=>callback(response));})});
+ args.drainPending=true;
+ args.deadline=Date.now()+100;
+ args.stable=()=>{
+  if(Date.now()>=args.deadline)throw Object.assign(Error('sample deadline'),{code:'NODE_OUTPUT_SAMPLE_DEADLINE'});
+ };
+ let finished=false;
+ const read=run().finally(()=>{finished=true;});
+ const rejected=assert.rejects(read,{code:'NODE_OUTPUT_SAMPLE_DEADLINE',qualityNativeUncertain:false});
+ await delay(120);
+ assert.equal(finished,false);
+ assert.deepEqual([stats().requests,stats().released],[1,0]);
+ nativeReply.resolve();
+ await rejected;
+ assert.deepEqual([stats().requests,stats().released],[1,2]);
 });

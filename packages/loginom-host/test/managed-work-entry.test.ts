@@ -27,6 +27,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   const work = join(directory, "work.json")
   const finishSample = join(directory, "finish-sample")
   const cancelledSample = join(directory, "cancelled-sample")
+  const lateSampleCleanup = join(directory, "late-sample-cleanup")
   const snapshotRelease = join(directory, "release-snapshot")
   const src = join(directory, "runtime/src")
   const files = {
@@ -180,6 +181,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => cleanupUnconfirmed || work().unsettledWork,
         hasUnconfirmedNodeOutputCleanup: () => cleanupUnconfirmed,
+        recheckNodeOutputCleanup: async () => {
+          if (existsSync(${JSON.stringify(lateSampleCleanup)})) cleanupUnconfirmed = false;
+          return !cleanupUnconfirmed;
+        },
         readNodeOutput: async ({portGuid}, signal) => {
           const uncertain = portGuid === 'uncertain-port';
           if (uncertain || !existsSync(${JSON.stringify(finishSample)})) {
@@ -473,6 +478,12 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
     expect(await runtime.request("work")).toMatchObject({ unsettledWork: true, dispatching: false })
     expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+    await Bun.write(lateSampleCleanup, "")
+    expect(await runtime.request("write-outcome.prepare", { name: "dock_node_wait", arguments: {} }))
+      .toEqual({ effect: "read" })
+    expect(await runtime.request("call", { name: "fixture", arguments: { afterSample: true } }))
+      .toMatchObject({ result: { content: [{ type: "text", text: "new turn ran" }] }, recoveryPending: false })
+    expect(await runtime.request("work")).toMatchObject({ unsettledWork: false, dispatching: false })
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })

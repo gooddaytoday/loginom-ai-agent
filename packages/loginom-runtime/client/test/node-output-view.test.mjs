@@ -122,7 +122,7 @@ test('the shared budget never presents a shortened or dropped table as the origi
 });
 
 test('expanded rows and the stored preview share credential masking without changing NULL',()=>{
- for(const name of ['password','cookie','accessKey']){
+ for(const name of ['password','cookie','accessKey','API.Key','Ключ']){
   const receipt=makeReceipt({values:['opaque value',null]});
   const port=readPort(receipt);
   port.schema[0].name=name;

@@ -604,7 +604,7 @@ test("a killed runtime requires an explicit prepare before the next scenario cal
 }, 15000)
 
 test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch",
-  "strict-sample-cleanup", "desktop-sample-cleanup"])(
+  "strict-sample-cleanup", "desktop-sample-cleanup", "desktop-sample-drain"])(
   "a chat runtime restarts at most twice in one turn: %s",
   async (exitAt) => {
     const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
@@ -621,6 +621,7 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       join(resources, "runtime/src/managed-entry.mjs"),
       `
     import { appendFileSync } from 'node:fs';
+    let sampleDrained=false;
     process.on('message', m => {
       if (m.operation === 'start') {
         process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
@@ -629,17 +630,23 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
       if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
       if (m.operation === 'fixture-exit') process.exit(1);
+      if (m.operation === 'fixture-sample-drained') {
+        sampleDrained=true;
+        process.send({id:m.id,result:true});
+        return;
+      }
       if (m.operation === 'write-outcome.prepare') {
         const path='/user/package.lgp';
-        process.send({id:m.id,result:m.input.name==='dock_prepare'?{effect:'read'}:{effect:'node',operation:'node.add',paths:[path],
+        const reply=()=>process.send({id:m.id,result:m.input.name==='dock_prepare'?{effect:'read'}:{effect:'node',operation:'node.add',paths:[path],
           receipt:{owner:'10000000-0000-4000-8000-000000000000',operationID:'node',fresh:true},
           baseline:{document:'doc',workflow:'wf',packagePath:path,savedDigest:null,draft:false}}});
+        if(m.input.arguments?.action==='slow-sample-drain')setTimeout(reply,8500);else reply();
         return;
       }
       if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
       if (m.operation !== 'call') return;
       const action = m.input.arguments.action;
-      if (action === 'sample-cleanup') {
+      if (action === 'sample-cleanup'&&!sampleDrained) {
         process.send({id:m.id,error:'LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED'}); return;
       }
       appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ action }) + '\\n');
@@ -651,7 +658,8 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
         }
         process.kill(process.pid, 'SIGKILL'); return;
       }
-      process.send({id:m.id,result:{result:{action},recoveryPending:false,activeWork:false,writeSettled:true}});
+      process.send({id:m.id,result:{result:{action},recoveryPending:false,activeWork:false,writeSettled:true,
+        ...(['slow-sample-drain','sample-cleanup'].includes(action)&&{writeVerdict:'applied'})}});
     });
   `,
     )
@@ -732,6 +740,11 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       await waitForKnowledge(host)
       expect(await client.request("acquire", { run: "one", session: "chat" })).toEqual({ generation: 1 })
       await prepareRun(client, "one")
+      if (exitAt === "desktop-sample-drain") {
+        expect(await call("one", "slow-sample-drain")).toEqual({ action: "slow-sample-drain" })
+        expect(await readFile(calls, "utf8")).toBe('{"action":"slow-sample-drain"}\n')
+        return
+      }
       if (exitAt.endsWith("sample-cleanup")) {
         const chat = createHash("sha256").update("chat").digest("hex")
         const runtime = await host.runtime(1, chat)
@@ -742,6 +755,12 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
         await client.request("release", { run: "one" })
         expect(await client.request("acquire", { run: "next", session: "chat" })).toEqual({ generation: 1 })
         expect(await host.runtime(1, chat)).toBe(runtime)
+        await prepareRun(client, "next")
+        await expect(call("next", "sample-cleanup")).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
+        expect(await Bun.file(calls).exists()).toBe(false)
+        expect(await runtime.request("fixture-sample-drained")).toBe(true)
+        expect(await call("next", "sample-cleanup")).toEqual({ action: "sample-cleanup" })
+        expect(await readFile(calls, "utf8")).toBe('{"action":"sample-cleanup"}\n')
         return
       }
       if (exitAt === "desktop-before-dispatch") {

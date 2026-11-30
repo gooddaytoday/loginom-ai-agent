@@ -5,6 +5,7 @@ import {decodeVariantFrame} from './variant-native-decode.mjs';
 import {adaptCell} from './variant-native-values.mjs';
 import {collectNativeRuntime} from './collapse-native-runtime.mjs';
 import {nativeRuntimeProfiles,nativeVariablePins,nativeTreePins,nativeDataSourcePins} from './collapse-native-runtime-pins.mjs';
+import {nodeOutputCleanupProbeTimeout} from '../../src/call-timeout.mjs';
 export const variantCapability={read:createNativeVariantReader.toString(),decode:decodeVariantFrame.toString(),adapt:adaptCell.toString(),collect:collectNativeRuntime.toString(),pins:nativeRuntimeProfiles,treePins:nativeTreePins,
  variables:readNativeVariableCells.toString(),variablePins:nativeVariablePins,sourcePins:nativeDataSourcePins};
 
@@ -355,6 +356,23 @@ export async function cancelNodePortOutput(pages,documentId,cancelId) {
  },{documentId,cancelId})));
 }
 
+export async function nodePortOutputCleanupConfirmed(pages,receipt) {
+ const checks=pages.map(async page=>{
+  const confirmed=await page.evaluate(({documentId,cancelId,origin})=>{
+   const cleanup=globalThis.__loginomDockSampleCleanupV1;
+   return location.origin===origin&&cleanup?.document===document
+    &&cleanup.documentId===documentId&&cleanup.cancelId===cancelId;
+  },receipt);
+  if(!confirmed)throw Error('No matching sample cleanup');
+  return true;
+ });
+ let timer;
+ try {
+  return await Promise.race([Promise.any(checks).catch(()=>false),
+   new Promise(resolve=>{timer=setTimeout(resolve,nodeOutputCleanupProbeTimeout,false);})]);
+ }finally{clearTimeout(timer);}
+}
+
 export function makeNodePortOutputCode(binding,request,options,quality=null) {
  validatePreparedNodeContext(binding);
  if(!request||!['execution,port,requireExactNumbers,sampleRows','execution,port,requireExactNumbers,rowOffset,sampleRows'].includes(Object.keys(request).filter(k=>!['typedVariants','variantEmptyIsNull','treeSchemaOnly','treePreview','captureInput','expectedPortGuid'].includes(k)).sort().join(','))
@@ -394,9 +412,13 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
   const decode=eval(' ('+decoder+')'),readTree=eval(' ('+treeReader+')');
   const need=(ok,code)=>{if(!ok){reason=code;throw Error('Port read refused');}},value=(obj,key)=>Object.getOwnPropertyDescriptor(obj??{},key)?.value;
   const exact=tid=>[...document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']')];
+  const sampling=o.cancelId!==undefined;
   const live=()=>{
    if(o.cancelId<=globalThis.__loginomDockSampleCancelledThroughV1){
     reason='sample_cancelled';throw Object.assign(Error('Port read cancelled'),{code:'NODE_OUTPUT_SAMPLE_CANCELLED'});
+   }
+   if(sampling&&Date.now()>=o.deadline){
+    reason='deadline';throw Object.assign(Error('Port read deadline'),{code:'NODE_OUTPUT_SAMPLE_DEADLINE'});
    }
    need(Date.now()<o.deadline,'deadline');
   };
@@ -539,8 +561,8 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    const baseDecode=exactVariants?eval('('+variant.decode+')'):null;
    // Replacement-only opt-in: a VT_EMPTY frame (tag 0) is the NULL that keep carries over from the source; every other path refuses it.
    const nativeDecode=exactVariants&&q.variantEmptyIsNull===true?(payload,size)=>payload[0]===0&&payload[1]===0?baseDecode([1,...payload.slice(1)],size):baseDecode(payload,size):baseDecode,adaptNative=exactVariants?eval('('+variant.adapt+')'):null;
-   if(exactVariants)nativeReader=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,directSource:sourceBaseline.interfaceId===71,stable:()=>{live();stable();}},(p,s)=>{try{return nativeDecode(p,s);}catch(e){e.variantDecode=true;throw e;}},eval('('+variant.collect+')'),variant.pins,undefined,variant.sourcePins);
-   const moda=quality?await eval('('+quality.read+')')({source:dataSource,node:baseline.node,port:baseline.port,portIndex:q.port,rowCount,rows:requested,schema,bindingId:quality.binding_id,deadline:o.deadline,stable:()=>{live();stable();}},eval('('+quality.decode+')')):null;
+   if(exactVariants)nativeReader=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,directSource:sourceBaseline.interfaceId===71,drainPending:sampling,stable:()=>{live();stable();}},(p,s)=>{try{return nativeDecode(p,s);}catch(e){e.variantDecode=true;throw e;}},eval('('+variant.collect+')'),variant.pins,undefined,variant.sourcePins);
+   const moda=quality?await eval('('+quality.read+')')({source:dataSource,node:baseline.node,port:baseline.port,portIndex:q.port,rowCount,rows:requested,schema,bindingId:quality.binding_id,deadline:o.deadline,drainPending:sampling,stable:()=>{live();stable();}},eval('('+quality.decode+')')):null;
    const direct=sourceBaseline.interfaceId===71;
    const batch=direct&&requested>0?await (async()=>{
     need(typeof sourceBaseline.getValues==='function','source_batch');
@@ -589,7 +611,7 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
      // Verify absence through the existing guarded native reader; never publish
      // that stale cache as fresh output or silently substitute another value.
      if(raw==null&&baseline.node.FIconCls==='bg-vendor-icon-calcdata'){
-      nativeReader??=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,stable:()=>{live();stable();}},
+      nativeReader??=await eval('('+variant.read+')')(dataSource,{deadline:o.deadline,drainPending:sampling,stable:()=>{live();stable();}},
        eval('('+variant.decode+')'),eval('('+variant.collect+')'),variant.pins);
       const current=await nativeReader.read(row,column);live();stable();
       need(current.tag===1,'calculator_output_cache_not_current: read the output again without Execute or settings changes');
@@ -637,16 +659,19 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
   }
   if(nativeReader?.unsettled)return {verified:false,cleanup_complete:false,reason:'variant_native_pending'};
   if(qualityNativeUncertain)return {verified:false,cleanup_complete:false,reason:'quality_native_pending'};
-  if(o.cancelId!==undefined&&acquiring)return {verified:false,cleanup_complete:false,reason:'acquire_unconfirmed'};
-  if(released&&o.cancelId!==undefined&&(reason==='sample_cancelled'||!baseline))return {verified:false,cleanup_complete:true,reason};
+  if(sampling&&acquiring)return {verified:false,cleanup_complete:false,reason:'acquire_unconfirmed'};
+  if(sampling&&released){
+   globalThis.__loginomDockSampleCleanupV1={document,documentId:b.document_id,cancelId:o.cancelId};
+   if(reason==='sample_cancelled'||!baseline)return {verified:false,cleanup_complete:true,reason};
+  }
   let context=false;try{context=!!baseline&&same(baseline,snapshot());}catch{}
-  if(!released||!context)return {verified:false,cleanup_complete:false,reason:released?'context_changed':'dispose_failed'};
+  if(!released||!context)return {verified:false,cleanup_complete:sampling&&released,reason:released?'context_changed':'dispose_failed'};
   if(!result)return {verified:false,cleanup_complete:true,reason,...(readDiagnostic?{read_diagnostic:readDiagnostic}:{})};
   return {verified:true,cleanup_complete:true,output:result,
    ...(inputBefore&&JSON.stringify(inputSource())===JSON.stringify(inputBefore)?{input_source:inputBefore}:{})};
  },{binding,request,options,before,target,decoder:decodeCell.toString(),treeReader:treeReader.toString(),quality,variant});
  if(options.cancelId!==undefined&&!result.verified)return result;
- const after=await readNode(page,binding);
- if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,cleanup_complete:false,reason:'node_context_changed'};
+ const after=await readNode(page,binding).catch(error=>{if(options.cancelId===undefined)throw error;});
+ if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,cleanup_complete:options.cancelId!==undefined&&result.cleanup_complete,reason:'node_context_changed'};
  return result.verified?{...result,node_context:after}:result;
 }

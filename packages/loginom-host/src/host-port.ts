@@ -3,7 +3,7 @@ import type { createLoginomHost } from "./host"
 import type { InputFile } from "./inputs"
 import type { FileReference } from "./file-reference"
 import { hostException, hostFailure, uncertainCall } from "./errors"
-import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
+import { runtimeCallTimeout, writeOutcomePrepareTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { StepCheckRequest, StepMetadata, StepOperationId } from "./step-state"
 import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
 import { HostTaskScope } from "./task-scope"
@@ -714,7 +714,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
               name: input.name, arguments: callArgs, ...(packageArtifact ? { packageArtifact } : {}),
-            }, 8_000))
+            }, writeOutcomePrepareTimeout))
             if (intent.effect === "control") {
               const pending = writes.pending(run.chat)
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&

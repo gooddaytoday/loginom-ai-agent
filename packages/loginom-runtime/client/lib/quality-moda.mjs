@@ -16,7 +16,7 @@ export async function readQualityPortOutput(execute,binding,request,options,read
 
 // Serialized with the existing bounded frame decoder, never an AsVariant
 // conversion: that conversion loses the native variant subtype.
-export async function readQualityModa({source,node,port,portIndex,rowCount,rows,schema,bindingId,deadline,stable},decode){
+export async function readQualityModa({source,node,port,portIndex,rowCount,rows,schema,bindingId,deadline,stable,drainPending=false},decode){
  const need=(v,m)=>{if(!v)throw Error('Quality Moda: '+m);};
  need(node?.FIconCls==='bg-vendor-icon-quality'&&port?.parent===node&&portIndex===4
   &&node.FPorts[1].FCollection.filter(p=>p.FSubType===1)[4]===port,'owned Quality summary port');
@@ -33,8 +33,8 @@ export async function readQualityModa({source,node,port,portIndex,rowCount,rows,
  state.used.add(bindingId);state.active=op;
  let stopPending;
  op.stop=reason=>{if(op.status!=='running')return false;op.status=reason;state.poisoned=true;stopPending?.();return true;};
- const timer=setTimeout(()=>op.stop('deadline_exceeded'),timeout),cells=[],messages=new Set();
- const live=()=>{need(op.status==='running'&&Date.now()<deadline,'deadline or cancellation');stable();runtime.check(session);};
+ const timer=drainPending?undefined:setTimeout(()=>op.stop('deadline_exceeded'),timeout),cells=[],messages=new Set();
+ const live=()=>{stable();need(op.status==='running'&&Date.now()<deadline,'deadline or cancellation');runtime.check(session);};
  try{
   for(let row=0;row<rows;row++){
    live();need(op.receivedBytes+60<=1048576,'native byte bound');
@@ -75,7 +75,7 @@ export async function readQualityModa({source,node,port,portIndex,rowCount,rows,
  }catch(error){
   if(op.status==='running')op.status='failed';
   const drained=op.pending===0&&op.releasedRequests===op.requests&&op.releasedResponses===op.requests;
-  const cancelled=error.code==='NODE_OUTPUT_SAMPLE_CANCELLED'&&drained;
+  const cancelled=['NODE_OUTPUT_SAMPLE_CANCELLED','NODE_OUTPUT_SAMPLE_DEADLINE'].includes(error.code)&&drained;
   if(op.requests>0&&!cancelled)state.poisoned=true;
   error.qualityNativeUncertain=!drained;
   throw error;

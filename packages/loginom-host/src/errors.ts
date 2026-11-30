@@ -95,7 +95,7 @@ export function hostError(value: unknown) {
 }
 
 const reasons: Record<string, string> = {
-  LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Не подтверждено освобождение источника образца. До закрытия браузера новые операции недоступны.",
+  LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Освобождение источника образца ещё не подтверждено. Повторите вызов для проверки. Не закрывайте браузер, не сохранив пакет.",
   DASHBOARD_CANCELLED: "Операция dashboard отменена.",
   DASHBOARD_WRITE_UNKNOWN: "Результат публикации неизвестен. Проверьте версию на стенде; повторная запись автоматически не выполняется.",
   DASHBOARD_DELETE_BUSY: "Этот дашборд уже удаляется. Повторите запрос после завершения операции.",

@@ -10,9 +10,10 @@ export function confirmedTablePort(port,executionId) {
 }
 
 export function sensitiveOutputColumn(column) {
- return [column.name,column.label].some(name=>typeof name==='string'
-  &&/(?:^|[^\p{L}\p{N}])(?:(?:(?:api|access|private)[\s_-]?key|secret|token|password|passwd|authorization|cookie|credential)s?|pwd|pass|пароль|токен|ключ[\s_-]+(?:api|доступа))(?=$|[^\p{L}\p{N}])/iu
-   .test(name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2')));
+ return [column.name,column.label].some(name=>typeof name==='string'&&(
+  /^ключ$/iu.test(name.trim())||
+  /(?:^|[^\p{L}\p{N}])(?:(?:(?:api|access|private)[^\p{L}\p{N}]?key|secret|token|password|passwd|authorization|cookie|credential)s?|pwd|pass|пароль|токен|ключ[^\p{L}\p{N}]+(?:api|доступа))(?=$|[^\p{L}\p{N}])/iu
+   .test(name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2'))));
 }
 
 export function redactOutputRows(rows,schema,redactor) {

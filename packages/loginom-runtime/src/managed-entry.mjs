@@ -115,7 +115,8 @@ async function yieldNodeOutput() {
     sample.controller.abort()
     await sample.pending.catch(() => undefined)
   }
-  if (state.bridge.hasUnconfirmedNodeOutputCleanup()) throw sampleCleanupUnconfirmed
+  if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
+    throw sampleCleanupUnconfirmed
 }
 const stop = (exitCode = 0) => {
   if (state.stopping) return

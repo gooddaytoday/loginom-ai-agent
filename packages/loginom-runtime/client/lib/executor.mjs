@@ -24,7 +24,8 @@ import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspa
 import { createObservationPages } from './observation-pages.mjs';
 import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
-import {cancelNodePortOutput,makeNodePortOutputCode} from './node-port-output.mjs';
+import {cancelNodePortOutput,makeNodePortOutputCode,nodePortOutputCleanupConfirmed} from './node-port-output.mjs';
+import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-timeout.mjs';
 import {readQualityPortOutput} from './quality-moda.mjs';
 import {linkedInputReceipt} from './user-results.mjs';
 import {confirmedTablePort,sampleFromReceipt} from './node-output-view.mjs';
@@ -2249,7 +2250,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
   let nextNodeOutputRead=0;
-  let nodeOutputCleanupUnconfirmed=false;
+  let nodeOutputCleanupUnconfirmed;
   const executeBrowser=execute;
   execute=async(...args)=>{
     let result;
@@ -3921,20 +3922,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!witness||witness.request.execution.execution_id!==receipt.executionId)return null;
       const {captureInput,rowOffset,...original}=witness.request;
       const request={...original,sampleRows:100,expectedPortGuid:port.port_guid};
-      const options={origin:targetOrigin,build:targetBuild,deadline:now()+12000,cancelId:++nextNodeOutputRead};
+      const options={origin:targetOrigin,build:targetBuild,deadline:now()+nodeOutputReadBudget,cancelId:++nextNodeOutputRead};
       const cancel=async()=>cancelNodePortOutput(nodeOutputPages(),witness.binding.document_id,options.cancelId);
       const abort=()=>{void cancel().catch(()=>undefined);};
-      const dispatch=async(code,{timeout=15000}={})=>{
+      const dispatch=async(code,{timeout=Infinity}={})=>{
         const remaining=options.deadline-now();
         const response=await execute('async page=>({status:"SUCCEEDED",action_key:"node.output.read",action_revision:"1",operation_id:'
-          +JSON.stringify(operation.id)+',phase:"read",effect_possible:false,cleanup_complete:true,trace:[],error:null,output:{value:await ('+code+')(page)}})',{timeout:Math.min(timeout,remaining+3000)});
+          +JSON.stringify(operation.id)+',phase:"read",effect_possible:false,cleanup_complete:true,trace:[],error:null,output:{value:await ('+code+')(page)}})',{timeout:Math.min(timeout,remaining+nodeOutputCleanupAllowance)});
         return response.output?.value;
       };
       const read=async(code,settings)=>{
         if(signal?.aborted||now()>=options.deadline)return;
         const result=await dispatch(code,settings).catch(()=>undefined);
         if(result?.cleanup_complete!==true){
-          nodeOutputCleanupUnconfirmed=true;
+          nodeOutputCleanupUnconfirmed={documentId:witness.binding.document_id,cancelId:options.cancelId,origin:options.origin};
           return;
         }
         return result;
@@ -5124,7 +5125,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // recovery mode.
     hasActiveWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     knowsWriteOperation: id => operations.has(id) || auxiliary.has(id) || nodeJobs.has(id),
-    hasUnconfirmedNodeOutputCleanup:()=>nodeOutputCleanupUnconfirmed,
+    hasUnconfirmedNodeOutputCleanup:()=>nodeOutputCleanupUnconfirmed!==undefined,
+    async recheckNodeOutputCleanup(){
+      const receipt=nodeOutputCleanupUnconfirmed;
+      if(receipt&&await nodePortOutputCleanupConfirmed(nodeOutputPages(),receipt))nodeOutputCleanupUnconfirmed=undefined;
+      return nodeOutputCleanupUnconfirmed===undefined;
+    },
     hasUnsettledWork:()=>!!(nodeOutputCleanupUnconfirmed||storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     deliverArtifact:(request,options)=>delivery.deliver(request,options),
     deliverPackageArtifact:(request,options)=>delivery.deliver(request,{...options,packageUpload:true}),

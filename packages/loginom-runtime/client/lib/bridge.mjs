@@ -1015,6 +1015,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         return actionRuntime?.readNodeOutput(receipt,signal)??null;
       },
       hasUnconfirmedNodeOutputCleanup: () => actionRuntime?.hasUnconfirmedNodeOutputCleanup() === true,
+      recheckNodeOutputCleanup: () => actionRuntime?.recheckNodeOutputCleanup() ?? true,
       packageState(context, busy) {
         return readPackageState(context, lastConfirmedSave, busy);
       },

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {cancelNodePortOutput,decodePortCell,makeNodePortOutputCode,readNodePortOutput,variantCapability} from '../lib/node-port-output.mjs';
+import {cancelNodePortOutput,decodePortCell,makeNodePortOutputCode,nodePortOutputCleanupConfirmed,readNodePortOutput,variantCapability} from '../lib/node-port-output.mjs';
 import {collectNativeRuntime} from '../lib/collapse-native-runtime.mjs';
 import {nativeRuntimePins} from '../lib/collapse-native-runtime-pins.mjs';
 import {directNativeRuntimePins} from '../lib/direct-source-native-pins.mjs';
@@ -55,6 +55,7 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
 test('cancellation stops a live receipt read at the next native checkpoint and waits for disposal',async()=>{
  for(const refuse of [false,true]){
   const {page,binding,dataSource,output,run,disposed}=fixture();
+  const receipt={documentId:binding.document_id,cancelId:1,origin:'http://example.test'};
   const inFlight=Promise.withResolvers(),reply=Promise.withResolvers(),disposing=Promise.withResolvers(),release=Promise.withResolvers();
   dataSource.get_RowCount=async()=>{inFlight.resolve();return reply.promise;};
   dataSource.get_Columns=async()=>assert.fail('cancelled sample must not acquire more proxies');
@@ -66,9 +67,13 @@ test('cancellation stops a live receipt read at the next native checkpoint and w
   reply.resolve(1);
   await Promise.race([disposing.promise,sample.then(()=>assert.fail('sample settled before disposal'))]);
   assert.deepEqual(disposed,['dataSource']);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],receipt),false);
   release.resolve();
   assert.deepEqual(await sample,{verified:false,cleanup_complete:!refuse,reason:refuse?'dispose_failed':'sample_cancelled'});
   assert.deepEqual(disposed,refuse?['dataSource']:['dataSource','output']);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],receipt),!refuse);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],{...receipt,cancelId:2}),false);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],{...receipt,documentId:'foreign'}),false);
  }
 });
 
@@ -91,6 +96,17 @@ test('a failed sample source acquisition without a returned proxy is not cleanup
  const result=await run({port:0,execution,sampleRows:100,requireExactNumbers:false,expectedPortGuid:portGuid},{cancelId:1});
  assert.deepEqual(result,{verified:false,cleanup_complete:false,reason:'acquire_unconfirmed'});
  assert.deepEqual(disposed,['output']);
+});
+
+test('context drift does not expose a sample or invalidate confirmed proxy disposal',async()=>{
+ const {dataSource,diagram,run,disposed}=fixture();
+ const dispose=dataSource.dispose;
+ dataSource.dispose=async()=>{await dispose();diagram.FNodes.FCollection=[];};
+ const result=await run({port:0,execution,sampleRows:1,requireExactNumbers:false,expectedPortGuid:portGuid},{cancelId:1});
+ assert.equal(result.verified,false);
+ assert.equal(result.cleanup_complete,true);
+ assert.equal(result.output,undefined);
+ assert.deepEqual(disposed,['stringColumn','realColumn','integerColumn','columns','dataSource','output']);
 });
 
 test('private input proof identifies the actual single linked port and disappears if the link changes',async()=>{
