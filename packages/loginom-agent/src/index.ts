@@ -2,6 +2,7 @@
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { join } from "node:path"
+import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
@@ -11,11 +12,13 @@ import {
   instructionsBytes,
   instructionsMaxBytes,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
+import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
@@ -32,7 +35,9 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
+import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
+import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import {
   classify,
   declinedText,
@@ -111,6 +116,17 @@ const writeOutcome = {
     check: {
       input: Schema.toStandardSchemaV1(WriteOutcomeInput),
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
+  },
+  events: {},
+} as const
+
+const work = {
+  id: "loginom.work",
+  methods: {
+    busy: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ busy: Schema.NullOr(Busy) })),
     },
   },
   events: {},
@@ -641,6 +657,22 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return code ? { code } : {}
       },
     })
+    await ctx.rpc.register(work, {
+      busy: async ({ sessionID }, call) => {
+        const { location } = await ctx.session.get({ sessionID })
+        if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
+        call.signal.throwIfAborted()
+        return { busy: await LoginomHost.busy(sessionID) }
+      },
+    })
+    await ctx.rpc.register(packageAccessRpc, {
+      recheck: async (input) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")
+        const value = await ServiceHost.recheckPackage(input).catch(() => undefined)
+        return (await visiblePackageAccess(value, (sessionID) => ctx.session.get({ sessionID })))
+          ?? { packagePath: input.packagePath, kind: "unavailable" as const }
+      },
+    })
     // A dashboard's folder before its chat (B2.9h): Desktop and the CLI ask on the Location of their own working directory.
     await ctx.rpc.register(DashboardTarget.rpc, {
       prepare: (value, call) => DashboardTarget.answer(value as { id: string; defer: boolean }, resources, call.signal),
@@ -652,6 +684,16 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(Packages, packageListHandlers())
+    await ctx.rpc.register(packageVariablesRpc, {
+      variables: packageVariablesHandler({
+        directory: ctx.location.directory,
+        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
+          (session) => session.location.directory,
+          () => undefined,
+        ),
+        canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
+      }),
+    })
     await ctx.rpc.register(UploadRpc, {
       async upload(input, call) {
         try {

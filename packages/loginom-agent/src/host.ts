@@ -13,6 +13,7 @@ import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
+import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
 import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
@@ -150,6 +151,10 @@ export const dashboard = {
     if (Option.isNone(source)) throw new Error("LOGINOM_REPLY_INVALID")
     return source.value
   },
+}
+
+export function recheckPackage(input: typeof PackageRecheck.Type) {
+  return request("package.recheck", input)
 }
 
 export async function packageState(sessionID: string) {

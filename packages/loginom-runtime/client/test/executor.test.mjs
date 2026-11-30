@@ -14,6 +14,7 @@ import {withStorageIdentity} from '../lib/storage-policy.mjs';
 import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
+import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
@@ -63,11 +64,16 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  const form=page.app.Application.FInstance.FMainForm,connection=form.FMapTree.FServerConnection;
  connection.FSession={};connection.FRemoteSession={};form.FReconnecting=false;
  if(fault==='retry-restore')page.context.Ext.Msg={cfg:{}};
+ const tracker=createProtectedOperation(undefined,'https://loginom.invalid');
+ const updates=[];
+ tracker.subscribe(update=>updates.push(update.active));
  const engine=runtime(page,{getStorageBinding:()=>binding,
+  protectOperation:tracker.begin,
   execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
  const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page),initialPath=page.packagePath;
  let restoring=fault.startsWith('recover-');
  page.click=async item=>{
+  if(item.symbol==='file_dialog.confirm')assert.equal(tracker.snapshot()?.active,true);
   await click(item);
   if(item.symbol==='file_dialog.confirm'&&page.saveWrites===1){
    // The native application has committed Save As; its response is lost and
@@ -100,6 +106,8 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  page.waitForFunction=async fn=>assert.equal(await page.evaluate(fn),true);
  const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
  assert.equal(stopped.status,'AMBIGUOUS',JSON.stringify(stopped));
+ assert.deepEqual(updates,[true]);
+ assert.equal(tracker.snapshot().operationId,'lost-save');
  assert.equal(cancelledRecovery,0,'cleanup must not cancel the native recovery prompt and log out');
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared'),oldPackage=original.packageNode;
  if(fault==='reopened'){
@@ -115,6 +123,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  if(fault==='retry-restore'){
   const waiting=await engine.inspect({operationId:'lost-save'});
   assert.equal(waiting.output.state,'pending');assert.equal(page.saveWrites,1);
+  assert.deepEqual(updates,[true]);
  }
  if(restoring){
   // The same native Save can update its displayed path before reconnect,
@@ -132,6 +141,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   assert.equal(settled.output.state,'resolved',JSON.stringify({recovery,settled}));
   assert.equal(settled.output.outcome.status,'SUCCEEDED');
   assert.equal(settled.output.outcome.effect_possible,true);assert.equal(page.saveWrites,1);
+  assert.deepEqual(updates,[true,false]);
   return;
  }
  const linkRace=['first-reconcile-link','second-reconcile-link'].includes(fault);
@@ -167,6 +177,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  if(mismatch||protectedIdentity){
   assert.equal(inspected.output.state,protectedIdentity?'pending':'resolved',JSON.stringify(inspected));
   assert.equal(inspected.output.outcome.status,protectedIdentity?'AMBIGUOUS':'NOT_APPLIED');
+  assert.deepEqual(updates,protectedIdentity?[true]:[true,false]);
   if(mismatch)assert.equal(inspected.output.outcome.error.code,'SAVE_RESULT_MISMATCH');
   assert.equal(original.packageNode,oldPackage);assert.equal(page.saveWrites,1);
   if(mismatch){
@@ -179,12 +190,14 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
    const settled=await engine.inspect({operationId:'lost-save'});
    assert.equal(settled.output.state,'resolved',JSON.stringify(settled));
    assert.equal(settled.output.outcome.status,'SUCCEEDED');assert.equal(page.saveWrites,1);
+   assert.deepEqual(updates,[true,false]);
    assert.equal(prepared.nodeTargetPortIdentities?.get(nativePort)?.tid,portIdentity.tid);
   }
   return;
  }
  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
+ assert.deepEqual(updates,[true,false]);
  assert.equal(inspected.output.outcome.output.package_ref.path,path);
  assert.equal(page.saveWrites,1);assert.equal(restores,fault==='retry-restore'?2:1);
  assert.equal(page.context.__loginomDockPreparationV1.receipts.get('prepared').packageNode,

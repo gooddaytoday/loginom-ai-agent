@@ -96,7 +96,7 @@
       "paths": [
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
-        "packages/server/test/loginom-package-state.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-host-lease.test.ts",
         "packages/cli/src/server-process.ts", "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
@@ -196,6 +196,7 @@
         "packages/app/src/session/timeline/tool-renderers.tsx",
         "packages/app/component-tests/tool-renderer.fixture.tsx",
         "packages/app/component-tests/plugin-host.spec.ts",
+        "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",
         "packages/app/e2e/regression/timeline-stream.spec.ts",
         "packages/app/test-browser/builtin-plugins.test.ts",
@@ -203,7 +204,8 @@
         "packages/gui-plugins/src/renderer.ts"
       ],
       "notes": {
-        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream."
+        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream.",
+        "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
     },
     {
