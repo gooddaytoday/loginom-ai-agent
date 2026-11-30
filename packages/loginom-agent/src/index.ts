@@ -38,6 +38,7 @@ import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
+import { registerPackageCopy } from "./package-copy"
 import {
   classify,
   declinedText,
@@ -619,6 +620,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return { busy: await LoginomHost.busy(sessionID) }
       },
     })
+    await registerPackageCopy(ctx, async (sessionID) =>
+      !dashboard() && !await rules({ sessionID }, "loginom_package_copy"),
+    )
     await ctx.rpc.register(packageAccessRpc, {
       recheck: async (input) => {
         if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")

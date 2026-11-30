@@ -1,5 +1,7 @@
+import { packageCopyStorage } from './package-copy-storage.mjs'
+import { PackageCopyError } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
@@ -268,11 +270,13 @@ async function handle(message) {
           })
         } })
       state.browser = authenticated.context
+      state.windowPage = authenticated.page
       const loginomUrl = loginomAddress(input.connection.url)
       const address = new URL(loginomUrl)
       state.owner.origin = address.origin
       state.owner.pathname = address.pathname
       state.owner.account = input.connection.username
+      const copyScope = createHash("sha256").update(JSON.stringify([address.origin, address.pathname, state.owner.account])).digest("hex")
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
@@ -319,6 +323,11 @@ async function handle(message) {
       state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         protectOperation: state.protectedOperation.begin,
+        packageCopy: {
+          file: join(input.stateDir, "package-copies", copyScope, input.chat, "package-copy.json"),
+          root: state.uploadDirectory,
+          storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
+        },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
@@ -419,6 +428,34 @@ async function handle(message) {
     if (state.placingWindow && (message.operation === "call" || message.operation.startsWith("dashboard"))) {
       await state.placingWindow
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
+    }
+    if (message.operation === "packageCopy") {
+      const { action, ...input } = message.input ?? {}
+      if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+        throw Error("LOGINOM_REQUEST_INVALID")
+      if (state.controller) throw Error("LOGINOM_CALL_BUSY")
+      const controller = new AbortController()
+      state.controller = controller
+      try {
+        if (state.placingWindow) await state.placingWindow
+        if (controller.signal.aborted || state.closing) throw new PackageCopyError("not_applied")
+        const output = await state.bridge.packageCopy(action, input, controller.signal)
+        send({ id:message.id, result:{ output } })
+      } catch (error) {
+        send({ id:message.id, result:{ failure:error instanceof PackageCopyError
+          ? {code:error.code, data:error.data} : {code:"state_check_required", data:{}} } })
+      } finally {
+        state.controller = undefined
+      }
+      return
+    }
+    if (message.operation === "packageAccess") {
+      const { observePackages } = await import("./package-access.mjs")
+      const page = state.windowPage
+      const binding = { origin: state.owner.origin, pathname: state.owner.pathname, account: state.owner.account }
+      const result = page ? await observePackages(page, binding, message.input?.packagePath) : null
+      send({ id: message.id, result })
+      return
     }
     if (message.operation === "write-outcome.prepare") {
       if (state.controller) throw Error("LOGINOM_CALL_BUSY")

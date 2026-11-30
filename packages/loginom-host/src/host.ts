@@ -1051,7 +1051,7 @@ export async function createLoginomHost(options: {
       }
       throw new Error("LOGINOM_REPLY_INVALID")
     },
-    async packageAccess(input: typeof PackageRecheck.Type, expectedGeneration?: number): Promise<PackageAccess> {
+    async packageAccess(input: typeof PackageRecheck.Type, expectedGeneration?: number, observedBusy = false): Promise<PackageAccess> {
       const { sessionID, packagePath } = input
       const unavailable = { packagePath, kind: "unavailable" } as const
       const { generation } = await service.api.status()
@@ -1074,11 +1074,11 @@ export async function createLoginomHost(options: {
           return null
         }
       }
-      const observed = await observe(current, packagePath)
+      const observed = observedBusy ? null : await observe(current, packagePath)
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const target = observed?.packages.find((pkg) => pkg.path === packagePath)
-      if (!target) return unavailable
-      if (!target.readOnly) return { packagePath, kind: "writable" }
+      if (!target && !observedBusy) return unavailable
+      if (target?.readOnly === false) return { packagePath, kind: "writable" }
       const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
       const observations = await Promise.all([...peers].map(async ([key, child]) => {
         const peer = conversations.get(child)
@@ -1095,7 +1095,7 @@ export async function createLoginomHost(options: {
         observations.every((peer) => peer.writes === false && live(peer.key, peer.child)) &&
         [...children].every(([key, child]) => key === chat || !conversations.has(child) || peers.get(key) === child)
       if (!ownWindowsChecked) return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked }
-      if (lockMarker === "present") return { packagePath, kind: "other_loginom_session" }
+      if (observedBusy || lockMarker === "present") return { packagePath, kind: "other_loginom_session" }
       return { packagePath, kind: "read_only", lockMarker }
     },
     placeWindow({ sessionID, bounds }: WindowPlacement) {
