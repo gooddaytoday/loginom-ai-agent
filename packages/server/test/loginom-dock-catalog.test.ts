@@ -12,6 +12,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { Skill } from "@opencode/schema/skill"
 import { Global } from "@opencode/util/global"
 import { Context, Deferred, Effect, Layer, Schema, type Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
@@ -564,11 +565,14 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
 
 describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () => {
   it.live(
-    "keeps the write outcome beside the export and reports the file only in its first confirming turn",
+    "keeps the Resume export in its first confirming turn even when another prompt is queued",
     () =>
       Effect.gen(function* () {
         const destination = "/server/exports/отчёт.csv"
         const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
+        const started = Promise.withResolvers<void>()
+        const finish = Promise.withResolvers<void>()
+        yield* Effect.addFinalizer(() => Effect.sync(finish.resolve))
         const operation = (id: string) => id === "third" ? "second" : id
         const expected = (id: string) => ({
           artifact_id: `artifact-${id}`,
@@ -580,12 +584,15 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           sha256: "a".repeat(64),
         })
         const host = scriptedHost({
-          catalog: () => ["apply", "wait", "status", "read"].map((action) => dockTool(`dock_node_${action}`)),
-          call: (input) => {
+          catalog: () => ["apply", "resume", "wait", "status", "read"].map((action) => dockTool(`dock_node_${action}`)),
+          call: async (input) => {
             const { path: id } = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input.args)
             const tool = String(input.name)
-            if (tool === "dock_node_apply" && id === "first")
+            if (tool === "dock_node_apply" && id === "first") {
+              started.resolve()
+              await finish.promise
               return nodeResultReply({ operation_id: id, state: "running" }, { userProfile: true })
+            }
             const { node, name, ...file } = expected(id)
             const execution_id = `execution-${id}`
             const output =
@@ -656,8 +663,22 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const test = yield* boot(host)
         const id = yield* test.create("exports")
         const call = (action: string, id: string) => ({ tool: `loginom_dock_node_${action}`, input: { path: id } })
-        yield* test.wizard(id, script(call("apply", "first"), call("wait", "first"), call("status", "first")))
-        yield* test.wizard(id, script(call("status", "first")))
+        const turn = (messageID: string, sessionID = id) =>
+          test.call("/api/rpc/loginom.exports/turn", { input: { sessionID, messageID } })
+        yield* test.wizard(id, script(call("apply", "first"), call("resume", "first"), call("status", "first")), false)
+        yield* Effect.promise(() => started.promise)
+        const [active] = yield* test.sessions.messages({ sessionID: id, order: "asc", type: "user" })
+        const queued = yield* test.sessions.prompt({
+          sessionID: id,
+          text: script(call("status", "first")),
+          skills: [{ id: Skill.ID.make("loginom-automation") }],
+          delivery: "queue",
+          resume: false,
+        })
+        expect(yield* turn(active.id)).toEqual({ status: 200, body: { output: { files: [] } } })
+        expect((yield* turn(queued.id)).body).toMatchObject({ type: "not_found" })
+        finish.resolve()
+        yield* test.sessions.wait(id)
         yield* test.wizard(id, script(call("apply", "second"), call("wait", "third"), call("status", "third")))
         yield* test.wizard(id, script(call("read", "sample")))
 
@@ -686,11 +707,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(feed.filter((item) => item && typeof item === "object" && "files" in item)).toHaveLength(3)
         expect(feed[7]).toBeUndefined()
         const messages = yield* test.sessions.messages({ sessionID: id, order: "asc", type: "user" })
+        expect(messages.slice(0, 2).map((message) => message.id)).toEqual([active.id, queued.id])
         yield* test.sessions.compact({ sessionID: id })
         yield* test.sessions.wait(id)
         expect((yield* test.sessions.context(id)).some((message) => message.id === messages[0].id)).toBe(false)
-        const turn = (messageID: string, sessionID = id) =>
-          test.call("/api/rpc/loginom.exports/turn", { input: { sessionID, messageID } })
         for (const [index, files] of [[expected("first")], [], [expected("second"), expected("third")], []].entries()) {
           expect(yield* turn(messages[index].id)).toEqual({ status: 200, body: { output: { files } } })
         }

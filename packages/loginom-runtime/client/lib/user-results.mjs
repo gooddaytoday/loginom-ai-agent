@@ -197,7 +197,7 @@ const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 
 export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {
   const receipt = reply.structuredContent;
-  if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop'].includes(tool)
+  if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
       || receipt?.result_version !== 'user-v1' || !['running', 'settled'].includes(receipt.state)
       || typeof receipt.operation_id !== 'string' || !receipt.operation_id) return;
 
@@ -245,7 +245,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   });
   if (files.length) result.files = files;
   const [artifact] = artifacts;
-  if (['dock_node_apply', 'dock_node_wait', 'dock_node_status'].includes(tool)
+  if (['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_resume'].includes(tool)
     && receipt.action_key === 'node.apply' && receipt.cleanup_complete === true && receipt.error === null
     && execution?.status === 'completed' && execution.execution_id === artifact?.execution_id
     && receipt.output?.status === 'complete' && artifacts.length === 1
