@@ -3789,6 +3789,8 @@ for (const width of [1280, 390]) {
     const tool = "loginom_dock_node_wait"
     let unavailable = false
     let failedReads = 0
+    await page.clock.setFixedTime(receipts.resumed.lastReplyAt)
+
     const timeline = await setupTimeline(page, {
       locale: "ru",
       viewport: { width, height: 900 },
@@ -3839,6 +3841,7 @@ for (const width of [1280, 390]) {
       ),
     )
     await expect(page.getByText("Выполняю шаг в Loginom…", { exact: true })).toBeVisible()
+    await expect(page.getByText("Шаг идёт 2 мин 2 с", { exact: true })).toBeVisible()
     await expect(warning).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-confirmed-end-${width}.png`), animations: "disabled" })
   })
