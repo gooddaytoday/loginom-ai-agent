@@ -69,13 +69,6 @@ export type DiagnosticsInput = {
     /** Only the newest run directories `<dir>/<stamp>/…`, whatever their age, instead of the 24-hour window. */
     runs?: number
   }[]
-  /** Values that must never appear in the archive. */
-  knownSecrets?: string[]
-  /**
-   * `retiredAt` of `profileSecrets`: secrets erased then are missing from `knownSecrets`, so a source that may have been
-   * written before it (a file created earlier or at an unknown time, the chat) is omitted rather than exported unmasked.
-   */
-  secretsRetiredAt?: number
   /** Login names replaced by `[user]`. */
   users?: string[]
   publicHosts?: string[]
@@ -87,7 +80,18 @@ export type DiagnosticsInput = {
    * process memory and cannot be redacted, so only an explicit user choice sets this.
    */
   attachDumps?: boolean
-}
+} & (
+  | { knownSecrets?: undefined; secretsRetiredAt?: undefined }
+  | {
+    /** Values that must never appear in the archive. */
+    knownSecrets: string[]
+    /**
+     * `retiredAt` of `profileSecrets`: secrets erased then are missing from `knownSecrets`, so a source that may have been
+     * written before it (a file created earlier or at an unknown time, the chat) is omitted rather than exported unmasked.
+     */
+    secretsRetiredAt: number | undefined
+  }
+)
 
 type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown }
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
@@ -603,10 +607,12 @@ export async function profileSecrets(input: {
           status = "unavailable"
         }
       }
-      retiredAt = await store?.retiredAt().catch(() => {
+      const retired = await store?.retired().catch(() => {
         status = "unavailable"
         return undefined
       })
+      retiredAt = retired?.at
+      users.push(...(retired?.users ?? []))
     }
   }
   if (input.data) {

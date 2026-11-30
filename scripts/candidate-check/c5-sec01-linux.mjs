@@ -1,5 +1,5 @@
 import { createDecipheriv, createHash, randomBytes } from "node:crypto"
-import { readFile, readdir, realpath, stat, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, join, relative } from "node:path"
 import { _electron, expect } from "../../packages/app/node_modules/@playwright/test/index.mjs"
 
@@ -42,6 +42,7 @@ const matches = []
 const seen = new Set()
 let replyCount = 0
 let desktop
+let planted
 let step = "starting Desktop"
 try {
   const modelList = await fetch(`${network.url.origin}/v1/models`).then((response) => response.json())
@@ -87,6 +88,10 @@ try {
   await seedLegacy(active[0], 2, legacyMarker)
   await seedLegacy(join(directory, "pending.json"), 2, legacyMarker)
   await seedLegacy(join(generations, "3.json.01234567-89ab-4cde-8abc-0123456789ab.tmp"), 3, retiredMarker)
+  // LOG-01: a service log begun before the upgrade holds the passwords the upgrade erases; the export must omit it.
+  planted = join(dirname(dirname(directory)), "log", "sec01-before-upgrade.log")
+  await mkdir(dirname(planted), { recursive: true, mode: 0o700 })
+  await writeFile(planted, `fixture sign-in with ${retiredMarker} and ${legacyMarker}\n`, { mode: 0o600 })
   page = await launch()
   form = await settings(page)
   await checkStored(form, legacyMarker)
@@ -123,6 +128,10 @@ try {
   )
   require(logManifest.knownSecrets !== undefined, "LOG-01 manifest missing knownSecrets (requires LOG-01 export)")
   require(logManifest.knownSecrets === "ok", "LOG-01 export did not confirm access to profile secrets")
+  require(
+    logManifest.files.some((file) => file.name === "server-1/sec01-before-upgrade.log" && file.reason === "retired-secret"),
+    "LOG-01 exported a log begun before the secrets were erased",
+  )
   console.log("SEC-01: LOG-01 manifest confirms access to profile secrets: OK")
 } catch (error) {
   console.error(`SEC-01 FAIL: ${step}: ${withoutCanary(error.message).slice(0, 900)}`)
@@ -335,7 +344,7 @@ async function scanFiles(directory) {
   })) {
     const file = join(directory, entry.name)
     if (entry.isDirectory()) files.push(...(await scanFiles(file)))
-    if (!entry.isFile()) continue
+    if (!entry.isFile() || file === planted) continue
     const bytes = await readFile(file).catch((error) => {
       if (error.code !== "ENOENT") throw error
       return null

@@ -13,7 +13,8 @@ const RecordSchema = Schema.Struct({
   activationStarted: Schema.optional(Schema.Literal(true)),
   username: Schema.String,
   secrets: Schema.Union([
-    // When Linux Desktop erased them (`retireOlderGenerations`); absent on records retired before it was kept.
+    // When Linux Desktop erased them (`retireOlderGenerations`), 0 when that lost no value diagnostics mask; absent on
+    // records retired before it was kept.
     Schema.Struct({ retired: Schema.Literal(true), at: Schema.optional(Schema.Number) }),
     Schema.Struct({ apiKey: Schema.String, password: Schema.String }),
     Schema.Struct({ encrypted: Schema.String }),
@@ -182,19 +183,35 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
   function readable(file: string) {
     return read(file).catch(() => undefined)
   }
-  async function retireOlderGenerations(active: number, files: string[]) {
+  // The erase time moves only when a value that diagnostics mask is lost (owner, 30.11): saving the same password again
+  // keeps the logs of the current run in the archive (LOG-01). A value that cannot be read counts as lost.
+  async function retireOlderGenerations(active: ConnectionRecord, files: string[]) {
+    const kept = await maskedValues(active)
     for (const file of files) {
       const record = await readable(file)
-      if (record && record.generation < active && !("retired" in record.secrets))
-        await write(file, { ...record, secrets: { retired: true, at: Date.now() } }, true)
+      if (!record || record.generation >= active.generation || "retired" in record.secrets) continue
+      const values = await maskedValues(record)
+      const lost = !kept || !values || values.some((value) => !kept.includes(value))
+      await write(file, { ...record, secrets: { retired: true, at: lost ? Date.now() : 0 } }, true)
     }
+  }
+  // The secrets `profileSecrets` would mask (4 characters or more), or nothing when they cannot be decoded.
+  function maskedValues(record: ConnectionRecord) {
+    const secrets = record.secrets
+    if ("retired" in secrets) return Promise.resolve(undefined)
+    return Promise.resolve(secrets)
+      .then((value) => codec.decode(value))
+      .then(
+        (value) => [value.apiKey, value.password].filter((item) => item.length >= 4),
+        () => undefined,
+      )
   }
   async function protectDesktopCredentials() {
     if (!codec.retireDesktopSecrets) return
     const activeFile = join(directory, "connection.json")
     const files = await generations()
     const active = await readable(activeFile)
-    if (active) await retireOlderGenerations(active.generation, files)
+    if (active) await retireOlderGenerations(active, files)
     const pending = await readable(pendingPath)
     if (active && pending && !pending.activationStarted && pending.generation <= active.generation)
       await removeRecords(pendingPath)
@@ -206,11 +223,34 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
         .catch(() => undefined)
       if (secrets) await write(file, { ...record, secrets: await codec.encode(secrets) }, true)
     }
-    for (const parent of [directory, join(directory, "generations")]) {
-      for (const name of await readdir(parent)) {
-        if (abandonedWrite.test(name)) await rm(join(parent, name), { force: true })
-      }
-    }
+    await removeAbandonedWrites()
+  }
+  async function abandonedWrites() {
+    const parents = [directory, join(directory, "generations")]
+    const names = await Promise.all(parents.map(async (parent) => ({ parent, names: await readdir(parent) })))
+    return names.flatMap((entry) =>
+      entry.names.filter((name) => abandonedWrite.test(name)).map((name) => join(entry.parent, name)),
+    )
+  }
+  async function removeAbandonedWrites() {
+    for (const file of await abandonedWrites()) await rm(file, { force: true })
+  }
+  // Records that still hold a secret. One that cannot be read stays as it is, as everywhere in this store.
+  async function heldSecrets() {
+    const files = [...(await generations()), pendingPath, join(directory, "connection.json")]
+    const held = await Promise.all(
+      files.map(async (file) => {
+        const record = await readable(file)
+        if (!record || "retired" in record.secrets) return false
+        return Promise.resolve(record.secrets)
+          .then((value) => codec.decode(value))
+          .then(
+            (value) => Boolean(value.apiKey || value.password),
+            () => true,
+          )
+      }),
+    )
+    return files.filter((_, index) => held[index])
   }
   async function decodeRecord(record: ConnectionRecord): Promise<ActiveConnection> {
     if ("retired" in record.secrets) throw new Error("LOGINOM_STORE_INVALID")
@@ -237,6 +277,21 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
   return {
     initialize,
     protectDesktopCredentials,
+    // Whether Desktop 0.4's store still holds what `eraseSecrets` removes.
+    async holdsSecrets() {
+      await protectDirectory()
+      return (await heldSecrets()).length > 0 || (await abandonedWrites()).length > 0
+    },
+    // Desktop 0.4's store once its connection is in Secret Service (SEC-01, owner 30.11): each record keeps its metadata
+    // with empty secrets, so 0.4 after a rollback asks for the password again. Abandoned writes are removed too.
+    async eraseSecrets() {
+      await protectDirectory()
+      await removeAbandonedWrites()
+      for (const file of await heldSecrets()) {
+        const record = await readable(file)
+        if (record) await write(file, { ...record, secrets: await codec.encode({ apiKey: "", password: "" }) }, true)
+      }
+    },
     async pending(): Promise<ActiveConnection | undefined> {
       const record = await read(pendingPath)
       return record && decodeRecord(record)
@@ -294,19 +349,22 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       const record = await read(generationPath(generation))
       return record && !("retired" in record.secrets) ? decodeRecord(record) : undefined
     },
-    // The last time Linux Desktop erased the secrets of a generation, or nothing: diagnostics no longer know them and
-    // must not export what may have been written before (LOG-01). A record retired without the time has not been
-    // written since, so its file's time stands for it.
-    async retiredAt() {
+    // Generations Linux Desktop erased: the last time that lost a value diagnostics mask, or nothing, and their logins.
+    // Diagnostics no longer know those values and must not export what may have been written before (LOG-01); the
+    // logins are still masked. A record retired without the time has not been written since, so its file's time stands.
+    async retired() {
       await protectDirectory()
-      const times = await Promise.all(
+      const records = await Promise.all(
         (await generations()).map(async (file) => {
           const record = await readable(file)
-          if (!record || !("retired" in record.secrets)) return 0
-          return record.secrets.at ?? (await lstat(file)).mtimeMs
+          if (!record || !("retired" in record.secrets)) return []
+          return [{ username: record.username, at: record.secrets.at ?? (await lstat(file)).mtimeMs }]
         }),
       )
-      return Math.max(0, ...times) || undefined
+      return {
+        at: Math.max(0, ...records.flat().map((record) => record.at)) || undefined,
+        users: records.flat().map((record) => record.username),
+      }
     },
     async latestGeneration() {
       await protectDirectory()
@@ -342,7 +400,7 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       if (!record || record.generation !== generation || "retired" in record.secrets)
         throw new Error("LOGINOM_GENERATION_MISSING")
       await write(join(directory, "connection.json"), record, true)
-      if (codec.retireDesktopSecrets) await retireOlderGenerations(generation, await generations())
+      if (codec.retireDesktopSecrets) await retireOlderGenerations(record, await generations())
     },
   }
 }
