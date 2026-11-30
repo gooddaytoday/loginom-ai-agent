@@ -49,7 +49,7 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
     import {writeFileSync} from 'node:fs';
     const send = process.send.bind(process);
     process.send = (message, ...args) => {
-      if (message.result?._meta?.loginomStep?.operationId !== 'undelivered') return send(message, ...args);
+      if (message.result?._meta?.loginomFields?.operationId !== 'undelivered') return send(message, ...args);
       writeFileSync(${JSON.stringify(droppedReply)}, 'reply dropped after dispatch');
       return true;
     };
@@ -107,7 +107,7 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
           : operationID === 'rejected' ? step(operationID,'not_applied') : step(operationID,'check_required','partial_effect'));
         return process.send({id,error:'LOGINOM_RUNTIME_FAILED'});
       }
-      answer({saved:true,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
+      answer({saved:true,_meta:{loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
     });
   `)
   if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))

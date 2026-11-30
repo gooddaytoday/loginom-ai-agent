@@ -52,6 +52,18 @@ const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='conn
   &&(effect.parameters.edge.kind==='variables'||request.target.type==='transform.join_data'&&effect.parameters.edge.input===1);
 const conflict = message => Object.assign(Error(message), {code:'NODE_GRAPH_CONFLICT'});
 const edgeKey = e => [e.source, e.output, e.target, e.input,...(e.kind?[e.kind]:[])].join('|');
+const connectionKeys = ['links','variable_links','rest_connection_links'];
+function connectionsTouching(graph, ids) {
+  const touches = link => ids.has(link.source) || ids.has(link.target);
+  const independentNative = new Set((graph.rest_connection_links??[]).filter(link=>!touches(link)).map(link=>link.tid));
+  return {
+    links:graph.links.filter(touches),
+    variable_links:(graph.variable_links??[]).filter(touches),
+    rest_connection_links:(graph.rest_connection_links??[]).filter(touches),
+    // An untyped native link does not prove which GUIDs it connects.
+    foreign_links:(graph.foreign_links??[]).filter(tid=>!independentNative.has(tid)),
+  };
+}
 const node = (graph, id) => {
   const matches = graph.nodes.filter(n => n.ref.node_id === id);
   if (matches.length !== 1) throw new Error('Node identity is absent or ambiguous');
@@ -645,8 +657,11 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
     }
     if(addOnly){
       const quiet=await observe();
-      if(!quiet.interaction_ready||!sameDomainGraph(graph,quiet)
-        ||['links','variable_links','foreign_links','rest_connection_links'].some(key=>!same(quiet[key]??[],state.baseline[key]??[])))
+      const addedNode=new Set([state.targetId]);
+      const linksUnchanged=state.graph_conflict_reconciled
+        ?same(connectionsTouching(quiet,addedNode),connectionsTouching(state.baseline,addedNode))
+        :[...connectionKeys,'foreign_links'].every(key=>same(quiet[key]??[],state.baseline[key]??[]));
+      if(!quiet.interaction_ready||!sameDomainGraph(graph,quiet)||!linksUnchanged)
         throw Error('Complete quiet graph without new connections required');
       graph=quiet;
     }
@@ -667,17 +682,31 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
   }
 }
 
-// Keep the created GUID and the ports, links and captions the original request
-// depends on. A neighbour's caption can change without invalidating that proof.
+// The verified creation and its input dependencies must survive reconciliation.
+// Edits to connections between independent nodes do not change that proof.
 function canKeepCreatedTarget(request,state,checkpoint,graph) {
   if(request.target.kind!=='new'||!state.targetId||state.completed||state.add_only_unowned_links
     ||!state.receipts.some(effect=>effect.kind==='create'&&effect.verified===true)
     ||graph.complete!==true||graph.interaction_ready!==true||graph.nodes.some(node=>node.locked!==false))return false;
   const bound=new Set([state.targetId,...[...request.inputs,...request.variable_inputs??[]].map(input=>input.source.node_id)]);
+  for(const edge of [...(state.auto_created_links??[]),...(state.auto_created_variable_links??[]),
+    ...(state.auto_created_service_links??[]),...state.receipts.map(effect=>effect.parameters?.edge).filter(Boolean)]){
+    bound.add(edge.source);
+    bound.add(edge.target);
+  }
+  const inputs=new Map();
+  for(const key of connectionKeys)for(const {source,target} of checkpoint[key]??[]){
+    if(!inputs.has(target))inputs.set(target,[]);
+    inputs.get(target).push(source);
+  }
+  // Set iteration visits newly discovered sources, including across data and
+  // variable links. Cycles terminate because a GUID is visited only once.
+  for(const id of bound)for(const source of inputs.get(id)??[])bound.add(source);
   const captions=new Map(checkpoint.nodes.map(node=>[node.ref.node_id,node.label]));
   const nodes=graph.nodes.map(node=>bound.has(node.ref.node_id)||!captions.has(node.ref.node_id)
     ?node:{...node,label:captions.get(node.ref.node_id)});
-  return sameDomainGraph(checkpoint,{...graph,nodes});
+  return sameDomainGraph({...checkpoint,...connectionsTouching(checkpoint,bound)},
+    {...graph,...connectionsTouching(graph,bound),nodes});
 }
 
 // Read-only reconciliation: inspect must never continue the remaining gestures.

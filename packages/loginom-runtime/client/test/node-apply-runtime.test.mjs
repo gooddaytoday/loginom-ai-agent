@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createActionRuntime,parseCapabilityResult} from '../lib/executor.mjs';
+import {createStepRetry} from '../lib/step-retry.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import vm from 'node:vm';
@@ -83,6 +84,80 @@ for(const variant of ['neighbour','new','during_gesture','changed_again'])test('
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
  assert.deepEqual(f.graph.nodes.map(node=>[node.ref.node_id,node.label]),[['neighbour',caption],['new','Step caption']]);
  assert.equal(f.calls.filter(name=>name==='create').length,1);
+});
+
+for(const variant of ['independent','add_only','upstream','verified'])test('step check after confirmed creation and manual link removal: '+variant,async()=>{
+ const addOnly=variant==='add_only';
+ const removed=addOnly?'independent':variant;
+ const ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
+ const edge=(source,target)=>({source,output:0,target,input:0});
+ const independent=edge('other-source','other-target');
+ const upstream=edge('ancestor','parent');
+ const verified=edge('source','new');
+ const deleted={independent,upstream,verified}[removed];
+ let edited=false;
+ const f=fixture({record:async event=>{
+  if(!edited&&event.phase==='node_target_checkpoint'&&event.target_state.receipts.some(effect=>effect.kind==='create')){
+   edited=true;
+   f.graph.links=f.graph.links.filter(link=>link!==deleted);
+  }
+  return event;
+ }});
+ f.handlers.set('transform.filter_data',f.handler);
+ for(const [index,id] of ['source','other-source','other-target','ancestor','parent'].entries()){
+  f.graph.nodes.push({ref:ref(id),type:'imports.text',label:id,position:{x:index*48,y:80},inputs:[0],outputs:[0],locked:false});
+ }
+ const retained=[upstream,edge('parent','source')];
+ f.graph.links.push(independent,...retained);
+ const mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  const reply=await mutate(effect);
+  const created=f.graph.nodes.find(node=>node.ref.node_id==='new');
+  if(effect.kind==='create'){
+   created.locked=false;
+   created.inputs=[0];
+   if(removed==='verified')f.graph.links.push(verified);
+  }
+  if(effect.kind==='rename')created.label=effect.parameters.label;
+  if(effect.kind==='connect')f.graph.links.push(effect.parameters.edge);
+  return reply;
+ };
+ const r=request();
+ r.target={...r.target,type:'transform.filter_data',label:'Step caption'};
+ r.inputs=addOnly?[]:[{source:ref('source'),output:0,input:0}];
+ if(addOnly)r.mode='add_only';
+ const expectedStart=addOnly?['create']:['source','create'];
+ const apply='dock_node_apply',resume='dock_node_resume',args={operation_id:r.operation_id};
+ const signal=AbortSignal.timeout(2000);
+ const scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ const step=createStepRetry({
+  workspace:()=>scope,
+  observe:async()=>({status:'READY',...scope,graph:structuredClone(f.graph),package_ref:{path:null},modified:true}),
+  busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:id=>f.runtime.stepReceipt(id),checkContinuation:(id,signal)=>f.runtime.checkStepContinuation(id,signal),
+  settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label,
+ });
+ const admitted=step.admit(apply,r);
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
+ await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ assert.deepEqual(f.calls,expectedStart);
+ const checked=await step.check(r.operation_id,signal);
+ assert.equal(checked.state,'observed');
+ assert.equal(checked.retryAvailable,false);
+ assert.deepEqual(f.calls,expectedStart);
+ if(removed!=='independent'){
+  assert.equal(checked.resumeAvailable,undefined);
+  assert.ok(step.admit(resume,args).blocked);
+  return;
+ }
+ assert.equal(checked.resumeAvailable,true);
+ assert.equal(step.admit(resume,args),undefined);
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(result.output.node,ref('new'));
+ assert.deepEqual(f.graph.links,addOnly?retained:[...retained,verified]);
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
 });
 
 for(const phase of ['input_mapping','output_mapping'])test('step check accepts only a verified Calculator Done for '+phase,async()=>{
