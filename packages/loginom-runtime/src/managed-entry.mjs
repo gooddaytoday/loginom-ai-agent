@@ -19,6 +19,7 @@ import { startupDiagnostic } from "../client/lib/catalog.mjs"
 import { browserDownloadsPath } from "../client/lib/browser-downloads.mjs"
 import { placeBrowserWindow, prepareBrowserWindow, showBrowserWindow } from "./browser-window.mjs"
 import { observeLoginomReplies, withStepProgress } from "../client/lib/step-progress.mjs"
+import { createProtectedOperation } from "./protected-operation.mjs"
 import { withLoginomMetadata } from "../client/lib/loginom-feed-metadata.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
@@ -48,6 +49,7 @@ const state = {
   browserProfile: undefined,
   browserServer: undefined,
   lastLoginomReplyAt: null,
+  protectedOperation: undefined,
   inputs: new Map(),
   owner: undefined,
   uploadDirectory: undefined,
@@ -167,6 +169,8 @@ async function handle(message) {
       const packageReader = packageStorage ? await import("./package-folder.mjs") : undefined
       if (input.packageQuery !== undefined && (packageScan || !packageReader || typeof input.packageQuery !== "string" || input.packageQuery.length > 1024))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packageUpload !== undefined && (!packageReader || packageScan || input.packageFolder !== "/user" || input.packageQuery !== undefined))
+        throw Error("LOGINOM_START_INVALID")
       if (packageReader && ((packageScan ? input.packageFolder !== undefined : !packageReader.isPackageFolder(input.packageFolder))
           || input.validation === true || input.desktopWindow || acceptanceCleanupPackage
           || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
@@ -231,6 +235,16 @@ async function handle(message) {
       }
       if (packageReader) {
         const owner = { origin: new URL(input.connection.url).origin, username: input.connection.username }
+        if (input.packageUpload) {
+          const uploaded = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
+            readAuthenticated: (page, readDeadline) => packageReader.uploadPackage(page, {
+              ...owner, upload: input.packageUpload, temporary: input.chat,
+              signal: state.startupController.signal, deadline: readDeadline,
+            }),
+          })
+          send({ id: message.id, result: { uploaded, protocol: 1, generation: input.generation } })
+          return
+        }
         let scanReady = false
         const { readResult, readMs } = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
           readAuthenticated: async (page, readDeadline) => {
@@ -265,10 +279,11 @@ async function handle(message) {
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
-        onWindowPage: input.desktopWindow ? async (page) => {
+        onWindowPage: async (page) => {
           state.windowPage = page
-          state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
-        } : undefined,
+          if (input.desktopWindow && !login.headless)
+            state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
+        },
         onContextCreated: context => {
           state.browser = context
           observeLoginomReplies(context, new URL(input.connection.url).origin, () => {
@@ -276,11 +291,15 @@ async function handle(message) {
           })
         } })
       state.browser = authenticated.context
-      state.owner.origin = new URL(input.connection.url).origin
+      const loginomUrl = loginomAddress(input.connection.url)
+      const address = new URL(loginomUrl)
+      state.owner.origin = address.origin
+      state.owner.pathname = address.pathname
+      state.owner.account = input.connection.username
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
-        loginomUrl: loginomAddress(input.connection.url),
+        loginomUrl,
         stateDir: input.stateDir,
         agent: "loginom-ai-agent",
         adapterRevision: "1",
@@ -319,13 +338,24 @@ async function handle(message) {
       )
       const [browserClientTransport, browserServerTransport] = InMemoryTransport.createLinkedPair()
       await state.browserServer.connect(browserServerTransport)
+      state.windowPage ??= authenticated.page
+      state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
+        protectOperation: state.protectedOperation.begin,
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
           let result = reply
           try {
-            result = withLoginomMetadata(reply, { receipt: project({ outputFiles, knownSecrets }) })
+            const receipt = project({ outputFiles, knownSecrets })
+            result = withLoginomMetadata(reply, { receipt })
+            const busy = state.protectedOperation.snapshot()
+            if (busy && busy.operationId === receipt?.operationId) {
+              result = { ...result, _meta: {
+                ...result._meta,
+                loginomFields: { ...result._meta?.loginomFields, busy },
+              } }
+            }
           } catch (error) {
             await login.onRetry({ phase: "feed_projection_failed", error: startupDiagnostic(error, knownSecrets) })
               .catch(() => { session.metadata.localDiagnosticsIncomplete = true })
@@ -368,6 +398,14 @@ async function handle(message) {
       return
     }
     if (!state.client) throw Error("LOGINOM_NOT_READY")
+    if (message.operation === "packageAccess") {
+      const { observePackages } = await import("./package-access.mjs")
+      const page = state.windowPage
+      const binding = { origin: state.owner.origin, pathname: state.owner.pathname, account: state.owner.account }
+      const result = page ? await observePackages(page, binding, message.input?.packagePath) : null
+      send({ id: message.id, result })
+      return
+    }
     if (message.operation === "showWindow") {
       send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
       return
@@ -462,6 +500,16 @@ async function handle(message) {
       }
       return
     }
+    if (message.operation === "packageState") {
+      if (state.controller || state.bridge.hasActiveWork()) {
+        send({ id: message.id, result: await state.bridge.packageState(state.browser, true) })
+        return
+      }
+      const read = state.packageStateRead ??= state.bridge.packageState(state.browser, false)
+        .finally(() => { state.packageStateRead = undefined })
+      send({ id: message.id, result: await read })
+      return
+    }
     if (message.operation === "work") {
       send({
         id: message.id,
@@ -469,6 +517,7 @@ async function handle(message) {
           activeWork: state.bridge.hasActiveWork(),
           unsettledWork: state.bridge.hasUnsettledWork(),
           dispatching: state.controller !== undefined,
+          busy: state.protectedOperation.snapshot() ?? null,
         },
       })
       return
@@ -534,6 +583,9 @@ async function handle(message) {
       throw Error("LOGINOM_REQUEST_INVALID")
     const controller = new AbortController()
     state.controller = controller
+    const unsubscribeBusy = message.input.stepProgress === true
+      ? state.protectedOperation.subscribe(busy => send({ id: message.id, progress: { busy } }))
+      : undefined
     try {
       // Allow the bounded owned read and cleanup to return before the outer IPC
       // deadlines. Other tools retain room for a 60-second dock_node_wait.
@@ -558,11 +610,16 @@ async function handle(message) {
       }, controller.signal))
       const outputFiles = result._meta?.loginom && Array.isArray(result._meta.outputFiles)
         ? result._meta.outputFiles : await state.session.artifactStore.outputFiles(result.structuredContent)
+      const pkg = state.session.metadata.workspacePreparation?.state?.package_ref
+      const packagePath = message.input.name === "dock_prepare" && result.isError !== true
+        && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
+        ? pkg.path : undefined
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
       send({
         id: message.id,
         result: {
           result: outputFiles.length ? { ...result, _meta: { ...result._meta, outputFiles } } : result,
+          ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending: state.bridge.hasUnsettledWork(),
           activeWork: state.bridge.hasActiveWork(),
           ...(writeVerdict ? { writeVerdict } : {}),
@@ -570,6 +627,7 @@ async function handle(message) {
         },
       })
     } finally {
+      unsubscribeBusy?.()
       state.controller = undefined
     }
   } catch (error) {
