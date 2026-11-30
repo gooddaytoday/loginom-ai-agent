@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { SERVER, sessionHref } from "../utils/app"
+import { loginomProductPlugin } from "../utils/loginom-settings"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
 
@@ -11,12 +12,26 @@ const path = "/user/sales.lgp"
 
 const packageRPC = "/api/rpc/loginom.package-state"
 
-type State = "absent" | "clean" | "dirty"
+type State = "absent" | "clean" | "dirty" | "unregistered" | "unavailable"
 
-async function openConversation(page: Page, state: State, saveResult: "saved" | "blocked" | "no-receipt" = "saved") {
+async function openConversation(
+  page: Page,
+  state: State,
+  saveResult: "saved" | "blocked" | "no-receipt" = "saved",
+  holdDiscard = false,
+) {
   const { sessions, directory } = await mockWorkspace(page, {
     name: "Loginom",
     sessions: [conversation, other],
+    plugins:
+      state === "unavailable"
+        ? [
+            {
+              ...loginomProductPlugin,
+              state: { status: "failed", error: "Startup failed" },
+            },
+          ]
+        : [],
     seed: { locale: "ru" },
   })
 
@@ -26,6 +41,9 @@ async function openConversation(page: Page, state: State, saveResult: "saved" | 
   const snapshots: string[] = []
   const decisions: string[] = []
   const releaseSave = Promise.withResolvers<void>()
+  const releaseClose = Promise.withResolvers<void>()
+
+  if (!holdDiscard) releaseClose.resolve()
   const removeRequests: string[] = []
 
   page.on("request", (request) => {
@@ -36,6 +54,8 @@ async function openConversation(page: Page, state: State, saveResult: "saved" | 
   await page.route(
     (url) => url.origin === SERVER && url.pathname.startsWith(packageRPC),
     async (route) => {
+      if (state === "unregistered" || state === "unavailable") return route.fallback()
+
       const request = route.request()
 
       if (request.method() !== "POST") return route.fallback()
@@ -59,6 +79,7 @@ async function openConversation(page: Page, state: State, saveResult: "saved" | 
               modified: state === "absent" ? null : state === "dirty",
               modifiedDetectedAt: state === "dirty" ? 100 : null,
               lastSave: null,
+              staleForSeconds: null,
             },
           },
         })
@@ -85,7 +106,10 @@ async function openConversation(page: Page, state: State, saveResult: "saved" | 
         return route.fulfill({ headers, json: { output: { status: "closed", lastSave } } })
       }
 
-      if (decision === "discard") Object.assign(record, { metadata: { loginom: { lastClose: { decision } } } })
+      if (decision === "discard") {
+        await releaseClose.promise
+        Object.assign(record, { metadata: { loginom: { lastClose: { decision } } } })
+      }
 
       return route.fulfill({ headers, json: { output: { status: "closed" } } })
     },
@@ -94,7 +118,7 @@ async function openConversation(page: Page, state: State, saveResult: "saved" | 
   await page.goto(sessionHref(conversation.id))
   await expectSessionTitle(page, conversation.title)
 
-  return { snapshots, decisions, releaseSave, removeRequests }
+  return { snapshots, decisions, releaseSave, releaseClose, removeRequests }
 }
 
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Закрыть разговор?" })
@@ -185,22 +209,75 @@ for (const result of ["blocked", "no-receipt"] as const) {
 test("deletes a conversation only after accepting the unsaved package decision", async ({ page }) => {
   const fixture = await openConversation(page, "dirty")
 
-  const requestDeletion = async () => {
-    await page.getByRole("button", { name: "Дополнительные опции", exact: true }).click()
-    await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
-    await page.getByRole("dialog", { name: "Удалить сессию" }).getByRole("button", { name: "Удалить сессию" }).click()
-  }
-
-  await requestDeletion()
+  await confirmDelete(page)
   await dialog(page).getByRole("button", { name: "Отмена" }).click()
   await expect(dialog(page)).toBeHidden()
   expect(fixture.removeRequests).toHaveLength(0)
   expect(fixture.decisions).toEqual([])
   await expect(page).toHaveURL(sessionHref(conversation.id))
 
-  await page.getByRole("dialog", { name: "Удалить сессию" }).getByRole("button", { name: "Удалить сессию" }).click()
+  await page.getByRole("dialog", { name: "Удалить разговор" }).getByRole("button", { name: "Удалить разговор" }).click()
   await dialog(page).getByRole("button", { name: "Закрыть без сохранения" }).click()
   await expect.poll(() => fixture.removeRequests.length).toBe(1)
   expect(fixture.decisions).toEqual(["discard"])
   await expect(tab(page)).toHaveCount(0)
 })
+
+for (const decision of ["save", "discard"] as const) {
+  test(`Escape cannot dismiss a pending ${decision}`, async ({ page }) => {
+    const fixture = await openConversation(page, "dirty", "saved", true)
+    const selection = decision === "save" ? "Сохранить в Loginom" : "Закрыть без сохранения"
+
+    try {
+      await closeByShortcut(page)
+      await dialog(page).getByRole("button", { name: selection }).click()
+      await expect.poll(() => fixture.decisions).toEqual([decision])
+      await page.keyboard.press("Escape")
+      // Observe the dialog after its normal exit would have completed.
+      await expect(dialog(page).getByRole("status")).toBeVisible()
+      await expect(page).toHaveURL(sessionHref(conversation.id))
+    } finally {
+      fixture.releaseSave.resolve()
+      fixture.releaseClose.resolve()
+    }
+
+    await expect(page).toHaveURL(sessionHref(other.id))
+    await expect(dialog(page)).toBeHidden()
+    expect(fixture.decisions).toEqual([decision])
+  })
+}
+
+for (const action of ["close", "delete"] as const) {
+  test(`can ${action} a conversation on a server with no package RPC registration`, async ({ page }) => {
+    const fixture = await openConversation(page, "unregistered")
+
+    const snapshot = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === `${packageRPC}/snapshot`,
+    )
+
+    if (action === "close") await closeByShortcut(page)
+    else await confirmDelete(page)
+
+    const response = await snapshot
+    expect(response.status()).toBe(400)
+    expect(await response.json()).toHaveProperty("type", "rpc.unavailable")
+    await expect(page).toHaveURL(sessionHref(other.id))
+    await expect(dialog(page)).toHaveCount(0)
+    expect(fixture.removeRequests).toHaveLength(action === "delete" ? 1 : 0)
+  })
+}
+
+test("a failed Loginom plugin registration keeps the conversation open", async ({ page }) => {
+  await openConversation(page, "unavailable")
+  await closeByShortcut(page)
+  await expect(page.getByText("Не удалось проверить состояние пакета в Loginom.")).toBeVisible()
+  await expect(page).toHaveURL(sessionHref(conversation.id))
+  await expect(tab(page)).toBeVisible()
+})
+
+async function confirmDelete(page: Page) {
+  await page.getByRole("button", { name: "Дополнительные опции", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
+  await page.getByRole("dialog", { name: "Удалить разговор" }).getByRole("button", { name: "Удалить разговор" }).click()
+}

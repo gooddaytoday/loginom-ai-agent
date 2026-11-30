@@ -340,9 +340,12 @@
         "packages/app/test-browser/builtin-plugins.test.ts",
         "packages/gui-plugins/README.md",
         "packages/gui-plugins/src/main.ts",
-        "packages/gui-plugins/src/renderer.ts"
+        "packages/gui-plugins/src/renderer.ts",
+        "packages/ui/src/context/dialog-machine.test.ts",
+        "packages/ui/src/context/dialog-machine.ts",
+        "packages/ui/src/overlays/dialog/dialog.tsx"
       ],
-      "note": "The guard also touches the plugin SDK and host (CAT-28 / CAT-14) and the app RPC test fixture (CAT-25)."
+      "note": "The guard also touches the plugin SDK and host (CAT-28 / CAT-14), dialog host (CAT-21) and app RPC test fixture (CAT-25)."
     },
     {
       "id": "CAT-10",
