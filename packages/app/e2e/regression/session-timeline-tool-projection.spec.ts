@@ -198,6 +198,7 @@ for (const [width, newTimeline] of [
   }, testInfo) => {
     const correctionID = "msg_loginom_correction"
     const correction = "Используй регион вместо категории."
+    const initialTask = "Собрать сценарий по категориям"
     const nextTask = "Пересобрать сценарий по регионам"
 
     const previousIdle = {
@@ -213,17 +214,28 @@ for (const [width, newTimeline] of [
       reducedMotion: true,
       settings: { newTimeline, timelineDetail: timelinePresets[2].value },
       sessionStatus: { [sessionID]: { type: "busy" } },
+      sessions: [session({ time: { ...session().time, busy: 1700000000000 } })],
       sessionMessages: [
         ...(newTimeline ? [previousIdle] : []),
         userMessage([userText("Построй сценарий ABC-анализа по продажам.")]),
-        assistantMessage([loginomRead()], { created: 1700000012000 }),
+        assistantMessage(
+          [
+            toolPart("prt_loginom_initial_plan", "todowrite", "completed", {
+              todos: [{ content: initialTask, status: "in_progress" }],
+            }),
+            loginomRead(),
+          ],
+          { created: 1700000012000 },
+        ),
       ],
     })
 
     const summary = page.getByRole("button", { name: /^Работал / })
     const read = page.locator('[data-timeline-part-id="prt_loginom_read"]')
+    const plan = page.getByRole("list", { name: "План", exact: true })
     const correctionMessage = page.getByText(correction, { exact: true })
 
+    await expect(plan.getByText(initialTask)).toHaveAttribute("aria-current", "step")
     await expect(read).toBeVisible()
     await expect(summary).toHaveCount(0)
 
@@ -240,22 +252,31 @@ for (const [width, newTimeline] of [
     const next = assistantMessage([], {
       id: "msg_loginom_corrected_step",
       parentID: correctionID,
-      created: 1700000036000,
+      created: 1700000034000,
     })
 
     await timeline.send([
       at(inboxDelivered({ sessionID, inboxID: correctionID }), 1700000020000),
       stepStarted(next),
+      ...partUpdated({ ...loginomSave(), messageID: next.id }),
+      at(messageUpdated(next), 1700000036000),
+    ])
+    await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(plan.getByText(initialTask)).toHaveAttribute("aria-current", "step")
+    await page.screenshot({ path: testInfo.outputPath(`loginom-steer-plan-${width}.png`), animations: "disabled" })
+
+    const updated = assistantMessage([], { id: "msg_loginom_updated_plan", parentID: correctionID, created: 1700000036000 })
+
+    await timeline.send([
+      stepStarted(updated),
       ...partUpdated({
         ...toolPart("prt_loginom_corrected_plan", "todowrite", "completed", {
           todos: [{ content: nextTask, status: "in_progress" }],
         }),
-        messageID: next.id,
+        messageID: updated.id,
       }),
-      ...partUpdated({ ...loginomSave(), messageID: next.id }),
-      at(messageUpdated(next), 1700000037000),
+      at(messageUpdated(updated), 1700000037000),
     ])
-    const plan = page.getByRole("list", { name: "План", exact: true })
 
     await expect(plan.getByText(nextTask)).toHaveAttribute("aria-current", "step")
     await expect(correctionMessage).toBeInViewport()
@@ -271,6 +292,7 @@ for (const [width, newTimeline] of [
       "Работал 37 с · прочитал результат узла «Продажи», сохранил «ABC-анализ.lgp» в /user",
     ])
     await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(plan).toHaveCount(0)
     await expect(read).toHaveCount(0)
     await expect(save).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-steer-completed-${width}.png`), animations: "disabled" })
@@ -284,6 +306,45 @@ for (const [width, newTimeline] of [
   })
 
   for (const outcome of ["succeeded", "failed"] as const) {
+    test(`Loginom restores older history without execution start after ${outcome} at ${width}px`, async ({
+      page,
+    }, testInfo) => {
+      const timelineStart = 1700000000000
+      const executionStart = timelineStart + 120000
+      const terminalTime = executionStart + 37000
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 850 },
+        reducedMotion: true,
+        settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+        sessions: [session({ time: { ...session().time, busy: terminalTime + 60000 } })],
+        sessionMessages: [
+          userMessage([userText("Прочитай результат предыдущего сценария.")]),
+          assistantMessage([loginomRead()], { created: timelineStart + 12000 }),
+          userMessage([userText("Сохрани пакет.")], { id: "msg_loginom_old_save", created: executionStart }),
+          assistantMessage([loginomSave()], { id: "msg_loginom_old_save_step", created: terminalTime - 1000 }),
+          {
+            id: "msg_loginom_old_idle",
+            type: "idle",
+            outcome,
+            error: outcome === "failed" ? { type: "provider.error", message: "Failed to settle old turn" } : undefined,
+            time: { created: terminalTime },
+          },
+        ],
+      })
+
+      const labels = ["Работал 13 с · прочитал результат узла «Продажи»"]
+
+      if (outcome === "succeeded") labels.push("Работал 37 с · сохранил «ABC-анализ.lgp» в /user")
+
+      await expect(page.getByRole("button", { name: /^Работал / })).toHaveText(labels)
+      await page.screenshot({
+        path: testInfo.outputPath(`loginom-old-marker-${outcome}-${width}.png`),
+        animations: "disabled",
+      })
+    })
+
     test(`Loginom preserves markerless history after the first ${outcome} execution at ${width}px`, async ({
       page,
     }, testInfo) => {

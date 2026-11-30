@@ -1,10 +1,13 @@
-import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, inArray, lt, notExists, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
 import { Effect, Option, Schema } from "effect"
+import { Event } from "@opencode/schema/event"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
+import { EventTable } from "../event/sql.js"
+import { SessionEvent } from "./event.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
@@ -149,6 +152,54 @@ const decodeStoredRow = (
   row: typeof SessionMessageTable.$inferSelect,
 ): Effect.Effect<SessionMessage.Info | SessionStored.User, MessageDecodeError> =>
   row.type === "user" ? decodeStoredUser(rowInput(row)).pipe(Effect.mapError(decodeError(row))) : decodeMessageRow(row)
+
+/** Older terminal markers can recover their original start when the durable event log is available. */
+export const withFirstExecutionStart = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+) {
+  let marker: typeof SessionMessageTable.$inferSelect | undefined
+  for (const row of rows) {
+    if (row.type === "idle" && (!marker || row.seq < marker.seq)) marker = row
+  }
+  if (!marker || marker.data.metadata?.executionStartedAt !== undefined) return rows
+
+  const priorIdle = db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, marker.session_id),
+        eq(SessionMessageTable.type, "idle"),
+        lt(SessionMessageTable.seq, marker.seq),
+      ),
+    )
+  const started = yield* db
+    .select({ created: EventTable.created })
+    .from(EventTable)
+    .where(
+      and(
+        eq(EventTable.aggregate_id, marker.session_id),
+        eq(
+          EventTable.type,
+          Event.versionedType(SessionEvent.Execution.Started.type, SessionEvent.Execution.Started.durable.version),
+        ),
+        lt(EventTable.seq, marker.seq),
+        notExists(priorIdle),
+      ),
+    )
+    .orderBy(asc(EventTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+
+  if (!started) return rows
+  return rows.map((row) =>
+    row === marker
+      ? { ...row, data: { ...row.data, metadata: { ...row.data.metadata, executionStartedAt: started.created } } }
+      : row,
+  )
+})
 
 /** Decodes rows after restoring media stored in `blob`. Reads that return media must use this. */
 export const decodeMessageRows = Effect.fnUntraced(function* (

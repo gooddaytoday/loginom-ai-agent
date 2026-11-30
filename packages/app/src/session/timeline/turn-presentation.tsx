@@ -58,35 +58,48 @@ export function createTurnPresentation(
     }
 
     const transcript = [...base.messageByID().values()]
-    const firstIdle = transcript.find((message) => message.type === "idle")
+    const idleIndex = transcript.findIndex((message) => message.type === "idle")
+    const firstIdle = transcript[idleIndex]
     const recordedStart = Option.getOrUndefined(decodeExecutionStart(firstIdle?.metadata?.executionStartedAt))
     const busy = session.info()?.time.busy
 
-    // An older server may omit the start from the first idle marker. The session's current start only applies
-    // if it is from that execution, or if the first execution has yet to terminate.
+    // A session only keeps its latest start. When an older marker has neither a start nor a matching busy
+    // timestamp, keep the prompt boundaries before the last prompt preceding the marker.
     const start = recordedStart ?? (firstIdle && busy !== undefined && busy > firstIdle.time.created ? undefined : busy)
 
-    const firstModern = start === undefined ? -1 : transcript.findIndex((message) => message.time.created >= start)
+    const firstModern =
+      start !== undefined
+        ? transcript.findIndex((message) => message.time.created >= start)
+        : firstIdle
+          ? transcript.slice(0, idleIndex).findLastIndex((message) => message.type === "user")
+          : -1
+
     const legacyEnd = firstModern >= 0 ? firstModern : firstIdle ? 0 : transcript.length
     const legacySteps = new Map(transcript.slice(0, legacyEnd).map((message, index) => [message.id, index]))
     const phases = base.turnPhaseByID()
 
-    for (const [id, messages] of base.assistantMessagesByParent()) {
-      if (base.messageByID().get(id)?.type !== "user") continue
-
+    const working = (id: string) => {
       const phase = phases.get(id)?.status
 
-      if (phase === "working" || phase === "thinking" || phase === "retrying") {
-        describe(id, { phase: "working", messages, todos: sessionTodos(messages) })
-        continue
-      }
+      return phase === "working" || phase === "thinking" || phase === "retrying"
+    }
+
+    for (const [id, messages] of base.assistantMessagesByParent()) {
+      if (base.messageByID().get(id)?.type !== "user") continue
 
       const last = messages.at(-1)
       const index = last && legacySteps.get(last.id)
 
-      if (phase !== "idle" || last?.time.completed === undefined || index === undefined) continue
+      if (index === undefined) continue
 
-      if (start === undefined && session.status().type !== "idle") continue
+      if (!firstIdle && start === undefined && working(id)) {
+        describe(id, { phase: "working", messages, todos: sessionTodos(messages) })
+        continue
+      }
+
+      if (phases.get(id)?.status !== "idle" || last?.time.completed === undefined) continue
+
+      if (start === undefined && !firstIdle && session.status().type !== "idle") continue
 
       describe(id, {
         phase: "completed",
@@ -127,6 +140,10 @@ export function createTurnPresentation(
       users = []
       messages = []
     }
+
+    const active = users.findLast(working)
+
+    if (active) describe(active, { phase: "working", messages, todos: sessionTodos(messages) })
 
     return { views, summaryOwners }
   })
