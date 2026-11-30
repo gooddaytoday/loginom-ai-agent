@@ -47,6 +47,16 @@ function clearOmitted(metadata, key) {
   return true;
 }
 
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+
+function manualEditSummary(value, diagnostics) {
+  if (Array.isArray(value?.edits) && isCount(value.omitted)) return value;
+  const legacyCount = [diagnostics?.manualEdits, diagnostics?.['manualEdits.edits']].find(isCount);
+  const edits = Array.isArray(value) ? value : value?.edits;
+  if (!Array.isArray(edits) && legacyCount === undefined) return value;
+  return {edits: Array.isArray(edits) ? edits : [], omitted: legacyCount ?? 0};
+}
+
 function noteDropped(metadata, key) {
   return {...metadata, dropped: [...new Set([...(metadata.dropped ?? []), key])]};
 }
@@ -89,7 +99,7 @@ function shortenField(metadata, key, fits, names) {
       if (key === 'packageVariables' && (name === 'definitions' || name === 'defaults')
         && shortened[name + 'Coverage'] === 'complete') shortened[name + 'Coverage'] = 'partial';
       if (key === 'manualEdits') {
-        shortened.omitted = (Number.isSafeInteger(value.omitted) && value.omitted >= 0 ? value.omitted : 0) + items.length - length;
+        shortened.omitted = (isCount(value.omitted) ? value.omitted : 0) + items.length - length;
         return {...metadata, manualEdits: shortened};
       }
       return noteOmitted({...metadata, [key]: shortened}, path, items.length - length);
@@ -151,7 +161,11 @@ export function withLoginomMetadata(reply, {
 
   const base = Object.fromEntries(Object.entries(receipt ?? {}).filter(([key]) => receiptKeys.has(key)));
   const initial = {...base, ...existing, v: 1, operationId, state};
-  // Manual edit omissions travel with the edit list, including when it is shortened.
+  const previousEdits = existing?.manualEdits;
+  const migratedEdits = manualEditSummary(previousEdits ?? receipt?.manualEdits, initial.omitted);
+  const migrateEdits = migratedEdits !== previousEdits;
+  // Apply the field and block budgets to migrated edits just like new edits.
+  if (migrateEdits) delete initial.manualEdits;
   const removedManualEditCounts = clearOmitted(initial, 'manualEdits');
   let metadata = fit(initial);
   if (!metadata) return reply;
@@ -171,7 +185,11 @@ export function withLoginomMetadata(reply, {
   const fieldsByPriority = Object.entries(LOGINOM_METADATA_FIELD_MAX_BYTES)
     .sort(([a], [b]) => Number(Object.hasOwn(lists, a)) - Number(Object.hasOwn(lists, b)));
   for (const [key, limit] of fieldsByPriority) {
-    const value = fields[key] !== undefined ? fields[key] : existing?.[key] === undefined ? receipt?.[key] : undefined;
+    let value = fields[key] !== undefined ? fields[key] : existing?.[key] === undefined ? receipt?.[key] : undefined;
+    if (key === 'manualEdits') {
+      if (fields.manualEdits !== undefined) value = manualEditSummary(fields.manualEdits, omitted);
+      else if (migrateEdits) value = migratedEdits;
+    }
     if (value === undefined) continue;
     if (!Number.isFinite(loginomMetadataBytes(value))) {
       annotateDrop(key);
@@ -184,7 +202,7 @@ export function withLoginomMetadata(reply, {
     if (fields[key] !== undefined) {
       if (key !== 'evidence') clearOmitted(patch, key);
       for (const [path, count] of Object.entries(omitted))
-        if (ownsCount(key, path) && path.length <= 64 && Number.isSafeInteger(count) && count >= 0)
+        if (ownsCount(key, path) && path.length <= 64 && isCount(count))
           patch = noteOmitted(patch, path, count);
     }
     const candidate = shortenField(patch, key, withinField);

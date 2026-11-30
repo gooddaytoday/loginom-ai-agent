@@ -103,6 +103,19 @@ test('feed keeps manual-edit omissions only with the edits', () => {
   })._meta.loginom, expected);
 });
 
+test('feed migrates the only manual-edit count in a legacy block or receipt', () => {
+  const identity = {operationId:'operation', state:'settled'};
+  const legacy = {...identity, omitted:{manualEdits:2, ports:3}};
+  const expected = {v:1, ...identity, manualEdits:{edits:[], omitted:2}, omitted:{ports:3}};
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:{v:1, ...legacy}}}, {})._meta.loginom, expected);
+
+  const edits = [{kind:'node_renamed', guid:'node', from:'Old', to:'New'}];
+  assert.deepEqual(withLoginomMetadata({}, {receipt:{...legacy, manualEdits:edits}})._meta.loginom,
+    {...expected, manualEdits:{edits, omitted:2}});
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:{v:1, ...legacy, manualEdits:{edits, omitted:0}}}}, {})._meta.loginom,
+    {...expected, manualEdits:{edits, omitted:0}});
+});
+
 test('configuration keeps the model text and exposes only the observed node and signals', () => {
   const tool = 'dock_node_apply';
   const reply = nodeResultReply(receipt({execution:{status:'not_requested', execution_id:null}}), {userProfile:true, tool});

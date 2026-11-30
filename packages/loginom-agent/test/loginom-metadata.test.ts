@@ -264,6 +264,13 @@ test("Dock discards invalid omitted entries without losing valid producer counts
   })
 })
 
+test("Dock publishes legacy manual edits and their omitted count in the v1 envelope", async () => {
+  const edits = [{ kind: "node_renamed", guid: node.guid, from: "Old", to: "New" }]
+  const loginom = { ...feed, manualEdits: edits, omitted: { "manualEdits.edits": 2, ports: 3 } }
+  const result = await dockToolResult(reply(receipt, loginom), 4)
+  expect(result.metadata?.loginom).toEqual({ ...feed, manualEdits: { edits, omitted: 2 }, omitted: { ports: 3 } })
+})
+
 test("Dock enforces the metadata byte budget for multibyte JSON", async () => {
   const limit = 16 * 1024
   const empty = { ...feed, limitations: [""] }

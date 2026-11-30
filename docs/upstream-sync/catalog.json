@@ -96,7 +96,7 @@
       "paths": [
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
-        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-variables.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-variables-scope.test.ts",
         "packages/server/test/loginom-host-lease.test.ts",
         "packages/cli/src/server-process.ts", "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
@@ -112,7 +112,7 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
-        "packages/server/test/loginom-package-variables.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
+        "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that model discovery and direct saves omit identifiers containing an echoed server secret."
       }
     },

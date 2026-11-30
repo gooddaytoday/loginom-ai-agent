@@ -29,6 +29,7 @@ const edits = Schema.Array(
 )
 
 const manualEdits = Schema.Struct({ edits, omitted: count })
+const manualEditsInput = Schema.Union([Schema.Struct({ edits, omitted: Schema.optional(count) }), edits])
 
 const savedPackageIdentity = { saveOperationId: id, packagePath: Schema.String }
 const savedChange = Schema.Union([
@@ -237,7 +238,10 @@ const decodeIdentity = Schema.decodeUnknownOption(identity)
 const decodeBlock = Schema.decodeUnknownOption(LoginomMetadata)
 const fieldDecoders = Object.entries(rawFields).map(([key, schema]) => ({
   key,
-  decode: Schema.decodeUnknownOption(schema, key === "packageVariables" ? { onExcessProperty: "error" } : undefined),
+  decode: Schema.decodeUnknownOption(
+    key === "manualEdits" ? manualEditsInput : schema,
+    key === "packageVariables" ? { onExcessProperty: "error" } : undefined,
+  ),
   limit: LOGINOM_METADATA_FIELD_MAX_BYTES[key as Extension],
 }))
 
