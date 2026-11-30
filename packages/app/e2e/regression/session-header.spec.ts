@@ -999,23 +999,32 @@ test("Loginom package state leaves the menu hidden without the windows RPC", asy
 })
 
 test("Loginom package state reads the other window's save status only from its fresh snapshot", async ({ page }) => {
+  await page.clock.install()
   const loginom = await openLoginomWindowFixture(page, 1, { peerPackage: true })
   const trigger = page.getByRole("button", { name: "Loginom", exact: true })
-  await expect(trigger).toBeVisible()
+  await expect(trigger).toBeVisible({ timeout: 30_000 })
   expect(loginom.peerSnapshotRequests).toHaveLength(0)
   await trigger.click()
-  const other = page.getByRole("menuitem", { name: /Проверка импорта.*Показать окно/ })
+  const menu = page.getByRole("menu", { name: "Loginom", exact: true })
+  const other = menu.getByRole("menuitem", { name: /Проверка импорта.*Показать окно/ })
   await expect(other).toContainText("Импорт.lgp")
-  await expect(other).toContainText("сохранено")
+  await expect(other).toContainText(" · сохранено")
   expect(loginom.peerSnapshotRequests[0]).toEqual({
     directory: fixture.directory,
     body: { input: { sessionID: fixture.sourceID } },
   })
 
-  await loginom.stalePeer()
-  await expect.poll(() => loginom.peerSnapshotRequests.length).toBeGreaterThan(1)
+  loginom.editPeer()
+  await expect(other).toContainText(" · не сохранено")
+  loginom.stalePeer()
   await expect(other).toContainText("состояние сохранения неизвестно")
   await expect(other).not.toContainText("сохранено")
+
+  await page.keyboard.press("Escape")
+  await expect(menu).toBeHidden()
+  const calls = loginom.peerSnapshotRequests.length
+  await page.clock.fastForward(10_000)
+  expect(loginom.peerSnapshotRequests).toHaveLength(calls)
 })
 
 test("Loginom package state stays in the header at the newest message of a long conversation", async ({ page }) => {

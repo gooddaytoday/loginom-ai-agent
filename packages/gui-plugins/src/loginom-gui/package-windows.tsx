@@ -337,9 +337,27 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                   <Menu.GroupLabel>{ctx.t("windows.heading")}</Menu.GroupLabel>
                   <For each={windows()} fallback={<Menu.Item disabled>{ctx.t("windows.empty")}</Menu.Item>}>
                     {(window) => {
-                      const peer = createLatest(
+                      const [peerStatus, setPeerStatus] = createSignal<ReturnType<typeof savedState>>()
+                      createKeyed(
                         () => (window.sessionID !== input.session.id && window.package ? current() : undefined),
-                        (observer, signal) => observer.peerSaveStatus(window, signal),
+                        (observer) => {
+                          const controller = new AbortController()
+                          let timer: ReturnType<typeof setTimeout> | undefined
+                          onCleanup(() => {
+                            controller.abort()
+                            clearTimeout(timer)
+                          })
+
+                          async function poll() {
+                            const status = await observer
+                              .peerSaveStatus(window, controller.signal)
+                              .catch(() => undefined)
+                            if (controller.signal.aborted || observer.signal.aborted) return
+                            setPeerStatus(status)
+                            timer = setTimeout(poll, pollDelay)
+                          }
+                          void poll()
+                        },
                       )
                       const ownSnapshot = () => {
                         if (!window.package || window.sessionID !== input.session.id) return
@@ -356,7 +374,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                         if (!window.package) return
                         const own = ownSnapshot()
                         if (own) return own.type === "stale" ? "package.stale" : savedState(own.snapshot)
-                        return peer.latest ?? "package.unknown"
+                        return peerStatus() ?? "package.unknown"
                       }
 
                       return (

@@ -36,6 +36,7 @@ export async function openLoginomWindowFixture(
   let busy = false
   let busyUnavailable = false
   let unavailable = false
+  let peerModified = false
   let peerStale = false
   let sequence = 0
   const snapshotRequests: { directory: string | null; body: unknown }[] = []
@@ -78,8 +79,8 @@ export async function openLoginomWindowFixture(
             output: {
               open: true,
               path: peerPath,
-              modified: false,
-              modifiedDetectedAt: null,
+              modified: peerModified,
+              modifiedDetectedAt: peerModified ? T0 : null,
               lastSave: null,
               staleForSeconds: peerStale ? 10 : null,
             },
@@ -153,9 +154,11 @@ export async function openLoginomWindowFixture(
     setBusyUnavailable(value: boolean) {
       busyUnavailable = value
     },
-    async stalePeer() {
+    editPeer() {
+      peerModified = true
+    },
+    stalePeer() {
       peerStale = true
-      await notify()
     },
     setUnavailable(value: boolean) {
       unavailable = value
