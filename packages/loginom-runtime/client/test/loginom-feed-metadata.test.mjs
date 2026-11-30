@@ -91,6 +91,18 @@ test('a nearly full receipt keeps a prefix of manual edits and counts all omitte
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 16 * 1024);
 });
 
+test('feed keeps manual-edit omissions only with the edits', () => {
+  const identity = {operationId:'operation', state:'settled'};
+  const manualEdits = {edits:[], omitted:2};
+  const receipt = {...identity, manualEdits, omitted:{manualEdits:2, 'manualEdits.edits':2, ports:3}};
+  const expected = {v:1, ...identity, manualEdits, omitted:{ports:3}};
+  assert.deepEqual(withLoginomMetadata({content:[]}, {receipt})._meta.loginom, expected);
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:{v:1, ...receipt}}}, {})._meta.loginom, expected);
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:expected}}, {
+    manualEdits, omitted:{manualEdits:2, 'manualEdits.edits':2},
+  })._meta.loginom, expected);
+});
+
 test('configuration keeps the model text and exposes only the observed node and signals', () => {
   const tool = 'dock_node_apply';
   const reply = nodeResultReply(receipt({execution:{status:'not_requested', execution_id:null}}), {userProfile:true, tool});

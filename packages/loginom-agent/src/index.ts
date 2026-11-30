@@ -641,10 +641,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     await ctx.rpc.register(packageVariablesRpc, {
       variables: packageVariablesHandler({
         directory: ctx.location.directory,
-        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
-          (session) => session.location.directory,
-          () => undefined,
-        ),
+        sessionDirectory: async (sessionID) =>
+          (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
     })

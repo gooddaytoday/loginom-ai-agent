@@ -32,9 +32,19 @@ export function loginomMetadataBytes(value) {
 }
 
 function noteOmitted(metadata, path, count) {
-  if (!count) return metadata;
+  if (!count || ownsCount('manualEdits', path)) return metadata;
   const omitted = metadata.omitted ?? {};
   return {...metadata, omitted: {...omitted, [path]: (omitted[path] ?? 0) + count}};
+}
+
+function clearOmitted(metadata, key) {
+  if (!metadata.omitted) return false;
+  const entries = Object.entries(metadata.omitted);
+  const retained = entries.filter(([path]) => !ownsCount(key, path));
+  if (retained.length === entries.length) return false;
+  if (retained.length) metadata.omitted = Object.fromEntries(retained);
+  else delete metadata.omitted;
+  return true;
 }
 
 function noteDropped(metadata, key) {
@@ -140,9 +150,12 @@ export function withLoginomMetadata(reply, {
   if (typeof operationId !== 'string' || !operationId || !['running', 'settled'].includes(state)) return reply;
 
   const base = Object.fromEntries(Object.entries(receipt ?? {}).filter(([key]) => receiptKeys.has(key)));
-  let metadata = fit({...base, ...existing, v: 1, operationId, state});
+  const initial = {...base, ...existing, v: 1, operationId, state};
+  // Manual edit omissions travel with the edit list, including when it is shortened.
+  const removedManualEditCounts = clearOmitted(initial, 'manualEdits');
+  let metadata = fit(initial);
   if (!metadata) return reply;
-  let updated = receipt !== undefined;
+  let updated = receipt !== undefined || removedManualEditCounts;
   const annotateDrop = key => {
     const next = fit(noteDropped(metadata, key));
     if (!next) return;
@@ -169,11 +182,7 @@ export function withLoginomMetadata(reply, {
       ? mergeEvidence(metadata.evidence, value) : value;
     let patch = {...metadata, [key]: incoming};
     if (fields[key] !== undefined) {
-      if (patch.omitted && key !== 'evidence') {
-        const retained = Object.fromEntries(Object.entries(patch.omitted).filter(([path]) => !ownsCount(key, path)));
-        if (Object.keys(retained).length) patch.omitted = retained;
-        else delete patch.omitted;
-      }
+      if (key !== 'evidence') clearOmitted(patch, key);
       for (const [path, count] of Object.entries(omitted))
         if (ownsCount(key, path) && path.length <= 64 && Number.isSafeInteger(count) && count >= 0)
           patch = noteOmitted(patch, path, count);
