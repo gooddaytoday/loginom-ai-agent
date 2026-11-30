@@ -243,9 +243,10 @@ type ReferenceNode = { guid: string; label: string; globalID?: string; outputGui
 export function extractPackageReferences(bytes: Uint8Array, signal: AbortSignal) {
   return withPackageXml(bytes, async (xml, entries) => {
     const names = new Set(entries.map(normalized))
+    const has = (name: string) => names.has(normalized(name))
     const guid = guidOf((await xml("PackageInfo.xml"))?.getAttribute("Guid"))
     const references = await xml("References.xml")
-    if (!guid || (!references && names.has("References.bin")) || (!names.has("PackageIndex.xml") && names.has("PackageIndex.bin")))
+    if (!guid || (!references && has("References.bin")) || (!has("PackageIndex.xml") && has("PackageIndex.bin")))
       throw Error("PACKAGE_DOCS_REFERENCES_UNAVAILABLE")
     const dependencies = items(references).map((item) => ({
       guid: guidOf(child(item, "Name")?.getAttribute("Guid")),

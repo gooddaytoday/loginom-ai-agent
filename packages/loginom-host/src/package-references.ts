@@ -110,7 +110,7 @@ export async function scanPackageReferences(
             const pointsToOriginal = candidate.dependencies.some(({ guid, hint }) => {
               if (guid !== original.guid || !hint) return false
               const path = hint.replaceAll("\\", "/")
-              return posix.resolve(posix.dirname(entry.path), path) === target.originalPath
+              return posix.resolve("/", path) === target.originalPath
             })
             if (!pointsToOriginal) continue
             const local = new Set(candidate.nodes.flatMap(({ guid, globalID }) => globalID ? [guid, globalID] : [guid]))
@@ -140,6 +140,7 @@ export async function scanPackageReferences(
   signal.throwIfAborted()
   if (!fingerprint) return referencesNotChecked(timer.aborted ? "time_limit" : "unavailable")
   const timedOut = timer.aborted && !finished
-  return { status: "scanned", complete: complete && !timedOut, timedOut, packages, replacementFingerprint: fingerprint,
+  return { status: "scanned", complete: complete && !timedOut, timedOut, packages,
+    replacementSelection: { sourcePath: target.copyPath, fingerprint },
     packagesScanned, foldersWithoutAccess, notChecked: referenceChecksExcluded }
 }

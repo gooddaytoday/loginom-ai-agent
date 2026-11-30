@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
+import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 import { SessionID } from "@opencode/schema/session-id"
 import { readReferenceTarget, scanPackageReferences } from "../src/package-references"
 import type { FolderListing } from "../src/package-folder"
@@ -20,13 +20,16 @@ function node(id: number, label: string, reference?: number, port: string | unde
     ${reference ? `<Component><Engine xsi:type="TBGReferenceNodeComponentEngine" GlobalNodeID="${guid(reference).toUpperCase()}"/></Component>` : ""}</Item>`
 }
 
-async function archive(id: number, nodes: string, hint?: string) {
+async function archive(id: number, nodes: string, hint?: string, binary?: "PackageIndex" | "References") {
   const zip = new ZipWriter(new Uint8ArrayWriter())
   const options = { useWebWorkers: false }
   await zip.add("PackageInfo.xml", new TextReader(`<PackageInfo Guid="${guid(id)}"/>`), options)
-  await zip.add("References.xml", new TextReader(hint
-    ? `<References><Item Guid="${guid(31)}" HintPath="${hint}"><Name Guid="${guid(1)}" Name="original" VersionMask="^1.0.0"/></Item></References>`
-    : "<References/>"), options)
+  if (binary) await zip.add(binary + ".bin", new Uint8ArrayReader(Uint8Array.of(1, 2, 3)), options)
+  if (binary !== "References") {
+    await zip.add("References.xml", new TextReader(hint
+      ? `<References><Item Guid="${guid(31)}" HintPath="${hint}"><Name Guid="${guid(1)}" Name="original" VersionMask="^1.0.0"/></Item></References>`
+      : "<References/>"), options)
+  }
   await zip.add("Unit_0/Unit.xml", new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
     <WorkFlow><Nodes>${nodes}</Nodes></WorkFlow></Unit>`), options)
   return zip.close()
@@ -35,13 +38,13 @@ async function archive(id: number, nodes: string, hint?: string) {
 const pkg = (path: string) => ({ kind: "package" as const, name: path.split("/").at(-1) ?? "", path,
   modifiedAt: "2026-11-27T10:00:00.000Z", sizeBytes: 100 })
 
-async function fixture() {
+async function fixture(hint = originalPath) {
   const unrelated = "/common/Другой.lgp"
   const files = new Map([
     [originalPath, await archive(1, node(10, "Сохранённый") + node(11, "Удалённый") + node(12, "Без выхода"))],
     [copyPath, await archive(2, node(10, "Переименован") + node(12, "Порт заменён", undefined, guid(21)))],
     [dependentPath, await archive(3, node(41, "Первая ссылка", 10) + node(42, "Вторая ссылка", 11)
-      + node(43, "Третья ссылка", 12) + node(44, "Локальный", 19) + node(19, "Местный источник"), originalPath)],
+      + node(43, "Третья ссылка", 12) + node(44, "Локальный", 19) + node(19, "Местный источник"), hint)],
     [unrelated, await archive(4, node(45, "Ссылка не сюда", 10), "/analyst/Исходный — v2.lgp")],
   ])
   const folders = new Map<string, FolderListing["entries"]>([
@@ -64,7 +67,7 @@ async function fixture() {
     },
   }
   let active = 0
-  return { folders, storage, unrelated, active: () => active,
+  return { files, folders, storage, unrelated, active: () => active,
     async using(work: (source: typeof storage) => Promise<void>) {
       active++
       try { await work(storage) } finally { active-- }
@@ -80,7 +83,7 @@ test("reports cross-package links by GUID, including removed nodes and changed o
     .update(JSON.stringify([originalPath, copyPath, await hash(originalPath), await hash(copyPath)])).digest("hex")
   expect(result).toEqual({
     status: "scanned", complete: true, timedOut: false, packagesScanned: 2, foldersWithoutAccess: 0,
-    replacementFingerprint: fingerprint,
+    replacementSelection: { sourcePath: copyPath, fingerprint },
     notChecked: ["inaccessible_folders", "version_compatibility", "schedules", "open_users"],
     packages: [{ path: dependentPath, name: "Отчёт.lgp", references: [
       { node: { guid: guid(41), label: "Первая ссылка" }, target: { guid: guid(10), label: "Сохранённый" },
@@ -92,6 +95,29 @@ test("reports cross-package links by GUID, including removed nodes and changed o
     ] }],
   })
   expect(sample.active()).toBe(0)
+})
+
+test("resolves server hints with backslashes from the storage root", async () => {
+  const sample = await fixture(originalPath.slice(1).replaceAll("/", "\\"))
+  expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
+    status: "scanned", complete: true, packages: [{ path: dependentPath }],
+  })
+})
+
+test("cannot check node presence when the copy only has a binary package index", async () => {
+  const sample = await fixture()
+  sample.files.set(copyPath, await archive(2, "", undefined, "PackageIndex"))
+  expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
+    status: "not_checked", reason: "unavailable", complete: false, packages: [], packagesScanned: 0,
+  })
+})
+
+test("reports incomplete coverage and does not count a dependency with binary references", async () => {
+  const sample = await fixture()
+  sample.files.set(sample.unrelated, await archive(4, node(45, "Ссылка", 10), undefined, "References"))
+  expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
+    status: "scanned", complete: false, packagesScanned: 1, packages: [{ path: dependentPath }],
+  })
 })
 
 test("counts only explicit folder denials and retains results from readable folders", async () => {
@@ -135,7 +161,7 @@ afterEach(async () => {
   await Promise.all(scratch.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-test("reads the working copy before discard and only the bound account and session journal", async () => {
+test("reads the selected replacement source only from the bound account and session journal", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-references-"))
   scratch.push(root)
   const sessionID = SessionID.create()
@@ -146,14 +172,19 @@ test("reads the working copy before discard and only the bound account and sessi
   const signal = new AbortController().signal
   await mkdir(dirname(file), { recursive: true })
   const version = "/analyst/Version2.lgp"
-  await writeFile(file, JSON.stringify({ copy: { original: originalPath, path: copyPath, version } }))
+  const copy = { original: originalPath, path: copyPath }
+  await writeFile(file, JSON.stringify({ copy }))
   expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath })
-  await writeFile(file, JSON.stringify({ copy: { original: originalPath, path: copyPath, version, discarded: true } }))
+  await writeFile(file, JSON.stringify({ copy: { ...copy, version } }))
+  expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath: version })
+  await writeFile(file, JSON.stringify({ copy: { ...copy, version, discarded: true } }))
   expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://app.loginom.ai/app/?testable=true" }, signal))
     .toEqual({ originalPath, copyPath: version })
   expect(await readReferenceTarget(root, sessionID, { ...connection, username: "other" }, signal)).toBeUndefined()
   expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://other.example/app/" }, signal)).toBeUndefined()
   expect(await readReferenceTarget(root, SessionID.create(), connection, signal)).toBeUndefined()
+  await writeFile(file, JSON.stringify({ copy: { ...copy, discarded: true } }))
+  expect(await readReferenceTarget(root, sessionID, connection, signal)).toBeUndefined()
   await writeFile(file, JSON.stringify({ pending: { action: "replace-original" }, copy: { original: originalPath, path: copyPath } }))
   await expect(readReferenceTarget(root, sessionID, connection, signal)).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
 })

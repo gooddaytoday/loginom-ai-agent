@@ -9,7 +9,7 @@ export function packageCopyJournal(stateDir, { url, username }, chat) {
 }
 
 export function replacementSource(copy) {
-  return copy.discarded ? copy.version : copy.path
+  return copy.version ?? (copy.discarded ? undefined : copy.path)
 }
 
 export function replacementFingerprint({ originalPath, copyPath, originalHash, copyHash }) {
