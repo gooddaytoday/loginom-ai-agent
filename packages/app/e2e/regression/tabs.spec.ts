@@ -208,7 +208,6 @@ for (const viewport of [
     const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
     const cardAction = actions.getByRole("button", { name: "Example package action" })
     await expect(actions.getByText(/Скачайте пакет из Loginom/)).toBeVisible()
-    await expect(actions.getByRole("button", { name: "Документировать", exact: true })).toHaveCount(0)
     await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toHaveCount(0)
     await expect(workspace.editor).toHaveText("")
     await page.screenshot({ path: testInfo.outputPath("composer-card.png") })

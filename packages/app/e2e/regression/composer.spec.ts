@@ -54,7 +54,9 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(remove).toBeVisible()
   await expect(page.getByRole("button", { name: /^Схема/ })).toHaveCount(0)
   // Installed package actions come from the PackagePicker registry, before the built-in check and catalog entries.
-  await expect(actions.getByRole("button")).toHaveText(["Example package action", "Проверить", "Улучшить", "Сравнить", "Ещё"])
+  // Other built-ins may register more actions, such as Document from the documentation wizard.
+  await expect(actions.getByRole("button")).toContainText(["Example package action", "Проверить", "Улучшить", "Сравнить", "Ещё"])
+  await expect(actions.getByRole("button").last()).toHaveText("Ещё")
   await expect(actions.getByRole("button", { name: "Улучшить" })).toHaveAttribute("title", "Добавить из каталога")
   await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
   const actionsBounds = await actions.boundingBox()
@@ -94,8 +96,6 @@ test("Loginom Check prepares and sends the built-in skill with the package", asy
 
   await page.locator('input[type="file"]').setInputFiles(packageFixture)
   await view.editor.fill("Keep my notes")
-  // Document is a registered package action that opens its wizard, not a skill prompt from the card.
-  await expect(page.getByRole("button", { name: "Document", exact: true })).toHaveCount(0)
   await page.getByRole("button", { name: "Check", exact: true }).click()
   await expect(view.editor).toContainText("Keep my notes")
   await expect(view.editor).toContainText(`@package-linter Check the Loginom package ${packageFixture.name}`)
