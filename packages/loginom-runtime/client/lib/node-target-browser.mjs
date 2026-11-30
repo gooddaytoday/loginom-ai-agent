@@ -16,7 +16,7 @@ export async function readGraph(page, task) {
     .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
   return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
-    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, reopened }) => {
+    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, reopened }) => {
     const fail = message => { throw new Error(message); };
     const preparation = globalThis.__loginomDockPreparationV1;
     if (location.origin !== origin || globalThis.bg?.app?.Version !== build || preparation?.document !== document
@@ -71,6 +71,7 @@ export async function readGraph(page, task) {
     const collection = diagram.FNodes?.FCollection;
     if (!Array.isArray(collection) || collection.length > 200) fail('Graph node bound exceeded');
     const nodeTypes = Object.values(types), byTid = new Map(),variableByTid=new Map(),connectionPorts = new Map(),nativeBindings=[];
+    const nativePorts=read_only&&include_native_links?new Map():null;
     const nodes = collection.map(n => {
       const dom = graph.view.getState(n.FCell)?.shape?.node, tid = dom?.getAttribute('data-tid');
       if (!tid || !containers[0].contains(dom) || !n.FGuid || !n.FCell?.geometry) fail('Node identity is not rendered');
@@ -91,6 +92,7 @@ export async function readGraph(page, task) {
         ||(n.FPorts??[]).flatMap(g=>g.FCollection??[]).some(p=>p.parent!==n||p.FCell?.parent!==n.FCell||p.FType!==(boundaryRole==='input'?1:0))))fail('Submodel boundary identity changed');
       const inputs = [], outputs = [], allPorts=[],variableInputs=[],variableOutputs=[];
       for (const ports of n.FPorts ?? []) for (const p of ports.FCollection ?? []) {
+        if(nativePorts&&p.parent===n&&p.FCell?.parent===n.FCell&&typeof p.FGuid==='string'&&p.FGuid)nativePorts.set(p,n.FGuid);
         const element = graph.view.getState(p.FCell)?.shape?.node;
         let ptid = element?.getAttribute('data-tid');
         let renderedPort=element;
@@ -259,8 +261,14 @@ export async function readGraph(page, task) {
     variable_links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     if(links.length+variable_links.length+foreign_links.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
+    const nativeEndpoints=nativePorts&&Array.isArray(nativeLinks)&&nativeLinks.length<=400
+      ?nativeLinks.map(({FSourcePort:output,FTargetPort:input})=>{
+        const source=nativePorts.get(output),target=nativePorts.get(input);
+        return source&&target?{source,output:output.FGuid,target,input:input.FGuid}:null;
+      }):null;
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
     return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
+      ...(nativeEndpoints?.every(Boolean)?{native_links:nativeEndpoints}:{}),
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
   },{...task,finishes});
 }
