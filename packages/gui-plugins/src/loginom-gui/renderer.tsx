@@ -1,140 +1,416 @@
-import { CodeBlock, Slot, Style, type MountedSession, type Plugin } from "@opencode/plugin/gui"
-import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
-import { Button } from "@opencode/ui/button"
-import { createSignal, lazy, onCleanup, Show, Suspense, untrack } from "solid-js"
-import { PackageSchema, readFinding, type Finding } from "./contract"
-import { transition, type Event, type Request, type State } from "./machine"
+import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
+import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import {
+  builtinContext,
+  BuiltinProviderSetup,
+  ComposerAddItem,
+  Page,
+  QuestionRenderer,
+  subscribeBuiltinDeepLinks,
+  type ComposerAddInput,
+  type ProviderSetupProps,
+} from "@opencode/plugin/gui/builtin"
+import { Option, Schema } from "effect"
+import { createSignal, lazy, onCleanup, Show, Suspense, type Accessor, type Setter } from "solid-js"
+import { unwrap } from "solid-js/store"
+import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
+import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
-import styles from "./schema.css?inline"
+import setupPackageSchema from "./package-schema/renderer"
+import { remember } from "./package-model"
+import { watchPackageSelection } from "./package-selection"
+import { LoginomRepeatDock } from "./repeat-dock"
+import { registerStartScreen } from "./start-screen"
+import setupSteps from "./step-renderer"
+import { registerSystemProxy } from "./system-proxy"
+import windowSetup from "./window-renderer"
 
-const pageID = "package-schema"
+const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
-const SchemaPage = lazy(() => import("./page"))
+function packageInput(selection: PackageSelection): PackageInput {
+  return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
+}
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  ctx.add(Style, styles)
-  const [state, setState] = createSignal<State>({ status: "closed" })
-  const dispatch = (event: Event) => setState((current) => transition(current, event))
-  let controller: AbortController | undefined
+  setupSteps(ctx)
+  setupPackageSchema(ctx)
+  registerStartScreen(ctx)
+  windowSetup(ctx)
 
-  const close = () => {
-    controller?.abort()
-    dispatch({ type: "close" })
-  }
+  const ModelServer = lazy(() => import("./model-server"))
 
-  onCleanup(close)
-
-  const load = (request: Request) => {
-    controller?.abort()
-    controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
-    dispatch({ type: "open", request })
-    void Promise.try(() => {
-      const server = ctx.servers.get(request.serverID)
-
-      if (!server) throw new Error("Server unavailable")
-
-      const input = request.finding
-        ? { sessionID: request.sessionID, source: "saved" as const }
-        : { sessionID: request.sessionID }
-
-      return server.client.rpc(PackageSchema).schema(input, { location: { directory: request.directory }, signal })
-    }).then(
-      ({ snapshot }) => dispatch({ type: "loaded", request, snapshot }),
-      () => dispatch({ type: "failed", request }),
-    )
-  }
-
-  const open = (session: MountedSession, finding?: Finding) => {
-    load({ sessionID: session.id, serverID: session.server.id, directory: session.directory, finding })
-    builtinContext(ctx).layout.openPage(pageID)
-  }
-
-  const back = () => {
-    const current = untrack(state)
-
-    if (current.status === "closed") return
-    ctx.tabs.open({ server: current.request.serverID, id: current.request.sessionID }, { focus: true })
-  }
-
-  ctx.add(Page, {
-    id: pageID,
+  ctx.add(BuiltinProviderSetup, {
+    id: "loginom-own-model-server",
     get title() {
-      return ctx.t("schema")
+      return ctx.t("modelServerTitle")
     },
-    render() {
-      onCleanup(close)
+    matchesProvider: isModelServerID,
+    async preferFirst(client, directory, signal, report, listen) {
+      const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+      if (signal.aborted) return
+
+      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
+      let revision = 0
+
+      const refresh = async () => {
+        const requested = ++revision
+
+        const result = await client().rpc(ModelServerRpc).catalogAvailable(
+          {},
+          {
+            location: directory ? { directory } : undefined,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+          },
+        )
+
+        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
+      }
+
+      const unsubscribe = listen((event) => {
+        if (event.type === "server.connected") return void refresh().catch(() => undefined)
+
+        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
+
+        if (!isAvailability(event.data)) return
+
+        revision++
+        report(!event.data.available)
+      })
+
+      signal.addEventListener("abort", unsubscribe, { once: true })
+
+      await refresh()
+    },
+    removal: {
+      get title() {
+        return ctx.t("modelServerRemove")
+      },
+      async run(client, provider, directory, signal) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("modelServerRemove"),
+          description: ctx.t("modelServerRemoveConfirm", { server: provider.name }),
+          confirm: ctx.t("modelServerRemove"),
+          danger: true,
+        })
+
+        if (!confirmed || signal.aborted) return false
+
+        try {
+          const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
+
+          while (!signal.aborted) {
+            const result = await client
+              .rpc(ModelServerRpc)
+              .remove(
+                { providerID: provider.id },
+                {
+                  location: directory ? { directory } : undefined,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+                },
+              )
+
+            if (result.ok) return true
+
+            if (result.issue !== "modelServerRemoveProfileFailed") break
+
+            if (signal.aborted) return false
+
+            const retry = await ctx.dialogs.confirm({
+              title: ctx.t("modelServerRemoveProfileFailed"),
+              confirm: ctx.t("modelServerRemoveRetry"),
+            })
+
+            if (!retry) return false
+          }
+        } catch {}
+
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("modelServerRemoveFailed") })
+
+        return false
+      },
+    },
+    render: bindPlugin((props: ProviderSetupProps) => (
+      <Suspense>
+        <ModelServer {...props} />
+      </Suspense>
+    )),
+  })
+
+  const Settings = lazy(() => import("./page"))
+  const Catalog = lazy(() => import("./catalog-page"))
+  const Picker = lazy(() => import("./package-picker"))
+  const Packages = lazy(() => import("./packages-page"))
+  const history = ctx.stores.recent
+  const [connectionCheck, setConnectionCheck] = createSignal(0)
+  const [selected, setSelected] = createSignal<PackageSelection>()
+  const [actions, setActions] = createSignal<readonly PackageAction[]>([])
+  const drafts = new WeakMap<object, [Accessor<PackageSelection | undefined>, Setter<PackageSelection | undefined>]>()
+
+  const draftPackage = (draft: ComposerAddInput["draft"]) => {
+    const existing = drafts.get(draft)
+
+    if (existing) return existing
+    const selection = createSignal<PackageSelection>()
+    drafts.set(draft, selection)
+
+    return selection
+  }
+
+  function open(options: {
+    action?: PackageAction
+    showPage?: () => void
+    upload?: true
+    file?: File
+    select?: (input: PackageSelection) => void
+  }) {
+    ctx.dialogs.open((dialog) => (
+      <Suspense>
+        <Picker
+          title={
+            options.action
+              ? ctx.t("packages.actionTitle", { action: options.action.title })
+              : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
+          }
+          upload={!!options.upload}
+          initialFile={options.file}
+          acceptsFile={options.action?.acceptsFile ?? !options.action}
+          recent={(account) => history.value.accounts[account] ?? []}
+          refreshSelection={() => setConnectionCheck((value) => value + 1)}
+          close={dialog.close}
+          showPage={options.showPage}
+          select={(input) => {
+            if (input.kind === "loginom") {
+              history.update((draft) => {
+                const usage = {
+                  package: input.package,
+                  usedAt: Date.now(),
+                }
+
+                const recent = options.action ? { ...usage, action: options.action.title } : usage
+                const account = input.connection.key
+                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+              })
+            }
+
+            dialog.close()
+            options.action?.run(packageInput(input))
+            options.select?.(input)
+          }}
+        />
+      </Suspense>
+    ))
+  }
+
+  const upload = (file?: File) => open({ upload: true, file, select: setSelected })
+
+  const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
+    open({ select: (selection) => select(packageInput(selection)), showPage })
+
+  ctx.provide(PackagePicker, {
+    open: (action) => open({ action }),
+    pick,
+    register(action) {
+      setActions((list) => [...list.filter((item) => item.id !== action.id), action])
+
+      return () => setActions((list) => list.filter((item) => item !== action))
+    },
+  })
+
+  ctx.add(ComposerAddItem, {
+    get title() {
+      return ctx.t("packages.pickFromLoginom")
+    },
+    icon: "file-document",
+    run({ draft, openPage }) {
+      open({ select: draftPackage(draft)[1], showPage: () => openPage("packages") })
+    },
+    renderSelection({ draft, openPage }) {
+      const [selection, setSelection] = draftPackage(draft)
+      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), connectionCheck)
 
       return (
-        <Suspense fallback={<p role="status">{ctx.t("loading")}</p>}>
-          <SchemaPage
-            state={state}
-            t={ctx.t}
-            dispatch={dispatch}
-            retry={() => {
-              const current = untrack(state)
+        <Show when={guard.visible()}>
+          {(item) => {
+            const name = () => {
+              const input = item()
 
-              if (current.status !== "closed") load({ ...current.request })
+              return input.kind === "loginom" ? input.package.name : input.file.name
+            }
+
+            return (
+              <div class="flex min-w-0 items-center gap-2 rounded-lg border border-border-weak-base px-2 py-1">
+                <ctx.ui.Icon name="file-document" />
+                <span class="min-w-0 flex-1 truncate" title={name()}>{name()}</span>
+                <ctx.ui.Button onClick={() => { setSelected(item()); openPage("packages") }}>
+                  {ctx.t("packages.diagram")}
+                </ctx.ui.Button>
+                <ctx.ui.Button aria-label={ctx.t("packages.removeSelection")} onClick={() => setSelection(undefined)}>
+                  <ctx.ui.Icon name="close" />
+                </ctx.ui.Button>
+              </div>
+            )
+          }}
+        </Show>
+      )
+    },
+  })
+  ctx.add(Page, {
+    id: "packages",
+    get title() {
+      return ctx.t("packages.title")
+    },
+    render: () => {
+      const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
+
+      return (
+        <Suspense>
+          <Packages
+            selected={guard.visible()}
+            actions={actions()}
+            choose={() => open({ select: setSelected })}
+            upload={upload}
+            run={async (action, selection) => {
+              if (!(await guard.verify(selection)) || selected() !== selection) return
+              const { package: entry, connection } = selection
+              history.update((draft) => {
+                const items = draft.accounts[connection.key]
+
+                if (items?.some((item) => item.package.path === entry.path))
+                  draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+              })
+
+              action.run(packageInput(selection))
             }}
-            back={back}
           />
         </Suspense>
       )
     },
   })
 
-  ctx.add(Slot, {
-    at: "session.header",
-    render: (input) => (
-      <Button
-        type="button"
-        size="small"
-        variant="ghost"
-        aria-label={ctx.t("schema")}
-        title={ctx.t("schema")}
-        disabled={!input.active}
-        onClick={() => open(input.session)}
-      >
-        {input.compact ? "↗" : ctx.t("schema")}
-      </Button>
-    ),
-  })
-
-  ctx.add(Slot, {
-    at: "session.location.menu",
-    render: (input) => (
-      <Show when={ctx.layout.narrow()}>
-        <ctx.ui.MenuItem label={ctx.t("schema")} icon="branch" onSelect={() => open(input.session)} />
-      </Show>
-    ),
-  })
-
-  ctx.add(CodeBlock, {
-    languages: ["loginom-finding"],
-    render(block) {
-      const finding = readFinding(block.code)
-
-      if (!finding || !block.session) return
-
-      return (
-        <div class="flex flex-col items-start gap-2 p-3">
-          <p>{finding.text}</p>
-          <Button
-            type="button"
-            size="small"
-            variant="neutral"
-            onClick={() => {
-              const session = block.session
-
-              if (session) open(session, finding)
-            }}
-          >
-            {ctx.t("showOnSchema")}
-          </Button>
-        </div>
-      )
+  ctx.add(Page, {
+    id: "catalog",
+    nav: {},
+    get title() {
+      return ctx.t("catalog.title")
     },
+    render: () => (
+      <Suspense>
+        <Catalog />
+      </Suspense>
+    ),
   })
+
+  const Instructions = lazy(() => import("./instructions"))
+
+  ctx.add(SettingsPage, {
+    id: "loginom",
+    icon: "arrow-up-right",
+    get title() {
+      return ctx.t("title")
+    },
+    render: () => (
+      <Suspense>
+        <Settings />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(SettingsPage, {
+    id: "instructions",
+    icon: "file-document",
+    get title() {
+      return ctx.t("instructionsTitle")
+    },
+    render: () => (
+      <Suspense>
+        <Instructions />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(QuestionRenderer, {
+    matches: (request) => request.metadata?.loginomRepeat === true,
+    render: (props) => <LoginomRepeatDock {...props} />,
+  })
+
+  if (!ctx.desktop) return
+
+  registerSystemProxy(ctx)
+
+  const Dashboard = lazy(() => import("./dashboard"))
+  const router = builtinContext(ctx).router
+
+  const [store, setStore] = ctx.storage.memory<{ dashboard: DashboardState }>("dashboard", {
+    initial: { dashboard: { nextAttempt: 1 } },
+  })
+
+  const dashboard: DashboardStore = {
+    state: () => store.dashboard,
+    dispatch(event) {
+      const previous = unwrap(store.dashboard)
+      const next = transitionDashboard(previous, event)
+
+      if (next === previous) return
+
+      setStore((draft) => {
+        draft.dashboard = next
+      })
+
+      return next
+    },
+  }
+
+  ctx.add(Page, {
+    id: "dashboard",
+    get title() {
+      return ctx.t("dashboard")
+    },
+    render: () => (
+      <Suspense>
+        <Show
+          when={dashboard.state().current?.link}
+          keyed
+          fallback={
+            <p class="p-4" role="status">
+              {ctx.t("dashboardOpenStudio")}
+            </p>
+          }
+        >
+          {(link) => <Dashboard link={link} dashboard={dashboard} />}
+        </Show>
+      </Suspense>
+    ),
+  })
+
+  onCleanup(subscribeBuiltinDeepLinks(dashboardLinkChannel, (data) => {
+    const decoded = decodeLink(data)
+
+    if (Option.isNone(decoded)) return
+
+    const link = decoded.value
+
+    if ("code" in link) {
+      const issue =
+        link.code === "DASHBOARD_SNAPSHOT_UNAVAILABLE" || link.code === "DASHBOARD_SNAPSHOT_INVALID"
+          ? "dashboardSnapshotGone"
+          : link.code === "LOGINOM_CONFIG_REQUIRED"
+            ? "dashboardConnect"
+            : "dashboardOpenFailed"
+
+      if (router.path().split("?")[0] === `/page/${ctx.id}/dashboard`) {
+        if (dashboard.dispatch({ type: "link.failed", id: link.id, issue })) return
+      }
+
+      ctx.toast.show({ variant: "error", title: ctx.t(issue) })
+
+      return
+    }
+
+    dashboard.dispatch({ type: "link.opened", link })
+    router.openPage("dashboard")
+  }))
 }
 
 export default setup

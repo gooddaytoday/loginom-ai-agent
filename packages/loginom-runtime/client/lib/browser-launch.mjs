@@ -1,3 +1,34 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+export async function prepareBrowserProfile(profile, downloadsPath) {
+  const directory = join(profile, 'Default');
+  const path = join(directory, 'Preferences');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const existing = await readFile(path, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return '{}';
+  });
+  const preferences = JSON.parse(existing);
+  // The application owns credentials. Keep its disposable Chromium profile free of saved form data.
+  preferences.credentials_enable_service = false;
+  preferences.credentials_enable_autosignin = false;
+  preferences.autofill = { ...preferences.autofill, profile_enabled: false, credit_card_enabled: false };
+  if (downloadsPath) {
+    await mkdir(downloadsPath, { recursive: true, mode: 0o700 });
+    if (process.platform === 'linux' && !/[\r\n]/.test(downloadsPath)) {
+      const config = browserDownloadEnvironment(profile).XDG_CONFIG_HOME;
+      await mkdir(config, { recursive: true, mode: 0o700 });
+      await writeFile(join(config, 'user-dirs.dirs'), `XDG_DOWNLOAD_DIR="${downloadsPath.replace(/["\\$`]/g, '\\$&')}"\n`, { mode: 0o600 });
+    }
+  }
+  await writeFile(path, JSON.stringify(preferences), { mode: 0o600 });
+}
+
+export function browserDownloadEnvironment(profile, platform = process.platform) {
+  return profile && platform === 'linux' ? { XDG_CONFIG_HOME: join(profile, 'xdg') } : {};
+}
+
 // DOM coordinates remain CSS pixels. This policy removes OS DPI variation,
 // but page zoom and fractional layout still require tolerant geometry guards.
 const acceptanceViewports = new Map([
@@ -9,7 +40,7 @@ const acceptanceViewports = new Map([
   ['1920x945', {width:1920, height:945}],
 ]);
 
-export function browserLaunch(headless, platform = process.platform, env = process.env) {
+export function browserLaunch(headless, platform = process.platform, env = process.env, desktopWindow = false, bounds) {
   const acceptance=headless?env.LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT:undefined;
   const viewport=acceptanceViewports.get(acceptance??'1280x800');
   if(!viewport)throw Error('Invalid acceptance viewport');
@@ -19,6 +50,13 @@ export function browserLaunch(headless, platform = process.platform, env = proce
   // stands), where nothing maximizes it and the native Files toolbar would
   // otherwise fall off the edge.
   const fixedSize = platform === 'linux' && !env.XDG_CURRENT_DESKTOP && !env.DESKTOP_SESSION && !env.WAYLAND_DISPLAY;
+  if (!headless && desktopWindow) return {
+    args: ['--force-device-scale-factor=1',
+      ...(bounds ? [`--window-position=${bounds.x},${bounds.y}`, `--window-size=${bounds.width},${bounds.height}`]
+        : fixedSize ? ['--window-size=1280,800'] : [])],
+    viewport: null,
+    windowMode: 'normal',
+  };
   return {
     args: headless ? [] : ['--start-maximized', ...(fixedSize ? ['--window-size=1280,800'] : []), '--force-device-scale-factor=1'],
     viewport: headless ? {...viewport} : null,

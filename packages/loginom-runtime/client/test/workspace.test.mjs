@@ -671,24 +671,26 @@ test('package schema observes unsaved graph edits and keeps native node and port
     return node;
   };
   const source=add('48FC4BE7-DCBE-4621-91D7-86D822FD3292','Source','Output','source-port');
-  const target=add('320790e8-3d1c-4612-b1b3-86c025cddb81','Target','Input','target-port');
+  const target=add('320790e8-3d1c-4612-b1b3-86c025cddb81','Submodel output','Input','target-port');
+  target.FIconCls='bg-vendor-icon-nullvendor';
+  target.FCell.geometry.x=480;
   const query=fixture.context.document.querySelectorAll;
   fixture.context.document.querySelectorAll=selector=>{
     if(selector==='[role="dialog"],.bg-mask-message,.x-mask-msg')return query('[role="dialog"]');
     return [...query(selector),...elements.filter(element=>selector==='[data-tid='+JSON.stringify(element.getAttribute())+']')];
   };
   Object.assign(tab.model,{FCreateDraggedNodeStarted:false,FDraggingOverGraph:false});
-  Object.assign(tab.model.FDiagram,{FNodes:{FCollection:[source,target]},FLinks:{FCollection:[{
+  Object.assign(tab.model.FDiagram,{FIsSubmodel:true,GenericOutputNode:target,FNodes:{FCollection:[source,target]},FLinks:{FCollection:[{
     FSourcePort:source.FPorts[0].FCollection[0],FTargetPort:target.FPorts[0].FCollection[0],
   }]}});
   tab.graph.contains=element=>elements.includes(element);
   tab.graph.querySelectorAll=()=>elements;
   tab.model.FDiagram.FmxGraph.view={getState:cell=>shapes.get(cell)};
   const events=[...fixture.events];
-  const snapshot=async(details=true)=>{
+  const snapshot=async()=>{
     const read=runInNewContext(makeWorkspaceStepCode({loginomUrl:'http://loginom.example/app',build,
       sessionId:'standalone',workflowRef:{...prepared.workflow_ref,document_id:prepared.document_id},
-      readGraph,types:NODE_TYPES,snapshotOnly:true,snapshotDetails:details}));
+      readGraph,types:NODE_TYPES,snapshotDetails:true}));
     return JSON.parse(JSON.stringify((await read(fixture.page)).output.snapshot??null));
   };
   const before=await snapshot();
@@ -705,9 +707,9 @@ test('package schema observes unsaved graph edits and keeps native node and port
   });
   assert.deepEqual(after.links,before.links);
   assert.deepEqual(after.links,[{source:source.FGuid,output:'source-port',target:target.FGuid,input:'target-port'}]);
-  const step=await snapshot(false);
-  assert.deepEqual(step.links,after.links);
-  assert.deepEqual(step.nodes,after.nodes.map(({guid,type,label,position})=>({guid,type,label,position})));
+  const outputBoundary=after.nodes.find(node=>node.guid===target.FGuid);
+  assert.equal(outputBoundary.boundary_role,'output');
+  assert.deepEqual(outputBoundary.position,{x:480,y:80});
   fixture.setBlocked(true);
   assert.equal(await snapshot(),null);
   fixture.setBlocked(false);
@@ -729,6 +731,31 @@ test('repeat dock_prepare accepts a manually saved draft with the same native ow
   assert.equal(second.workflow_ref.workflow_id,first.workflow_ref.workflow_id);
   assert.equal(second.package_ref.path,'/user/manual.lgp');
   assert.equal(fixture.events.filter(e=>e==='create_draft').length,1);
+});
+
+test('state check reads the native dirty flag and requests a graph without rebinding ports',async()=>{
+  const fixture=pageFixture({authenticated:true,nativeWorkflow:true});
+  const first=await execute(fixture);
+  const main=fixture.context.bg.app.Application.FInstance.FMainForm,card=main.Items.Workspace.getActiveTab();
+  main.Items.Workspace.getActiveTab=()=>card;
+  const pkg=fixture.tabs[0].workflowNode.ParentNode;
+  pkg.Package={};pkg.HasRunningNodes=()=>false;pkg.PackageFileName='user/scenario.lgp';
+  let dirtyReads=0, graphReads=0;
+  main.FMapTree.FServerConnection.Session.IsPackageModified=async proxy=>{
+    assert.equal(proxy,pkg.Package);dirtyReads++;return true;
+  };
+  const readStep=runInNewContext(makeWorkspaceStepCode({loginomUrl:'http://loginom.example/app',build,
+    sessionId:'standalone',workflowRef:{...first.workflow_ref,document_id:first.document_id},types:{},inspectState:true,
+    readGraph:async(_page,options)=>{
+      check(options);return {complete:true};
+    }}),{check:options=>{assert.equal(options.read_only,true);graphReads++;}});
+  const result=await readStep(fixture.page);
+  assert.equal(result.effect_possible,false);
+  assert.equal(result.output.modified,true);
+  assert.equal(result.output.package_ref.path,'/user/scenario.lgp');
+  assert.equal(result.output.graph.complete,true);
+  assert.equal(dirtyReads,1);assert.equal(graphReads,1);
+  assert.equal(fixture.events.filter(event=>event==='create_draft').length,1);
 });
 
 test('new Apply preflight reads manual Save navigation without replacing the issued preparation', async()=>{
