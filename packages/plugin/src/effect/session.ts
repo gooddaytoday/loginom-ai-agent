@@ -250,6 +250,10 @@ export type SessionDomain = Pick<
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
     readonly hook: ModelHooks<SessionHooks>
+    readonly turnMessages: (input: {
+      sessionID: Session.ID
+      promptID: SessionMessage.ID
+    }) => Effect.Effect<readonly SessionMessage.Info[], unknown>
     readonly experimental: {
       readonly activePrompt: (input: { sessionID: Session.ID }) => Effect.Effect<SessionActivePrompt, unknown>
     }
