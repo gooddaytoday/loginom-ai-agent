@@ -95,9 +95,8 @@ export function administratorReport(input: {
   model: string | null
   knownSecrets: readonly string[]
 }) {
-  const secrets = input.knownSecrets.filter(Boolean)
   const clean = (value: string) => {
-    if (secrets.some((secret) => value.includes(secret)) || hasExportSecret(value)) return "[redacted]"
+    if (maskValues(value, input.knownSecrets, "[redacted]") !== value || hasExportSecret(value)) return "[redacted]"
     return value
   }
   const url = URL.canParse(input.address) ? new URL(input.address) : undefined
@@ -258,7 +257,7 @@ function variants(value: string) {
   ])
 }
 
-export function maskValues(text: string, values: string[], marker: string) {
+export function maskValues(text: string, values: readonly string[], marker: string) {
   for (const value of [...new Set(values)].filter((item) => item.length >= 4).sort((a, b) => b.length - a.length))
     for (const variant of variants(value)) text = text.replaceAll(variant, marker)
   return text

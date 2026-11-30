@@ -19,7 +19,7 @@ import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Prov
 import type { EventEmitter } from "node:events"
 import type { UpdateInfo } from "electron-updater"
 import type { AppUpdater } from "electron-updater"
-import { Schema } from "effect"
+import { Predicate, Schema } from "effect"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
@@ -131,8 +131,10 @@ class UpdateHttpError extends Error {
   }
 }
 
-function isUpdateTransportError(error: Error) {
+function isUpdateTransportError(error: Error & { code?: string; statusCode?: number }) {
   if (error instanceof UpdateTransportError) return true
+
+  if (!(error instanceof Error)) return false
 
   // builder-util-runtime 9.7.0 download errors are plain Errors (unlike
   // metadata HttpError). Match only its exact status/timeout message shapes.
@@ -141,12 +143,12 @@ function isUpdateTransportError(error: Error) {
 
   if (downloadStatus) return [403, 429].includes(Number(downloadStatus[1])) || /^5\d\d$/.test(downloadStatus[1])
 
-  if ("statusCode" in error && Schema.is(Schema.Number)(error.statusCode))
+  if (error.statusCode !== undefined)
     return [403, 429].includes(error.statusCode) || (error.statusCode >= 500 && error.statusCode <= 599)
-  const code = "code" in error && error.code != null ? error.code : error.message.replace(/^.*net::/, "").split(/[ :]/)[0]
+  const code = error.code ?? error.message.replace(/^.*net::/, "").split(/[ :]/)[0]
 
   return /^(?:E(?:CONNRESET|CONNREFUSED|CONNABORTED|TIMEDOUT|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH)|ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|CONNECTION_(?:CLOSED|RESET|REFUSED|ABORTED|FAILED|TIMED_OUT)|TIMED_OUT|NETWORK_CHANGED|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|HTTP2_PROTOCOL_ERROR|TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|SOCKS_CONNECTION_FAILED))$/.test(
-    String(code),
+    code,
   )
 }
 
@@ -307,25 +309,32 @@ export function updateNotificationLink(selected: SelectedUpdate, file: string) {
   }
 }
 
-const githubRelease = Schema.is(
-  Schema.Struct({
-    tag_name: Schema.String.check(Schema.isPattern(/^v\d+\.\d+\.\d+$/)),
-    draft: Schema.Literal(false),
-    prerelease: Schema.Boolean,
-  }),
-)
-
 async function githubUpdateRelease(
   source: Extract<UpdateSource, { kind: "github" }>,
   read: (url: string) => Promise<Buffer>,
 ) {
+  type Release = { tag_name: string; draft: boolean; prerelease: boolean }
+
+  const valid = (value: Schema.Json): value is Release =>
+    Boolean(
+      value &&
+        Predicate.isObjectOrArray(value) &&
+        "tag_name" in value &&
+        Predicate.isString(value.tag_name) &&
+        /^v\d+\.\d+\.\d+$/.test(value.tag_name) &&
+        "draft" in value &&
+        value.draft === false &&
+        "prerelease" in value &&
+        Predicate.isBoolean(value.prerelease),
+    )
+
   const api = source.api.replace(/\/+$/, "")
 
   const latest = await (async () => {
     try {
-      const release: unknown = JSON.parse((await read(api + "/latest")).toString("utf8"))
+      const release: Schema.Json = JSON.parse((await read(api + "/latest")).toString("utf8"))
 
-      if (!githubRelease(release) || release.prerelease) throw Error("LOGINOM_UPDATE_RELEASE_INVALID")
+      if (!valid(release) || release.prerelease) throw Error("LOGINOM_UPDATE_RELEASE_INVALID")
 
       return release
     } catch (error) {
@@ -338,10 +347,10 @@ async function githubUpdateRelease(
 
   // Keep release-list responses comfortably below the metadata byte limit.
   for (let page = 1; page <= 10; page++) {
-    const releases: unknown = JSON.parse((await read(api + `?per_page=5&page=${page}`)).toString("utf8"))
+    const releases: Schema.Json = JSON.parse((await read(api + `?per_page=5&page=${page}`)).toString("utf8"))
 
     if (!Array.isArray(releases)) throw Error("LOGINOM_UPDATE_RELEASE_INVALID")
-    const release = releases.filter(githubRelease).find((item) => item.prerelease)
+    const release = releases.filter(valid).find((item) => item.prerelease)
 
     if (release)
       return !latest || compareUpdateVersions(release.tag_name.slice(1), latest.tag_name.slice(1)) > 0
@@ -385,11 +394,13 @@ function configureSignedUpdate(
   updater.allowDowngrade = false
 }
 
-export function downloadTarget(updater: AppUpdater): object | undefined {
+export function downloadTarget(updater: AppUpdater) {
   const record: object = updater
-  const target = "updateInfoAndProvider" in record ? record.updateInfoAndProvider : undefined
 
-  if (Schema.is(Schema.Struct({ info: Schema.ObjectKeyword }))(target)) return target.info
+  if (!Predicate.isObjectOrArray(record) || !("updateInfoAndProvider" in record)) return undefined
+  const target = record.updateInfoAndProvider
+
+  if (Predicate.isObjectOrArray(target) && "info" in target) return target.info
 }
 
 export async function checkAutomaticUpdate(updater: AppUpdater, selected: SelectedUpdate, preferArm64: boolean) {
