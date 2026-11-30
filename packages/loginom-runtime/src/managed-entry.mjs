@@ -40,6 +40,7 @@ const state = {
   session: undefined,
   browser: undefined,
   windowPage: undefined,
+  windowControl: false,
   windowBaseline: undefined,
   windowPlacement: undefined,
   windowAttempt: undefined,
@@ -267,10 +268,11 @@ async function handle(message) {
       // Connection validation and package listing do not load the executor.
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
+      state.windowControl = Boolean(input.desktopWindow && !login.headless)
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onWindowPage: async (page) => {
           state.windowPage = page
-          if (input.desktopWindow && !login.headless)
+          if (state.windowControl)
             state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
         },
         onContextCreated: context => {
@@ -337,7 +339,7 @@ async function handle(message) {
           let result = reply
           try {
             const receipt = project({ outputFiles, knownSecrets })
-            result = withLoginomMetadata(reply, { receipt })
+            result = withLoginomMetadata(reply, { receipt, evidence: receipt?.evidence, receiptWindow: receipt?.receiptWindow })
             const busy = state.protectedOperation.snapshot()
             if (busy && busy.operationId === receipt?.operationId) {
               result = { ...result, _meta: {
@@ -390,10 +392,17 @@ async function handle(message) {
       return
     }
     if (message.operation === "showWindow") {
-      send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
+      const result = state.windowControl
+        ? await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal)
+        : "no-window"
+      send({ id: message.id, result })
       return
     }
     if (message.operation === "placeWindow") {
+      if (!state.windowControl) {
+        send({ id: message.id, result: "no-window" })
+        return
+      }
       if (state.windowPlacement === null) {
         send({ id: message.id, result: "moved" })
         return
