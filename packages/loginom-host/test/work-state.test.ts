@@ -4,6 +4,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { EventEmitter, once } from "node:events"
+import { SessionID } from "@opencode/schema/session-id"
 import { createLoginomHost } from "../src/host"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
@@ -119,21 +120,23 @@ test("headed conversation windows are listed and invalidated when the window clo
   const unsubscribe = f.host.onWindowsChanged(() => changes.emit("changed"))
   const nextChange = () => once(changes, "changed", { signal: AbortSignal.timeout(5000) })
   const chat = (sessionID: string) => createHash("sha256").update(sessionID).digest("hex")
+  const firstSession = SessionID.make("ses_one")
+  const secondSession = SessionID.make("ses_two")
   try {
     expect(await f.host.listWindows()).toEqual([])
     const firstOpened = nextChange()
-    const first = await f.host.runtime(1, chat("ses_one"), "ses_one")
+    const first = await f.host.runtime(1, chat(firstSession), firstSession)
     await firstOpened
     const firstRow = {
-      sessionID: "ses_one", generation: 1, openedAt: 123, state: "open",
+      sessionID: firstSession, generation: 1, openedAt: 123, state: "open",
       package: { name: "Sales", path: "/user/Sales.lgp" },
     } satisfies typeof WindowList.Type[number]
     expect(await f.host.listWindows()).toEqual([firstRow])
 
     const secondOpened = nextChange()
-    await f.host.runtime(1, chat("ses_two"), "ses_two")
+    await f.host.runtime(1, chat(secondSession), secondSession)
     await secondOpened
-    const secondRow = { ...firstRow, sessionID: "ses_two" }
+    const secondRow = { ...firstRow, sessionID: secondSession }
     expect(await f.host.listWindows()).toEqual([firstRow, secondRow])
 
     const closed = nextChange()
