@@ -88,13 +88,20 @@ export function readWindowBounds(page, signal = deadline()) {
   return withWindow(page, undefined, (_send, _id, bounds) => bounds, signal).then(bounds => bounds === 'no-window' ? undefined : bounds);
 }
 
-export async function prepareBrowserWindow(page, rect, shutdown) {
+export async function prepareBrowserWindow(page, rect, shutdown, onRestore) {
   const signal = deadline(shutdown, placementTimeoutMs);
-  const initial = await readWindowBounds(page, signal);
-  if (!rect || (initial?.windowState === 'normal' && initial.width > rect.width &&
-      initial.left + initial.width === rect.x + rect.width && initial.top === rect.y && initial.height === rect.height)) return initial;
-  await placeBrowserWindow(page, rect, { shutdown: signal });
-  return readWindowBounds(page, signal);
+  let baseline = await readWindowBounds(page, signal);
+  if (!rect || (baseline?.windowState === 'normal' && baseline.width > rect.width &&
+      baseline.left + baseline.width === rect.x + rect.width && baseline.top === rect.y && baseline.height === rect.height)) return baseline;
+  let restoring;
+  await placeBrowserWindow(page, rect, {
+    shutdown: signal,
+    onBaseline: observed => { baseline = observed; },
+    onRestore: transition => { restoring = transition; },
+    onAttempt: () => { restoring = undefined; },
+  });
+  onRestore?.(restoring);
+  return restoring ? baseline : readWindowBounds(page, signal);
 }
 
 export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted, restoring, onBaseline, onAttempt, onRestore, mayPlace, shutdown } = {}) {
@@ -115,29 +122,44 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     if (mayPlace && !mayPlace()) return 'unchanged';
     if (matches(bounds, expected)) return bounds;
     if (confirmed || recovered) return 'unchanged';
-    const waitForBounds = async (matches, pollingSignal = signal) => {
+    const readBounds = async (pollingSignal = signal) => {
+      const reply = await send('Browser.getWindowBounds', {windowId}, deadline(pollingSignal, boundsReadTimeoutMs))
+        .catch(() => undefined);
+      return reply?.bounds;
+    };
+    const waitForBounds = async (ready, pollingSignal = signal) => {
       while (true) {
-        const reply = await send('Browser.getWindowBounds', {windowId}, deadline(pollingSignal, boundsReadTimeoutMs))
-          .catch(() => undefined);
-        if (reply && matches(reply.bounds)) return reply.bounds;
+        const observed = await readBounds(pollingSignal);
+        if (ready(observed)) return observed;
         await setTimeout(35, undefined, {signal: pollingSignal});
       }
     };
     if (bounds.windowState !== 'normal') {
       signal.throwIfAborted();
       onRestore?.('requested');
+      let interrupted = false;
       // Read back while the restore reply is outstanding so a lost reply can still leave observed bounds.
       const [reply, readback] = await Promise.allSettled([
         send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}),
-        waitForBounds(bounds => bounds.windowState === 'normal'),
+        waitForBounds(observed => {
+          // A normal sample immediately after a gap could already contain a manual move.
+          if (!observed) interrupted = true;
+          else if (matches(observed, bounds, 0)) interrupted = false;
+          return observed?.windowState === 'normal';
+        }),
       ]);
-      if (readback.status === 'fulfilled') onRestore?.(readback.value);
+      if (readback.status === 'fulfilled' && !interrupted) onRestore?.(readback.value);
       if (reply.status === 'rejected') throw reply.reason;
       if (readback.status === 'rejected') throw readback.reason;
+      if (interrupted) return 'layout-unavailable';
+      // The first normal read can precede the restore acknowledgement.
+      const current = await readBounds();
+      if (!current) return 'layout-unavailable';
+      if (!matches(current, readback.value, 0)) return 'moved';
     }
     signal.throwIfAborted();
     onAttempt?.(expected);
     await send('Browser.setWindowBounds', {windowId, bounds:requested});
-    return waitForBounds(observed => matches(observed, expected), deadline(signal, 350));
+    return waitForBounds(observed => observed && matches(observed, expected), deadline(signal, 350));
   }, signal);
 }
