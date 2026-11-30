@@ -2,6 +2,7 @@ import { addAbortListener } from 'node:events';
 import { setTimeout } from 'node:timers/promises';
 
 const placementTimeoutMs = 2200; // Leave time for the host's 2700 ms IPC timeout.
+const boundsReadTimeoutMs = 250;
 
 function deadline(shutdown, timeoutMs = 1800) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -32,7 +33,7 @@ async function withCDP(signal, attach, action) {
       if (signal.aborted) void detach(acquired);
       else session = acquired;
     });
-    const send = (...args) => within(signal, () => session.send(...args));
+    const send = (method, params, commandSignal = signal) => within(commandSignal, () => session.send(method, params));
     return await action(send);
   } finally {
     if (session) {
@@ -106,19 +107,18 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     const previous = confirmed ?? restoredBounds ?? baseline;
     if (!baseline) onBaseline?.(bounds);
     const recovered = !confirmed && attempted && matches(bounds, attempted);
-    const restored = restoring === 'acknowledged' && bounds.windowState === 'normal';
-    if (!recovered && !restored) {
-      // A late unmaximize can look like a manual move until the restore is confirmed.
+    if (!recovered) {
+      // Without restore bounds, a normal window could already have been moved.
       if (restoring === 'requested' && bounds.windowState === 'normal') return 'layout-unavailable';
       if (previous && !matches(bounds, previous, 0)) return 'moved';
     }
-    if (restored) onRestore?.(bounds);
     if (mayPlace && !mayPlace()) return 'unchanged';
     if (matches(bounds, expected)) return bounds;
     if (confirmed || recovered) return 'unchanged';
     const waitForBounds = async (matches, pollingSignal = signal) => {
       while (true) {
-        const reply = await send('Browser.getWindowBounds', {windowId}).catch(() => undefined);
+        const reply = await send('Browser.getWindowBounds', {windowId}, deadline(pollingSignal, boundsReadTimeoutMs))
+          .catch(() => undefined);
         if (reply && matches(reply.bounds)) return reply.bounds;
         await setTimeout(35, undefined, {signal: pollingSignal});
       }
@@ -132,7 +132,6 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
         waitForBounds(bounds => bounds.windowState === 'normal'),
       ]);
       if (readback.status === 'fulfilled') onRestore?.(readback.value);
-      else if (reply.status === 'fulfilled') onRestore?.('acknowledged');
       if (reply.status === 'rejected') throw reply.reason;
       if (readback.status === 'rejected') throw readback.reason;
     }

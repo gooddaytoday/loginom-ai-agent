@@ -82,6 +82,7 @@ const restoreBounds = { windowState: "normal" }
 function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay = 0 } = {}) {
   let bounds = { windowState: "maximized", left: 0, top: 0, width: 1600, height: 900 }
   const restored = Promise.withResolvers()
+  const pending = new Promise(() => {})
   const state = {}
   const writes = []
   const cdp = {
@@ -89,7 +90,9 @@ function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay 
       if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
       if (method === "Browser.getWindowBounds") {
         if (loseReadback) {
+          const lost = loseReadback
           loseReadback = false
+          if (lost === "pending") return pending
           throw Error("readback lost")
         }
         return { bounds }
@@ -103,6 +106,7 @@ function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay 
         }
         if (restoreDelay) setTimeout(restore, restoreDelay)
         else restore()
+        if (loseReply === "pending") return pending
         if (loseReply) throw Error("restore reply lost")
         return
       }
@@ -138,10 +142,29 @@ test("placement can retry when a delayed unmaximize is observed after lost repli
   assert.deepEqual(window.writes, [restoreBounds, splitBounds])
 })
 
+test("placement can retry when the restore and its first readback never reply", async t => {
+  const shutdown = new AbortController()
+  const timer = setTimeout(() => shutdown.abort(), 2500)
+  t.after(() => clearTimeout(timer))
+  const window = restoreFixture({ loseReply: "pending", loseReadback: "pending", restoreDelay: 550 })
+  assert.equal(await window.place(shutdown.signal), "layout-unavailable")
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(window.writes, [restoreBounds, splitBounds])
+})
+
 test("unmaximize observed after the deadline without a reply remains unconfirmed", async () => {
   const window = restoreFixture({ loseReply: true, restoreDelay: 550 })
   assert.equal(await window.place(AbortSignal.timeout(100)), "layout-unavailable")
   await window.restored
+  assert.equal(await window.place(), "layout-unavailable")
+  assert.deepEqual(window.writes, [restoreBounds])
+})
+
+test("a restore acknowledgement without observed bounds never overwrites a manual move", async () => {
+  const window = restoreFixture({ loseReadback: "pending", restoreDelay: 550 })
+  assert.equal(await window.place(AbortSignal.timeout(100)), "layout-unavailable")
+  await window.restored
+  window.move()
   assert.equal(await window.place(), "layout-unavailable")
   assert.deepEqual(window.writes, [restoreBounds])
 })
