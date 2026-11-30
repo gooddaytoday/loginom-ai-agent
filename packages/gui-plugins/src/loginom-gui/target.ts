@@ -7,8 +7,8 @@ import { profileDirectory, profileService as findProfileService } from "./profil
 
 type Activated = Extract<ReturnType<typeof transition>["effects"][number], { type: "activated" }>
 
-function activating(state: Parameters<typeof transition>[0]) {
-  return state.type === "checking" ? state.submit === "save" : "submitted" in state && !!state.submitted
+function awaitingActivation(state: Parameters<typeof transition>[0]) {
+  return "submitted" in state && !!state.submitted
 }
 
 export function profileService(
@@ -26,8 +26,7 @@ export function profileService(
   function dispatch(event: Parameters<typeof transition>[1]) {
     const previous = untrack(state)
     const next = transition(previous, event)
-    const triedSave = event.type === "submit" && event.submit === "save"
-    const finished = previous !== next.state && (activating(previous) || triedSave) && !activating(next.state)
+    const finished = awaitingActivation(previous) && !awaitingActivation(next.state)
 
     if (finished && !next.effects.some((effect) => effect.type === "activated"))
       callbacks.abandoned()

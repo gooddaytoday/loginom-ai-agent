@@ -235,6 +235,12 @@ for (const { width, height, mode, scenario } of [
       const user = page.getByRole("textbox", { name: "Пользователь", exact: true })
       await expect(url).toHaveValue("")
       await expect(user).toHaveValue("")
+
+      if (!cancelInSettings) {
+        await page.getByRole("button", { name: "Сохранить", exact: true }).click()
+        await expect(url).toHaveAttribute("aria-invalid", "true")
+      }
+
       await url.fill(address)
       await user.fill(username)
       const noPassword = page.getByRole("checkbox", { name: "Пароль не нужен" })
