@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { runInNewContext } from "node:vm"
-import { readPackageFolders } from "../src/package-folder.mjs"
+import { createContext, runInContext } from "node:vm"
+import { readPackageFolders, uploadPackage } from "../src/package-folder.mjs"
 
 const origin = "https://stand.example.test"
 const folder = "/user"
@@ -13,6 +13,184 @@ const expected = [
   { kind: "package", name: "Продажи.LGP", path: "/user/Продажи.LGP", sizeBytes: 128, modifiedAt: "2026-02-03T14:30:00.000Z" },
   { kind: "package", name: "Анализ.lgp", path: "/user/Анализ.lgp", sizeBytes: 32, modifiedAt: "2026-01-01T10:00:00.000Z" },
 ]
+
+test("uploads exact bytes as a copy and never overwrites an existing package", async () => {
+  const files = new Map()
+  const bytes = Buffer.concat([Buffer.alloc(512 * 1024, 47), Buffer.from("demo")])
+  const path = "/user/Продажи.lgp"
+  const date = new Date("2026-11-25T15:11:00Z")
+  for (const exists of [false, true]) {
+    const f = fixture()
+    Object.assign(f.storage, {
+      CreateFile(name) {
+        const chunks = []
+        files.set(name, chunks)
+        return { WriteBuffer: (chunk) => chunks.push(Buffer.from(chunk)) }
+      },
+      MoveFile(from, to, overwrite) {
+        if (!overwrite && files.has(to)) return false
+        files.set(to, files.get(from))
+        files.delete(from)
+        return true
+      },
+      GetFileInfo(name) {
+        return files.has(name) ? { Size: Buffer.concat(files.get(name)).length, Time: date } : null
+      },
+      DeleteFile(name) { return files.delete(name) },
+    })
+    const copy = (content) => uploadPackage(f.page, {
+      origin, username, temporary: "fixture", upload: { name: "Продажи.lgp", content },
+    })
+    if (exists) await assert.rejects(copy(Buffer.from("other").toString("base64")), { message: "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN" })
+    else assert.deepEqual({ ...(await copy(bytes.toString("base64"))) }, {
+      kind: "package", name: "Продажи.lgp", path, sizeBytes: bytes.length, modifiedAt: date.toISOString(),
+    })
+    assert.deepEqual([...files.keys()], [path])
+    assert.deepEqual(Buffer.concat(files.get(path)), bytes)
+  }
+})
+
+for (const readback of ["missing", "wrong size", "failed"]) {
+  test("the moved copy is kept but its upload is uncertain when readback is " + readback, async () => {
+    const f = fixture()
+    const files = new Set()
+    Object.assign(f.storage, {
+      CreateFile(name) { files.add(name); return { WriteBuffer() {} } },
+      MoveFile(from, to) { assert.equal(files.delete(from), true); files.add(to); return true },
+      GetFileInfo() {
+        if (readback === "failed") throw Error("readback failed")
+        if (readback === "missing") return null
+        return { Size: 999, Time: new Date() }
+      },
+      DeleteFile(name) { files.delete(name); return true },
+    })
+    await assert.rejects(uploadPackage(f.page, {
+      origin, username, temporary: "readback", upload: { name: "Copy.lgp", content: "ZGVtbw==" },
+    }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
+    assert.deepEqual([...files], ["/user/Copy.lgp"])
+  })
+}
+
+test("cancelling an active package write removes its temporary file and never moves it", async () => {
+  const f = fixture()
+  const abort = new AbortController()
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const staged = new Set()
+  Object.assign(f.storage, {
+    CreateFile(name) {
+      staged.add(name)
+      return { async WriteBuffer() { writing.resolve(); await release.promise } }
+    },
+    MoveFile() { assert.fail("cancelled upload moved its staged file") },
+    DeleteFile(name) { return staged.delete(name) },
+  })
+  const pending = uploadPackage(f.page, {
+    origin, username, temporary: "abort", signal: abort.signal,
+    upload: { name: "Copy.lgp", content: Buffer.from("sample").toString("base64") },
+  })
+  await writing.promise
+  abort.abort(Error("cancelled"))
+  release.resolve()
+  await assert.rejects(pending, { message: "cancelled" })
+  assert.deepEqual([...staged], [])
+})
+
+test("a timed-out WriteBuffer removes its staged file even if the write never settles", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const f = fixture()
+  const writing = Promise.withResolvers()
+  const staged = new Set()
+  Object.assign(f.storage, {
+    CreateFile(name) {
+      staged.add(name)
+      return { WriteBuffer() { writing.resolve(); return new Promise(() => {}) } }
+    },
+    MoveFile() { assert.fail("timed-out upload moved its staged file") },
+    DeleteFile(name) { assert.equal(staged.delete(name), true); f.events.push(["delete staged file"]); return true },
+  })
+  const pending = uploadPackage(f.page, {
+    origin, username, temporary: "timeout",
+    upload: { name: "Copy.lgp", content: Buffer.from("sample").toString("base64") },
+  })
+  await writing.promise
+  assert.equal(staged.size, 1)
+  t.mock.timers.tick(60_000)
+  await assert.rejects(pending, { message: "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE" })
+  assert.equal(staged.size, 0)
+  assert.deepEqual(f.events, [["delete staged file"]])
+})
+
+for (const stop of ["cancel", "timeout"]) {
+  test(`${stop} removes the staged file even when CreateFile never returns its handle`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const f = fixture()
+    const abort = new AbortController()
+    const created = Promise.withResolvers()
+    const staged = new Set()
+    Object.assign(f.storage, {
+      CreateFile(name) {
+        staged.add(name)
+        created.resolve()
+        return new Promise(() => {})
+      },
+      MoveFile() { assert.fail("unconfirmed upload moved its staged file") },
+      DeleteFile(name) { assert.equal(staged.delete(name), true); f.events.push(["delete staged file", name]); return true },
+    })
+    const pending = assert.rejects(uploadPackage(f.page, {
+      origin, username, temporary: "no-handle", signal: abort.signal,
+      upload: { name: "Copy.lgp", content: Buffer.from("sample").toString("base64") },
+    }), { message: stop === "cancel" ? "cancelled" : "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE" })
+    await created.promise
+    if (stop === "cancel") abort.abort(Error("cancelled"))
+    else t.mock.timers.tick(60_000)
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.tick(4_000)
+    await pending
+    assert.deepEqual([...staged], [])
+    assert.deepEqual(f.events, [["delete staged file", "/user/.loginom-agent-no-handle.part"]])
+  })
+}
+
+for (const result of ["late reply", "late file without reply", "no reply or file", "rejected request without a file"]) {
+  test(`cancelling CreateFile handles ${result} before returning`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const f = fixture()
+    const abort = new AbortController()
+    const requested = Promise.withResolvers()
+    const response = Promise.withResolvers()
+    const staged = new Set()
+    const stream = { WriteBuffer() { assert.fail("cancelled upload wrote to the file") } }
+    Object.assign(f.storage, {
+      CreateFile(name) { requested.resolve(name); return response.promise },
+      MoveFile() { assert.fail("cancelled upload moved its staged file") },
+      DeleteFile(name) {
+        if (!staged.delete(name)) return false
+        f.events.push(["delete staged file", name])
+        return true
+      },
+      GetFileInfo(name) { return staged.has(name) ? {} : null },
+    })
+    const uncertain = result === "no reply or file" || result === "rejected request without a file"
+    const pending = assert.rejects(uploadPackage(f.page, {
+      origin, username, temporary: "late-create", signal: abort.signal,
+      upload: { name: "Copy.lgp", content: Buffer.from("sample").toString("base64") },
+    }), { message: uncertain ? "LOGINOM_RUNTIME_CLEANUP_FAILED" : "cancelled" })
+    const path = await requested.promise
+    abort.abort(Error("cancelled"))
+    await new Promise(resolve => setImmediate(resolve))
+    if (result === "rejected request without a file") response.reject(Error("connection interrupted"))
+    if (!uncertain) staged.add(path)
+    if (result === "late reply") response.resolve(stream)
+    else t.mock.timers.tick(4_000)
+    await pending
+    assert.equal(staged.size, 0)
+    assert.deepEqual(f.events, [
+      ...(uncertain ? [] : [["delete staged file", "/user/.loginom-agent-late-create.part"]]),
+    ])
+    if (result === "late reply") assert.deepEqual(f.released, [stream])
+  })
+}
 
 function fixture() {
   const events = [], released = []
@@ -61,8 +239,10 @@ function fixture() {
       Items: { Workspace: { getActiveTab: () => ({ Controller: { FController: activeForm } }) } },
     },
   }
-  const evaluate = (fn, input) => runInNewContext(`(${fn})(input)`, {
-    Date, input, location: new URL(origin),
+  const scope = createContext({
+    Date, atob, location: new URL(origin),
+    setTimeout: (...args) => setTimeout(...args),
+    clearTimeout: (...args) => clearTimeout(...args),
     ReleaseObject: (value, awaited) => { assert.equal(awaited, true); released.push(value) },
     bg: {
       app: { Application: { FInstance: app } },
@@ -74,6 +254,7 @@ function fixture() {
       forEach: (items, cb) => items.forEach(cb),
     },
   })
+  const evaluate = (fn, input) => runInContext(`(${fn})`, scope)(input)
   const page = {
     evaluate,
     locator: selector => ({ click: async () => {
@@ -87,7 +268,7 @@ function fixture() {
     },
   }
   return {
-    events, fileList, released, form,
+    events, fileList, released, form, storage, page,
     read: (signal, path = folder, query, deadline) => readPackageFolders(page, {
       folder: path, query, origin, username, signal, deadline,
     }),

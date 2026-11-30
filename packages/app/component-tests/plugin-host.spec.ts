@@ -18,6 +18,30 @@ import { expect, sourceURL, story } from "../../stories/playwright/story"
 
 const fixture = sourceURL(new URL("./plugin-host.fixture.tsx", import.meta.url))
 
+story("only built-ins may register composer attachment menu items", async ({ page }) => {
+  const result = await page.evaluate(async (source) => {
+    const { ComposerAddItem, mountPluginHost, until } = await import(source)
+    const counts = []
+
+    for (const builtin of [false, true]) {
+      const host = mountPluginHost({ builtins: new Set(builtin ? ["fixture"] : []) })
+
+      try {
+        await until(() => host.count() > 0)
+        host.load((ctx: Context) => { ctx.add(ComposerAddItem, { title: "Open assets", run: () => undefined }) })
+        await until(() => host.status() === (builtin ? "active" : "failed"))
+        counts.push(host.entries(ComposerAddItem.id))
+      } finally {
+        host.unmount()
+      }
+    }
+
+    return counts
+  }, fixture)
+
+  expect(result).toEqual([0, 1])
+})
+
 /** What the code block cases drive from the page. */
 type CodeBlocksHost = ReturnType<typeof mountCodeBlocks>
 
@@ -198,17 +222,20 @@ story("a restored plugin page shows a loader while waiting for settings and whil
   await host.evaluate((host) => host.unmount())
 })
 
-for (const registry of ["page", "question.renderer"]) {
+for (const registry of ["page", "question.renderer", "turn.presentation"] as const) {
   story(`a third-party plugin cannot register ${registry} with a public registry token`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
       const host = mountPluginHost()
 
-      const contribution =
-        registry === "page" ? { id: "overview", title: "Third-party page" } : { matches: () => true, render: () => null }
+      const contributions = {
+        page: { id: "overview", title: "Third-party page" },
+        "question.renderer": { matches: () => true, render: () => null },
+        "turn.presentation": { describe: () => undefined },
+      }
 
       try {
-        host.load((ctx: Context) => ctx.add(Registry.define(registry), contribution))
+        host.load((ctx: Context) => ctx.add(Registry.define(registry), contributions[registry]))
         await until(() => host.status() === "failed" || host.status() === "active")
 
         return { status: host.status(), entries: host.entries(registry) }
@@ -221,24 +248,44 @@ for (const registry of ["page", "question.renderer"]) {
   })
 }
 
-story("a third-party plugin cannot register a turn presentation with a public registry token", async ({ page }) => {
-  const result = await page.evaluate(async (fixture) => {
+story("the narrow session header and timeline preferences are restricted to built-in plugins", async ({ page }) => {
+  const results = await page.evaluate(async (fixture) => {
     const { mountPluginHost, Registry, until } = await import(fixture)
-    const host = mountPluginHost()
+    const result = []
 
-    try {
-      host.load((ctx: Context) =>
-        ctx.add(Registry.define("turn.presentation"), { describe: () => ({ kind: "summary", label: "Custom turn" }) }),
-      )
-      await until(() => host.status() === "failed" || host.status() === "active")
+    for (const builtin of [false, true]) {
+      const host = mountPluginHost({
+        builtins: new Set(builtin ? ["fixture"] : []),
+      })
 
-      return { status: host.status(), presentations: host.entries("turn.presentation") }
-    } finally {
-      host.unmount()
+      let hasTimeline = false
+
+      try {
+        host.load((ctx: Context) => {
+          hasTimeline = "timeline" in ctx
+          ctx.add(Registry.define("slot"), () => ({
+            at: "session.header.mobile",
+            render: () => "Header action",
+          }))
+        })
+        await until(() => host.status() === "failed" || host.status() === "active")
+        result.push({
+          status: host.status(),
+          slots: host.entries("slot"),
+          hasTimeline,
+        })
+      } finally {
+        host.unmount()
+      }
     }
+
+    return result
   }, fixture)
 
-  expect(result).toEqual({ status: "failed", presentations: 0 })
+  expect(results).toEqual([
+    { status: "failed", slots: 0, hasTimeline: false },
+    { status: "active", slots: 1, hasTimeline: true },
+  ])
 })
 
 story("a plugin that finishes loading after the host unmounts is never set up", async ({ page }) => {

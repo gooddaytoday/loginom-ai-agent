@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
-import { summarizeCall } from "./turn-summary"
+import { decodeFacts, loginomSummaryPhrase } from "./step-phrase"
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(TurnPresentation, {
@@ -32,9 +32,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       for (const message of input.messages) {
         for (const part of message.content) {
-          if (part.type !== "tool") continue
+          if (part.type !== "tool" || !part.name.startsWith("loginom_") || part.state.status !== "completed")
+            continue
 
-          const phrase = summarizeCall(ctx, part)
+          const metadata = part.state.metadata
+
+          if (metadata?.loginomPending === true || metadata?.isError === true) continue
+
+          const phrase = loginomSummaryPhrase(ctx, decodeFacts(metadata?.loginom))
 
           if (phrase && !actions.has(phrase)) actions.set(phrase, part.id)
         }

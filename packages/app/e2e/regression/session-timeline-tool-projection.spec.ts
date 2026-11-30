@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
-// Captured from the projection functions in #1471 (c67339391b), #1504 (e887158b27) and #1484 (632435e9c0).
+import stepReceipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
+// Captured from the projection functions in #1471 (c67339391b) and #1504 (e887158b27).
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
 import {
   assistantMessage,
@@ -130,7 +131,7 @@ function loginomSave() {
     "completed",
     {},
     {
-      metadata: { loginom: loginomReceipts.save },
+      metadata: { loginom: stepReceipts.save },
     },
   )
 }
@@ -218,45 +219,44 @@ for (const [width, newTimeline] of [
 
     const step = page.locator('[data-timeline-part-id="prt_loginom_read"]')
 
-    const unsummarized = page.locator(
-      '[data-timeline-part-ids="prt_loginom_running,prt_loginom_pending,prt_loginom_help"]',
-    )
+    const running = page.locator('[data-timeline-part-id="prt_loginom_running"]')
+    const pending = page.locator('[data-timeline-part-id="prt_loginom_pending"]')
+    const help = page.locator('[data-timeline-part-ids="prt_loginom_help"]')
+    const helpToggle = help.getByRole("button", { name: /^Использовано/ })
 
     await expect(summary).toHaveText(
       "Работал 37 с · прочитал результат узла «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
     )
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
-    const activity = unsummarized.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
-    await expect(activity).toHaveAttribute("aria-expanded", "false")
-    await activity.click()
-
-    for (const id of ["prt_loginom_running", "prt_loginom_pending", "prt_loginom_help"]) {
-      await expect(unsummarized.locator(`[data-timeline-part-id="${id}"]`)).toBeVisible()
-    }
-
+    await expect(running).toBeVisible()
+    await expect(pending).toBeVisible()
+    await expect(helpToggle).toBeEnabled()
+    await helpToggle.click()
+    await expect(help.locator('[data-timeline-part-id="prt_loginom_help"]')).toBeVisible()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
-    await activity.click()
-    await expect(activity).toHaveAttribute("aria-expanded", "false")
+    await helpToggle.click()
+    await expect(helpToggle).toHaveAttribute("aria-expanded", "false")
     await expect(answer).toBeVisible()
     await expect(result).toBeVisible()
     await expect(page.getByRole("list", { name: "План", exact: true })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-summary-${width}.png`), animations: "disabled" })
 
-    await page.keyboard.press("Control+,")
-    const settings = page.getByTestId("settings-screen")
-    const slider = settings.getByRole("slider", { name: "Подробности временной шкалы", exact: true })
-    await expect(slider).toBeEnabled()
-    await slider.press("ArrowRight")
-    await expect(slider).toHaveAttribute("aria-valuetext", "Подробно")
-    await settings.getByRole("button", { name: "Назад в приложение", exact: true }).click()
-    await expect(settings).toBeHidden()
+    const detail = page.getByRole("group", { name: "Подробность ленты" })
+    const detailed = detail.getByRole("button", { name: "Подробно", exact: true })
+    const brief = detail.getByRole("button", { name: "Кратко", exact: true })
+
+    await expect(brief).toHaveAttribute("aria-pressed", "true")
+    await detailed.click()
+    await expect(detailed).toHaveAttribute("aria-pressed", "true")
     await expect(summary).toHaveAttribute("aria-expanded", "true")
-    await expect(step).toBeVisible()
+    await expect(step).toContainText("Прочитал результат узла «Продажи»")
     await expect(result).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`loginom-detailed-${width}.png`), animations: "disabled" })
 
+    await brief.click()
+    await expect(brief).toHaveAttribute("aria-pressed", "true")
     await page.reload()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
@@ -273,7 +273,9 @@ for (const [width, newTimeline] of [
     await summary.click()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
-    await expect(unsummarized).toBeVisible()
+    await expect(running).toBeVisible()
+    await expect(pending).toBeVisible()
+    await expect(helpToggle).toBeVisible()
     await expect(answer).toBeVisible()
     await expect(result).toBeVisible()
   })
