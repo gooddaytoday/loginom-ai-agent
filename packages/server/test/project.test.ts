@@ -147,13 +147,18 @@ it.live("cancelled projects retain their directory until an interrupted HTTP rol
     })
 
     yield* Effect.promise(async () => {
-      for (const fault of ["dropped-request", "lost-response", "offline", "nonempty"] as const) {
+      for (const fault of ["dropped-request", "lost-response", "offline", "nonempty", "before-register", "dropped-register"] as const) {
         let deletes = 0
+        let registrationDropped = false
         const client = OpenCode.make({
           baseUrl: "http://opencode.local",
           fetch: Object.assign(
             async (input: string | URL | Request, init?: RequestInit) => {
               const request = new Request(input, init)
+              if (fault === "dropped-register" && request.method === "POST" && !registrationDropped) {
+                registrationDropped = true
+                throw new Error("Connection lost before registration")
+              }
               if (request.method !== "DELETE") return server.handler(request)
               deletes++
               if (fault === "offline" || (fault === "dropped-request" && deletes === 1))
@@ -174,23 +179,26 @@ it.live("cancelled projects retain their directory until an interrupted HTTP rol
 
         if (fault === "nonempty") await writeFile(file, "total\n12\n")
 
-        await expect(
-          allocateManagedFolder(
-            Promise.resolve(directory),
-            async (directory) => {
-              await client.experimental.project.register({ directory, name: fault })
-              throw new DOMException("Project creation was cancelled", "AbortError")
-            },
-            (directory) => forgetWorkspace(client.experimental.project, directory, false),
-          ),
-        ).rejects.toMatchObject({ name: "AbortError" })
+        const allocation = allocateManagedFolder(
+          Promise.resolve(directory),
+          async (directory) => {
+            if (fault !== "before-register") await client.experimental.project.register({ directory, name: fault })
+            throw new DOMException("Project creation was cancelled", "AbortError")
+          },
+          (directory) => forgetWorkspace(client.experimental.project, directory, false),
+        )
+
+        if (fault === "dropped-register") await expect(allocation).rejects.toBeInstanceOf(ClientError)
+        else await expect(allocation).rejects.toMatchObject({ name: "AbortError" })
 
         const listed = (await client.project.list()).some((project) => project.canonical === canonical)
         expect(listed).toBe(fault === "offline" || fault === "nonempty")
         if (listed) expect((await stat(directory)).isDirectory()).toBe(true)
         else await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
         if (fault === "nonempty") expect(await readFile(file, "utf8")).toBe("total\n12\n")
-        expect(deletes).toBe(fault === "lost-response" || fault === "nonempty" ? 1 : 2)
+        expect(deletes).toBe(fault === "offline" || fault === "dropped-request" ? 2 : 1)
+        if (fault === "before-register" || fault === "dropped-register")
+          expect(await folders.project(fault)).toBe(directory)
       }
     })
   }),
@@ -210,14 +218,22 @@ it.live("a session racing the cancellation either keeps its workspace or is not 
     })
 
     yield* Effect.promise(async () => {
-      for (const timing of ["before", "after"] as const) {
+      for (const timing of ["before", "after", "direct-link", "chained-link"] as const) {
         const directory = await folders.project(timing)
+        const linked = path.join(tmp.path, `alias-${timing}`)
+        const leafLink = timing === "direct-link" || timing === "chained-link"
+        if (leafLink) {
+          const target = timing === "chained-link" ? `${linked}-intermediate` : directory
+          if (target !== directory) await symlink(directory, target, "junction")
+          await symlink(process.platform === "win32" ? target : path.relative(tmp.path, target), linked, "junction")
+        }
+        const location = leafLink ? linked : path.join(alias, path.relative(tmp.path, directory))
         const id = Session.ID.create()
         const create = () =>
           server.fetch("http://opencode.local/api/session", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id, location: { directory: path.join(alias, path.relative(tmp.path, directory)) } }),
+            body: JSON.stringify({ id, location: { directory: location } }),
           })
         let created: Response | undefined
         const client = OpenCode.make({
@@ -228,7 +244,7 @@ it.live("a session racing the cancellation either keeps its workspace or is not 
               if (request.method !== "DELETE") return server.handler(request)
               if (timing === "before") created = await create()
               const result = await server.handler(request)
-              if (timing === "after") created = await create()
+              if (timing !== "before") created = await create()
               return result
             },
             { preconnect: fetch.preconnect },

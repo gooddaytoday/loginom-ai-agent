@@ -3,14 +3,14 @@ import { render } from "solid-js/web"
 import { createSignal, onCleanup } from "solid-js"
 import { ConversationSidebar, type SidebarConversation } from "./sidebar"
 
-export function mountSidebar(mode: "retry" | "timeout" = "retry") {
+export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retry") {
   const host = document.createElement("div")
   host.className = "p-3 bg-v2-background-bg-deep text-v2-text-text-base"
   host.style.width = "min(280px, 100vw)"
   document.body.replaceChildren(host)
 
   const items = Array.from(
-    { length: 8 },
+    { length: mode === "history-error" ? 14 : 8 },
     (_, index): SidebarConversation => ({
       id: `report-${index}`,
       title: `Отчёт ${index + 1}`,
@@ -60,6 +60,11 @@ export function mountSidebar(mode: "retry" | "timeout" = "retry") {
         conversations={[{ id: "loose", title: "Разговор без проекта", created: 0, active: false, activity: "running" }]}
         onLoadProjectSessions={async (id, limit) => {
           if (id !== "reports") return false
+
+          if (mode === "history-error" && limit > 6 && !host.dataset.historyFailed) {
+            host.dataset.historyFailed = "true"
+            throw new Error("Couldn't load more conversations")
+          }
 
           const page = items.slice(-limit)
           setLoaded(page)

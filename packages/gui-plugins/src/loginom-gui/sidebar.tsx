@@ -5,7 +5,13 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Predicate } from "effect"
 import { For, Show, createMemo, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
 import en from "./i18n/en"
-import { projectConversationLimit, transitionProjectConversations, transitionProjectForm, type ProjectForm } from "./machine"
+import {
+  projectHistoryView,
+  transitionProjectConversations,
+  transitionProjectForm,
+  type ProjectForm,
+  type ProjectHistory,
+} from "./machine"
 
 export type SidebarActivity = "input" | "running" | "idle"
 
@@ -68,7 +74,7 @@ export function ConversationSidebar(props: {
   onNewInProject(directory: string): void
   onOpenConversation(id: string): void
 }) {
-  const [expanded, setExpanded] = createSignal<ReadonlyMap<string, number>>(new Map())
+  const [expanded, setExpanded] = createSignal<ReadonlyMap<string, ProjectHistory>>(new Map())
   const [form, setForm] = createSignal<ProjectForm>({ type: "closed" })
 
   let attempt: AbortController | undefined
@@ -222,22 +228,21 @@ export function ConversationSidebar(props: {
               {(project) => {
                 createKeyed(() => project().conversations.find((item) => item.active)?.id, () => open(id))
                 createKeyed(() => project().activeDraftID, () => open(id))
-                const limit = createMemo(() => projectConversationLimit(expanded(), id))
-                const [page, setPage] = createSignal<{ loading: boolean; more: boolean }>({ loading: false, more: false })
+                const page = createMemo(() => projectHistoryView(expanded().get(id), project().conversations.length))
+                const limit = () => page().limit
 
                 const ordered = createMemo(() => newest(project().conversations).slice(0, limit()))
 
-                createKeyed(() => limit() || undefined, (count) => {
+                createKeyed(() => page().request, (request) => {
                   const controller = new AbortController()
                   onCleanup(() => controller.abort())
-                  setPage((previous) => ({ ...previous, loading: true }))
 
-                  void props.onLoadProjectSessions(id, count, controller.signal).then(
+                  void props.onLoadProjectSessions(id, request.requested, controller.signal).then(
                     (more) => {
-                      if (!controller.signal.aborted) setPage({ loading: false, more })
+                      if (!controller.signal.aborted) expand({ id, type: "loaded", request, more })
                     },
                     () => {
-                      if (!controller.signal.aborted) setPage((previous) => ({ ...previous, loading: false }))
+                      if (!controller.signal.aborted) expand({ id, type: "failed", request })
                     },
                   )
                 })
@@ -286,12 +291,12 @@ export function ConversationSidebar(props: {
                     </div>
                     <Show when={limit() > 0}>
                       {conversations(ordered, id)}
-                      <Show when={page().more || project().conversations.length > limit()}>
+                      <Show when={page().more}>
                         <Button
                           variant="ghost-muted"
                           size="small"
                           class="ms-5"
-                          disabled={page().loading}
+                          disabled={!!page().request}
                           onClick={() => expand({ type: "more", id })}
                         >
                           {props.text("showMoreConversations")}

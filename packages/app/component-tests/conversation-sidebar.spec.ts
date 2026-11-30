@@ -65,6 +65,25 @@ story("an external selection reveals its closed project without overriding a man
   await expect(page.getByRole("button", { name: "Отчёт 7" })).toBeVisible()
 })
 
+story("a failed history request retries the same page", async ({ mount, page }) => {
+  await mount("ui-line-comment--editor")
+  await page.evaluate(async (url) => (await import(url)).mountSidebar("history-error"), fixture)
+  const projects = page.getByRole("region", { name: "projects" })
+  const rows = projects.getByRole("button", { name: /^Отчёт \d+$/ })
+  const more = projects.getByRole("button", { name: "showMoreConversations" })
+  await projects.getByRole("button", { name: /^Отчёты/ }).click()
+  await expect(rows).toHaveCount(6)
+  await more.click()
+  await expect(page.locator("[data-history-failed]")).toHaveCount(1)
+  await expect(rows).toHaveCount(6)
+  await more.click()
+  await expect(rows).toHaveCount(12)
+  await expect(rows.last()).toHaveText("Отчёт 3")
+  await more.click()
+  await expect(rows).toHaveCount(14)
+  await expect(more).toHaveCount(0)
+})
+
 story("project creation preserves the entered name when retrying an error", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")
   await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)

@@ -106,6 +106,27 @@ export function wasRolledBack(directory: AbsolutePath) {
   return KV.Service.use((kv) => kv.get(rollbackKey(directory)).pipe(Effect.map((value) => value === true)))
 }
 
+function canonicalDirectory(fs: FSUtil.Interface, directory: string, remainingLinks = 40): Effect.Effect<string, FSUtil.Error> {
+  const parent = path.dirname(directory)
+  return fs.realPath(directory).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound" && parent !== directory && remainingLinks > 0,
+      () =>
+        fs.readLink(directory).pipe(
+          Effect.matchEffect({
+            onFailure: () => fs.resolve(parent).pipe(Effect.map((resolved) => path.join(resolved, path.basename(directory)))),
+            onSuccess: (target) =>
+              fs.resolve(parent).pipe(
+                Effect.flatMap((resolved) =>
+                  canonicalDirectory(fs, path.resolve(resolved, FSUtil.windowsPath(target)), remainingLinks - 1),
+                ),
+              ),
+          }),
+        ),
+    ),
+  )
+}
+
 export function withDirectory<A, E, R>(
   directory: AbsolutePath,
   use: (canonical: AbsolutePath) => Effect.Effect<A, E, R>,
@@ -113,11 +134,7 @@ export function withDirectory<A, E, R>(
   return FSUtil.Service.use((fs) =>
     Effect.gen(function* () {
       const absolute = AbsolutePath.make(path.resolve(FSUtil.windowsPath(directory)))
-      const canonical = yield* fs.realPath(absolute).pipe(
-        Effect.catchIf(
-          (error) => error.reason._tag === "NotFound" && path.dirname(absolute) !== absolute,
-          () => fs.resolve(path.dirname(absolute)).pipe(Effect.map((parent) => path.join(parent, path.basename(absolute)))),
-        ),
+      const canonical = yield* canonicalDirectory(fs, absolute).pipe(
         Effect.map(AbsolutePath.make),
         Effect.orElseSucceed(() => absolute),
       )

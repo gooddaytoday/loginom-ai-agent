@@ -12,26 +12,64 @@ import type { Package } from "./package-model"
 
 const conversationPageSize = 6
 
-export function projectConversationLimit(state: ReadonlyMap<string, number>, id: string) {
-  return state.get(id) ?? 0
+type ProjectHistoryRequest = { type: "loading"; limit: number; requested: number }
+
+export type ProjectHistory =
+  | ProjectHistoryRequest
+  | { type: "ready"; limit: number; more: boolean }
+  | { type: "failed"; limit: number; requested: number }
+
+type ProjectHistoryEvent =
+  | { type: "open" | "toggle" | "more" }
+  | { type: "loaded"; request: ProjectHistoryRequest; more: boolean }
+  | { type: "failed"; request: ProjectHistoryRequest }
+
+export function projectHistoryView(state: ProjectHistory | undefined, known: number) {
+  const limit = state?.limit ?? 0
+
+  return {
+    limit,
+    request: state?.type === "loading" ? state : undefined,
+    more:
+      state?.type === "failed" ||
+      (state?.type === "ready" && state.more) ||
+      (state?.type === "loading" && state.requested > limit) ||
+      known > limit,
+  }
 }
 
 export function transitionProjectConversations(
-  state: ReadonlyMap<string, number>,
-  input: { id: string; type: "open" | "toggle" | "more" },
-) {
-  const previous = projectConversationLimit(state, input.id)
+  state: ReadonlyMap<string, ProjectHistory>,
+  input: { id: string } & ProjectHistoryEvent,
+): ReadonlyMap<string, ProjectHistory> {
+  const previous = state.get(input.id)
 
-  if (input.type === "open" && previous) return state
+  if (input.type === "loaded" || input.type === "failed") {
+    if (previous !== input.request) return state
+    const { limit, requested } = input.request
 
-  const limit =
-    input.type === "more"
-      ? previous + conversationPageSize
-      : input.type === "toggle" && previous
-        ? 0
-        : previous || conversationPageSize
+    return new Map(state).set(
+      input.id,
+      input.type === "loaded" ? { type: "ready", limit: requested, more: input.more } : { type: "failed", limit, requested },
+    )
+  }
 
-  return new Map(state).set(input.id, limit)
+  if (input.type === "more") {
+    if (!previous || previous.type === "loading") return state
+    const requested = previous.type === "failed" ? previous.requested : previous.limit + conversationPageSize
+
+    return new Map(state).set(input.id, { type: "loading", limit: previous.limit, requested })
+  }
+
+  if (!previous)
+    return new Map(state).set(input.id, { type: "loading", limit: conversationPageSize, requested: conversationPageSize })
+
+  if (input.type === "open") return state
+
+  const next = new Map(state)
+  next.delete(input.id)
+
+  return next
 }
 
 export type ProjectForm =
