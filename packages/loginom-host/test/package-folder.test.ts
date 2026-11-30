@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createLoginomHost } from "../src/host"
@@ -7,49 +7,83 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-test("reading packages disposes temporary runtimes while the conversation keeps running", async () => {
+for (const failure of ["none", "starting", "ready", "logout"]) test(
+  failure === "none"
+    ? "package reads and uploads share one worker slot, leaving the conversation running"
+    : `picker removes the profile after worker exit, preserving the ${failure} failure for that read`,
+  async () => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "package-folder-"))
   const root = join(directory, "profile")
   const resources = join(directory, "resources")
+  const state = join(root, "package-list")
+  const trace = join(state, "reads")
+  const diagnostics = Array.from({ length: 12 }, (_, index) => `login-failure-${index.toString(16)}.json`)
+  const oldCloses = diagnostics.map((_, index) => `runtime-close-${index + 1}-ab.json`)
   try {
     await stageKnowledgeFixture(resources)
+    await mkdir(state, { recursive: true })
+    for (const [index, name] of diagnostics.entries()) {
+      for (const file of [name, oldCloses[index]]) {
+        await Bun.write(join(state, file), "{}\n")
+        await utimes(join(state, file), index + 1, index + 1)
+      }
+    }
+    await Bun.write(join(state, "startup-failures.jsonl"), diagnostics.join("\n") + "\n")
+    await Bun.write(join(state, "startup-phases.jsonl"),
+      diagnostics.map((_, index) => JSON.stringify({ phase: "old-phase", index })).join("\n") + "\n")
     await mkdir(join(resources, "bin"))
     await symlink(node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
     await Bun.write(join(resources, "resource-manifest.json"), "{}")
-    const fixture = new URL("../../../evals/tasks/node-evals/crosstable-local-variable-bindings/reference.lgp", import.meta.url)
-    const bytes = await readFile(fixture)
     await Bun.write(
       join(resources, "runtime/src/managed-entry.mjs"),
       `
-      import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+      import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
       import { join } from "node:path";
-      let started;
+      const failure = ${JSON.stringify(failure)};
+      let started, folder, label, startMessage;
       process.on("message", message => {
         const reply = result => process.send({ id: message.id, result });
         if (message.operation === "start") {
-          const { stateDir, generation, chat, packageFolder, packageDownload, headless } = message.input;
+          const { stateDir, generation, chat, packageFolder, packageUpload, headless } = message.input;
           const profile = join(stateDir, "generations", String(generation), "chats", chat);
           mkdirSync(profile, { recursive: true });
           writeFileSync(join(profile, "browser-profile"), "fixture");
           started = { protocol: 1, generation };
           if (packageFolder && headless !== true) throw Error("picker opened a browser window");
-          if (packageDownload) {
-            if (packageDownload.path !== "/common/Продажи.lgp") throw Error("unexpected package");
-            return reply({ ...started, downloaded: readFileSync(new URL("./fixture.lgp", import.meta.url)).toString("base64") });
+          if (!packageFolder) return reply({ ...started, ready: true, chat });
+          folder = packageFolder;
+          label = packageUpload ? "upload " + packageUpload.name : folder;
+          appendFileSync(join(stateDir, "reads"), "start " + label + "\\n");
+          appendFileSync(join(stateDir, "startup-phases.jsonl"),
+            JSON.stringify({ phase: "fixture.read", folder, chat }) + "\\n");
+          if (packageUpload) {
+            const { name, content } = packageUpload;
+            if (name === "Pending.lgp") { startMessage = message; return }
+            return reply({ ...started, uploaded: {
+              kind: "package", name, path: folder + "/" + name,
+              sizeBytes: Buffer.from(content, "base64").length, modifiedAt: "2026-02-03T14:30:00.000Z"
+            } });
           }
-          return reply(packageFolder
-            ? { ...started, listing: { folder: packageFolder, entries: [], slow: false } }
-            : { ...started, ready: true, chat });
+          if (folder === "/user" && failure !== "ready") { startMessage = message; return }
+          return reply({ ...started, listings: [{ folder, entries: [], slow: false }], skippedFolders: [], truncated: false });
         }
         if (message.operation === "inspect") return reply(started);
-        if (message.operation === "close")
-          return process.send({ id: message.id, result: { closed: true } }, () => process.disconnect());
+        if (message.operation === "close") {
+          if (!folder) return process.send({ id: message.id, result: { closed: true } }, () => process.disconnect());
+          setTimeout(() => {
+            appendFileSync(join(process.cwd(), "reads"), "close " + label + "\\n");
+            const startError = failure === "logout" ? "LOGINOM_LOGOUT_UNCONFIRMED" : "LOGINOM_PACKAGE_FOLDER_CANCELLED";
+            if (startMessage) process.send({ id: startMessage.id, error: startError });
+            const response = folder === "/user" && (failure === "starting" || failure === "ready")
+              ? { error: "LOGINOM_RUNTIME_CLEANUP_FAILED" } : { result: { closed: true } };
+            process.send({ id: message.id, ...response }, () => process.disconnect());
+          }, 120);
+        }
       });
     `,
     )
-    await Bun.write(join(resources, "runtime/src/fixture.lgp"), bytes)
     const codec = credentials("linux")
     const store = connectionStore(join(root, "connection"), codec)
     await store.stage({
@@ -65,19 +99,78 @@ test("reading packages disposes temporary runtimes while the conversation keeps 
     try {
       await waitForKnowledge(host)
       const conversation = await host.runtime(1, "conversation")
-      expect(await host.readPackageFolder({ folder: "/common", generation: 1 })).toEqual({
-        folder: "/common",
-        entries: [],
-        slow: false,
+      const first = host.readPackageFolders({ folder: "/user", generation: 1 })
+      const cancelled = first.catch((error: unknown) => error)
+      for (let i = 0; i < 100 && !(await Bun.file(trace).exists()); i++) await Bun.sleep(20)
+      expect(await readFile(trace, "utf8")).toBe("start /user\n")
+      const chats = join(state, "generations", "1", "chats")
+      if (failure === "ready") {
+        expect(await cancelled).toMatchObject({ message: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
+        expect(await readdir(chats)).toEqual([])
+      }
+      const skipped = host.readPackageFolders({ folder: "/common/intermediate", generation: 1 })
+      const skippedCancelled = skipped.catch((error: unknown) => error)
+      expect(await host.readPackageFolders({ folder: "/common", generation: 1 })).toEqual({
+        listings: [{ folder: "/common", entries: [], slow: false }],
+        skippedFolders: [],
+        truncated: false,
       })
-      await expect(host.readPackageVariables({ path: "/common/Продажи.lgp", generation: 2 })).rejects.toThrow("LOGINOM_GENERATION_UNAVAILABLE")
-      expect(await host.readPackageVariables({ path: "/common/Продажи.lgp", generation: 1 })).toMatchObject({
-        source: "saved",
-        usages: expect.arrayContaining([expect.objectContaining({ name: "GroupLimit" })]),
+      expect(await cancelled).toMatchObject({
+        message: failure === "none" ? "LOGINOM_PACKAGE_FOLDER_CANCELLED"
+          : failure === "logout" ? "LOGINOM_LOGOUT_UNCONFIRMED" : "LOGINOM_RUNTIME_CLEANUP_FAILED",
       })
-      expect(await readdir(join(root, "package-list", "generations", "1", "chats"))).toEqual([])
+      expect(await skippedCancelled).toMatchObject({ message: "LOGINOM_PACKAGE_FOLDER_CANCELLED" })
+      expect(await readFile(trace, "utf8")).toBe("start /user\nclose /user\nstart /common\nclose /common\n")
+      expect((await readdir(state)).filter(name => name.startsWith("login-failure-")).sort()).toEqual(diagnostics.slice(2))
+      const closes = (await readdir(state)).filter(name => name.startsWith("runtime-close-"))
+      expect(closes).toHaveLength(10)
+      expect(closes.filter(name => oldCloses.includes(name)).sort()).toEqual(oldCloses.slice(-8).sort())
+      const receipts = await Promise.all(closes.filter(name => !oldCloses.includes(name)).map(async name =>
+        JSON.parse(await readFile(join(state, name), "utf8"))))
+      expect(receipts.filter(receipt => receipt.closed_ack === false)).toHaveLength(
+        failure === "starting" || failure === "ready" ? 1 : 0,
+      )
+      expect(receipts.every(receipt => receipt.exit_code === 0)).toBe(true)
+      const retained = (await readFile(join(state, "startup-failures.jsonl"), "utf8")).trimEnd().split("\n")
+      expect(retained).toHaveLength(10)
+      expect(retained).toContain(diagnostics[11])
+      expect(retained).not.toContain(diagnostics[0])
+      const phases = (await readFile(join(state, "startup-phases.jsonl"), "utf8")).trimEnd().split("\n").map(line => JSON.parse(line))
+      expect(phases).toHaveLength(10)
+      expect(phases.filter(row => row.phase === "old-phase").map(row => row.index)).toEqual([8, 9, 10, 11])
+      expect(phases.at(-1)).toMatchObject({ phase: "fixture.read", folder: "/common" })
+      const pickerChats = phases.filter(row => row.phase === "fixture.read").map(row => row.chat)
+      const rootPhases = await readFile(join(root, "startup-phases.jsonl"), "utf8")
+      for (const chat of pickerChats) expect(rootPhases).not.toContain(chat)
+      expect(await readdir(chats)).toEqual([])
       expect(await readdir(join(root, "runtime", "generations", "1", "chats"))).toEqual(["conversation"])
       expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
+      if (failure === "none") {
+        const input = { generation: 1, name: "Copy.lgp", content: "ZGVtbw==" }
+        const read = host.readPackageFolders({ folder: "/common/before", generation: 1 })
+        const saved = host.uploadPackage(input)
+        expect(await read).toMatchObject({ listings: [{ folder: "/common/before" }] })
+        expect(await saved).toEqual({
+          kind: "package", name: "Copy.lgp", path: "/user/Copy.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z",
+        })
+        const stop = new AbortController()
+        const copying = host.uploadPackage({ ...input, name: "Pending.lgp" }, stop.signal).catch((error: unknown) => error)
+        const started = async () => (await readFile(trace, "utf8")).includes("start upload Pending.lgp\n")
+        for (let attempt = 0; attempt < 100 && !(await started()); attempt++) await Bun.sleep(20)
+        expect(await started()).toBe(true)
+        stop.abort(Error("picker closed"))
+        expect(await host.readPackageFolders({ folder: "/common/after", generation: 1 }))
+          .toMatchObject({ listings: [{ folder: "/common/after" }] })
+        expect(await copying).toMatchObject({ message: "picker closed" })
+        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-8)).toEqual([
+          "start /common/before", "close /common/before",
+          "start upload Copy.lgp", "close upload Copy.lgp",
+          "start upload Pending.lgp", "close upload Pending.lgp",
+          "start /common/after", "close /common/after",
+        ])
+        expect(await readdir(chats)).toEqual([])
+        expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
+      }
     } finally {
       await host.close()
     }

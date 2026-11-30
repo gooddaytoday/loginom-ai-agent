@@ -62,7 +62,11 @@ async function nativeRows(page, input) {
 // Open the same Files window as dock_storage_list, then let its controller
 // navigate and load its FileStore. Reading the store includes virtualized rows.
 async function filesRows(page, input) {
-  await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({ timeout: 8000 })
+  const alreadyOpen = await page.evaluate(() => {
+    const workspace = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace
+    return workspace?.getActiveTab?.()?.Controller?.FController?.constructor?.name === "FileStorageForm"
+  })
+  if (!alreadyOpen) await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({ timeout: 8000 })
   const ready = await page.waitForFunction(({ origin, username }) => {
     const main = globalThis.bg?.app?.Application?.FInstance?.FMainForm
     const connection = main?.FMapTree?.FServerConnection
@@ -146,116 +150,153 @@ async function readPackageFolder(page, input, signal) {
   }
 }
 
-export async function withPackageFolderSession({ login, folder, origin, username, signal }) {
-  return withPackageStorage({ login, origin, username }, async page => {
-    const started = performance.now()
-    const listing = await readPackageFolder(page, { folder, origin, username }, signal)
-    return { listing, readMs: Math.round(performance.now() - started) }
-  })
-}
+const maxSearchFolders = 40
+const maxSearchMs = 60_000
 
-export async function withPackageDownloadSession({ login, origin, username, signal, path, maxBytes }) {
-  if (!isPackageFolder(path) || !/\.lgp$/i.test(path)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-  return withPackageStorage({ login, origin, username }, async page => {
-    const content = await bounded(() => page.evaluate(async ({ origin, username, path, maxBytes }) => {
-      const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
-      const connection = mapTree()?.FServerConnection
-      const session = connection?.Session
-      const ownsSession = () => location.origin === origin && connection?.Connected === true
-        && connection.UserName === username && mapTree()?.FServerConnection === connection && connection.Session === session
-      if (!session || !ownsSession()) return null
-      const storage = await session.get_FileStorage()
-      if (!ownsSession()) return null
-      const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead)
+export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
+  const timeout = Math.min(60_000, deadline - Date.now() - 6_000)
+  if (timeout <= 0) throw Error(unavailable)
+  signal?.throwIfAborted()
+  let settled = false
+  const pending = page.evaluate(async ({ origin, username, name, content, temporary }) => {
+    const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
+    const connection = mapTree()?.FServerConnection
+    const session = connection?.Session
+    const ownsSession = () => location.origin === origin && connection?.Connected === true
+      && connection.UserName === username && mapTree()?.FServerConnection === connection && connection.Session === session
+    if (!session || !ownsSession()) return null
+    let cancelled = false
+    let stop
+    const stopped = new Promise(resolve => { stop = resolve })
+    globalThis.loginomPackageUpload = { token: temporary, cancel: () => { cancelled = true; stop(false) } }
+    const storage = await session.get_FileStorage()
+    const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0))
+    if (!ownsSession() || cancelled) return null
+    const path = `/user/${name}`
+    const staged = `/user/.loginom-agent-${temporary}.part`
+    let moved = false
+    let createAnswered = false
+    const creating = Promise.resolve().then(() => storage.CreateFile(staged)).then(async stream => {
+      if (cancelled && stream && ownsSession()) await ReleaseObject(stream, true)
+      createAnswered = true
+      return cancelled ? null : stream
+    })
+    try {
+      const stream = await Promise.race([creating, stopped])
+      if (!stream) return null
       try {
-        const info = await storage.GetFileInfo(path)
-        if (!info) return null
-        let size
-        try { size = await info.Size } finally { await ReleaseObject(info, true) }
-        if (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes) return null
-        const bytes = new Uint8Array(size)
-        for (let offset = 0; offset < size; offset += 512 * 1024) {
-          if (!ownsSession()) return null
-          await stream.ReadBuffer(bytes.subarray(offset, offset + 512 * 1024))
+        for (let offset = 0; offset < bytes.length; offset += 512 * 1024) {
+          if (cancelled) return null
+          const write = Promise.resolve(stream.WriteBuffer(bytes.subarray(offset, offset + 512 * 1024)))
+          if (!await Promise.race([write.then(() => true), stopped])) return null
         }
-        if (!ownsSession()) return null
-        let encoded = ""
-        for (let offset = 0; offset < size; offset += 48 * 1024)
-          encoded += btoa(String.fromCharCode(...bytes.subarray(offset, offset + 48 * 1024)))
-        return encoded
       } finally {
         await ReleaseObject(stream, true)
       }
-    }, { origin, username, path, maxBytes }), 60_000, signal)
-    if (content === null) throw Error("LOGINOM_PACKAGE_DOWNLOAD_UNCONFIRMED")
-    return content
-  })
-}
-
-export async function withPackageUploadSession({ login, origin, username, signal, upload, temporary }) {
-  return withPackageStorage({ login, origin, username }, async page => {
-    const saved = await bounded(() => page.evaluate(async ({ origin, username, name, content, temporary }) => {
-      const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
-      const connection = mapTree()?.FServerConnection
-      const session = connection?.Session
-      const ownsSession = () => location.origin === origin && connection?.Connected === true
-        && connection.UserName === username && mapTree()?.FServerConnection === connection && connection.Session === session
-      if (!session || !ownsSession()) return null
-      const storage = await session.get_FileStorage()
-      const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0))
-      if (!ownsSession()) return null
-      const path = `/user/${name}`
-      const staged = `/user/.loginom-agent-${temporary}.part`
-      let moved = false
-      const stream = await storage.CreateFile(staged)
-      try {
-        try {
-          for (let offset = 0; offset < bytes.length; offset += 512 * 1024)
-            await stream.WriteBuffer(bytes.subarray(offset, offset + 512 * 1024))
-        } finally {
-          await ReleaseObject(stream, true)
-        }
-        if (!ownsSession() || await storage.MoveFile(staged, path, false) !== true) return null
-        moved = true
-        const info = await storage.GetFileInfo(path)
-        if (!info) return null
-        try {
-          const sizeBytes = await info.Size
-          const time = await info.Time
-          return sizeBytes === bytes.length && ownsSession()
-            ? { kind: "package", name, path, modifiedAt: time instanceof Date ? time.toISOString() : time, sizeBytes }
-            : null
-        } finally {
-          await ReleaseObject(info, true)
-        }
-      } finally {
-        if (!moved && ownsSession()) await storage.DeleteFile(staged)
+      if (!ownsSession() || cancelled) return null
+      if (await storage.MoveFile(staged, path, false) !== true) {
+        const existing = await storage.GetFileInfo(path)
+        if (!existing) return null
+        await ReleaseObject(existing, true)
+        return "name_taken"
       }
-    }, { origin, username, name: upload.name, content: upload.content, temporary }), 60_000, signal)
-    if (!saved) throw Error("LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED")
-    return saved
-  })
+      moved = true
+      const info = await storage.GetFileInfo(path)
+      if (!info) return "uncertain"
+      try {
+        const sizeBytes = await info.Size
+        const time = await info.Time
+        const modifiedAt = time instanceof Date ? time.toISOString() : time
+        return sizeBytes === bytes.length && typeof modifiedAt === "string" && ownsSession()
+          ? { kind: "package", name, path, modifiedAt, sizeBytes }
+          : "uncertain"
+      } finally {
+        await ReleaseObject(info, true)
+      }
+    } catch {
+      return moved ? "uncertain" : null
+    } finally {
+      if (!moved) {
+        try {
+          if (!createAnswered) {
+            let deadline
+            await new Promise(resolve => {
+              deadline = setTimeout(resolve, 3_000)
+              void creating.then(resolve, () => undefined)
+            }).finally(() => clearTimeout(deadline))
+          }
+          if (!ownsSession()) return "cleanup_failed"
+          const answered = createAnswered
+          if (await storage.DeleteFile(staged) !== true) {
+            if (!answered) return "cleanup_failed"
+            const remaining = await storage.GetFileInfo(staged)
+            if (remaining) {
+              await ReleaseObject(remaining, true)
+              return "cleanup_failed"
+            }
+          }
+        } catch {
+          return "cleanup_failed"
+        }
+      }
+    }
+  }, { origin, username, name: upload.name, content: upload.content, temporary })
+    .catch(() => "cleanup_failed")
+    .finally(() => { settled = true })
+  let saved
+  try {
+    saved = await bounded(() => pending, timeout, signal)
+  } catch (error) {
+    const cleaned = settled
+      ? await pending !== "cleanup_failed"
+      : await bounded(async () => {
+        await page.evaluate(token => {
+          const current = globalThis.loginomPackageUpload
+          if (current?.token === token) current.cancel()
+        }, temporary)
+        return await pending !== "cleanup_failed"
+      }, 6_000).catch(() => false)
+    if (!cleaned) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+    throw error
+  }
+  if (saved === "cleanup_failed") throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+  if (saved === "uncertain") throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
+  signal?.throwIfAborted()
+  if (saved === "name_taken") throw Error("LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+  if (!saved) throw Error("LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED")
+  return saved
 }
 
-async function withPackageStorage({ login, origin, username }, work) {
-  const { context } = await login()
-  const page = context.pages()[0]
-  try {
-    return await work(page)
-  } finally {
+export async function readPackageFolders(page, { folder, query, origin, username, signal, deadline = Infinity }) {
+  const remaining = Math.max(1, Math.min(maxSearchMs, deadline - Date.now()))
+  const budget = AbortSignal.timeout(remaining)
+  const reading = signal ? AbortSignal.any([signal, budget]) : budget
+  if (query === undefined) {
+    return { listings: [await readPackageFolder(page, { folder, origin, username }, reading)], skippedFolders: [], truncated: false }
+  }
+  const listings = [], skippedFolders = []
+  const pending = [folder]
+  const normalize = text => text.normalize("NFC").toLocaleLowerCase("ru")
+  const match = normalize(query.trim())
+  let attempted = 0
+  while (pending.length && attempted < maxSearchFolders) {
+    const current = pending.pop()
+    attempted++
     try {
-      const loggedOut = await bounded(() => page.evaluate(async ({ origin, username }) => {
-        const app = globalThis.bg?.app?.Application?.FInstance
-        const connection = app?.FMainForm?.FMapTree?.FServerConnection
-        if (location.origin !== origin || connection?.Connected !== true || connection.UserName !== username) return false
-        await app.LogOut()
-        return !app.FServerConnection && !app.FMainForm
-      }, { origin, username }), 6000)
-      if (!loggedOut) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
-    } catch {
-      throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
-    } finally {
-      await context.close().catch(() => { throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED") })
+      const listing = await readPackageFolder(page, { folder: current, origin, username }, reading)
+      for (const entry of listing.entries.filter(entry => entry.kind === "folder").reverse()) pending.push(entry.path)
+      listings.push({ ...listing, entries: listing.entries.filter(entry =>
+        entry.kind === "package" && normalize(entry.name).includes(match)) })
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (budget.aborted && error === budget.reason) {
+        if (current === folder) throw Error(unavailable)
+        return { listings, skippedFolders, truncated: true }
+      }
+      if (current === folder || error?.message !== unavailable) throw error
+      skippedFolders.push(current)
     }
   }
+  signal?.throwIfAborted()
+  return { listings, skippedFolders, truncated: pending.length > 0 || skippedFolders.length > 0 }
 }

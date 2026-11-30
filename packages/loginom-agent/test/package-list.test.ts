@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { packageListHandlers } from "../src/package-list"
-import type { FolderListing, ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import { type FolderListing, type FolderReadResult, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
 
 const folder = (name: string, path: string): FolderListing["entries"][number] => ({ kind: "folder", name, path })
 const pkg = (name: string, path: string) => ({
@@ -42,18 +42,50 @@ function fixture() {
       { folder: "/user/two", slow: false, entries: [pkg("Годовые продажи.lgp", "/user/two/Годовые продажи.lgp")] },
     ],
   ])
+  const view: { state: string; failure?: string } = { state: "ready" }
   const host = {
-    generation: async () => 11,
-    async read(input: ReadFolder, signal: AbortSignal) {
+    async generation() {
+      const reason = packageConnectionError(view)
+      if (reason) throw Error(reason)
+      return 11
+    },
+    async read(input: ReadFolder, signal: AbortSignal): Promise<FolderReadResult> {
       signal.throwIfAborted()
       requests.push(input)
       const result = table.get(input.folder)
       if (!result) throw Error("private host error")
-      return result
+      const listings = input.query === undefined ? [result] : [...table.values()].map(page => ({
+        ...page, entries: page.entries.filter(entry => entry.kind === "package"),
+      }))
+      return { listings, skippedFolders: [], truncated: false }
     },
   }
-  return { rpc: packageListHandlers(host), host, table, requests }
+  return { rpc: packageListHandlers(host), host, table, requests, view }
 }
+
+test("list and search reject a previous connection without reading the new account", async () => {
+  const f = fixture()
+  const input = { folder: "/user", generation: 11, text: "", recursive: true }
+  const first = await f.rpc.search(input, call())
+  if (!("cursor" in first) || !first.cursor) throw Error("Expected cursor")
+
+  f.host.generation = async () => 12
+  await expect(f.rpc.list(input, call())).rejects.toMatchObject({ type: "connection_changed" })
+  await expect(f.rpc.search(input, call())).rejects.toMatchObject({ type: "connection_changed" })
+  await expect(f.rpc.search({ ...input, cursor: first.cursor }, call())).rejects.toMatchObject({
+    type: "connection_changed",
+  })
+  expect(f.requests).toEqual([{ folder: "/user", generation: 11, query: "" }])
+
+  const ongoing = fixture()
+  const read = ongoing.host.read
+  ongoing.host.read = async (input, signal) => {
+    const result = await read(input, signal)
+    ongoing.host.generation = async () => 12
+    return result
+  }
+  await expect(ongoing.rpc.search(input, call())).rejects.toMatchObject({ type: "connection_changed" })
+})
 
 test("list reads only the requested folder", async () => {
   const f = fixture()
@@ -63,7 +95,7 @@ test("list reads only the requested folder", async () => {
   expect(f.requests).toEqual([{ folder: "/user", generation: 11 }])
 })
 
-test("search filters by name locally and only walks subfolders when requested", async () => {
+test("recursive search filters pages and reuses one host read for every cursor", async () => {
   const f = fixture()
   const input = { folder: "/user", text: " ПРОДАЖИ ", recursive: false }
   const expected = [pkg("Продажи.lgp", "/user/Продажи.lgp")]
@@ -82,14 +114,30 @@ test("search filters by name locally and only walks subfolders when requested", 
     entries: [pkg("Годовые продажи.lgp", "/user/two/Годовые продажи.lgp")],
     slow: false,
   })
-  expect(f.requests.map((x) => x.folder)).toEqual(["/user", "/user", "/user/one", "/user/two"])
+  expect(f.requests).toEqual([{ folder: "/user", generation: 11 }, { folder: "/user", generation: 11, query: input.text }])
 })
 
-test("canceling a recursive page aborts the current read and invalidates its continuation", async () => {
+test("every cursor page includes the skipped folders from the partial search", async () => {
   const f = fixture()
+  const read = f.host.read
+  f.host.read = async (input, signal) => ({ ...await read(input, signal), skippedFolders: ["/user/denied"], truncated: true })
   const input = { folder: "/user", text: "", recursive: true }
   const first = await f.rpc.search(input, call())
+  expect(first).toMatchObject({ skippedFolders: ["/user/denied"], truncated: true })
   if (!("cursor" in first) || !first.cursor) throw Error("Expected cursor")
+  const second = await f.rpc.search({ ...input, cursor: first.cursor }, call())
+  expect(second).toMatchObject({ skippedFolders: ["/user/denied"], truncated: true })
+  if (!("cursor" in second) || !second.cursor) throw Error("Expected cursor")
+  expect(await f.rpc.search({ ...input, cursor: second.cursor }, call())).toEqual({
+    folder: "/user/two", entries: [pkg("Годовые продажи.lgp", "/user/two/Годовые продажи.lgp")],
+    slow: false, skippedFolders: ["/user/denied"], truncated: true,
+  })
+  expect(f.requests).toHaveLength(1)
+})
+
+test("canceling a recursive search aborts the host read", async () => {
+  const f = fixture()
+  const input = { folder: "/user", text: "", recursive: true }
   const active = Promise.withResolvers<void>()
   const read = f.host.read
   f.host.read = async (input, signal) => {
@@ -100,13 +148,11 @@ test("canceling a recursive page aborts the current read and invalidates its con
     })
   }
   const stop = new AbortController()
-  const next = { ...input, cursor: first.cursor }
-  const pending = f.rpc.search(next, call(stop.signal))
+  const pending = f.rpc.search(input, call(stop.signal))
   await active.promise
   stop.abort(Error("user canceled"))
   await expect(pending).rejects.toThrow("user canceled")
-  await expect(f.rpc.search(next, call())).rejects.toMatchObject({ type: "search_expired" })
-  expect(f.requests.map((x) => x.folder)).toEqual(["/user", "/user/one"])
+  expect(f.requests).toHaveLength(1)
 })
 
 test("a session limit produces the approved client message", async () => {
@@ -118,4 +164,41 @@ test("a session limit produces the approved client message", async () => {
     type: "session_limit",
     message: "Сейчас заняты все сессии Loginom вашей организации",
   })
+})
+
+for (const { state, failure, type } of [
+  { state: "unconfigured", type: "not_connected" },
+  { state: "recoverable-error", type: "recovering" },
+  { state: "starting", type: "connecting" },
+  { state: "pending", type: "connecting" },
+  { state: "recoverable-error", failure: "LOGINOM_RUNTIME_START_FAILED", type: "connection_failed" },
+  { state: "recoverable-error", failure: "LOGINOM_STORE_READ_FAILED", type: "connection_failed" },
+]) {
+  test(`list and search expose ${state} ${failure ?? ""} as ${type}`, async () => {
+    const f = fixture()
+    f.view.state = state
+    f.view.failure = failure
+    await expect(f.rpc.list({ folder: "/user" }, call())).rejects.toMatchObject({ type })
+    await expect(f.rpc.search({ folder: "/user", text: "", recursive: true }, call())).rejects.toMatchObject({ type })
+    expect(f.requests).toEqual([])
+  })
+}
+
+test("a failed settings change leaves the ready connection usable for the picker", async () => {
+  const f = fixture()
+  f.view.failure = "LOGINOM_RUNTIME_START_FAILED"
+  const listing = f.table.get("/user")
+  if (!listing) throw Error("Expected fixture folder")
+  expect(await f.rpc.list({ folder: "/user" }, call())).toEqual(listing)
+  expect(f.requests).toHaveLength(1)
+})
+
+test("a cursor expires when the connection generation changes", async () => {
+  const f = fixture()
+  const input = { folder: "/user", text: "", recursive: true }
+  const first = await f.rpc.search(input, call())
+  if (!("cursor" in first) || !first.cursor) throw Error("Expected cursor")
+  f.host.generation = async () => 12
+  await expect(f.rpc.search({ ...input, cursor: first.cursor }, call())).rejects.toMatchObject({ type: "search_expired" })
+  expect(f.requests).toHaveLength(1)
 })

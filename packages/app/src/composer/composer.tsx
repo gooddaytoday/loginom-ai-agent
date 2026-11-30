@@ -1,6 +1,7 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import { ComposerAddItem } from "@opencode/plugin/gui/builtin"
+import { Contribution } from "@/runtime/plugin/render"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Button } from "@opencode/ui/button"
@@ -31,6 +32,10 @@ export function Composer(props: {
   borderUnderlay?: boolean
   readOnly?: boolean
   suggestionBoundary?: () => HTMLElement | undefined
+  suggestionViewport?: () => HTMLElement | undefined
+  addMenu?: { render: () => JSX.Element }
+  placeholder?: { render: () => JSX.Element }
+  toolbar?: JSX.Element
 }) {
   const dialog = useDialog()
   const command = useCommand()
@@ -38,13 +43,17 @@ export function Composer(props: {
   const host = useOptionalPluginHost()
   const navigate = host ? useNavigate() : undefined
   const addItems = createMemo(() => host?.items(ComposerAddItem) ?? [])
+
+  const addInput = (plugin: string, draft: ComposerModel) => ({
+    draft: draft.draft,
+    openPage: (id: string) => navigate?.(`/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`),
+  })
+
   const renderAddItems = () => (
     <For each={addItems()}>
       {(entry) => (
         <Menu.Item
-          onSelect={() =>
-            entry.value.run((id) => navigate?.(`/page/${encodeURIComponent(entry.plugin)}/${encodeURIComponent(id)}`))
-          }
+          onSelect={() => entry.value.run(addInput(entry.plugin, props.model))}
         >
           <Show when={entry.value.icon}>{(icon) => <Icon name={icon()} />}</Show>
           {entry.value.title}
@@ -79,6 +88,34 @@ export function Composer(props: {
 
   return (
     <div class="flex flex-col gap-3">
+      <Show when={!props.readOnly && props.model} keyed>
+        {(draft) => (
+          <For each={addItems()}>
+            {(entry) => (
+              <Show when={entry.value.renderSelection}>
+                {(render) => <Contribution plugin={entry.plugin}>{() => render()(addInput(entry.plugin, draft))}</Contribution>}
+              </Show>
+            )}
+          </For>
+        )}
+      </Show>
+      <Show when={props.model.modelStatus}>
+        {(status) => (
+          <div role="status" class="flex flex-wrap items-center gap-2 text-sm text-v2-state-fg-warning">
+            <span>{status().text}</span>
+            <Show when={status().retry && !props.readOnly}>
+              <Button size="small" variant="neutral" onClick={() => status().retry?.()}>
+                {language.t("session.modelStop.retryLimit")}
+              </Button>
+            </Show>
+            <Show when={status().changeModel}>
+              <Button size="small" variant="neutral" onClick={() => command.trigger("model.choose")}>
+                {language.t("session.modelStop.chooseAlternative")}
+              </Button>
+            </Show>
+          </div>
+        )}
+      </Show>
       <ComposerEditor
         controller={props.model}
         borderUnderlay={props.borderUnderlay}
@@ -93,6 +130,10 @@ export function Composer(props: {
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
+        suggestionViewport={props.suggestionViewport}
+        addMenu={props.addMenu}
+        placeholder={props.placeholder}
+        toolbar={props.toolbar}
         modelControl={
           <ComposerModelControl
             loading={props.model.model.loading}
