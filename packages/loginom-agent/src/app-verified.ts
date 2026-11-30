@@ -57,6 +57,7 @@ const decodeInput = Schema.decodeUnknownOption(
     kind: Schema.optional(Schema.String),
     execution: Schema.optional(Schema.String),
     action_key: Schema.optional(Schema.String),
+    operation_id: Schema.optional(Schema.String),
   }),
 )
 
@@ -150,6 +151,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
   const attempts: { checks: Check[]; call: typeof call.Type; observed: Set<EvidenceKind> }[] = []
   const pending = new Map<string, (typeof attempts)[number]["observed"]>()
   const saveAttempts = new Map<string, (typeof attempts)[number]["observed"]>()
+  const originalSaves = new Set<string>()
   const facts = new Map<
     string,
     {
@@ -169,11 +171,21 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       const admitted = loginom?.verificationRequest
       const saveRequest = admitted?.kind === "save" ? admitted : undefined
       const saveAdmission = loginom && saveRequest && saveKey(loginom.operationId, saveRequest)
-      const wanted = saveRequest?.original === false ? [] : requestedChecks(part.name, part.state.input, admitted)
+      // Runtime admits one Save per operation ID, and the step guard refuses later writes by naming the unresolved
+      // Save. A replay or such a refusal belongs to the original attempt.
+      const sameSave =
+        part.name === "loginom_dock_action_run" &&
+        [loginom?.operationId, Option.getOrUndefined(decodeInput(part.state.input))?.operation_id].some(
+          (id) => id !== undefined && originalSaves.has(id),
+        )
+      const wanted =
+        saveRequest?.original === false || sameSave ? [] : requestedChecks(part.name, part.state.input, admitted)
       const reference = { messageID: message.id, toolCallID: part.id }
       const observed = new Set<EvidenceKind>()
-      if (saveAdmission && saveRequest?.original && part.name === "loginom_dock_action_run")
+      if (saveAdmission && saveRequest?.original && part.name === "loginom_dock_action_run") {
         saveAttempts.set(saveAdmission, observed)
+        originalSaves.add(loginom.operationId)
+      }
       if (wanted.length) {
         attempts.push({ checks: wanted, call: reference, observed })
         if (operation && loginom?.state === "running") pending.set(operation, observed)

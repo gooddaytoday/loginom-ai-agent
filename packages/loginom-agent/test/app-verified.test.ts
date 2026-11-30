@@ -346,3 +346,43 @@ test("a variables-only reread does not ask for table evidence; a table reread st
     unconfirmed("noTableReadReceipt", ref("table", "table-tool")),
   ])
 })
+
+test("a retry of an ambiguous Save refused before Runtime is the original attempt, not another one", () => {
+  const admission = { ...order, startSequence: 5 }
+  const call = (id: string, metadata: Record<string, unknown>, operationId: string | undefined = "save-1") => ({
+    type: "assistant",
+    id,
+    content: [
+      {
+        type: "tool" as const,
+        id: id + "-tool",
+        name: "loginom_dock_action_run",
+        state: {
+          status: "error",
+          input: { action_key: "package.save_checkpoint", operation_id: operationId },
+          metadata: { generation: 4, loginom: { v: 1, operationId: "save-1", state: "settled", ...metadata } },
+        },
+      },
+    ],
+  })
+  const original = call("save", {
+    status: "AMBIGUOUS",
+    kind: "save",
+    verificationRequest: { kind: "save", original: true, ...admission },
+  })
+  // The managed step guard refuses any later Save with only the unresolved Save's step facts.
+  const guard = {
+    step: { outcome: "check_required", retryAvailable: false, reason: "unknown_write", persistence: "unknown", save: null },
+  }
+  const inspection = step("inspection", "save-1", saved, { ...admission, confirmedSequence: 12 }, "inspection")
+  for (const refused of [call("retry", guard), call("another", guard, "save-2"), call("unnamed", guard, undefined)]) {
+    const verified = appVerifiedSummary([user("prompt"), original, refused, inspection], "prompt")
+    expect(verified.facts.map(({ evidence }) => evidence)).toEqual([saved])
+    expect(verified.notVerified.some(({ reason }) => reason === "noSaveReceipt")).toBe(false)
+    expect(
+      appVerifiedSummary([user("prompt"), original, refused], "prompt").notVerified.filter(
+        ({ reason }) => reason === "noSaveReceipt",
+      ),
+    ).toEqual([unconfirmed("noSaveReceipt", ref("save", "save-tool"))])
+  }
+})
