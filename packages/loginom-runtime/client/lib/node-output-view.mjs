@@ -10,10 +10,13 @@ export function confirmedTablePort(port,executionId) {
 }
 
 export function sensitiveOutputColumn(column) {
- return [column.name,column.label].some(name=>typeof name==='string'&&(
-  /^ключ$/iu.test(name.trim())||
-  /(?:^|[^\p{L}\p{N}])(?:(?:(?:api|access|private)[^\p{L}\p{N}]?key|(?:access|refresh|auth)?token|secret|password|passwd|authorization|cookie|credential)s?|pwd|pass|пароль|токен|ключ[^\p{L}\p{N}]+(?:api|доступа)|секретн\p{L}*[^\p{L}\p{N}]+ключ)(?=$|[^\p{L}\p{N}])/iu
-   .test(name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2'))));
+ return [column.name,column.label].some(name=>{
+  if(typeof name!=='string')return false;
+  const words=name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2');
+  return /password|passwd|secret|token(?!i[sz](?:e|ing|ation))|(?:api|access|private).?key|authorization|cookie|credential|пароль|токен/iu.test(words)
+   || /^ключ$/iu.test(words.trim())
+   || /(?:^|[^\p{L}\p{N}])(?:pwd|pass|ключ[^\p{L}\p{N}]+(?:api|доступа)|секретн\p{L}*[^\p{L}\p{N}]+ключ)(?=$|[^\p{L}\p{N}])/iu.test(words);
+ });
 }
 
 export function redactOutputRows(rows,schema,redactor) {

@@ -10,6 +10,7 @@ export async function readQualityPortOutput(execute,binding,request,options,read
  const binding_id='quality-'+randomUUID();
  const args={document_id:binding.document_id,node_id:binding.node.node_id,origin:options.origin,binding_id};
  const proof=await execute(`async page=>(${bindLoadedNativeRuntime.toString()})(page,${JSON.stringify(args)},${collectNativeRuntime.toString()})`,{timeout:10000});
+ if(options.cancelId!==undefined&&proof?.verified===false&&proof.cleanup_complete===true&&proof.reason==='storage_identity')return proof;
  verifyLoadedNativeRuntime(proof,{binding_id,document_id:binding.document_id});
  return readOutput(makeNodePortOutputCode(binding,request,options,{binding_id,read:readQualityModa,decode:decodeVariantFrame}),{timeout:Math.max(5000,options.deadline-Date.now()+5000)});
 }

@@ -3924,11 +3924,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const options={origin:targetOrigin,build:targetBuild,deadline:now()+nodeOutputReadBudget,cancelId:++nextNodeOutputRead};
       const cancel=async()=>cancelNodePortOutput(nodeOutputPages(),witness.binding.document_id,options.cancelId);
       const abort=()=>{void cancel().catch(()=>undefined);};
+      const envelope={status:'SUCCEEDED',action_key:'node.output.read',action_revision:'1',operation_id:operation.id,
+        phase:'read',effect_possible:false,cleanup_complete:true,trace:[],error:null};
+      const onStorageIdentityRefusal={...envelope,status:'NOT_APPLIED',phase:'storage_identity',
+        output:{value:{verified:false,cleanup_complete:true,reason:'storage_identity'}}};
       const dispatch=async(code,{timeout=Infinity}={})=>{
         const remaining=options.deadline-now();
-        const response=await execute('async page=>({status:"SUCCEEDED",action_key:"node.output.read",action_revision:"1",operation_id:'
-          +JSON.stringify(operation.id)+',phase:"read",effect_possible:false,cleanup_complete:true,trace:[],error:null,output:{value:await ('+code+')(page)}})',{timeout:Math.min(timeout,remaining+nodeOutputCleanupAllowance)});
-        return response.output?.value;
+        const response=await execute('async page=>({...'+JSON.stringify(envelope)+',output:{value:await ('+code+')(page)}})',{
+          timeout:Math.min(timeout,remaining+nodeOutputCleanupAllowance),onStorageIdentityRefusal});
+        if(response?.action_key!==envelope.action_key||response.operation_id!==operation.id)return;
+        if(response.status==='NOT_APPLIED'&&response.phase===onStorageIdentityRefusal.phase
+          &&response.effect_possible===false&&response.cleanup_complete===true)return onStorageIdentityRefusal.output.value;
+        if(response.status==='SUCCEEDED'&&response.phase===envelope.phase)return response.output?.value;
       };
       const read=async(code,settings)=>{
         if(signal?.aborted||now()>=options.deadline)return;

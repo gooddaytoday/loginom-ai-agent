@@ -128,12 +128,12 @@ test('the shared budget never presents a shortened or dropped table as the origi
 });
 
 test('expanded rows and the stored preview share credential masking without changing NULL',()=>{
- for(const name of ['password','cookie','accessKey','API.Key','Ключ','Секретный ключ','REFRESHTOKEN']){
+ for(const name of ['password','cookie','accessKey','API.Key','Ключ','Секретный ключ','REFRESHTOKEN','CLIENTSECRET','DBPASSWORD','OAUTH2TOKEN']){
   const receipt=makeReceipt({values:['opaque value',null]});
   const port=readPort(receipt);
   port.schema[0].name=name;
   const metadata=project(receipt);
-  assert.deepEqual(metadata.ports[0].details.delivered,{kind:'unavailable',reason:'rows_redacted'});
+  assert.deepEqual(metadata.ports[0].details.delivered,{kind:'unavailable',reason:'rows_redacted'},name);
   const preview=metadata.ports[0].preview.sample;
   const expanded=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output:port},createRedactor());
   assert.equal(preview[0][0].value,'[redacted]');
