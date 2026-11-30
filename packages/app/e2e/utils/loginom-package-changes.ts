@@ -16,6 +16,7 @@ const copy = "/analyst/Копии агента/Продажи — правка �
 const version = "/analyst/Продажи — v2.lgp"
 const backup = "/analyst/Продажи — до правки.lgp"
 const revision = "9".repeat(64)
+const savedFingerprint = "a".repeat(64)
 const schemaUrl = "https://loginom.example/agent-copy/schema"
 
 const evidence = (executionId: string, rowCount: number) => ({
@@ -28,6 +29,7 @@ export async function setupPackageChanges(
   options: { width?: number; busy?: boolean; stale?: boolean; changed?: boolean; schema?: boolean } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
+  let outcome: { kind: string; path?: string; name?: string; backupPath?: string; fingerprint?: string } = { kind: "draft" }
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
@@ -89,6 +91,7 @@ export async function setupPackageChanges(
     onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = body && typeof body === "object" && "input" in body ? body.input : undefined
+      if (method === "status") return { output: outcome }
       calls.push({ method, input })
       if (method === "replace-original" && options.busy)
         return new MockRpcError({
@@ -100,10 +103,24 @@ export async function setupPackageChanges(
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
       if (method === "open" && input && typeof input === "object" && "path" in input)
         return { output: { path: input.path } }
-      if (method === "save-version") return { output: { path: version, name: "Продажи — v2.lgp" } }
-      if (method === "replace-original") return { output: { path: original, backupPath: backup } }
-      if (method === "restore-previous") return { output: { path: original } }
-      if (method === "undo-save" || method === "discard") return { output: {} }
+      if (method === "save-version") {
+        const output = { path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint }
+        outcome = { kind: "saved", ...output }
+        return { output }
+      }
+      if (method === "replace-original") {
+        const output = { path: original, backupPath: backup }
+        outcome = { kind: "replaced", ...output }
+        return { output }
+      }
+      if (method === "restore-previous") {
+        outcome = { kind: "restored", path: original }
+        return { output: { path: original } }
+      }
+      if (method === "undo-save" || method === "discard") {
+        outcome = { kind: method === "undo-save" ? "draft" : "discarded" }
+        return { output: {} }
+      }
     },
   })
 
@@ -115,6 +132,7 @@ export async function setupPackageChanges(
     backup,
     copy,
     revision,
+    savedFingerprint,
     schemaUrl,
   }
 }

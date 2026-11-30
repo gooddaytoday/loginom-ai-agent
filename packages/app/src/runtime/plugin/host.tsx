@@ -30,6 +30,7 @@ import {
   Page,
   QuestionRenderer,
   ToolRenderer,
+  TurnResultRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
 } from "@opencode/plugin/gui/builtin"
@@ -840,6 +841,9 @@ function createHost(input: HostInput) {
 
         if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add question renderers")
+
+        if (registry.id === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
 
         if (registry.id === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
 

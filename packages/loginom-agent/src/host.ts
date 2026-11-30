@@ -14,6 +14,7 @@ import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
+import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
 import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
@@ -160,6 +161,12 @@ export function recheckPackage(input: typeof PackageRecheck.Type) {
 export async function packageState(sessionID: string) {
   const result = await request("package.state", { sessionID }).catch(() => null)
   return result ?? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+}
+
+export function packageCopyStatus(input: typeof CopyStatusRequest.Type, signal: AbortSignal) {
+  return request("package-copy.status", input, 5_000, signal)
+    .then(Schema.decodeUnknownSync(CopyStatus))
+    .catch(() => ({ kind: "unavailable" } as const))
 }
 
 export async function checkStepState(input: typeof StepCheckRequest.Type): Promise<typeof StepCheckResult.Type> {

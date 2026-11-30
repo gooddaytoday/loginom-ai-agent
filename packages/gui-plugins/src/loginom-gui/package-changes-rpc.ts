@@ -5,6 +5,9 @@ import {
   CopyReplacement,
   CopyRestore,
   CopyRevision,
+  CopyStatus,
+  CopyStatusRequest,
+  ReplacementSelection,
   CopyVersion,
 } from "@loginom-ai-agent/loginom-host/package-copy"
 
@@ -16,11 +19,12 @@ const json = (schema: Schema.Constraint) =>
 export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
+    status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(CopyVersion) },
     open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
     "undo-save": { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyEmpty) },
     "replace-original": {
-      input: json(Schema.Struct({ ...reviewed, confirmed: Schema.Literal(true) })),
+      input: json(Schema.Struct({ ...target, ...ReplacementSelection, confirmed: Schema.Literal(true) })),
       output: json(CopyReplacement),
     },
     "restore-previous": {
@@ -33,6 +37,7 @@ export const packageCopy = {
 }
 
 export const decodeSaved = Schema.decodeUnknownSync(CopyVersion)
+export const decodeStatus = Schema.decodeUnknownSync(CopyStatus)
 export const decodeReplaced = Schema.decodeUnknownSync(CopyReplacement)
 export const decodeRestored = Schema.decodeUnknownSync(CopyRestore)
 export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessProperty: "error" })

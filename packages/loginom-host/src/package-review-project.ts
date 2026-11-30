@@ -1,6 +1,7 @@
 import { posix } from "node:path"
-import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
-import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
+import { PackagePath } from "./package-access"
+import { CopyRevision } from "./package-copy"
+import { PackageReview, PackageRun } from "./package-review"
 import { Option, Schema } from "effect"
 
 const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil((2 * 1024 * 1024) / 3) * 4))
@@ -11,21 +12,22 @@ const review = Schema.decodeUnknownOption(
     revision: CopyRevision,
     original: archive,
     copy: archive,
+    comparison: Schema.optionalKey(Schema.Struct({ original: PackageRun, copy: PackageRun })),
   }),
 )
 
-export async function packageChanges(value: unknown, sessionID: string, turnID: string) {
+export async function projectPackageReview(value: unknown) {
   const data = Option.getOrUndefined(review(value))
 
   if (!data) return
-  const { reviewGraph } = await import("@loginom-ai-agent/loginom-host/package-docs/extract")
+  const { reviewGraph } = await import("./package-docs/extract")
   const [before, after] = await Promise.all([
     reviewGraph(Buffer.from(data.original, "base64")),
     reviewGraph(Buffer.from(data.copy, "base64")),
   ]).catch(() => [])
 
   if (!before || !after) return
-  const edits = []
+  const edits: (typeof PackageReview.Type.edits)[number][] = []
 
   for (const [guid, next] of after.nodes) {
     const previous = before.nodes.get(guid)
@@ -50,7 +52,7 @@ export async function packageChanges(value: unknown, sessionID: string, turnID: 
   for (const [kind, left, right] of [
     ["link_removed", before.links, after.links],
     ["link_added", after.links, before.links],
-  ] satisfies [string, typeof before.links, typeof after.links][]) {
+  ] satisfies ["link_removed" | "link_added", typeof before.links, typeof after.links][]) {
     for (const [key, link] of left) {
       if (right.has(key)) continue
       const {
@@ -68,15 +70,13 @@ export async function packageChanges(value: unknown, sessionID: string, turnID: 
     }
   }
 
-  if (!edits.length || Buffer.byteLength(JSON.stringify(edits), "utf8") > 16 * 1024) return
+  if (!edits.length || Buffer.byteLength(JSON.stringify(edits), "utf8") > 32 * 1024) return
   return {
-    v: 1,
-    sessionID,
-    turnID,
     packageName: posix.basename(data.originalPath),
     copyPath: data.copyPath,
     originalPath: data.originalPath,
     revision: data.revision,
     edits,
+    ...(data.comparison ? { comparison: data.comparison } : {}),
   }
 }

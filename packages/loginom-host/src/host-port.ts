@@ -9,7 +9,7 @@ import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { PackageRecheck } from "./package-access"
-import { CopyReply, CopyRequest } from "./package-copy"
+import { CopyReply, CopyRequest, CopyStatusRequest } from "./package-copy"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
@@ -203,6 +203,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
+    if (data.method === "package-copy.status") {
+      try {
+        const request = Schema.decodeUnknownSync(CopyStatusRequest)(input)
+        reply({ id: data.id, result: await service.packageCopyStatus(request) })
+      } catch (error) {
+        reply({ id: data.id, ...hostFailure(error) })
+      }
+      return
+    }
     if (data.method === "busy") {
       try {
         const { session } = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString }))(input)
@@ -891,14 +900,22 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const packageAccess = Schema.is(PackageRecheck)(candidate)
             ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
             : undefined
+          const packageReview = "packageCopyReview" in result
+            ? await import("./package-review-project")
+              .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview))
+              .catch(() => undefined)
+            : undefined
           const body = result.result
-          if (packageAccess && body && typeof body === "object") {
+          if ((packageAccess || packageReview) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
               "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
                 ? meta.loginomFields
                 : {}
-            const enriched = { ...body, _meta: { ...meta, loginomFields: { ...fields, packageAccess } } }
+            const enriched = { ...body, _meta: { ...meta,
+              ...(packageAccess ? { loginomFields: { ...fields, packageAccess } } : {}),
+              ...(packageReview ? { packageCopyReview: packageReview } : {}),
+            } }
             reply({ id: data.id, result: enriched }, lease.generation)
           } else {
             reply({ id: data.id, result: body }, lease.generation)

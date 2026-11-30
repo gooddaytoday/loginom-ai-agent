@@ -6,6 +6,8 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, type PackageAccess, type PackageRecheck } from "./package-access"
+import { CopyStatus, type CopyStatusRequest } from "./package-copy"
+import { packageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { RuntimeStartupError, supervise, superviseKnowledge } from "./supervisor"
@@ -917,6 +919,18 @@ export async function createLoginomHost(options: {
     journal,
     recoveries,
     writes,
+    async packageCopyStatus(input: typeof CopyStatusRequest.Type): Promise<typeof CopyStatus.Type> {
+      const { generation } = await service.api.status()
+      const current = generations.get(generation)
+
+      if (!current) return { kind: "unavailable" }
+      const chat = createHash("sha256").update(input.sessionID).digest("hex")
+      const file = packageCopyJournal(join(root, "runtime"), current.connection, chat)
+      const status = await readPackageCopyStatus(file, input)
+
+      if ((await service.api.status()).generation !== generation) return { kind: "unavailable" }
+      return Schema.decodeUnknownSync(CopyStatus)(status)
+    },
     writeServer(generation: number) {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")

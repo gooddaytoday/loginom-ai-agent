@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
+import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
 
 async function packageFile(nodes: string, output: string) {
@@ -36,7 +37,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   const reply = await dockToolResult(
     {
       content: [{ type: "text", text: "Save complete" }],
-      _meta: { packageCopyReview },
+      _meta: { packageCopyReview: await projectPackageReview(packageCopyReview) },
     },
     1,
     context,
@@ -76,10 +77,37 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   const unchanged = await dockToolResult(
     {
       content: [{ type: "text", text: "Saved again" }],
-      _meta: { packageCopyReview: { ...packageCopyReview, copy: original } },
+      _meta: { packageCopyReview: await projectPackageReview({ ...packageCopyReview, copy: original }) },
     },
     1,
     context,
   )
   expect(unchanged.metadata?.loginomPackageChanges).toBeUndefined()
+})
+
+test("publishes the review for the pair of archives that exceeded the MCP response budget", async () => {
+  const [original, copy] = await Promise.all(
+    ["analytic-detailed/weighted-latency-quantiles-detailed", "analytic/zscore-anomaly-check"].map(async (task) => {
+      const file = Bun.file(new URL(`../../../evals/tasks/${task}/reference.lgp`, import.meta.url))
+      return Buffer.from(await file.arrayBuffer()).toString("base64")
+    }),
+  )
+  const revision = "a".repeat(64)
+  const diff = await projectPackageReview({
+    original,
+    copy,
+    revision,
+    originalPath: "/user/original.lgp",
+    copyPath: "/user/agent/copy.lgp",
+  })
+  const reply = await dockToolResult(
+    { content: [{ type: "text", text: "Save complete" }], _meta: { packageCopyReview: diff } },
+    1,
+    { toolCallId: "call_save", packageReview: { sessionID: "ses_review", turnID: "msg_save" } },
+  )
+
+  expect(reply.content).toBe("Save complete")
+  expect(reply.metadata?.loginomPackageChanges).toMatchObject({ revision })
+  expect(diff?.edits.length).toBeGreaterThan(50)
+  expect(Buffer.byteLength(JSON.stringify(reply.metadata))).toBeLessThan(32 * 1024)
 })

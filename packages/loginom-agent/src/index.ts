@@ -36,9 +36,9 @@ import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
+import { registerPackageCopy } from "./package-copy"
 import { packageStateRpc } from "./package-state-contract"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
-import { registerPackageCopy } from "./package-copy"
 import {
   classify,
   declinedText,
@@ -612,6 +612,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return code ? { code } : {}
       },
     })
+    await registerPackageCopy(ctx, {
+      owns: async (sessionID) => !dashboard() && await ownsSession(sessionID).catch(() => false),
+      save: async (sessionID) => !await rules({ sessionID }, "loginom_dock_action_run") &&
+        !await rules({ sessionID }, "loginom_package_copy"),
+    })
     await ctx.rpc.register(work, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
@@ -620,9 +625,6 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return { busy: await LoginomHost.busy(sessionID) }
       },
     })
-    await registerPackageCopy(ctx, async (sessionID) =>
-      !dashboard() && !await rules({ sessionID }, "loginom_package_copy"),
-    )
     await ctx.rpc.register(packageAccessRpc, {
       recheck: async (input) => {
         if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")

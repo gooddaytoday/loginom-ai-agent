@@ -22,6 +22,7 @@ import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
 import { Rpc } from "@opencode/schema/rpc"
+import { table } from "../../loginom-agent/src/permissions"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
 import { Global } from "@opencode/util/global"
@@ -394,6 +395,31 @@ it.live(
       const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: {} })
       expect(schema.status).toBe(200)
       expect(yield* Effect.promise(() => schema.json())).toEqual({ output: "schema response" })
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
+
+it.live(
+  "denying the save permission group refuses package copy RPCs before acquiring a Host",
+  () =>
+    Effect.gen(function* () {
+      const test = yield* boot(undefined, { catalog: "missing" })
+      const sessionID = yield* test.create("package copy permissions")
+      yield* test.skills
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const call = () => test.post(`/api/rpc/loginom.package-copy/save-version?${at}`, {
+        input: { sessionID, revision: "a".repeat(64) },
+      })
+      const allowed = yield* call()
+      expect(yield* Effect.promise(() => allowed.json())).toMatchObject({ _tag: "RpcError", type: "not_applied" })
+      yield* test.sessions.setPermissions({
+        sessionID,
+        permissions: table.filter(({ kind }) => kind === "save").map(({ action, resource }) => ({
+          action, resource, effect: "deny" as const,
+        })),
+      })
+      const denied = yield* call()
+      expect(yield* Effect.promise(() => denied.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )

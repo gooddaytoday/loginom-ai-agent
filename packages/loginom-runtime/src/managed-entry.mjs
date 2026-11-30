@@ -1,7 +1,8 @@
+import { packageCopyJournal } from "./package-copy-source.mjs"
 import { packageCopyStorage } from './package-copy-storage.mjs'
 import { PackageCopyError } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
@@ -50,6 +51,7 @@ const state = {
   browserServer: undefined,
   lastLoginomReplyAt: null,
   protectedOperation: undefined,
+  packageCopyReview: undefined,
   inputs: new Map(),
   owner: undefined,
   uploadDirectory: undefined,
@@ -270,13 +272,11 @@ async function handle(message) {
           })
         } })
       state.browser = authenticated.context
-      state.windowPage = authenticated.page
       const loginomUrl = loginomAddress(input.connection.url)
       const address = new URL(loginomUrl)
       state.owner.origin = address.origin
       state.owner.pathname = address.pathname
       state.owner.account = input.connection.username
-      const copyScope = createHash("sha256").update(JSON.stringify([address.origin, address.pathname, state.owner.account])).digest("hex")
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
@@ -322,12 +322,13 @@ async function handle(message) {
       state.windowPage ??= authenticated.page
       state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
-        protectOperation: state.protectedOperation.begin,
         packageCopy: {
-          file: join(input.stateDir, "package-copies", copyScope, input.chat, "package-copy.json"),
+          file: packageCopyJournal(input.stateDir, input.connection, input.chat),
           root: state.uploadDirectory,
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
         },
+        protectOperation: state.protectedOperation.begin,
+        presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
@@ -433,9 +434,10 @@ async function handle(message) {
       const { action, ...input } = message.input ?? {}
       if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
         throw Error("LOGINOM_REQUEST_INVALID")
-      if (["save-version", "replace-original", "discard"].includes(action) &&
+      if (["save-version", "discard"].includes(action) &&
           (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)))
         throw Error("LOGINOM_REQUEST_INVALID")
+      if (action === "replace-original" && typeof input.sourcePath !== "string") throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller) throw Error("LOGINOM_CALL_BUSY")
       const controller = new AbortController()
       state.controller = controller
@@ -623,6 +625,7 @@ async function handle(message) {
         result: {
           result: outputFiles.length ? { ...result, _meta: { ...result._meta, outputFiles } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
+          ...(state.packageCopyReview && result.isError !== true ? { packageCopyReview: state.packageCopyReview } : {}),
           recoveryPending: state.bridge.hasUnsettledWork(),
           activeWork: state.bridge.hasActiveWork(),
           ...(writeVerdict ? { writeVerdict } : {}),
@@ -631,6 +634,7 @@ async function handle(message) {
       })
     } finally {
       unsubscribeBusy?.()
+      state.packageCopyReview = undefined
       state.controller = undefined
     }
   } catch (error) {

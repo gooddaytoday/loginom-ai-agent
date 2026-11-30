@@ -2,11 +2,12 @@
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
 import type { FormAnswer, FormInfo } from "@opencode/client/promise"
+import type { SessionMessageAssistant } from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
-import type { Desktop, Layout, Locale, StorageScope, StoreOptions } from "./host-apis.js"
+import type { MountedSession, Desktop, Layout, Locale, StorageScope, StoreOptions } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
@@ -357,6 +358,33 @@ export interface ComposerAddItem {
  * ```
  */
 export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
+
+/** The transcript and navigation for the end of a settled turn. */
+export interface TurnResultProps {
+  /** The session that owns the turn. */
+  readonly session: MountedSession
+  /** The user message that started the turn. */
+  readonly promptID: string
+  /** Assistant messages associated with the prompt, in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+  /**
+   * Reveals a tool call in the same timeline. Returns whether the call is in the timeline.
+   * @param id - The tool call's transcript ID.
+   */
+  revealTool(id: string): boolean
+}
+
+/** A built-in plugin's optional content under the last assistant row of a settled turn. */
+export interface TurnResultRenderer {
+  /**
+   * Renders in the plugin's contribution boundary.
+   * @param props - The settled turn's input.
+   */
+  render(props: TurnResultProps): JSX.Element
+}
+
+/** Registry of turn-result renderers. The host rejects registration from external plugins. */
+export const TurnResultRenderer = Registry.define<TurnResultRenderer>("session.turn.result")
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
