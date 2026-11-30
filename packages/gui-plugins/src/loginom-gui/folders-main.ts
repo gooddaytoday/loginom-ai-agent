@@ -52,6 +52,9 @@ export function managedFolders(documents: string, profile: string, today = () =>
   const drafts = path.join(profile, "drafts")
   const allocations = new Set<string>()
 
+  const isDraftDirectory = (directory: string) =>
+    path.dirname(directory) === drafts && /^[a-z0-9-]{1,80}(?: \(\d+\))?$/i.test(path.basename(directory))
+
   const allocate = async (folder: string, name: string) => {
     const directory = await createFolder(path.join(documents, workspaceFolder, folder), name).catch((error) => {
       if (!(error instanceof Error) || !hasCode(error, ["EACCES", "EPERM", "EROFS", "ENOENT", "ENOTDIR", "ENOSPC"])) throw error
@@ -70,9 +73,11 @@ export function managedFolders(documents: string, profile: string, today = () =>
 
       return createFolder(drafts, draftID)
     },
+    async isDraftDirectory(directory: string) {
+      return isDraftDirectory(directory)
+    },
     async discardDraft(directory: string) {
-      if (path.dirname(directory) !== drafts || !/^[a-z0-9-]{1,80}(?: \(\d+\))?$/i.test(path.basename(directory)))
-        return false
+      if (!isDraftDirectory(directory)) return false
 
       return removeEmptyFolder(directory)
     },

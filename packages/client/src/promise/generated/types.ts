@@ -3385,6 +3385,7 @@ export type PluginUpdateOutput = void
 export type SessionListInput = {
   readonly limit?: number | undefined
   readonly order?: "asc" | "desc" | undefined
+  readonly "experimental.sortBy"?: "created" | undefined
   readonly search?: string | undefined
   readonly searchField?: "title" | "project" | "prompt" | undefined
   readonly parentID?: string | null | undefined
@@ -4828,6 +4829,7 @@ export type ExperimentalProjectRegisterOutput = Project
 export type ExperimentalProjectForgetInput = {
   readonly projectID: string
   readonly includeVisible?: boolean | undefined
+  readonly emptyDirectory?: string | undefined
 }
 
 export type ExperimentalProjectForgetOutput = void

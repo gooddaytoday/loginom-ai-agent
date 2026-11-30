@@ -50,10 +50,8 @@ function Activity(props: { value: SidebarActivity; text: SidebarText }) {
         aria-label={props.text(props.value === "input" ? "conversationWaiting" : "conversationRunning")}
         title={props.text(props.value === "input" ? "conversationWaiting" : "conversationRunning")}
         class="size-2 shrink-0 rounded-full"
-        classList={{
-          "bg-amber-500": props.value === "input",
-          "bg-blue-500 motion-safe:animate-pulse": props.value === "running",
-        }}
+        classList={{ "motion-safe:animate-pulse": props.value === "running" }}
+        style={{ "background-color": props.value === "input" ? "var(--v2-state-fg-warning)" : "var(--v2-state-fg-info)" }}
       />
     </Show>
   )
@@ -69,7 +67,7 @@ export function ConversationSidebar(props: {
   onNewInProject(directory: string): void
   onOpenConversation(id: string): void
 }) {
-  const [expanded, setExpanded] = createSignal(new Map<string, number>())
+  const [expanded, setExpanded] = createSignal<ReadonlyMap<string, number>>(new Map())
   const [form, setForm] = createSignal<ProjectForm>({ type: "closed" })
 
   let attempt: AbortController | undefined
@@ -221,8 +219,8 @@ export function ConversationSidebar(props: {
           {(id) => (
             <Show when={projects().get(id)}>
               {(project) => {
-                const active = () => project().conversations.some((item) => item.active)
-                const limit = createMemo(() => projectConversationLimit(expanded(), id, active()))
+                createKeyed(() => project().conversations.find((item) => item.active)?.id, () => open(id))
+                const limit = createMemo(() => projectConversationLimit(expanded(), id))
                 const [page, setPage] = createSignal<{ loading: boolean; more: boolean }>({ loading: false, more: false })
 
                 const ordered = createMemo(() => newest(project().conversations).slice(0, limit()))
@@ -249,7 +247,7 @@ export function ConversationSidebar(props: {
                         type="button"
                         class={row}
                         aria-expanded={limit() > 0}
-                        onClick={() => expand({ type: "toggle", id, active: active() })}
+                        onClick={() => expand({ type: "toggle", id })}
                       >
                         <Icon name="folder" size="small" class="shrink-0" />
                         <span class="min-w-0 flex-1 truncate" dir="auto">
@@ -292,7 +290,7 @@ export function ConversationSidebar(props: {
                           size="small"
                           class="ms-5"
                           disabled={page().loading}
-                          onClick={() => expand({ type: "more", id, active: active() })}
+                          onClick={() => expand({ type: "more", id })}
                         >
                           {props.text("showMoreConversations")}
                         </Button>

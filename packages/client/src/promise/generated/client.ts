@@ -615,6 +615,7 @@ export function make(options: ClientOptions) {
             query: {
               limit: input?.["limit"],
               order: input?.["order"],
+              "experimental.sortBy": input?.["experimental.sortBy"],
               search: input?.["search"],
               searchField: input?.["searchField"],
               parentID: input?.["parentID"],
@@ -1757,7 +1758,7 @@ export function make(options: ClientOptions) {
             {
               method: "DELETE",
               path: `/api/experimental/project/${encodeURIComponent(input.projectID)}`,
-              query: { includeVisible: input["includeVisible"] },
+              query: { includeVisible: input["includeVisible"], emptyDirectory: input["emptyDirectory"] },
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,

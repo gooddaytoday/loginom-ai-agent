@@ -9,6 +9,7 @@ export const ManagedFolders = Ipc.define({
   id: "loginom-gui.folders",
   methods: {
     draftDirectory: { input: Schema.String, output: Schema.String },
+    isDraftDirectory: { input: Schema.String, output: Schema.Boolean },
     discardDraft: { input: Schema.String, output: Schema.Boolean },
     project: { input: Schema.String, output: Schema.String },
     conversation: { input: Schema.String, output: Schema.String },
@@ -20,12 +21,12 @@ export async function allocateManagedFolder(
   pending: Promise<string>,
   use: (directory: string) => Promise<void>,
   release: (input: { directory: string; keep: boolean }) => Promise<boolean>,
-  forget?: (directory: string) => Promise<void>,
+  forget: (directory: string) => Promise<boolean>,
 ) {
   const directory = await pending
 
   const finish = async (keep: boolean) => {
-    if (await release({ directory, keep })) await forget?.(directory)
+    if (keep || (await forget(directory))) await release({ directory, keep })
   }
 
   try {

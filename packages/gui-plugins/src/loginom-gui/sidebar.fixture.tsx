@@ -1,3 +1,4 @@
+import { Predicate } from "effect"
 import { render } from "solid-js/web"
 import { createSignal, onCleanup } from "solid-js"
 import { ConversationSidebar, type SidebarConversation } from "./sidebar"
@@ -22,9 +23,17 @@ export function mountSidebar(mode: "retry" | "timeout" = "retry") {
   render(() => {
     const [refresh, setRefresh] = createSignal(false)
     const [loaded, setLoaded] = createSignal(items.slice(-1))
+    const [active, setActive] = createSignal<string>()
     const refreshRows = () => setRefresh(true)
     document.addEventListener("sidebar-refresh", refreshRows)
     onCleanup(() => document.removeEventListener("sidebar-refresh", refreshRows))
+
+    const select = (event: Event) => {
+      if (event instanceof CustomEvent && Predicate.isString(event.detail)) setActive(event.detail)
+    }
+
+    document.addEventListener("sidebar-select", select)
+    onCleanup(() => document.removeEventListener("sidebar-select", select))
 
     return (
       <ConversationSidebar
@@ -34,7 +43,8 @@ export function mountSidebar(mode: "retry" | "timeout" = "retry") {
             id: "reports",
             directory: "/reports",
             title: "Отчёты",
-            conversations: refresh() ? loaded().map((item) => ({ ...item })) : loaded(),
+            conversations:
+              refresh() || active() ? loaded().map((item) => ({ ...item, active: active() === item.id })) : loaded(),
           },
           { id: "other", directory: "/other", title: "Другой проект", conversations: [] },
         ]}

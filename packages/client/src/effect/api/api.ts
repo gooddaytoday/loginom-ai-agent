@@ -133,6 +133,7 @@ export interface PluginApi<E = never> {
 export type SessionListInput = {
   readonly limit?: number | undefined
   readonly order?: "asc" | "desc" | undefined
+  readonly "experimental.sortBy"?: "created" | undefined
   readonly search?: string | undefined
   readonly searchField?: "title" | "project" | "prompt" | undefined
   readonly parentID?: Session.ID | null | undefined
@@ -2576,6 +2577,7 @@ export type ExperimentalProjectRegisterOperation<E = never> = (
 export type ExperimentalProjectForgetInput = {
   readonly projectID: Project.ID
   readonly includeVisible?: boolean | undefined
+  readonly emptyDirectory?: AbsolutePath | undefined
 }
 export type ExperimentalProjectForgetOutput = void
 export type ExperimentalProjectForgetOperation<E = never> = (

@@ -90,7 +90,7 @@ test("closing a draft removes an empty private directory but leaves projects and
   expect(await readdir(project)).toEqual([])
 })
 
-test("a failed conversation start forgets its hidden project after removing the folder", async () => {
+test("a failed conversation start forgets its hidden project before removing the folder", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "loginom-rollback-"))
   roots.push(root)
   const folders = managedFolders(root, path.join(root, "profile"))
@@ -101,8 +101,9 @@ test("a failed conversation start forgets its hidden project after removing the 
     async (directory) => void hidden.add(directory),
     folders.finish,
     async (directory) => {
-      await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
-      hidden.delete(directory)
+      expect((await stat(directory)).isDirectory()).toBe(true)
+
+      return hidden.delete(directory)
     },
   )
 
@@ -110,6 +111,7 @@ test("a failed conversation start forgets its hidden project after removing the 
 
   await workspace.finish(false)
   expect([...hidden]).toEqual([])
+  await expect(stat(workspace.directory)).rejects.toMatchObject({ code: "ENOENT" })
 })
 
 test("a draft registration that completes after Ctrl+N times out is rolled back", async () => {
@@ -131,8 +133,9 @@ test("a draft registration that completes after Ctrl+N times out is rolled back"
     },
     ({ directory }) => folders.discardDraft(directory),
     async (directory) => {
-      await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
-      hidden.delete(directory)
+      expect((await stat(directory)).isDirectory()).toBe(true)
+
+      return hidden.delete(directory)
     },
   ).then(
     () => "opened",
@@ -144,4 +147,5 @@ test("a draft registration that completes after Ctrl+N times out is rolled back"
   response.resolve()
   expect(await attempt).toBe("TimeoutError")
   expect([...hidden]).toEqual([])
+  await expect(stat(path.join(root, "profile", "drafts", "timed-out"))).rejects.toMatchObject({ code: "ENOENT" })
 })

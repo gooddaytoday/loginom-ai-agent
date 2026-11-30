@@ -94,10 +94,12 @@ export interface ActivateOptions {
   readonly forkIn?: Scope.Scope
 }
 
+type ForgetOptions = { includeVisible?: boolean; emptyDirectory?: AbsolutePath }
+
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
   readonly register: (input: ProjectContract.RegisterInput) => Effect.Effect<Info, RegistrationError>
-  readonly forget: (id: ID, options?: { includeVisible?: boolean }) => Effect.Effect<void>
+  readonly forget: (id: ID, options?: ForgetOptions) => Effect.Effect<void>
   readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
@@ -536,11 +538,12 @@ const layer = Layer.effect(
       return project
     })
 
-    const forget = Effect.fn("Project.forget")(function* (id: ID, options?: { includeVisible?: boolean }) {
+    const forget = Effect.fn("Project.forget")(function* (id: ID, options?: ForgetOptions) {
       const filter = and(
         eq(ProjectTable.id, id),
         ne(ProjectTable.id, ID.global),
         or(eq(ProjectTable.hidden, true), options?.includeVisible ? isNull(ProjectTable.vcs) : undefined),
+        options?.emptyDirectory ? and(eq(ProjectTable.worktree, options.emptyDirectory), isNull(ProjectTable.vcs)) : undefined,
       )
       const row = yield* db
         .select({ directory: ProjectTable.worktree })
@@ -548,7 +551,15 @@ const layer = Layer.effect(
         .where(filter)
         .get()
         .pipe(Effect.orDie)
-      if (!row || (yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true)))) return
+      if (!row) return
+      if (yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true))) {
+        if (!options?.emptyDirectory) return
+        const empty = yield* fs.readDirectory(row.directory).pipe(
+          Effect.map((entries) => entries.length === 0),
+          Effect.orElseSucceed(() => false),
+        )
+        if (!empty) return
+      }
       yield* db
         .delete(ProjectTable)
         .where(

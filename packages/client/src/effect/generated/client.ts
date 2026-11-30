@@ -440,6 +440,7 @@ const EndpointSessionList = (raw: RawClient["server.session"]) => (input?: Sessi
       query: {
         limit: input?.["limit"],
         order: input?.["order"],
+        "experimental.sortBy": input?.["experimental.sortBy"],
         search: input?.["search"],
         searchField: input?.["searchField"],
         parentID: input?.["parentID"],
@@ -1756,7 +1757,7 @@ const EndpointExperimentalProjectForget =
     preserveEffect<ExperimentalProjectForgetOutput>()(
       raw["project.experimental.forget"]({
         params: { projectID: input["projectID"] },
-        query: { includeVisible: input["includeVisible"] },
+        query: { includeVisible: input["includeVisible"], emptyDirectory: input["emptyDirectory"] },
       }).pipe(Effect.mapError(mapClientError)),
     )
 

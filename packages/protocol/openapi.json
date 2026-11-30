@@ -886,6 +886,20 @@
             "required": false
           },
           {
+            "name": "experimental.sortBy",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["created"]
+                }
+              ],
+              "description": "Sort by creation time instead of last update. Experimental: may change without compatibility guarantees."
+            },
+            "required": false
+          },
+          {
             "name": "search",
             "in": "query",
             "schema": {
@@ -13735,6 +13749,14 @@
               "enum": ["true", "false"]
             },
             "required": false
+          },
+          {
+            "name": "emptyDirectory",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AbsolutePath"
+            },
+            "required": false
           }
         ],
         "security": [],
@@ -13763,8 +13785,8 @@
             }
           }
         },
-        "description": "Forget a hidden project with no directory or sessions. Set includeVisible=true to also allow non-VCS visible projects. Experimental: may change without compatibility guarantees.",
-        "summary": "Forget a missing project without sessions"
+        "description": "Forget a hidden project with no directory or sessions. An exact emptyDirectory also permits forgetting a matching empty non-VCS project before cleanup. Set includeVisible=true to include non-VCS visible projects. This does not delete files. Experimental: may change without compatibility guarantees.",
+        "summary": "Forget a project without sessions"
       }
     },
     "/api/shell": {

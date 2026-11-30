@@ -1,4 +1,5 @@
 import { Project } from "@opencode/schema/project"
+import { AbsolutePath } from "@opencode/schema/schema"
 import { Schema, SchemaGetter, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { InvalidRequestError, ProjectNotFoundError } from "../errors.js"
@@ -72,14 +73,17 @@ export const ExperimentalProjectEndpoints = [
   ),
   HttpApiEndpoint.delete("project.experimental.forget", `${experimental}/:projectID`, {
     params: { projectID: Project.ID },
-    query: Schema.Struct({ includeVisible: BooleanFromString.pipe(Schema.optional) }),
+    query: Schema.Struct({
+      includeVisible: BooleanFromString.pipe(Schema.optional),
+      emptyDirectory: AbsolutePath.pipe(Schema.optional),
+    }),
     success: HttpApiSchema.NoContent,
   }).annotateMerge(
     OpenApi.annotations({
       identifier: "experimental.project.forget",
-      summary: "Forget a missing project without sessions",
+      summary: "Forget a project without sessions",
       description:
-        "Forget a hidden project with no directory or sessions. Set includeVisible=true to also allow non-VCS visible projects. Experimental: may change without compatibility guarantees.",
+        "Forget a hidden project with no directory or sessions. An exact emptyDirectory also permits forgetting a matching empty non-VCS project before cleanup. Set includeVisible=true to include non-VCS visible projects. This does not delete files. Experimental: may change without compatibility guarantees.",
     }),
   ),
 ] as const

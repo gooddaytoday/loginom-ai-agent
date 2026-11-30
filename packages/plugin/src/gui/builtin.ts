@@ -324,7 +324,7 @@ export type NavigationSession = {
 
 type RegisterWorkspace = (input: { directory: string; hidden: boolean }) => Promise<void>
 
-type ForgetWorkspace = (directory: string) => Promise<void>
+type ForgetWorkspace = (directory: string) => Promise<boolean>
 
 /** Live inventory and actions offered to the active navigation contribution. */
 export interface ShellNavigationInput {
@@ -361,11 +361,11 @@ export interface ShellNavigationInput {
     signal: AbortSignal
   }): Promise<void>
   /**
-   * Roll back metadata for a newly created project after removing its empty directory.
+   * Roll back metadata for a newly created project. Returns whether the empty directory can now be removed.
    *
-   * @param directory - The removed project directory.
+   * @param directory - The directory pending removal.
    */
-  forgetProject(directory: string): Promise<void>
+  forgetProject(directory: string): Promise<boolean>
   /**
    * Open an existing project's page.
    *
@@ -421,7 +421,7 @@ export interface ShellNavigation {
     hidden: boolean
     /** Registers a workspace before the window opens it. */
     register: RegisterWorkspace
-    /** Removes failed hidden workspace metadata once its directory is gone. */
+    /** Removes failed hidden workspace metadata before the empty directory can be removed. */
     forget: ForgetWorkspace
   }): Promise<string>
   /**
@@ -432,8 +432,8 @@ export interface ShellNavigation {
   discardDraft(input: {
     /** Directory used by the draft that was closed or promoted. */
     directory: string
-    /** Removes metadata after the directory is gone. */
-    forget(): Promise<void>
+    /** Returns whether no project metadata remains for the directory. */
+    forget(): Promise<boolean>
   }): Promise<void>
   /**
    * Provide optional workspace preparation instead of the normal worktree creation flow.
@@ -447,7 +447,7 @@ export interface ShellNavigation {
     prompt: string
     /** Registers a workspace before a session starts there. */
     register: RegisterWorkspace
-    /** Removes failed hidden workspace metadata once its directory is gone. */
+    /** Removes failed hidden workspace metadata before the empty directory can be removed. */
     forget: ForgetWorkspace
   }):
     | (() => Promise<{

@@ -1,12 +1,16 @@
 import { expect } from "bun:test"
 import { ClientError, OpenCode } from "@opencode/client/promise"
 import { Session } from "@opencode/schema/session"
+import assert from "node:assert/strict"
 import { mkdir, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { failedSessionCreate } from "../../app/src/new-session/session-create-outcome"
+import { forgetWorkspace } from "../../app/src/runtime/plugin/forget-workspace"
+import { allocateManagedFolder } from "../../gui-plugins/src/loginom-gui/folders"
+import { managedFolders } from "../../gui-plugins/src/loginom-gui/folders-main"
 import { serveRoutes } from "./fixture/routes"
 
 it.live("keeps registered hidden workspaces out of the public project list", () =>
@@ -121,9 +125,113 @@ it.live("recovers the persisted session by ID when its HTTP create response is l
       expect(outcome).toMatchObject({ type: "created", session: { id, projectID: project.id, location: { directory } } })
       expect(await failedSessionCreate(client.session, Session.ID.create(), failure)).toEqual({ type: "unknown" })
 
-      await client.experimental.project.forget({ projectID: project.id })
+      expect(await forgetWorkspace(client.experimental.project, directory, true)).toBe(false)
       expect(await client.experimental.project.list()).toContainEqual(expect.objectContaining({ id: project.id }))
       expect((await stat(directory)).isDirectory()).toBe(true)
+    })
+  }),
+)
+
+it.live("cancelled projects retain their directory until an interrupted HTTP rollback is confirmed", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-cancel-rollback-")))
+    const folders = managedFolders(tmp.path, path.join(tmp.path, "profile"))
+    const server = yield* serveRoutes({
+      database: { path: ":memory:" },
+      config: { directory: path.join(tmp.path, "config") },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+
+    yield* Effect.promise(async () => {
+      for (const fault of ["dropped-request", "lost-response", "offline"] as const) {
+        let deletes = 0
+        const client = OpenCode.make({
+          baseUrl: "http://opencode.local",
+          fetch: Object.assign(
+            async (input: string | URL | Request, init?: RequestInit) => {
+              const request = new Request(input, init)
+              if (request.method !== "DELETE") return server.handler(request)
+              deletes++
+              if (fault === "offline" || (fault === "dropped-request" && deletes === 1))
+                throw new Error("Connection lost before rollback")
+              const response = await server.handler(request)
+              if (fault === "lost-response" && deletes === 1) {
+                expect(response.status).toBe(204)
+                throw new Error("Connection lost after rollback")
+              }
+              return response
+            },
+            { preconnect: fetch.preconnect },
+          ),
+        })
+        const directory = await folders.project(fault)
+        await expect(
+          allocateManagedFolder(
+            Promise.resolve(directory),
+            async (directory) => {
+              await client.experimental.project.register({ directory, name: fault })
+              throw new DOMException("Project creation was cancelled", "AbortError")
+            },
+            folders.finish,
+            (directory) => forgetWorkspace(client.experimental.project, directory, false),
+          ),
+        ).rejects.toMatchObject({ name: "AbortError" })
+
+        const listed = (await client.project.list()).some((project) => project.canonical === directory)
+        expect(listed).toBe(fault === "offline")
+        if (listed) expect((await stat(directory)).isDirectory()).toBe(true)
+        else await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
+        expect(deletes).toBe(fault === "lost-response" ? 1 : 2)
+      }
+    })
+  }),
+)
+
+it.live("project history pages by creation, unaffected by renames of older conversations", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-history-")))
+    const directory = path.join(tmp.path, "project")
+    yield* Effect.promise(() => mkdir(directory))
+    const server = yield* serveRoutes({
+      database: { path: ":memory:" },
+      config: { directory: path.join(tmp.path, "config") },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+
+    yield* Effect.promise(async () => {
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign((input: string | URL | Request, init?: RequestInit) => server.handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const project = await client.experimental.project.register({ directory })
+      const ids: string[] = []
+
+      for (let index = 1; index <= 8; index++) {
+        await Bun.sleep(2)
+        const session = await client.session.create({ title: `Report ${index}`, location: { directory } })
+        ids.push(session.id)
+      }
+
+      await Bun.sleep(2)
+      for (const sessionID of ids.slice(0, 6)) await client.session.update({ sessionID, title: "Renamed" })
+
+      const recent = await client.session.list({ project: project.id, limit: 6 })
+      expect(recent.data.map((session) => session.id)).not.toContain(ids[7])
+
+      const first = await client.session.list({ project: project.id, limit: 6, "experimental.sortBy": "created" })
+      expect(first.data.map((session) => session.id)).toEqual(ids.slice(2).reverse())
+      assert(first.cursor.next)
+
+      const next = await client.session.list({ cursor: first.cursor.next, limit: 6 })
+      expect(next.data.map((session) => session.id)).toEqual(ids.slice(0, 2).reverse())
+      assert(next.cursor.previous)
+
+      const previous = await client.session.list({ cursor: next.cursor.previous, limit: 6 })
+      expect(previous.data.map((session) => session.id)).toEqual(ids.slice(2).reverse())
     })
   }),
 )

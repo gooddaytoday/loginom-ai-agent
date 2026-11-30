@@ -12,15 +12,17 @@ import type { Package } from "./package-model"
 
 const conversationPageSize = 6
 
-export function projectConversationLimit(state: ReadonlyMap<string, number>, id: string, active = false) {
-  return state.get(id) ?? (active ? conversationPageSize : 0)
+export function projectConversationLimit(state: ReadonlyMap<string, number>, id: string) {
+  return state.get(id) ?? 0
 }
 
 export function transitionProjectConversations(
   state: ReadonlyMap<string, number>,
-  input: { id: string; active?: boolean; type: "open" | "toggle" | "more" },
+  input: { id: string; type: "open" | "toggle" | "more" },
 ) {
-  const previous = projectConversationLimit(state, input.id, input.active)
+  const previous = projectConversationLimit(state, input.id)
+
+  if (input.type === "open" && previous) return state
 
   const limit =
     input.type === "more"

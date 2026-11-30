@@ -16,6 +16,7 @@ import { useTabs, type DraftTab, type Tab } from "@/shell/tabs/tabs"
 import { mergeSidebarSessions } from "@/shell/titlebar/sidebar-sessions"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { pathKey } from "@/workspaces/path-key"
+import { forgetWorkspace } from "./forget-workspace"
 import { usePluginHost } from "./host"
 import { Contribution } from "./render"
 
@@ -67,23 +68,14 @@ export function hiddenWorkspace(ctx: ServerCtx | undefined, directory: string | 
 }
 
 export async function forgetNavigationWorkspace(ctx: ServerCtx, directory: string, hiddenOnly = true) {
-  const signal = AbortSignal.timeout(10_000)
+  if (!(await forgetWorkspace(ctx.sdk.api.experimental.project, directory, hiddenOnly))) return false
+
   const key = pathKey(directory)
-  const matches = (project: { canonical: string }) => pathKey(project.canonical) === key
+  const cached = ctx.data.project.list({ includeHidden: true }).find((project) => pathKey(project.canonical) === key)
 
-  const project =
-    ctx.data.project.list({ includeHidden: true }).find(matches) ??
-    (await ctx.sdk.api.experimental.project.list({ signal })).find(matches)
+  if (cached) ctx.data.project.forget(cached.id)
 
-  if (!project || (hiddenOnly && !project.experimental?.hidden)) return
-
-  await ctx.sdk.api.experimental.project.forget(
-    { projectID: project.id, includeVisible: hiddenOnly ? undefined : true },
-    { signal },
-  )
-  const remaining = await ctx.sdk.api.experimental.project.list({ signal })
-
-  if (!remaining.some((item) => item.id === project.id)) ctx.data.project.forget(project.id)
+  return true
 }
 
 export async function registerNavigationWorkspace(ctx: ServerCtx, input: { directory: string; hidden: boolean }) {
@@ -207,7 +199,7 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
                 if (!current) return false
 
                 const page = await current.sdk.api.session.list(
-                  { project, limit: limit + 1, parentID: null, archived: false, order: "desc" },
+                  { project, limit: limit + 1, parentID: null, archived: false, "experimental.sortBy": "created" },
                   { signal },
                 )
 
@@ -243,7 +235,7 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
               async forgetProject(directory) {
                 const current = ctx()
 
-                if (current) await forgetNavigationWorkspace(current, directory, false)
+                return current ? forgetNavigationWorkspace(current, directory, false) : false
               },
               openProject,
               openNewSession(directory) {

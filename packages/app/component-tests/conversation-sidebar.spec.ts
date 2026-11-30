@@ -11,8 +11,13 @@ story(
     const conversations = page.getByRole("region", { name: "conversations" })
     const reports = projects.getByRole("button", { name: /^Отчёты/ })
     const other = projects.getByRole("button", { name: "Другой проект" })
-    await expect(reports.getByRole("img", { name: "conversationWaiting" })).toBeVisible()
-    await expect(conversations.getByRole("img", { name: "conversationRunning" })).toBeVisible()
+    const waiting = reports.getByRole("img", { name: "conversationWaiting" })
+    const running = conversations.getByRole("img", { name: "conversationRunning" })
+    await expect(waiting).toBeVisible()
+    await expect(running).toBeVisible()
+    await expect(waiting).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+    await expect(running).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)")
+    await expect(running).not.toHaveCSS("background-color", await waiting.evaluate((dot) => getComputedStyle(dot).backgroundColor))
     await expect(projects.getByText("Разговор без проекта")).toHaveCount(0)
     await expect(conversations.getByText("Отчёт 1")).toHaveCount(0)
 
@@ -39,6 +44,26 @@ story(
     await expect(projects.getByText("Отчёт 1")).toHaveCount(0)
   },
 )
+
+story("an external selection reveals its closed project without overriding a manual collapse", async ({ mount, page }) => {
+  await mount("ui-line-comment--editor")
+  await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)
+  const reports = page.getByRole("button", { name: /^Отчёты/ })
+
+  const select = (id: string) =>
+    page.evaluate((detail) => document.dispatchEvent(new CustomEvent("sidebar-select", { detail })), id)
+
+  await select("report-7")
+  await expect(reports).toHaveAttribute("aria-expanded", "true")
+  await reports.click()
+  await expect(reports).toHaveAttribute("aria-expanded", "false")
+  await page.evaluate(() => document.dispatchEvent(new Event("sidebar-refresh")))
+  await expect(reports).toHaveAttribute("aria-expanded", "false")
+
+  await select("report-6")
+  await expect(reports).toHaveAttribute("aria-expanded", "true")
+  await expect(page.getByRole("button", { name: "Отчёт 7" })).toBeVisible()
+})
 
 story("project creation preserves the entered name when retrying an error", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")

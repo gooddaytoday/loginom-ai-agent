@@ -428,7 +428,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         return draft.directory
       },
       async discardDraft(input) {
-        if (await folders.discardDraft(input.directory, { signal: ctx.signal })) await input.forget()
+        const options = { signal: ctx.signal }
+
+        if ((await folders.isDraftDirectory(input.directory, options)) && (await input.forget()))
+          await folders.discardDraft(input.directory, options)
       },
       prepare({ hidden, prompt, register, forget }) {
         if (!hidden) return
