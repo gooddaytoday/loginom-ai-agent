@@ -1,5 +1,6 @@
 import { appendFileSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { appendFile, lstat, mkdir, readdir, rename, unlink } from "node:fs/promises"
+import { dirname, join, relative, resolve } from "node:path"
 import { createRedactor } from "../../loginom-runtime/client/lib/redact.mjs"
 
 export const LOG_DAY_MS = 24 * 60 * 60 * 1000
@@ -8,7 +9,7 @@ export const DESKTOP_LOG_BYTES = 100 * 1024 * 1024 - SIDECAR_LOG_BYTES
 const FILE_BYTES = 5 * 1024 * 1024
 const ENTRY_BYTES = 64 * 1024
 
-export function retainedLogs(root: string, maxBytes: number, excluded: readonly string[] = [], scope: "desktop" | "service" = "desktop") {
+export function retainedLogs(root: string, maxBytes: number, excluded: readonly string[] = []) {
   let used = 0
   const exclusions = excluded.map((path) => relative(root, path))
 
@@ -22,10 +23,10 @@ export function retainedLogs(root: string, maxBytes: number, excluded: readonly 
       for (const entry of entries) {
         const path = join(dir, entry.name)
         if (resolved && exclusions.includes(relative(resolved, path))) continue
-        if (scope === "desktop" && entry.isDirectory()) {
+        if (entry.isDirectory()) {
           walk(path)
           directories.push(path)
-        } else if (entry.isFile() && (scope === "service" ? /^service-.+\.log$/.test(entry.name) : /\.(?:log|netlog)$/.test(entry.name))) {
+        } else if (entry.isFile() && /\.(?:log|netlog)$/.test(entry.name)) {
           const info = attempt(() => lstatSync(path))
           if (info?.isFile()) files.push({ path, size: info.size, mtimeMs: info.mtimeMs })
         }
@@ -48,7 +49,7 @@ export function retainedLogs(root: string, maxBytes: number, excluded: readonly 
   }
 
   function append(target: string, line: string) {
-    const text = Buffer.byteLength(line) <= ENTRY_BYTES ? `${line}\n` : "[oversized log entry omitted]\n"
+    const text = formatLogEntry(line)
     const size = Buffer.byteLength(text)
     attempt(() => {
       const info = lstatSync(target, { throwIfNoEntry: false })
@@ -67,6 +68,73 @@ export function retainedLogs(root: string, maxBytes: number, excluded: readonly 
   }
 
   return { prune: () => prune(), append }
+}
+
+export function retainedServiceLogFiles(root: string, maxBytes: number) {
+  const directory = resolve(root)
+  let used = 0
+
+  async function prune(keep?: string, incoming = 0) {
+    const cutoff = Date.now() - 7 * LOG_DAY_MS
+    const files: { path: string; size: number; mtimeMs: number }[] = []
+    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isFile() || !/^service-.+\.log$/.test(entry.name)) continue
+      const path = join(directory, entry.name)
+      const info = await lstat(path).catch(() => undefined)
+      if (info?.isFile()) files.push({ path, size: info.size, mtimeMs: info.mtimeMs })
+    }
+
+    used = files.reduce((sum, file) => sum + file.size, 0)
+    for (const file of files.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+      if (file.path === keep || (file.mtimeMs >= cutoff && used + incoming <= maxBytes)) continue
+      try {
+        await unlink(file.path)
+        used -= file.size
+      } catch {
+        // A file held open during export can be retried at the next cleanup.
+      }
+    }
+  }
+
+  async function append(target: string, lines: string[]) {
+    const entries = lines.map((line) => {
+      const text = formatLogEntry(line)
+      return { text, bytes: Buffer.byteLength(text) }
+    })
+    const incoming = entries.reduce((sum, entry) => sum + entry.bytes, 0)
+    try {
+      const info = await lstat(target).catch((error: unknown) => {
+        if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return
+        throw error
+      })
+      if (info && !info.isFile()) return
+      const expired = info && info.mtimeMs < Date.now() - 7 * LOG_DAY_MS
+      const rotate = info && info.size + incoming > FILE_BYTES
+      if (expired) await unlink(target)
+      else if (rotate) await rename(target, target.replace(/\.log$/, ".old.log"))
+
+      if (!info || expired || rotate || used + incoming > maxBytes) await prune(resolve(target), incoming)
+      const retained: string[] = []
+      let written = 0
+      for (const entry of entries) {
+        if (used + written + entry.bytes > maxBytes) continue
+        retained.push(entry.text)
+        written += entry.bytes
+      }
+      if (retained.length === 0) return
+      if (!info || expired || rotate) await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+      await appendFile(target, retained.join(""), { mode: 0o600 })
+      used += written
+    } catch {
+      // Logging must survive a concurrent rotation or a locked file.
+    }
+  }
+
+  return { prune: () => prune(), append }
+}
+
+function formatLogEntry(line: string) {
+  return Buffer.byteLength(line) <= ENTRY_BYTES ? `${line}\n` : "[oversized log entry omitted]\n"
 }
 
 export function pruneLegacyLogs(roots: readonly string[]) {
