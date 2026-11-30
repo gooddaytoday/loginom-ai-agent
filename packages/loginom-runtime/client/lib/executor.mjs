@@ -4572,8 +4572,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         operation.deadline=now()+60000;
         await remember(operation,resume?'node_target_resume_prepared':'prepared');signal?.throwIfAborted();
-        operations.set(operation.id,operation);pending=operation;observations.clear();
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
+        operations.set(operation.id,operation);pending=operation;observations.clear();
         const result=await prepareNodeTarget({request:operation.parameters,operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,signal,now});
         // A settled child receipt is needed even after cancellation. Never infer
         // cleanup from a model summary or release the gate on transport timeout.
@@ -4918,8 +4918,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         await remember(operation,resume?'node_apply_resume_prepared':'prepared');
         if(!admissionUncertainty)signal?.throwIfAborted();
-        operations.set(operation.id,operation);pending=operation;observations.clear();
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
+        operations.set(operation.id,operation);pending=operation;observations.clear();
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
           record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
