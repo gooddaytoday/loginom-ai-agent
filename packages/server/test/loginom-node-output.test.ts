@@ -32,9 +32,13 @@ it.live("samples the exact stored tool message after compaction and rejects rece
     const foreign = yield* sessions.create({ agent, location: { directory, workspaceID: WorkspaceID.create() } })
     const toolCallID = "completed-node-call"
     const receipt = { generation: 1, operationId: "operation", executionId: "execution", portGuid: "unique-port" }
+    const tableRead = { kind: "tableRead", port: 0, portGuid: receipt.portGuid, rowsRead: 1, rowCount: 1,
+      executionId: receipt.executionId }
     const seed = (sessionID: Session.ID) => Effect.gen(function* () {
+      const promptID = SessionMessage.ID.create()
       const messageID = SessionMessage.ID.create()
       yield* db.insert(SessionMessageTable).values([
+        { id: promptID, session_id: sessionID, seq: 0, type: "user", data: { text: "Read output", time: { created: 0 } } },
         { id: messageID, session_id: sessionID, seq: 1, type: "assistant",
           data: { agent, model: { id: "fixture", providerID: "test" }, time: { created: 0, completed: 1 } } },
         { id: SessionMessage.ID.create(), session_id: sessionID, seq: 2, type: "compaction",
@@ -48,14 +52,15 @@ it.live("samples the exact stored tool message after compaction and rejects rece
               v: 1, operationId: receipt.operationId, state: "settled", status: "SUCCEEDED",
               executionId: receipt.executionId, executionStatus: "completed", cleanupComplete: true,
               ports: [{ index: 0, guid: receipt.portGuid, rowCount: 1, columnCount: 1 }],
+              evidence: [tableRead],
             } },
           },
         },
       }).run()
-      return messageID
+      return { messageID, promptID }
     })
-    const message = yield* seed(own.id)
-    const foreignMessage = yield* seed(foreign.id)
+    const { messageID: message, promptID } = yield* seed(own.id)
+    const { messageID: foreignMessage } = yield* seed(foreign.id)
     expect((yield* sessions.context(own.id)).map((item) => item.type)).toEqual(["compaction"])
 
     const calls: unknown[] = []
@@ -84,6 +89,21 @@ it.live("samples the exact stored tool message after compaction and rejects rece
     const unavailable = { output: { kind: "unavailable", reason: "historical_only" } }
     expect(yield* call(other.id, message)).toEqual(unavailable)
     expect(yield* call(foreign.id, foreignMessage)).toEqual(unavailable)
+    const summarize = (sessionID: string) => Effect.promise(() => routes.fetch(
+      `http://opencode.local/api/rpc/loginom.appVerified/summary?location[directory]=${encodeURIComponent(project)}`,
+      { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ input: { sessionID, promptID } }) },
+    ))
+    const summary = yield* summarize(own.id)
+    expect({ status: summary.status, body: yield* Effect.promise(() => summary.json()) }).toMatchObject({
+      status: 200,
+      body: { output: { facts: [{ evidence: tableRead, source: { operationId: receipt.operationId, messageID: message, toolCallID } }] } },
+    })
+    const invalidSummary = yield* summarize("invalid-session")
+    expect({ status: invalidSummary.status, body: yield* Effect.promise(() => invalidSummary.json()) }).toMatchObject({
+      status: 400,
+      body: { type: "rpc.invalid_input" },
+    })
     expect(calls).toEqual([{ id: expect.any(String), method: "nodeOutput", input: {
       run: expect.any(String), session: own.id, receipt,
     } }])

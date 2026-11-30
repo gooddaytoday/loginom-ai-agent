@@ -38,12 +38,10 @@ const gap = Schema.Struct({
   call: Schema.optional(call),
 })
 const report = Schema.Struct({ facts: Schema.Array(summaryFact), notVerified: Schema.Array(gap) })
-const schema = (value: typeof request | typeof report) =>
-  Schema.toJsonSchemaDocument(value, { referencePolicy: () => undefined }).schema
 
 export const appVerifiedRpc = {
   id: "loginom.appVerified",
-  methods: { summary: { input: schema(request), output: schema(report) } },
+  methods: { summary: { input: Schema.toStandardSchemaV1(request), output: Schema.toStandardSchemaV1(report) } },
   events: {},
 } as const
 
@@ -219,7 +217,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
             saveAdmission: saveEvidence ? saveAdmission : undefined,
             fact: {
               evidence,
-              source: { operationId, attempt, ...reference, nodeGuid: node?.guid },
+              source: { operationId, ...reference, ...(attempt !== undefined && { attempt }), ...(node && { nodeGuid: node.guid }) },
             },
           })
       }
