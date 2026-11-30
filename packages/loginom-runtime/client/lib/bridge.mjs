@@ -542,6 +542,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       }) }] };
       }
       let localPackageUpload=null;
+      let copyStarted = false;
       let copyOpened = false;
       try {
         if (request.params.name === 'dock_prepare') {
@@ -596,6 +597,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               if (copies && !copyAction) {
                 if (args.copy_for_edit === true) {
                   actionRuntime.assertPreparationAllowed();
+                  copyStarted = true;
                   const edit = await copies.execute('begin', {originalPath:preparationRequest.package_path}, extra.signal);
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
@@ -1118,9 +1120,10 @@ export async function createBridge(config, session, { browserTransport: managedB
       } catch (error) {
         const message = config.apiKey ? String(error.message).replaceAll(config.apiKey, '[redacted]') : String(error.message);
         if (!copyOpened && request.params.name === 'dock_prepare' && request.params.arguments?.copy_for_edit === true
-            && error instanceof PackageCopyError && error.code !== 'state_check_required')
+            && (!copyStarted || error instanceof PackageCopyError && error.code !== 'state_check_required'))
           return {isError:true,content:[{type:'text',text:JSON.stringify({
-            status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,error:{code:error.code},
+            status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,
+            error:{code:error instanceof PackageCopyError ? error.code : 'REQUEST_REJECTED',message},
           })}]};
         if(localPackageUpload)return boundedUserToolReply({isError:true,content:[{type:'text',text:JSON.stringify({
           code:'LOCAL_PACKAGE_OPEN_UNCONFIRMED',message,prepared:false,local_package_upload:localPackageUpload,

@@ -232,6 +232,10 @@ test('the bridge restores the backup in the same window after confirmed replacem
   const client=new AgentClient({name:'package-copy-review',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const denied=await client.callTool({name:'dock_prepare',arguments:{
+      intent:'open_package',package_path:'/foreign/Plan.lgp',operation_id:'refused-copy',copy_for_edit:true,
+    }});
+    assert.equal(JSON.parse(denied.content[0].text).status,'NOT_APPLIED');
     const opened=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:original,operation_id:'ordinary-open'}});
     assert.notEqual(opened.isError,true,JSON.stringify(opened));
     for (const action_key of ['package.save_checkpoint','package.save_as']) {

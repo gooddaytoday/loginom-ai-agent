@@ -897,7 +897,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             if (write && !result.recoveryPending) {
               if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
                 await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
-              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied" || result.writeVerdict === "not_applied"))
+              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied"
+                || result.writeVerdict === "not_applied" && write.status !== "unknown"))
                 await writes.finish(write, result.writeVerdict)
             }
             if (!write && input.name === "dock_node_wait" && step && step.step.outcome !== "check_required" && !result.recoveryPending) {
