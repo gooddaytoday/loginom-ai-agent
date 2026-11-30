@@ -1,10 +1,11 @@
+import type { JsonValue } from "@opencode/client/promise"
 import type { ToolRenderer } from "@opencode/plugin/gui/builtin"
-import { Option, type Schema } from "effect"
+import { Option } from "effect"
 import { completedUpload, decodeFacts } from "./step-phrase"
 
 export const projectUploadSteps: NonNullable<ToolRenderer["project"]> = (calls) => {
   const transfers = new Set<string>()
-  const edits = new Map<string, Schema.JsonObject | null>()
+  const edits = new Map<string, Record<string, JsonValue> | null>()
   for (const call of calls) {
     if (call.state.status !== "completed" && call.state.status !== "error") continue
 

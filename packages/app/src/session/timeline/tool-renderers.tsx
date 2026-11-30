@@ -1,5 +1,4 @@
-import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
-import type { Schema } from "effect"
+import type { JsonValue, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type { ToolRenderContribution, ToolRenderers, ToolSeparation } from "@opencode/session-ui/context"
 import { createMemo, For, mergeProps } from "solid-js"
@@ -103,7 +102,7 @@ export function createToolRenderers(): ToolRenderers {
         }
       }
 
-      const display = new Map<string, Schema.JsonObject | null>()
+      const display = new Map<string, Record<string, JsonValue> | null>()
       for (const [entry, calls] of byRenderer) {
         try {
           const changes = entry.project?.(calls)

@@ -1,7 +1,7 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
-import type { FormAnswer, FormInfo, SessionMessageAssistantTool } from "@opencode/client/promise"
+import type { FormAnswer, FormInfo, JsonValue, SessionMessageAssistantTool } from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
@@ -168,7 +168,7 @@ export interface ToolRenderer {
    * A null entry omits the row, while an object adds display-only metadata. The transcript stays intact.
    * @param calls - The renderer's settled calls in transcript order, within the current session.
    */
-  project?(calls: readonly SessionMessageAssistantTool[]): ReadonlyMap<string, Schema.JsonObject | null>
+  project?(calls: readonly SessionMessageAssistantTool[]): ReadonlyMap<string, Record<string, JsonValue> | null>
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
   /**
