@@ -56,7 +56,7 @@ test('save proves only the path unless the reopened workflow graph was checked',
   assert.deepEqual(loginomSaveMetadata({...save, output:{...save.output, reopened:true}, trace:[
     {event:'reopened_package_observed', actual_path:path, path_matches:true, graph_matches:true, graph:{nodes:['first','second']}},
   ]}).evidence, [{kind:'saved', path}, {kind:'reopenedGraphRead', nodeCount:2, scope:'activeWorkflow'}]);
-  assert.equal(loginomSaveMetadata({...save, status:'AMBIGUOUS'}), undefined);
+  assert.deepEqual(loginomSaveMetadata({...save,status:'AMBIGUOUS'}),{receipt:{operationId:'save',state:'settled',status:'AMBIGUOUS'}});
 });
 
 test('a 200-port result over the wire limit keeps its settled receipt and execution proof', () => {
@@ -288,30 +288,17 @@ test('the block budget reduces preview rows before dropping limitations', () => 
   assert.ok(Buffer.byteLength(JSON.stringify({...rest, ports, limitations})) <= 16 * 1024);
 });
 
-test('the block budget retains the matching busy snapshot even without previews', () => {
+test('the block budget also applies to results without previews', () => {
   const tool = 'dock_node_apply';
   const warnings = Array.from({length:20}, (_, index) => index < 8 ? index+'Ж'.repeat(800)+'😀'.repeat(196) : 'Limitation '+index);
   const reply = nodeResultReply(receipt({warnings}), {userProfile:true, tool});
-  const busy = {version:1, windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f', operationId:'operation', active:false};
-  const metadata = loginomFeedMetadata(reply, {tool, facts, busy});
+  const metadata = loginomFeedMetadata(reply, {tool, facts});
   assert.equal(metadata.operationId, 'operation');
   assert.equal(metadata.status, 'SUCCEEDED');
-  assert.deepEqual(metadata.busy, busy);
-  assert.equal(loginomFeedMetadata(reply, {tool, facts, busy:{...busy, operationId:'other'}}).busy, undefined);
   assert.deepEqual(metadata.limitations, warnings.slice(0, metadata.limitations.length));
   assert.ok(metadata.limitations.length > 0 && metadata.limitations.length < 8);
   assert.equal(metadata.omitted.limitations, warnings.length - metadata.limitations.length);
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
-});
-
-test('Save publishes only the matching bounded busy snapshot, without changing its reply', () => {
-  const reply={content:[{type:'text',text:'original Save receipt'}]};
-  const save={action_key:'package.save_checkpoint',operation_id:'save-id',status:'AMBIGUOUS'};
-  const busy={version:1,windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',operationId:'save-id',active:true};
-  assert.deepEqual(withLoginomMetadata(reply,loginomSaveMetadata(save,{busy:{...busy,internalData:'not for the feed'}}))._meta.loginom,
-    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',busy});
-  assert.equal(loginomSaveMetadata(save,{busy:{...busy,operationId:'old-save'}}),undefined);
-  assert.deepEqual(reply.content,[{type:'text',text:'original Save receipt'}]);
 });
 
 test('the Save projector distinguishes confirmed absence from unknown presence without changing the receipt', () => {
@@ -336,8 +323,7 @@ test('one Save projection keeps both graph evidence kinds, masks labels and fits
     output:{package_ref:{path:packagePath,active_identity:packagePath},reopened:true},trace:[{
       event:'reopened_package_observed',actual_path:packagePath,path_matches:true,graph_matches:true,graph:{nodes:['node-199']},
     }]};
-  const busy={version:1,windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',operationId,active:false};
-  const receiptWindow={runtimeId:busy.windowId,documentId:'document',startSequence:1,confirmedSequence:2};
+  const receiptWindow={runtimeId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',documentId:'document',startSequence:1,confirmedSequence:2};
   const savedFileRead={kind:'savedFileRead',scope:'package',nodeCount:200,workflowGuidMatch:true,
     file:{mtime:'2026-11-27T15:00:00.000Z',size:10157,hash:'a'.repeat(64)}};
   const saved_labels=Array.from({length:200},(_,index)=>({node_id:'node-'+index,label:index===199?'Левое':'credential-example'+'Ж'.repeat(200)}));
@@ -345,10 +331,9 @@ test('one Save projection keeps both graph evidence kinds, masks labels and fits
     unchecked_sorting:[],saved_labels,changes:[{kind:'node_renamed',node_id:'node-199',before:'Слияние',saved:'Левое',
       observed_before_save:'Слияние',repair:{label:'Попросить исправить',prompt:'Проверить узел node-199'}}]};
   const savedFile={fileExists:true,evidence:savedFileRead};
-  const metadata=withLoginomMetadata(reply,loginomSaveMetadata(save,{busy,savedPackageGraph,savedFile,receiptWindow,
+  const metadata=withLoginomMetadata(reply,loginomSaveMetadata(save,{savedPackageGraph,savedFile,receiptWindow,
     knownSecrets:['credential-example']}))._meta.loginom;
   assert.equal(metadata.v,1);
-  assert.deepEqual(metadata.busy,busy);
   assert.deepEqual(metadata.receiptWindow,receiptWindow);
   assert.deepEqual(metadata.evidence,[{kind:'saved',path:packagePath},
     {kind:'reopenedGraphRead',nodeCount:1,scope:'activeWorkflow'},{kind:'savedFilePresence',fileExists:true},savedFileRead]);

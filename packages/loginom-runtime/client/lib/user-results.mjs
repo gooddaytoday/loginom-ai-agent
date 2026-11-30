@@ -236,22 +236,13 @@ const validReceiptWindow = window => typeof window?.documentId === 'string' && w
   && Number.isSafeInteger(window.startSequence) && window.startSequence > 0
   && Number.isSafeInteger(window.confirmedSequence) && window.confirmedSequence > window.startSequence;
 
-function busyFor(busy, operationId) {
-  return busy?.version === 1 && busy.operationId === operationId
-    && /^[A-Za-z0-9_.:-]{1,128}$/.test(busy.operationId)
-    && typeof busy.active === 'boolean' && typeof busy.windowId === 'string'
-    && /^[0-9a-f-]{36}$/.test(busy.windowId)
-    ? {version:1, windowId:busy.windowId, operationId:busy.operationId, active:busy.active} : undefined;
-}
-
-export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, savedPackageGraph, savedFile, busy,
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, savedPackageGraph, savedFile,
   maskSavedGraph = createRedactor(knownSecrets, {minimumLength:1}).text} = {}) {
   if (!['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key) || !outcome.operation_id) return;
-  const signal = busyFor(busy, outcome.operation_id);
   const receipt = {operationId:outcome.operation_id, state:'settled', status:outcome.status};
   const path = outcome.output?.package_ref?.path;
   if (outcome.status !== 'SUCCEEDED' || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity)
-    return signal ? {receipt, busy:signal} : undefined;
+    return {receipt};
   const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
     && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
   const evidence = [{kind:'saved', path:[...maskSavedGraph(path).toWellFormed()].slice(0, 1000).join('')}];
@@ -262,12 +253,12 @@ export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, 
     evidence.push({kind:'savedFilePresence', fileExists:savedFile.fileExists});
     if (savedFile.evidence) evidence.push(savedFile.evidence);
   }
-  return {receipt, ...(signal && {busy:signal}), kind:'save', evidence,
+  return {receipt, kind:'save', evidence,
     ...(matchesSave && {savedPackageGraph:projectSavedPackageGraph(savedPackageGraph, maskSavedGraph)}),
     ...(validReceiptWindow(receiptWindow) && {receiptWindow})};
 }
 
-export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, busy}) {
+export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {
   const receipt = reply.structuredContent;
   if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
       || receipt?.result_version !== 'user-v1' || !['running', 'settled'].includes(receipt.state)
@@ -286,10 +277,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const execution = receipt.execution ?? receipt.progress?.execution;
   const state = receipt.state;
   const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
-  const signal = busyFor(busy, receipt.operation_id);
   const result = {
     v: 1, operationId: receipt.operation_id, state,
-    ...(signal && {busy:signal}),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,

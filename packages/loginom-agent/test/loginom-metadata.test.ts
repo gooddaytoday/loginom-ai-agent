@@ -13,7 +13,7 @@ const reply = (value: typeof receipt, loginom?: unknown) => ({
   _meta: { loginom },
 })
 
-test("Dock forwards the runtime Save projection and its file proof alongside the graph and busy signal", async () => {
+test("Dock combines runtime Save evidence with Host busy and package access without replacing the receipt", async () => {
   const path = "/account/saved.lgp"
   const savedFileRead = { kind: "savedFileRead", nodeCount: 2, scope: "package", workflowGuidMatch: true,
     file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) } }
@@ -33,15 +33,15 @@ test("Dock forwards the runtime Save projection and its file proof alongside the
     saved_labels: [{ node_id: "node-guid", label: "Левое" }],
     unchecked_sorting: [],
   }
-  const options = { knownSecrets: [], busy, savedPackageGraph, savedFile: { fileExists: true, evidence: savedFileRead } }
-  const input = withLoginomMetadata(reply(receipt), loginomSaveMetadata({
+  const packageAccess = { kind: "writable", packagePath: path }
+  const options = { knownSecrets: [], savedPackageGraph, savedFile: { fileExists: true, evidence: savedFileRead } }
+  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: { busy, packageAccess } } }, loginomSaveMetadata({
     operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
     output: { package_ref: { path, active_identity: path } },
   }, options))
-  const result = await dockToolResult(input, 1)
-  expect(result.metadata?.loginom).toEqual(input._meta.loginom)
+  const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "different-call" })
   expect(result.metadata?.loginom).toMatchObject({
-    v: 1, operationId: "operation", state: "settled", kind: "save", busy,
+    v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", kind: "save", busy, packageAccess,
     evidence: [{ kind: "saved", path }, { kind: "savedFilePresence", fileExists: true }, savedFileRead],
     savedPackageGraph: {
       scope: "activeWorkflow", savedLabels: [{ nodeId: "node-guid", label: "Левое" }], truncated: false,
@@ -179,7 +179,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
         file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
       },
     ],
-    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "unknown" },
+    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
     packageVariables: {
       source: "saved",
       definitionsCoverage: "complete",
@@ -192,13 +192,13 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
   } as const
   const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
   const updates = [
-    { busy },
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
     { kind: "save", evidence: runtimeEvidence, receiptWindow },
   ]
-  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), reply(receipt, feed))
+  const initial = { ...reply(receipt, feed), _meta: { loginom: feed, loginomFields: host } }
+  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), initial)
   const loginom = {
     ...feed,
     busy,
@@ -213,7 +213,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     agentCopy,
   }
   expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThanOrEqual(16 * 1024)
-  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host, agent: { agentCopy } })).toEqual({
+  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host: { ...host, busy }, agent: { agentCopy } })).toEqual({
     content: JSON.stringify(receipt),
     metadata: { generation: 4, loginom },
   })
@@ -222,8 +222,11 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
 test("Dock uses the explicit tool call ID for package metadata without a runtime receipt", async () => {
   const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
   const host = { packageAccess: { kind: "writable", packagePath: "/copy.lgp" } }
-  const input = { toolCallId: "call_prepare", host, agent }
-  const result = await dockToolResult({ content: [{ type: "text", text: "prepared" }] }, 4, input)
+  const result = await dockToolResult(
+    { content: [{ type: "text", text: "prepared" }], _meta: { loginomFields: host } },
+    4,
+    { toolCallId: "call_prepare", agent },
+  )
   expect(result).toEqual({
     content: "prepared",
     metadata: { generation: 4, loginom: { v: 1, operationId: "call_prepare", state: "settled", ...host, ...agent } },

@@ -14,9 +14,22 @@ import type { ModelHooks } from "./registration.js"
 export interface SessionPrompt {
   readonly sessionID: Session.ID
   readonly messageID: SessionMessage.ID
+  readonly operation?: "submit" | "edit"
   prompt: Types.DeepMutable<PromptInput.Prompt>
   metadata?: Record<string, unknown>
   delivery: SessionInbox.Delivery
+}
+
+export interface SessionToolsPrepare {
+  readonly sessionID: Session.ID
+  readonly model: Model.Ref
+}
+
+export interface SessionActivePrompt {
+  readonly user?: Pick<SessionMessage.User, "id" | "skills" | "metadata">
+  readonly tools: ReadonlyArray<{ readonly name: string; readonly input: Readonly<Record<string, unknown>> }>
+  readonly steering: boolean
+  readonly inherited: boolean
 }
 
 /** Request overrides. Typed keys are generation settings; any other key is a provider option. */
@@ -201,6 +214,7 @@ export interface SessionIdle {
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
+  readonly "experimental.tools.prepare": SessionToolsPrepare
   readonly context: SessionContext
   readonly compaction: SessionCompaction
   readonly generate: SessionGenerate
@@ -240,4 +254,7 @@ export type SessionDomain = Pick<
       sessionID: Session.ID
       promptID: SessionMessage.ID
     }) => Effect.Effect<readonly SessionMessage.Info[], unknown>
+    readonly experimental: {
+      readonly activePrompt: (input: { sessionID: Session.ID }) => Effect.Effect<SessionActivePrompt, unknown>
+    }
   }
