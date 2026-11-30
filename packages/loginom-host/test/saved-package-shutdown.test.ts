@@ -314,7 +314,7 @@ test("Host preserves cleanup audit expiry and observes runtime exit within the g
     setTimeout(() => {
       process.exitCode = 1;
       process.send({ id: m.id, error: 'LOGINOM_RUNTIME_CLEANUP_FAILED',
-        audit_error: { code: 'CLEANUP_AUDIT_DEADLINE' } }, () => process.disconnect());
+        audit_error: { code: 'CLEANUP_AUDIT_DEADLINE' } }, () => setTimeout(() => process.disconnect(), 1400));
     }, m.input.deadline - Date.now() + 100);
   });`)
   const child = Bun.spawn([fixture.node, "--input-type=module", "--eval", `
@@ -330,7 +330,8 @@ test("Host preserves cleanup audit expiry and observes runtime exit within the g
     assert.equal(runtime.close(), closing);
     await assert.rejects(closing, { code: 'LOGINOM_RUNTIME_CLEANUP_FAILED', audit_error: { code: 'CLEANUP_AUDIT_DEADLINE' } });
     assert.deepEqual(await runtime.exited, { code: 1, signal: null });
-    assert.ok(performance.now() - started < 45000, 'runtime close and exit exceeded 45s');
+    const elapsed = Math.round(performance.now() - started);
+    assert.ok(elapsed < 45000, 'runtime close and exit took ' + elapsed + 'ms');
   `], { stdout: "pipe", stderr: "pipe" })
   const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
   expect({ code, stderr }).toEqual({ code: 0, stderr: "" })

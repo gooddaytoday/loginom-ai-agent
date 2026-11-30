@@ -46,7 +46,8 @@ export type Launch = {
 }
 
 const guardedCloseTimeout = 45_000
-const closeReplyAllowance = 1_000
+const closeReplyAllowance = 2_000
+const exitObservationAllowance = 1_000
 
 type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
@@ -328,28 +329,40 @@ async function superviseProcess(
     if (closing.promise) return closing.promise
     closing.promise = (async () => {
       const started = new Date().toISOString()
-      // Native guarded package close/logout precedes resource close in this mode.
-      // This shutdown allowance does not extend an admitted operation deadline.
-      // The audit cutoff must leave time to deliver the failure and observe exit.
-      const deadline = Date.now() + closeTimeout - (closeTimeout === guardedCloseTimeout ? closeReplyAllowance : 0)
-      const response = await request("close", { deadline }, closeTimeout)
+      const guardedClose = closeTimeout === guardedCloseTimeout
+      const closesAt = performance.now() + closeTimeout
+      let closeTimer: ReturnType<typeof setTimeout> | undefined
+      const expired = guardedClose ? new Promise<undefined>((resolve) => {
+        closeTimer = setTimeout(() => resolve(undefined), closeTimeout)
+      }) : undefined
+      // Guarded audit, IPC delivery and actual exit share the original close budget.
+      const replyTimeout = guardedClose ? closeTimeout - exitObservationAllowance : closeTimeout
+      const deadline = Date.now() + replyTimeout - (guardedClose ? closeReplyAllowance : 0)
+      const response = await request("close", { deadline }, replyTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
             "LOGINOM_RUNTIME_CLEANUP_FAILED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
       const reply = response.result
-      const timer = setTimeout(() => child.kill("SIGKILL"), runtimeExitTimeout)
+      const kill = () => { if (!child.killed) child.kill("SIGKILL") }
+      // Leave time to observe the exit after sending SIGKILL.
+      const killAfter = guardedClose
+        ? Math.max(0, Math.min(runtimeExitTimeout, closesAt - performance.now() - exitObservationAllowance))
+        : runtimeExitTimeout
+      const timer = setTimeout(kill, killAfter)
       try {
-        const outcome = await exited
+        const outcome = expired ? await Promise.race([exited, expired]) : await exited
+        if (!outcome) kill()
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
-        await writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
+        const diagnostic = writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
           version: 1, pid: child.pid, started_at: started, completed_at: new Date().toISOString(),
           request_error: response.error,
           ...(closing.auditError ? { audit_error: closing.auditError } : {}),
           closed_ack: !!reply && typeof reply === "object" && "closed" in reply && reply.closed === true,
-          exit_code: outcome.code, exit_signal: outcome.signal,
+          exit_code: outcome?.code ?? null, exit_signal: outcome?.signal ?? null,
           ...(startupFailure.value ? { startup_failure: startupFailure.value } : {}),
         }) + "\n", { mode: 0o600, flag: "wx" }).catch(() => undefined)
+        await (expired ? Promise.race([diagnostic, expired]) : diagnostic)
         const profiles = await Promise.allSettled(pickerProfiles.map((path) =>
           rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })))
         if (
@@ -358,6 +371,7 @@ async function superviseProcess(
           typeof reply !== "object" ||
           !("closed" in reply) ||
           reply.closed !== true ||
+          !outcome ||
           outcome.code !== 0 ||
           outcome.signal
         )
@@ -365,6 +379,7 @@ async function superviseProcess(
             ? { code: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: closing.auditError } : {})
       } finally {
         clearTimeout(timer)
+        clearTimeout(closeTimer)
       }
     })()
     return closing.promise

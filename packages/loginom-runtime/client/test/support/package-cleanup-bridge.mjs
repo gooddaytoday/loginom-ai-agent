@@ -399,7 +399,7 @@ for(const scenario of ['opened-clean','opened-dirty','opened-uncertain'])
   }
  });
 
-test('managed shutdown records the native connection timeline before closing the browser',async t=>{
+test('managed shutdown captures the native connection timeline before closing the browser',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'connection-timeline-'));
  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
  const samples=[{at:1000,connected:true,reconnecting:false,remote_session:true,local_session:true,restore_prompt:false},
@@ -955,17 +955,29 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
 // rebinds only that already active package; the tab guard stays native.
 const rebindFaults={'reopened-rebind-effect':{effect_possible:true},'reopened-rebind-path':{package_ref:{path:secondPath,persisted:true}},
  'reopened-rebind-document':{document_id:'other-doc'},'reopened-rebind-account':{loginom_account:'foreign'},'reopened-rebind-not-ready':{status:'NOT_READY'}};
-for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepared',...Object.keys(rebindFaults)])
+const stalledRebindAudits={'reopened-stalled-timeline':'native_connection_timeline','reopened-stalled-binding':'reopened_package_cleanup_binding'};
+for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepared',...Object.keys(rebindFaults),...Object.keys(stalledRebindAudits)])
  test('normal shutdown after Save As reopened the package: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-reopened-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const stalledPhase=stalledRebindAudits[scenario];
+  const journalRelease=Promise.withResolvers();
+  let eventsAtBlockedAudit;
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog,reopen:true,
-    rebind:rebindFaults[scenario]??{}};
+    rebind:rebindFaults[scenario]??{},
+    ...(stalledPhase?{connectionTimeline:{samples:[{at:1000,connected:true}]},
+      async afterArtifactRecord(event){
+        if(event.phase!==stalledPhase)return;
+        eventsAtBlockedAudit=[...f.events];
+        await journalRelease.promise;
+      }}:{})};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
    mode:'executor-replay',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
-   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true,
+   ...(stalledPhase==='native_connection_timeline'
+     ?{storageDirectories:{packages:'/test-2',inputs:'/test-2',exports:'/test-2'}}:{})},session);
   const client=new AgentClient({name:'reopened-cleanup',version:'1'});
   try{
    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
@@ -980,6 +992,20 @@ for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepare
    if(scenario==='reopened-reprepared'){
     const again=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path,operation_id:'prepare-reopened'}});
     assert.notEqual(again.isError,true,JSON.stringify(again));
+   }
+   if(stalledPhase){
+    const browser={async close(){f.events.push('window-close');}};
+    const outcome=await closeManagedResources({bridge,client,session,browser},[],{deadline:Date.now()+2000})
+      .then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.deepEqual(eventsAtBlockedAudit?.filter(event=>['package-cleanup','browser-close','window-close'].includes(event)),
+      ['package-cleanup','browser-close','window-close']);
+    assert.equal(f.cleanupOptions.tabTid,f.activeTab);
+    assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
+    assert.equal(outcome?.code,'LOGINOM_RUNTIME_CLEANUP_FAILED');
+    assert.deepEqual(outcome.audit_error,{code:'CLEANUP_AUDIT_DEADLINE'});
+    assert.deepEqual(cleanup.audit_error,outcome.audit_error);
+    return;
    }
    const closed=await bridge.close();
    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
@@ -1005,7 +1031,7 @@ for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepare
    const binding=journal.filter(row=>row.phase==='reopened_package_cleanup_binding');
    assert.equal(binding.length,scenario==='reopened-reprepared'?0:1);
    if(binding.length)assert.equal(binding[0].accepted,accepted);
-  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+  }finally{journalRelease.resolve();await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
 for(const scenario of ['generated-id','reconciled-own','reconciled-older','reconciled-not-admitted','noeffect-retry','validation-retry','changed-document-reconciled',

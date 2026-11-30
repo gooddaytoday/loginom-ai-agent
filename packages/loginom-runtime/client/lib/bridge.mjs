@@ -1082,6 +1082,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         for(const cleanup of [()=>actionRuntime?.closeNodeOperations?.(),()=>actionRuntime?.cleanupServerCache(),()=>recovery.close()]){
           try{await cleanup();}catch{lifecycleCleanupFailed=true;}
         }
+        let timelineAudit, bindingAudit;
         if(config.storageDirectories&&actionRuntime&&!artifactVerificationExpired&&!auditError){
           // Diagnostics are read without the connection guard, including after
           // a disconnect. They never certify package or transport cleanup.
@@ -1102,9 +1103,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               }`,
             }},undefined,{timeout:1000});
             const timeline=parseCapabilityResult(response,{redactor}).output.timeline;
-            if(timeline)await writeCloseAudit({phase:'native_connection_timeline',timeline});
+            if(timeline)timelineAudit={phase:'native_connection_timeline',timeline};
           }catch{ /* Diagnostic availability cannot change shutdown. */ }
         }
+        const writeTimelineAudit=()=>timelineAudit&&writeCloseAudit(timelineAudit).catch(()=>{});
         // MCP cancellation settles the caller before the admitted browser task.
         // Read its final receipt only after that task has left the shared gate.
         if (normalCleanup && session.metadata.workspaceReady !== true
@@ -1209,7 +1211,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const accepted = bound?.status === 'READY' && bound.effect_possible === false && bound.created_draft === false
                     && bound.document_id === prepared.state.document_id && bound.loginom_account === prepared.state.loginom_account
                     && bound.package_ref?.path === packagePath && bound.package_ref.persisted === true;
-                  await writeCloseAudit({phase:'reopened_package_cleanup_binding', package_path:packagePath, accepted, state:bound});
+                  bindingAudit={phase:'reopened_package_cleanup_binding', package_path:packagePath, accepted, state:bound};
                   if (!accepted) return {status:'BLOCKED', reason:'REOPENED_PACKAGE_UNBOUND'};
                   tabTid = bound.workflow_ref.tab_tid;
                 }
@@ -1238,11 +1240,14 @@ export async function createBridge(config, session, { browserTransport: managedB
           persistCleanup=async()=>{
             let receiptSaved=false;
             try {
+              await writeTimelineAudit();
               await saveCleanup();
               receiptSaved=true;
               // Expired verification or terminal audit can still occupy the queue.
-              if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE')
+              if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
+                if(bindingAudit)await writeCloseAudit(bindingAudit);
                 await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+              }
             } catch (error) {
               if (config.acceptanceCleanupPackage) throw error;
               auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
@@ -1266,10 +1271,10 @@ export async function createBridge(config, session, { browserTransport: managedB
           }));
         }
         if (normalCleanup) {
-          // Release the managed window before waiting for the final journal acknowledgement.
+          // Timeline and binding evidence must not delay native or window cleanup.
           if (browserTransportClosed && heldLeases.size === 0) await closeOuterBrowser?.();
           await persistCleanup();
-        }
+        } else if (!cleanup) await writeTimelineAudit();
         // A failed transport close does not prove that an unconfirmed paste has
         // stopped. Retain leases while this process lives; process exit still
         // releases kernel locks and is not cross-process recovery evidence.
