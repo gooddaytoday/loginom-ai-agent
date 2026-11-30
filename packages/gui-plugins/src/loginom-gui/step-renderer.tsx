@@ -88,7 +88,12 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const counters = createMemo(() => {
     const receipt = output()
 
-    return (receipt?.reads ?? []).filter((read) => !ports().some((port) => port.guid === read.portGuid))
+    if (!receipt) return []
+
+    return [
+      ...receipt.ports.filter((port) => !port.details),
+      ...receipt.reads.filter((read) => !receipt.ports.some((port) => port.guid === read.portGuid)),
+    ]
   })
 
   const rowID = createUniqueId()

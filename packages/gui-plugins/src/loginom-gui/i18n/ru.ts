@@ -61,6 +61,7 @@ export const dict = {
   "output.fields": "Столбцы",
   "output.source": "Как получено",
   "output.shown": "Показано {{shown}} из {{total}} строк.",
+  "output.savedPreview": "Сохранённый предпросмотр.",
   "output.sampleLimited": "Для образца до {{target}} строк доступны только показанные строки.",
   "output.sampleTimeout": "Время ожидания образца истекло. Показаны исторические строки.",
   "output.loading": "Загружаем образец…",

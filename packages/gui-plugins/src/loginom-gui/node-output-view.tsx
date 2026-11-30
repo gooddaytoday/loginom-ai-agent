@@ -3,7 +3,7 @@ import { Tabs } from "@opencode/ui/tabs"
 import { usePlugin } from "@opencode/plugin/gui"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { Option } from "effect"
-import { createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import type definition from "./index"
 import { requestSample, type SampleState } from "./node-output/machine"
 import {
@@ -132,17 +132,20 @@ function OutputDialog(props: {
   const ctx = usePlugin<typeof definition>()
   const port = props.port
   const target = Math.min(100, port.rowCount)
-  const historical = (props.delivered ?? []).slice(0, target)
+  const preview = props.delivered === undefined ? port.preview?.sample : undefined
+  const historical = (props.delivered ?? preview ?? []).slice(0, target)
   const columns = port.details?.columns ?? port.preview?.schema
   const [sample, setSample] = createSignal<SampleState>({ kind: "historical" })
 
   if (historical.length < target && columns) onCleanup(requestSample({ load: props.load, update: setSample }))
 
-  const rows = () => {
+  const fresh = createMemo(() => {
     const state = sample()
 
-    return state.kind === "fresh" && state.rows.length >= historical.length ? state.rows.slice(0, target) : historical
-  }
+    return state.kind === "fresh" && state.rows.length >= historical.length ? state.rows.slice(0, target) : undefined
+  })
+
+  const rows = () => fresh() ?? historical
 
   return (
     <ctx.ui.Dialog title={props.output.node?.label || ctx.t("output.title")} size="large">
@@ -155,6 +158,7 @@ function OutputDialog(props: {
         <Tabs.Content value="sample" class="min-w-0 pt-3">
           <p class="mb-2 text-v2-text-text-muted" role="status">
             {ctx.t("output.shown", { shown: rows().length, total: port.rowCount })}
+            <Show when={preview?.length && !fresh()}> {ctx.t("output.savedPreview")}</Show>
             <Show when={props.seen !== undefined && props.seen < port.rowCount}>
               {" "}
               {ctx.t("output.agentSeen", { seen: props.seen ?? 0, total: port.rowCount })}.

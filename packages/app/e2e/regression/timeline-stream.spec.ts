@@ -6,6 +6,7 @@ import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
+import outputEdge from "../fixtures/loginom-node-output-edge.json" with { type: "json" }
 import {
   assistantID,
   assistantMessage,
@@ -3742,3 +3743,123 @@ for (const width of [1280, 390]) {
     }
   })
 }
+
+// Captured through loginomFeedMetadata and withLoginomMetadata on 2e3d0ded02 and #1504 at 15849dd0fa.
+test.describe("Loginom node output review", () => {
+  for (const { name, receipt, count, details } of [
+    {
+      name: "v1 port summary",
+      receipt: outputEdge.base,
+      count: "2400 строк",
+      details: "Выход 1 · строк: 2400, столбцов: 4",
+    },
+    {
+      name: "incomplete cleanup",
+      receipt: outputEdge.cleanup,
+      count: "132 строки",
+      details: "Выход 1 · строк: 132, столбцов: 4",
+    },
+  ]) {
+    test(`shows the confirmed row count in Compact for ${name}`, async ({ page }) => {
+      await setupTimeline(page, {
+        locale: "ru",
+        settings: { newTimeline: true },
+        messages: [
+          userMessage(),
+          assistantMessage([
+            toolPart(
+              "prt_summary_output",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: receipt },
+              },
+            ),
+          ]),
+        ],
+      })
+
+      await expect(page.getByRole("button", { name: "Кратко", exact: true })).toHaveAttribute("aria-pressed", "true")
+      await expect(page.getByText(count, { exact: true })).toBeVisible()
+      await expect(page.getByText(details, { exact: true })).toBeHidden()
+      await page.getByRole("button", { name: "Подробно", exact: true }).click()
+      await expect(page.getByText(details, { exact: true })).toBeVisible()
+    })
+  }
+
+  test("keeps the saved preview when the original rows and fresh sample are unavailable", async ({
+    page,
+  }, testInfo) => {
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width: 1280, height: 920 },
+      settings: { newTimeline: true, timelineDetail: timelinePresets[1].value },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart(
+            "prt_limited_output",
+            "loginom_dock_node_wait",
+            "completed",
+            {},
+            {
+              metadata: { loginom: outputEdge.limited },
+            },
+          ),
+        ]),
+      ],
+    })
+
+    await page.route("**/api/rpc/loginom.node-output/sample*", (route) =>
+      route.fulfill({ json: { output: { kind: "unavailable", reason: "historical_only" } } }),
+    )
+    await page.getByRole("button", { name: "132 строки · 4 столбца" }).click()
+    await expect(page.getByText("Доставленные агенту строки недоступны.")).toBeVisible()
+    await expect(page.getByRole("table", { name: "Строки, которые видел агент" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+
+    const dialog = page.getByRole("dialog")
+    const table = dialog.getByRole("table", { name: "Образец выходных данных" })
+    await expect(
+      dialog.getByText("Для образца до 100 строк доступны только показанные строки.", { exact: false }),
+    ).toBeVisible()
+    await expect(dialog.getByText("Показано 10 из 132 строк.", { exact: false })).toBeVisible()
+    await expect(dialog.getByText("Сохранённый предпросмотр.", { exact: false })).toBeVisible()
+    await expect(dialog.getByText(/Агент видел/)).toHaveCount(0)
+    await expect(table.getByRole("row")).toHaveCount(11)
+    await expect(table.getByRole("cell", { name: "Товар 10", exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("node-output-historical-preview.png"), animations: "disabled" })
+  })
+
+  test("exposes completed output to accessibility tools during a live turn", async ({ page }) => {
+    await setupTimeline(page, {
+      locale: "ru",
+      settings: { newTimeline: true, timelineDetail: timelinePresets[1].value },
+      messages: [
+        userMessage(),
+        assistantMessage(
+          [
+            toolPart(
+              "prt_live_output",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: nodeOutput.sales },
+              },
+            ),
+          ],
+          { completed: false },
+        ),
+      ],
+    })
+
+    await expect(page.getByRole("button", { name: "Остановить", exact: true })).toBeVisible()
+    const disclosure = page.getByRole("button", { name: "132 строки · 4 столбца" })
+    await expect(disclosure).toBeVisible()
+    await disclosure.press("Enter")
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true")
+    await expect(page.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(3)
+  })
+})

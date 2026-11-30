@@ -280,7 +280,10 @@
         "packages/app/e2e/utils/mock-server.ts",
         "packages/session-ui/src/timeline-next/row.tsx",
         "packages/session-ui/src/timeline/session-timeline-row.tsx"
-      ]
+      ],
+      "notes": {
+        "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn."
+      }
     },
     {
       "id": "CAT-24",

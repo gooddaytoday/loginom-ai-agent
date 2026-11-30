@@ -55,6 +55,7 @@ export const dict = {
   "output.fields": "Columns",
   "output.source": "How it was produced",
   "output.shown": "Showing {{shown}} of {{total}} rows.",
+  "output.savedPreview": "Saved preview.",
   "output.sampleLimited": "Only these rows are available for a sample of up to {{target}}.",
   "output.sampleTimeout": "The sample request timed out. Showing the historical rows.",
   "output.loading": "Loading the sample…",
