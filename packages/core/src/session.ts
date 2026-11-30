@@ -15,6 +15,8 @@ import { Bus } from "./bus.js"
 import { Instance } from "./instance/service.js"
 import { Plugin } from "./plugin/service.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { PluginProduct } from "./plugin/product.js"
+import { KV } from "./kv.js"
 import { Database } from "./database/database.js"
 import { SessionProjector } from "./session/projector.js"
 import { SessionMessageTable } from "./session/sql.js"
@@ -46,6 +48,7 @@ import {
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { SessionEvent } from "./session/event.js"
+import type { SessionActivePrompt } from "@opencode/plugin/effect/session"
 import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
@@ -146,6 +149,9 @@ export interface Interface {
   readonly messages: (
     input: SessionStore.MessagesInput,
   ) => Effect.Effect<SessionMessage.Info[], NotFoundError | MessageDecodeError>
+  readonly activePrompt: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<SessionActivePrompt, NotFoundError | MessageDecodeError>
   readonly message: (input: {
     sessionID: SessionSchema.ID
     messageID: SessionMessage.ID
@@ -181,6 +187,10 @@ export interface Interface {
   /** Experimental: {@link Interface.inbox} with files stored in `blob` left as `media:` refs when the session's location enables `experimental.media_blob`. */
   readonly inboxWithRefs: (sessionID: SessionSchema.ID) => Effect.Effect<SessionInbox.MediaInfo[], NotFoundError>
   readonly cancelInbox: (input: InboxItemRef) => Effect.Effect<void, NotFoundError | InboxConflictError>
+  /** Replaces the contents of a still-queued user prompt in its original FIFO position. */
+  readonly editInbox: (
+    input: InboxItemRef & Parameters<Session.Handle["editInbox"]>[1],
+  ) => ReturnType<Session.Handle["editInbox"]>
   readonly steerInbox: (input: InboxItemRef) => Effect.Effect<void, NotFoundError | InboxConflictError>
   readonly queueInbox: (input: InboxItemRef) => Effect.Effect<void, NotFoundError | InboxConflictError>
   /**
@@ -270,6 +280,7 @@ const layer = Layer.effect(
     const app = yield* App.Service
     const database = yield* Database.Service
     const db = database.db
+    const kv = yield* KV.Service
     const bus = yield* Bus.Service
     const projects = yield* Project.Service
     const execution = yield* SessionExecution.Service
@@ -297,6 +308,10 @@ const layer = Layer.effect(
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
         const project = yield* projects.resolve(location.directory)
+        const instructionEntries = yield* PluginProduct.initialInstructions(
+          kv,
+          parent && (yield* InstructionEntry.snapshot(db, parent.id)),
+        )
         const projected = yield* bus
           .publish(
             SessionEvent.Created,
@@ -315,6 +330,7 @@ const layer = Layer.effect(
               metadata: input.metadata ?? parent?.metadata,
               permissions: input.permissions ?? parent?.permissions,
               model: input.model,
+              instructionEntries,
             },
             { location },
           )
@@ -444,6 +460,32 @@ const layer = Layer.effect(
         yield* result.get(input.sessionID)
         return yield* store.messages(input)
       }),
+      activePrompt: Effect.fn("Session.activePrompt")(function* (sessionID) {
+        const session = yield* result.get(sessionID)
+        const steering = yield* SessionInbox.has(db, sessionID, "steer", "user")
+        const [user] = yield* store.messagesWithRefs({ sessionID, type: "user", limit: 1 })
+        if (user?.type !== "user") return { steering, inherited: false, tools: [] }
+        const assistants = yield* store.messagesWithRefs({
+          sessionID,
+          cursor: { id: user.id, direction: "next" },
+          order: "asc",
+          type: "assistant",
+        })
+        return {
+          user: { id: user.id, skills: user.skills, metadata: user.metadata },
+          steering,
+          inherited: !!session.fork && SessionProjector.isForkedMessageID(user.id),
+          tools: assistants.flatMap((message) =>
+            message.type === "assistant"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool" && part.executed !== true && part.state.status === "completed"
+                    ? [{ name: part.name, input: part.state.input }]
+                    : [],
+                )
+              : [],
+          ),
+        }
+      }),
       message: (input) => sessions.forSession(input.sessionID).message(input.messageID),
       messagesWithRefs: Effect.fn("Session.messagesWithRefs")(function* (input) {
         const session = yield* result.get(input.sessionID)
@@ -479,6 +521,7 @@ const layer = Layer.effect(
         return yield* SessionInbox.listWithRefs(db, sessionID)
       }),
       cancelInbox: (input) => sessions.forSession(input.sessionID).cancelInbox(input.inboxID),
+      editInbox: (input) => sessions.forSession(input.sessionID).editInbox(input.inboxID, input),
       steerInbox: (input) => sessions.forSession(input.sessionID).steerInbox(input.inboxID),
       queueInbox: (input) => sessions.forSession(input.sessionID).queueInbox(input.inboxID),
       log: (input) =>
@@ -560,6 +603,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     Job.node,
     SessionEnvironment.node,
     Database.node,
+    KV.node,
     Bus.node,
     Project.node,
     SessionExecution.node,

@@ -3,12 +3,13 @@ import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writ
 import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { pathToFileURL } from "node:url"
 import { buildKeychain } from "../script/build-keychain"
 import { launchNodeHost, NodeHostStartupError } from "../src/node-client"
 import { verifyInstallationResources } from "../src/host"
 import { connectionStore } from "../src/connection/connection-store"
 import { cliCredentials } from "../src/connection/cli-credentials"
-import { stageHeldKnowledge } from "./fixtures/knowledge"
+import { stageHeldKnowledge, stageKnowledgeFixture } from "./fixtures/knowledge"
 import { constants } from "node:fs"
 
 const fixture = { directory: "", entry: "", node: process.env.LOGINOM_AI_AGENT_TEST_NODE ?? "" }
@@ -34,6 +35,160 @@ beforeAll(async () => {
 afterAll(async () => {
   if (fixture.directory) await rm(fixture.directory, { recursive: true, force: true })
 })
+
+test("Desktop keeps write evidence through lost replies, runtime replacement and restart, and allows only matching Stop and Cancel", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "desktop-writes-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  const effects = join(directory, "effects.jsonl")
+  const reconnect = join(directory, "reconnected")
+  const droppedReply = join(directory, "dropped-reply")
+  const entry = join(directory, "drop-reply.mjs")
+  const target = "/fixture/packages/original.lgp"
+  await writeFile(entry, `
+    import {writeFileSync} from 'node:fs';
+    const send = process.send.bind(process);
+    process.send = (message, ...args) => {
+      if (message.result?._meta?.loginomStep?.operationId !== 'undelivered') return send(message, ...args);
+      writeFileSync(${JSON.stringify(droppedReply)}, 'reply dropped after dispatch');
+      return true;
+    };
+    await import(${JSON.stringify(pathToFileURL(fixture.entry).href)});
+  `)
+  await mkdir(join(resources, "runtime/src"), { recursive: true })
+  await mkdir(join(resources, "bin"))
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await stageKnowledgeFixture(resources)
+  await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({}))
+  await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
+    import { randomUUID } from 'node:crypto';
+    import { appendFileSync, existsSync } from 'node:fs';
+    import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
+    const owner = randomUUID(), receipts = new Map();
+    let path, validation;
+    const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
+      retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
+      save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
+    process.on('message', message => {
+      const {operation,input,id} = message;
+      const reply = result => process.send({id,result});
+      if (operation === 'start') {
+        validation=input.validation;
+        reply({protocol:1, generation:input.generation, chat:input.chat, ready:true, checked:validation === true});
+      }
+      if (operation === 'close') process.send({id,result:{closed:true}},()=>process.disconnect());
+      if (operation === 'interrupt') reply({interrupted:true});
+      if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_stop','dock_node_cancel'].map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'write-outcome.prepare') {
+        const intent = writeIntent(input, {document_id:'doc',workflow_ref:{workflow_id:'workflow'},package_ref:{path}},
+          {owner,knownOperation:operationId=>receipts.has(operationId)});
+        if (intent.effect === 'save') intent.baseline.savedDigest = 'a'.repeat(64);
+        reply(intent);
+      }
+      if (operation === 'checkStepState') {
+        if (input.owner !== undefined && input.owner !== owner) return reply('owner_lost');
+        const observed = receipts.get(input.operationId);
+        if (!observed) return reply({state:'unavailable',retryAvailable:false});
+        return reply({state:'observed',retryAvailable:observed.retryAvailable,step:observed,
+          window:{path,modified:false,nodeCount:0,linkCount:0},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown'});
+      }
+      if (operation === 'write-outcome.readback') reply(input.packagePath === ${JSON.stringify(target)} ? 'changed' : 'unavailable');
+      if (operation !== 'call') return;
+      if (input.name === 'dock_prepare') path=input.arguments.package_path;
+      const answer = result => reply({result,recoveryPending:false,writeVerdict:'applied'});
+      if (input.name === 'dock_node_apply') return reply({result:{state:'running'},recoveryPending:true,activeWork:true});
+      if (['dock_node_stop','dock_node_cancel'].includes(input.name)) return answer({control:input.name,id:input.arguments.operation_id});
+      if (input.name !== 'dock_action_run') return answer({path,reconnected:existsSync(${JSON.stringify(reconnect)})});
+      const operationID=input.arguments.operation_id;
+      if (operationID !== 'rejected') appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
+      if (operationID === 'dead') return process.exit(0);
+      if (['partial', 'committed', 'rejected'].includes(operationID)) {
+        receipts.set(operationID, operationID === 'committed' ? step(operationID,'completed')
+          : operationID === 'rejected' ? step(operationID,'not_applied') : step(operationID,'check_required','partial_effect'));
+        return process.send({id,error:'LOGINOM_RUNTIME_FAILED'});
+      }
+      answer({saved:true,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
+    });
+  `)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: "http://127.0.0.1:1/app/", username: "fixture", apiKey: "fixture", password: "" })
+  await store.activate(1)
+  const launch = () => launchNodeHost({ node: fixture.node, entry, root, resources, headless: true, desktopWriteOutcomes: true })
+  let host = await launch()
+  const check = (sessionID = "chat", operationId?: string) => host.request("loginom.write-outcome.check", { sessionID, operationId })
+  const call = (run: string, name: string, args: object = {}, timeout?: number) => host.request("call", { run, name, args,
+    userMessage: "msg_original", invocation: { turn: "msg_current", call: "tool-call" } }, timeout)
+  const write = (operationID: string, run = "one", timeout?: number) => call(run, "dock_action_run", { action_key: "package.save_checkpoint", operation_id: operationID }, timeout)
+  async function prepare(run: string, session: string, path = target) {
+    await host.request("acquire", { run, session })
+    await host.request("scope", { run, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" } })
+    await call(run, "dock_prepare", { intent: "open_package", package_path: path })
+    await host.request("tools", { run })
+  }
+  try {
+    await host.request("connection.ready", {})
+    await prepare("one", "chat")
+    await expect(write("committed")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "committed" } })
+    await expect(write("blocked-first")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await check("chat", "committed")).toMatchObject({ status: "applied", writeID: expect.any(String), operationId: "committed",
+      step: { outcome: "completed", retryAvailable: false, persistence: "saved_through", save: { path: target } } })
+    await expect(write("rejected")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await host.request("checkStepState", { sessionID: "chat", operationId: "rejected" })).toMatchObject({
+      state: "observed", retryAvailable: true, step: { outcome: "not_applied" },
+    })
+    expect(await check("chat", "rejected")).toMatchObject({ status: "not_applied", step: { retryAvailable: true } })
+    await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    const unknown = await check()
+    expect(unknown).toMatchObject({ status: "unknown", writeID: expect.any(String), step: { outcome: "check_required", reason: "partial_effect", retryAvailable: false } })
+    await writeFile(reconnect, "online")
+    await host.request("connection.ready", {})
+    expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
+    expect(await check()).toEqual(unknown)
+    expect(await host.request("checkStepState", { sessionID: "chat", operationId: "partial" })).toMatchObject({
+      state: "observed", retryAvailable: false, step: { outcome: "check_required", reason: "partial_effect" },
+    })
+    await expect(write("partial")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { reason: expect.stringContaining("Прочитайте") } })
+    await prepare("peer", "another-chat")
+    const foreign = await write("blocked-other-chat", "peer").catch((error: unknown) => error)
+    expect(foreign).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
+    expect(foreign).not.toHaveProperty("details.operationId")
+    expect(await check("another-chat")).toEqual({ status: "unknown" })
+    await prepare("other", "third-chat", "/fixture/packages/different.lgp")
+    expect(await write("unrelated", "other")).toMatchObject({ saved: true })
+    await expect(write("undelivered", "other", 2_000)).rejects.toThrow("LOGINOM_HOST_TIMEOUT")
+    expect(await readFile(droppedReply, "utf8")).toBe("reply dropped after dispatch")
+
+    const controlPath = "/fixture/packages/control.lgp"
+    await prepare("control", "control-chat", controlPath)
+    expect(await call("control", "dock_node_apply", { operation_id: "apply" })).toMatchObject({ state: "running" })
+    for (const name of ["dock_node_stop", "dock_node_cancel"]) {
+      await expect(call("control", name, { operation_id: "unrelated" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      expect(await call("control", name, { operation_id: "apply" })).toMatchObject({ control: name, id: "apply" })
+    }
+    await expect(write("blocked-after-control", "control")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+
+    await expect(write("dead", "other")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await check("third-chat", "dead")).toMatchObject({ status: "unknown", readback: "unavailable" })
+    await host.request("release", { run: "other" })
+    await prepare("replacement", "third-chat", "/fixture/packages/different.lgp")
+    await expect(call("replacement", "dock_node_cancel", { operation_id: "dead" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await expect(write("blocked-replacement", "replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await host.close()
+    host = await launch()
+    await host.request("connection.ready", {})
+    expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String), readback: "changed" })
+    expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
+    expect(await check("third-chat", "undelivered")).toMatchObject({ status: "applied", step: { outcome: "completed", persistence: "saved_through" } })
+    await prepare("one", "chat")
+    expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
+    await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
+      .toEqual(["committed", "partial", "unrelated", "undelivered", "dead"])
+  } finally {
+    await host.close()
+  }
+}, 30_000)
 
 test.each(["rejected", "invalid"])(
   "failed host startup confirms cleanup and exit before rejecting: %s",
@@ -108,6 +263,8 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   try {
     expect(host.alive).toBe(true)
     expect(await host.request("connection.status", {})).toMatchObject({ state: "unconfigured", generation: 0 })
+    expect(await host.request("window.show", { sessionID: "ses_missing" })).toBe("no-window")
+    expect(await host.request("window.place", { sessionID: "ses_missing", bounds: { x: 10, y: -20, width: 800, height: 600 } })).toBe("no-window")
     // Await IPC directly: the Bun rejection matcher can stall the Windows message loop.
     const dashboardError = await host
       .request("dashboard.read", {
@@ -134,6 +291,135 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   expect(host.alive).toBe(false)
   expect(await host.exited).toEqual({ code: 0, signal: null })
   await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
+}, 15_000)
+
+test("package recheck finds another conversation and reports incomplete observations", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "package-recheck-"))
+  const resources = join(directory, "resources")
+  const root = join(directory, "profile")
+  const stateFile = join(directory, "packages.json")
+  const startupGate = join(directory, "startup-release")
+  const packagePath = "/user/shared/plan.lgp"
+  const writer = "ses_writer"
+  const reader = "ses_reader"
+  const writerChat = createHash("sha256").update(writer).digest("hex")
+  const starting = "ses_starting"
+  const startingChat = createHash("sha256").update(starting).digest("hex")
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+  await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    let writer = false;
+    let admitted = false;
+    const packagePath = ${JSON.stringify(packagePath)};
+    process.on('message', m => {
+      const send = result => process.send({id:m.id,result});
+      switch (m.operation) {
+        case 'start': {
+          writer = m.input.chat === ${JSON.stringify(writerChat)};
+          const ready = () => send({protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true});
+          if (m.input.chat !== ${JSON.stringify(startingChat)}) return ready();
+          const gate = ${JSON.stringify(startupGate)};
+          writeFileSync(gate + '.entered', '');
+          const timer = setInterval(() => {
+            if (!existsSync(gate)) return;
+            clearInterval(timer);
+            ready();
+          }, 5);
+          return;
+        }
+        case 'call':
+          if (writer && !admitted) return process.send({id:m.id,error:'LOGINOM_INPUT_INVALID'});
+          return send({result:{content:[],_meta:{existing:true,loginomFields:{verificationStale:true}}}, recoveryPending:false,
+            ...(!writer && {packagePath})});
+        case 'admit': admitted = true; return send([]);
+        case 'packageAccess': {
+          const state = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
+          if (writer && state.silent) return;
+          return send(writer
+            ? {packages:state.writer ? [{path:state.writer,readOnly:false}] : []}
+            : {packages:[{path:packagePath,readOnly:!state.writable}],lockMarker:state.marker});
+        }
+        case 'interrupt': return send({interrupted:true});
+        case 'close': return process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
+      }
+    });
+  `)
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({
+    generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "", password: "",
+  })
+  await store.activate(1)
+  const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: true })
+  const recheck = (path = packagePath) => host.request("package.recheck", { sessionID: reader, packagePath: path })
+  const setPackages = (writer: string | null, marker: string, writable = false, silent = false) =>
+    writeFile(stateFile, JSON.stringify({ writer, marker, writable, silent }))
+  const prepare = async (session: string) => {
+    await host.request("acquire", { run: session, session })
+    await host.request("scope", {
+      run: session, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+    })
+    try {
+      return await host.request("call", {
+        run: session,
+        name: "dock_prepare",
+        args: {},
+        userMessage: "msg_original",
+        ...(session === writer && {
+          admissions: [{ userMessage: "msg_early", files: [{ name: "data.csv", data: "YQ==" }] }],
+        }),
+      })
+    } finally {
+      await host.request("release", { run: session })
+    }
+  }
+  try {
+    await host.request("connection.ready", {})
+    expect(await recheck()).toEqual({ packagePath, kind: "unavailable" })
+    await setPackages(packagePath, "present")
+    await prepare(writer)
+    const owned = { packagePath, kind: "other_conversation", sessionId: writer }
+    expect(await prepare(reader)).toEqual({
+      content: [],
+      _meta: { existing: true, loginomFields: { verificationStale: true, packageAccess: owned } },
+    })
+    const pending = prepare(starting)
+    try {
+      const signal = AbortSignal.timeout(2_000)
+      while (!(await Bun.file(startupGate + ".entered").exists())) {
+        signal.throwIfAborted()
+        await Bun.sleep(5)
+      }
+      const timeout = Promise.withResolvers<undefined>()
+      const timer = setTimeout(() => timeout.resolve(undefined), 2_000)
+      try {
+        expect(await Promise.race([recheck(), timeout.promise])).toEqual(owned)
+      } finally {
+        clearTimeout(timer)
+      }
+    } finally {
+      await writeFile(startupGate, "")
+      await pending
+    }
+
+    await setPackages(packagePath, "present", false, true)
+    expect(await recheck()).toEqual({ packagePath, kind: "read_only", lockMarker: "present", ownWindowsChecked: false })
+    await setPackages("/another-folder/plan.lgp", "present")
+    expect(await recheck()).toEqual({ packagePath, kind: "other_loginom_session" })
+    await setPackages(null, "not_observed")
+    expect(await recheck()).toEqual({ packagePath, kind: "read_only", lockMarker: "not_observed" })
+    await setPackages(null, "unknown", true)
+    expect(await recheck()).toEqual({ packagePath, kind: "writable" })
+    const otherPath = "/user/other.lgp"
+    const unrelated = await recheck(otherPath)
+    expect(unrelated).toEqual({ packagePath: otherPath, kind: "unavailable" })
+  } finally {
+    await host.close()
+  }
 }, 15_000)
 
 test("host startup permits readiness after 30 seconds and still closes completely", async () => {

@@ -1,218 +1,416 @@
-import { isSessionNotFoundError } from "@opencode/client/promise"
+import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
+import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
-  PackageActionReply,
-  PackageCloseRecord,
-  PackageSnapshot,
-  packageStateRpc,
-} from "@loginom-ai-agent/loginom-agent/package-state-contract"
-import type { Plugin } from "@opencode/plugin/gui"
-import { BeforeSessionClose, BuiltinSlot, type SessionCloseTarget } from "@opencode/plugin/gui/builtin"
-import { Button } from "@opencode/ui/button"
-import { useDialogLayer } from "@opencode/ui/context/dialog"
-import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+  builtinContext,
+  BuiltinProviderSetup,
+  ComposerAddItem,
+  Page,
+  QuestionRenderer,
+  subscribeBuiltinDeepLinks,
+  type ComposerAddInput,
+  type ProviderSetupProps,
+} from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createSignal, onCleanup, Show } from "solid-js"
+import { createSignal, lazy, onCleanup, Show, Suspense, type Accessor, type Setter } from "solid-js"
+import { unwrap } from "solid-js/store"
+import closeConversation from "./close-conversation"
+import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
+import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
+import { remember } from "./package-model"
+import { watchPackageSelection } from "./package-selection"
+import { LoginomRepeatDock } from "./repeat-dock"
+import { registerStartScreen } from "./start-screen"
+import setupSteps from "./step-renderer"
+import { registerSystemProxy } from "./system-proxy"
+import windowSetup from "./window-renderer"
 
-type Context = Parameters<Plugin.Setup<typeof definition>>[0]
+const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
-type Decision = "save" | "discard"
-
-const readSnapshot = Schema.decodeUnknownPromise(PackageSnapshot)
-
-const readReply = Schema.decodeUnknownPromise(PackageActionReply)
-
-const isMissingRpc = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.method_not_found") }))
-
-const readRecord = Schema.decodeUnknownOption(Schema.Struct({ lastClose: PackageCloseRecord }))
-
-const packageName = (path: string) => path.split(/[/\\]/).pop() ?? path
+function packageInput(selection: PackageSelection): PackageInput {
+  return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
+}
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  const closing = new Set<string>()
-  const { signal } = ctx
+  setupSteps(ctx)
+  closeConversation(ctx)
+  registerStartScreen(ctx)
+  windowSetup(ctx)
 
-  const check = async (target: SessionCloseTarget) => {
-    const server = ctx.servers.get(target.server)
+  const ModelServer = lazy(() => import("./model-server"))
 
-    if (!server) return true
+  ctx.add(BuiltinProviderSetup, {
+    id: "loginom-own-model-server",
+    get title() {
+      return ctx.t("modelServerTitle")
+    },
+    matchesProvider: isModelServerID,
+    async preferFirst(client, directory, signal, report, listen) {
+      const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
 
-    const session = await (server.data.session.get(target.sessionID) ??
-      server.client.session.get({ sessionID: target.sessionID }, { signal }))
+      if (signal.aborted) return
 
-    if (signal.aborted) return false
-    const options = { location: session.location, signal }
-    const input = { sessionID: target.sessionID }
+      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
+      let revision = 0
 
-    const state = await server.client
-      .rpc(packageStateRpc)
-      .snapshot(input, options)
-      .then(readSnapshot)
-      .catch((error) => {
-        if (isMissingRpc(error)) return
-        throw error
+      const refresh = async () => {
+        const requested = ++revision
+
+        const result = await client().rpc(ModelServerRpc).catalogAvailable(
+          {},
+          {
+            location: directory ? { directory } : undefined,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+          },
+        )
+
+        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
+      }
+
+      const unsubscribe = listen((event) => {
+        if (event.type === "server.connected") return void refresh().catch(() => undefined)
+
+        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
+
+        if (!isAvailability(event.data)) return
+
+        revision++
+        report(!event.data.available)
       })
 
-    if (signal.aborted) return false
+      signal.addEventListener("abort", unsubscribe, { once: true })
 
-    if (!state || state.open === false) return true
+      await refresh()
+    },
+    removal: {
+      get title() {
+        return ctx.t("modelServerRemove")
+      },
+      async run(client, provider, directory, signal) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("modelServerRemove"),
+          description: ctx.t("modelServerRemoveConfirm", { server: provider.name }),
+          confirm: ctx.t("modelServerRemove"),
+          danger: true,
+        })
 
-    if (state.open !== true || state.modified === null) return failure(ctx, "close.stateFailed")
+        if (!confirmed || signal.aborted) return false
 
-    const close = (decision: Decision | "clean") =>
-      server.client
-        .rpc(packageStateRpc)
-        .close({ ...input, path: state.path, decision }, options)
-        .then(readReply)
+        try {
+          const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
 
-    if (!state.modified) {
-      const result = await close("clean").catch(() => undefined)
+          while (!signal.aborted) {
+            const result = await client
+              .rpc(ModelServerRpc)
+              .remove(
+                { providerID: provider.id },
+                {
+                  location: directory ? { directory } : undefined,
+                  signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+                },
+              )
 
-      return !signal.aborted && (result?.status === "closed" || failure(ctx, "close.failed"))
-    }
+            if (result.ok) return true
 
-    return ask(ctx, {
-      name: state.path === null ? ctx.t("close.untitledPackage") : packageName(state.path),
-      title: session.title?.trim() || ctx.t("close.untitledConversation"),
-      path: state.path,
-      close,
-    })
+            if (result.issue !== "modelServerRemoveProfileFailed") break
+
+            if (signal.aborted) return false
+
+            const retry = await ctx.dialogs.confirm({
+              title: ctx.t("modelServerRemoveProfileFailed"),
+              confirm: ctx.t("modelServerRemoveRetry"),
+            })
+
+            if (!retry) return false
+          }
+        } catch {}
+
+        if (!signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("modelServerRemoveFailed") })
+
+        return false
+      },
+    },
+    render: bindPlugin((props: ProviderSetupProps) => (
+      <Suspense>
+        <ModelServer {...props} />
+      </Suspense>
+    )),
+  })
+
+  const Settings = lazy(() => import("./page"))
+  const Catalog = lazy(() => import("./catalog-page"))
+  const Picker = lazy(() => import("./package-picker"))
+  const Packages = lazy(() => import("./packages-page"))
+  const history = ctx.stores.recent
+  const [connectionCheck, setConnectionCheck] = createSignal(0)
+  const [selected, setSelected] = createSignal<PackageSelection>()
+  const [actions, setActions] = createSignal<readonly PackageAction[]>([])
+  const drafts = new WeakMap<object, [Accessor<PackageSelection | undefined>, Setter<PackageSelection | undefined>]>()
+
+  const draftPackage = (draft: ComposerAddInput["draft"]) => {
+    const existing = drafts.get(draft)
+
+    if (existing) return existing
+    const selection = createSignal<PackageSelection>()
+    drafts.set(draft, selection)
+
+    return selection
   }
 
-  ctx.add(BeforeSessionClose, {
-    async check(target) {
-      const key = `${target.server}\n${target.sessionID}`
+  function open(options: {
+    action?: PackageAction
+    showPage?: () => void
+    upload?: true
+    file?: File
+    select?: (input: PackageSelection) => void
+  }) {
+    ctx.dialogs.open((dialog) => (
+      <Suspense>
+        <Picker
+          title={
+            options.action
+              ? ctx.t("packages.actionTitle", { action: options.action.title })
+              : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
+          }
+          upload={!!options.upload}
+          initialFile={options.file}
+          acceptsFile={options.action?.acceptsFile ?? !options.action}
+          recent={(account) => history.value.accounts[account] ?? []}
+          refreshSelection={() => setConnectionCheck((value) => value + 1)}
+          close={dialog.close}
+          showPage={options.showPage}
+          select={(input) => {
+            if (input.kind === "loginom") {
+              history.update((draft) => {
+                const usage = {
+                  package: input.package,
+                  usedAt: Date.now(),
+                }
 
-      if (closing.has(key)) return false
-      closing.add(key)
+                const recent = options.action ? { ...usage, action: options.action.title } : usage
+                const account = input.connection.key
+                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+              })
+            }
 
-      try {
-        return await check(target)
-      } catch (error) {
-        if (signal.aborted) return false
+            dialog.close()
+            options.action?.run(packageInput(input))
+            options.select?.(input)
+          }}
+        />
+      </Suspense>
+    ))
+  }
 
-        if (isSessionNotFoundError(error)) return true
+  const upload = (file?: File) => open({ upload: true, file, select: setSelected })
 
-        return failure(ctx, "close.stateFailed")
-      } finally {
-        closing.delete(key)
-      }
+  const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
+    open({ select: (selection) => select(packageInput(selection)), showPage })
+
+  ctx.provide(PackagePicker, {
+    open: (action) => open({ action }),
+    pick,
+    register(action) {
+      setActions((list) => [...list.filter((item) => item.id !== action.id), action])
+
+      return () => setActions((list) => list.filter((item) => item !== action))
     },
   })
 
-  ctx.add(BuiltinSlot, {
-    at: "session.timeline.end",
-    render: (input) => {
-      const record = () => {
-        const current = input.session
-        const loginom = current.server.data.session.get(current.id)?.metadata?.loginom
-
-        return Option.getOrUndefined(readRecord(loginom))?.lastClose
-      }
+  ctx.add(ComposerAddItem, {
+    get title() {
+      return ctx.t("packages.pickFromLoginom")
+    },
+    icon: "file-document",
+    run({ draft, openPage }) {
+      open({ select: draftPackage(draft)[1], showPage: () => openPage("packages") })
+    },
+    renderSelection({ draft, openPage }) {
+      const [selection, setSelection] = draftPackage(draft)
+      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), connectionCheck)
 
       return (
-        <Show when={record()}>
-          {(value) => {
-            const label = () => {
-              const decision = value()
+        <Show when={guard.visible()}>
+          {(item) => {
+            const name = () => {
+              const input = item()
 
-              return decision.decision === "save"
-                ? ctx.t("close.savedNote", { package: packageName(decision.path) })
-                : ctx.t("close.discardedNote")
+              return input.kind === "loginom" ? input.package.name : input.file.name
             }
 
-            return <p class="mx-auto w-full max-w-session px-4 py-2 text-center text-text-weak">{label()}</p>
+            return (
+              <div class="flex min-w-0 items-center gap-2 rounded-lg border border-border-weak-base px-2 py-1">
+                <ctx.ui.Icon name="file-document" />
+                <span class="min-w-0 flex-1 truncate" title={name()}>{name()}</span>
+                <ctx.ui.Button onClick={() => { setSelected(item()); openPage("packages") }}>
+                  {ctx.t("packages.diagram")}
+                </ctx.ui.Button>
+                <ctx.ui.Button aria-label={ctx.t("packages.removeSelection")} onClick={() => setSelection(undefined)}>
+                  <ctx.ui.Icon name="close" />
+                </ctx.ui.Button>
+              </div>
+            )
           }}
         </Show>
       )
     },
   })
-}
+  ctx.add(Page, {
+    id: "packages",
+    get title() {
+      return ctx.t("packages.title")
+    },
+    render: () => {
+      const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
 
-function failure(ctx: Context, message: "close.stateFailed" | "close.failed") {
-  ctx.toast.show({ variant: "error", title: ctx.t(message), description: ctx.t("close.keptOpen") })
+      return (
+        <Suspense>
+          <Packages
+            selected={guard.visible()}
+            actions={actions()}
+            choose={() => open({ select: setSelected })}
+            upload={upload}
+            run={async (action, selection) => {
+              if (!(await guard.verify(selection)) || selected() !== selection) return
+              const { package: entry, connection } = selection
+              history.update((draft) => {
+                const items = draft.accounts[connection.key]
 
-  return false
-}
+                if (items?.some((item) => item.package.path === entry.path))
+                  draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+              })
 
-function ask(
-  ctx: Context,
-  input: {
-    name: string
-    path: string | null
-    title: string
-    close: (decision: Decision) => Promise<typeof PackageActionReply.Type>
-  },
-) {
-  const answer = Promise.withResolvers<boolean>()
-  const cancel = () => answer.resolve(false)
-  ctx.signal.addEventListener("abort", cancel, { once: true })
-
-  ctx.dialogs.open((dialog) => {
-    const layer = useDialogLayer()
-    const [busy, setBusy] = createSignal(false)
-    let dismissed = false
-    onCleanup(() => {
-      dismissed = true
-      cancel()
-    })
-
-    const choose = async (decision: Decision) => {
-      if (busy()) return
-      setBusy(true)
-      const reply = await input.close(decision).catch(() => undefined)
-
-      if (dismissed || layer?.closing() || ctx.signal.aborted) return
-
-      const savedPath = reply?.lastSave?.path
-      const saved = savedPath && (input.path === null ? savedPath.endsWith(".lgp") : savedPath === input.path)
-
-      if (reply?.status === "closed" && (decision === "discard" || saved)) {
-        answer.resolve(true)
-        dialog.close()
-
-        return
-      }
-
-      void ctx.dialogs.alert({
-        title: ctx.t(decision === "save" ? "close.saveFailed" : "close.failed"),
-        description: ctx.t("close.keptOpen"),
-      })
-      cancel()
-      dialog.close()
-    }
-
-    return (
-      <Dialog fit preventBackdropDismiss={busy()} containerClass="!max-w-[calc(100vw-32px)]">
-        <DialogHeader hideClose>
-          <DialogTitleGroup
-            title={ctx.t("close.title")}
-            description={ctx.t("close.message", { package: input.name, conversation: input.title })}
+              action.run(packageInput(selection))
+            }}
           />
-        </DialogHeader>
-        <DialogBody>
-          <div class="flex flex-wrap items-center gap-2 px-4 pb-4">
-            <Button variant="contrast" disabled={busy()} onClick={() => choose("save")}>
-              {ctx.t("close.save")}
-            </Button>
-            <Button variant="neutral" disabled={busy()} onClick={() => choose("discard")}>
-              {ctx.t("close.discard")}
-            </Button>
-            <Button variant="ghost" autofocus disabled={busy()} onClick={() => dialog.close()}>
-              {ctx.t("close.cancel")}
-            </Button>
-            <Show when={busy()}>
-              <span class="w-full text-text-weak" role="status">
-                {ctx.t("close.pending")}
-              </span>
-            </Show>
-          </div>
-        </DialogBody>
-      </Dialog>
-    )
+        </Suspense>
+      )
+    },
   })
 
-  return answer.promise.finally(() => ctx.signal.removeEventListener("abort", cancel))
+  ctx.add(Page, {
+    id: "catalog",
+    nav: {},
+    get title() {
+      return ctx.t("catalog.title")
+    },
+    render: () => (
+      <Suspense>
+        <Catalog />
+      </Suspense>
+    ),
+  })
+
+  const Instructions = lazy(() => import("./instructions"))
+
+  ctx.add(SettingsPage, {
+    id: "loginom",
+    icon: "arrow-up-right",
+    get title() {
+      return ctx.t("title")
+    },
+    render: () => (
+      <Suspense>
+        <Settings />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(SettingsPage, {
+    id: "instructions",
+    icon: "file-document",
+    get title() {
+      return ctx.t("instructionsTitle")
+    },
+    render: () => (
+      <Suspense>
+        <Instructions />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(QuestionRenderer, {
+    matches: (request) => request.metadata?.loginomRepeat === true,
+    render: (props) => <LoginomRepeatDock {...props} />,
+  })
+
+  if (!ctx.desktop) return
+
+  registerSystemProxy(ctx)
+
+  const Dashboard = lazy(() => import("./dashboard"))
+  const router = builtinContext(ctx).router
+
+  const [store, setStore] = ctx.storage.memory<{ dashboard: DashboardState }>("dashboard", {
+    initial: { dashboard: { nextAttempt: 1 } },
+  })
+
+  const dashboard: DashboardStore = {
+    state: () => store.dashboard,
+    dispatch(event) {
+      const previous = unwrap(store.dashboard)
+      const next = transitionDashboard(previous, event)
+
+      if (next === previous) return
+
+      setStore((draft) => {
+        draft.dashboard = next
+      })
+
+      return next
+    },
+  }
+
+  ctx.add(Page, {
+    id: "dashboard",
+    get title() {
+      return ctx.t("dashboard")
+    },
+    render: () => (
+      <Suspense>
+        <Show
+          when={dashboard.state().current?.link}
+          keyed
+          fallback={
+            <p class="p-4" role="status">
+              {ctx.t("dashboardOpenStudio")}
+            </p>
+          }
+        >
+          {(link) => <Dashboard link={link} dashboard={dashboard} />}
+        </Show>
+      </Suspense>
+    ),
+  })
+
+  onCleanup(subscribeBuiltinDeepLinks(dashboardLinkChannel, (data) => {
+    const decoded = decodeLink(data)
+
+    if (Option.isNone(decoded)) return
+
+    const link = decoded.value
+
+    if ("code" in link) {
+      const issue =
+        link.code === "DASHBOARD_SNAPSHOT_UNAVAILABLE" || link.code === "DASHBOARD_SNAPSHOT_INVALID"
+          ? "dashboardSnapshotGone"
+          : link.code === "LOGINOM_CONFIG_REQUIRED"
+            ? "dashboardConnect"
+            : "dashboardOpenFailed"
+
+      if (router.path().split("?")[0] === `/page/${ctx.id}/dashboard`) {
+        if (dashboard.dispatch({ type: "link.failed", id: link.id, issue })) return
+      }
+
+      ctx.toast.show({ variant: "error", title: ctx.t(issue) })
+
+      return
+    }
+
+    dashboard.dispatch({ type: "link.opened", link })
+    router.openPage("dashboard")
+  }))
 }
 
 export default setup

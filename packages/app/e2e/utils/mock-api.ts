@@ -32,6 +32,7 @@ const Query = Schema.Struct({
   parentID: Schema.optional(Schema.String),
   archived: Schema.optional(Schema.String),
   search: Schema.optional(Schema.String),
+  searchField: Schema.optional(Schema.Literals(["title", "project", "prompt"])),
   order: Schema.optional(Schema.String),
   cursor: Schema.optional(Schema.String),
   limit: Schema.optional(Schema.NumberFromString),
@@ -52,9 +53,26 @@ export class MockNotFound extends Schema.TaggedError<MockNotFound>()("MockNotFou
   message: Schema.String,
 }) {}
 
+export class MockSessionNotFound extends Schema.TaggedError<MockSessionNotFound>()("SessionNotFoundError", {
+  sessionID: Schema.String,
+  message: Schema.String,
+}) {}
+
 export class MockBadRequest extends Schema.TaggedError<MockBadRequest>()("MockBadRequest", {
   message: Schema.String,
 }) {}
+
+export class MockInboxConflict extends Schema.TaggedError<MockInboxConflict>()(
+  "ConflictError",
+  { resource: Schema.String, message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+export class MockMessageNotFound extends Schema.TaggedError<MockMessageNotFound>()(
+  "MessageNotFoundError",
+  { sessionID: Schema.String, messageID: Schema.String, message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
 
 export class MockInternal extends Schema.TaggedError<MockInternal>()("MockInternal", {
   message: Schema.String,
@@ -94,12 +112,12 @@ export class MockUnsupported extends Schema.TaggedError<MockUnsupported>()("Mock
   message: Schema.String,
 }) {}
 
-const Unsupported = MockUnsupported.pipe(HttpApiSchema.status(501))
-
 export class MockRpcError extends Schema.TaggedError<MockRpcError>()("RpcError", {
   type: Schema.String,
   message: Schema.String,
 }) {}
+
+const Unsupported = MockUnsupported.pipe(HttpApiSchema.status(501))
 
 const PersistentPtyUnavailable = MockServiceUnavailable.pipe(HttpApiSchema.status(503))
 
@@ -364,7 +382,7 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.get("sessionList", "/api/session", {
       query: Query,
       success: Json,
-      error: MockBadRequest.pipe(HttpApiSchema.status(400)),
+      error: [MockBadRequest.pipe(HttpApiSchema.status(400)), MockInternal.pipe(HttpApiSchema.status(500))],
     }),
   )
   .add(HttpApiEndpoint.post("sessionCreate", "/api/session", { payload: JsonPayload, success: Json }))
@@ -374,14 +392,14 @@ const Group = HttpApiGroup.make("mock")
       params: { rpcID: Schema.String, method: Schema.String },
       payload: JsonPayload,
       success: Json,
-      error: MockRpcError.pipe(HttpApiSchema.status(400)),
+      error: [Unsupported, MockServiceUnavailable.pipe(HttpApiSchema.status(503)), MockRpcError.pipe(HttpApiSchema.status(400))],
     }),
   )
   .add(
     HttpApiEndpoint.get("sessionGet", "/api/session/:sessionID", {
       params: SessionParams,
       success: Json,
-      error: MockNotFound.pipe(HttpApiSchema.status(404)),
+      error: MockSessionNotFound.pipe(HttpApiSchema.status(404)),
     }),
   )
   .add(
@@ -491,10 +509,19 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.put("sessionInboxEdit", "/api/session/:sessionID/inbox/:inboxID", {
+      params: { ...SessionParams, inboxID: Schema.String },
+      payload: JsonPayload,
+      success: NoContent,
+      error: MockInboxConflict,
+    }),
+  )
+  .add(
     HttpApiEndpoint.patch("sessionInboxUpdate", "/api/session/:sessionID/inbox/:inboxID", {
       params: { ...SessionParams, inboxID: Schema.String },
       payload: Schema.Struct({ delivery: Schema.Literals(["steer", "queue"]) }),
       success: NoContent,
+      error: MockInboxConflict,
     }),
   )
   .add(
@@ -554,7 +581,7 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.get("messageGet", "/api/session/:sessionID/message/:messageID", {
       params: { ...SessionParams, messageID: Schema.String },
       success: Json,
-      error: MockNotFound.pipe(HttpApiSchema.status(404)),
+      error: MockMessageNotFound,
     }),
   )
   .add(

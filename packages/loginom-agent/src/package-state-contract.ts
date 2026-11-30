@@ -13,6 +13,7 @@ const stateProperties = {
   path,
   modified: { type: ["boolean", "null"] },
   modifiedDetectedAt: { type: ["integer", "null"] },
+  staleForSeconds: { type: ["integer", "null"], minimum: 0 },
   lastSave: { anyOf: [lastSave, { type: "null" }] },
 } as const
 const state = {
@@ -43,6 +44,7 @@ export const PackageSnapshot = Schema.Struct({
   modified: Schema.NullOr(Schema.Boolean),
   modifiedDetectedAt: Schema.NullOr(Schema.Int),
   lastSave: Schema.NullOr(SaveReceipt),
+  staleForSeconds: Schema.optional(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
 })
 
 export const PackageActionReply = Schema.Struct({

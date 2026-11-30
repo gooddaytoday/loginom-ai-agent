@@ -122,6 +122,8 @@ createKeyed(ctx.use(Changes), (changes) =>
 
 ### The routed session
 
+Built-in window plugins can register `BeforeSessionClose` to check the conversation a user is closing or deleting. Returning false keeps it open. The `session.timeline.end` built-in slot shows content below the messages.
+
 ```mermaid
 flowchart LR
   route["route: A → B → A"] --> objects["MountedSession objects: A₁, B₁, A₂"]
@@ -158,10 +160,6 @@ ctx.add(Command, () => ({
   run: () => ctx.screen.current()?.composer.attach({ type: "file", path: "README.md" }),
 }))
 ```
-
-Built-in window plugins can register `BeforeSessionClose` to check the conversation a user is closing or deleting.
-Returning false keeps it open. Use `BuiltinSlot` with `session.timeline.end` to show a contribution below the messages.
-
 
 ### Referencing a subject
 
@@ -210,7 +208,15 @@ Built-in window plugins can import `ToolRenderer` from `@opencode/plugin/gui/bui
 `ctx.add(ToolRenderer, { tool, title, separate, render })` in setup for a tool they own. The host rejects native or
 already registered tool names and withdraws the renderer when the plugin unloads. `separate: true` gives visible calls
 their own row in grouped timelines. The renderer receives live data, including partial input. The timeline shows a tool
-error card if rendering throws and retries rendering at the next call status.
+error card if rendering throws and retries rendering at the next call status. An exact tool name takes priority over
+namespace prefixes ending in `*`. Use `matches(status, metadata)` to restrict rendering, labels and separation to
+the calls the contribution can present. A renderer can provide `handlesFailure(metadata)` to render failures with the
+facts it understands. The host keeps the standard error card for other failures.
+
+Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
+`session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
+compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
@@ -274,10 +280,16 @@ SDK icon fields take an `IconName` from `@opencode/plugin/gui`: the names of the
 | [`ComposerPill`](../plugin/src/gui/registries.ts)    | window  | A pill in the row above a session's composer, optionally opening a menu of rows or a popover of your own content                                                                                                                     |
 | [`CodeBlock`](../plugin/src/gui/registries.ts)       | window  | Your UI in place of the highlighted code of complete fenced code blocks of the languages you list, such as a diagram or a table                                                                                                      |
 | [`CodeBlockAction`](../plugin/src/gui/registries.ts) | window  | A button beside the Copy button of complete fenced code blocks of the languages you list, such as "Run in terminal"                                                                                                                  |
-| [`Slot`](../plugin/src/gui/registries.ts)            | window  | Content for `window.bottom`, `session.header`, `session.location.menu`, `session.panel.end`; built-ins also fill `session.location.workspace`, `session.location.branch.menu` and `session.location.path.menu` through `BuiltinSlot` |
+| [`Slot`](../plugin/src/gui/registries.ts)            | window  | Content for `window.bottom`, `session.header`, `session.location.menu`, `session.panel.end`; built-ins also fill the [built-in slots](../plugin/src/gui/builtin.ts) |
 | [`Style`](../plugin/src/gui/registries.ts)           | window  | CSS imported with `?inline`                                                                                                                                                                                                          |
 | [`Theme`](../plugin/src/gui/registries.ts)           | window  | A color theme in the app's theme file format, listed in Settings › Appearance › Theme                                                                                                                                                |
 | [`MenubarItem`](../plugin/src/gui/main.ts)           | main    | An item of the native app menu                                                                                                                                                                                                       |
+
+`BuiltinSlot` has separate draft-screen slots: `session.new.heading`, `session.new.composer.placeholder`,
+`session.new.composer.project`, `session.new.composer.add.menu` and `session.new.below`. Render Add-menu rows with
+`ctx.ui.MenuItem`. In `session.new.below`, `insertPrompt(text, origin)` replaces the draft text without submitting it;
+`onStarted` reports the captured origin once the draft becomes a session. Use a plugin-prefixed origin and dispose
+the listener with the contribution.
 
 `session.location.menu` contributes items after the project menu's location details. It receives the owning `screen`,
 the live `session`, and `shown`; keep data subscriptions active only while `shown` is true. Loading headers without an
@@ -338,21 +350,34 @@ to the displayed repository or worktree instead of adding a second menu item.
 
 `@opencode/plugin/gui/builtin` holds what only the built-ins use. It is never published and is not in the modules a plugin bundle may require; a public SDK module never imports it.
 
+`BuiltinProviderSetup` contributes a form to the Connect Provider dialog. The host checks the contributing plugin's built-in identity at registration and rejects third-party bundles even if they recreate the registry token. The form receives the Location fixed when the dialog opens. `preferFirst` can use the host's event subscription, which survives server-stream reconnects; unsubscribe when the dialog's signal aborts.
+
 | Export                                                  | What it adds                                                                                   |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `onIdle(fn)`                                            | Runs work while the main thread is idle, e.g. a lazy chunk's preload                           |
 | `BuiltinPanel`, `BuiltinPanelTab`                       | `legacy` stored keys of a panel; `first` and stable `dom` ids of a tab                         |
+| `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
+| `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
 | `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
+| `ComposerAddItem`                                       | A menu item under the composer `+`, optionally with content above the current draft           |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
 | `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
 | `builtinCatalog(catalog)`, `BuiltinCatalog`             | Locales other than English as loaders, loaded when the user picks the locale                   |
 
-Each registry token has the same id as the public one, so the host reads every item through it. The host builds every context with the built-in members; `builtinContext` and `builtinMainContext` only type them. A plugin bundle's catalog holds every locale inline, and the host rejects a bundle whose catalog has a loader.
+Registry tokens that extend a public registry share its id, so the host reads every item through it. The host accepts `Page` and `QuestionRenderer` registrations only from built-in plugins. A question renderer matches form metadata in its owning plugin. The underlying form remains usable in clients without the custom renderer. The host builds every context with the built-in members; `builtinContext` and `builtinMainContext` only type them. A plugin bundle's catalog holds every locale inline, and the host rejects a bundle whose catalog has a loader.
 
 ```ts
 i18n: builtinCatalog({ en, de: () => import("./i18n/de") }),
 ```
+
+For example, open a contributed page from the composer menu:
+
+```ts
+ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
+```
+
+Use `ComposerAddItem` to extend the `+` menu. The opaque `draft` identity passed to `run` and `renderSelection` survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI provides one `PackagePicker` contract for opening the package dialog.
 
 ## Ipc: main ↔ window
 
@@ -778,7 +803,7 @@ export const builtins = compose({
   "microsoft-office": microsoftOffice,
   sources,
   goal,
-  "loginom-gui": loginom,
+  "loginom-gui": { ...loginom, mainEntry: () => import("./loginom-gui/main") },
 })
 ```
 
@@ -807,6 +832,9 @@ export const builtins = compose({
   "loginom-gui": { ...loginom, windowEntry: eager(loginomRenderer) },
 })
 ```
+
+The Loginom connection page manages the desktop sidecar’s profile. The web page uses its own origin and can use a single
+local service in development. If neither target is available, the page shows that the service is unavailable.
 
 Your own plugin takes the same steps:
 

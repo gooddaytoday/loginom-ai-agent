@@ -13,28 +13,31 @@ export async function readPackageState({ origin, build, documentId, operationId,
       || !['verified', 'superseded'].includes(receipt?.phase)
       || JSON.parse(receipt.request).session !== sessionId
       || connection?.Connected !== true || connection.UserName !== account
-      || !connection.Session || receipt.openConnection !== connection || receipt.openServerSession !== connection.Session
+      || !connection.Session || receipt.stepSession?.connection !== connection
+      || receipt.stepSession.nativeSession !== connection.Session
       || !receipt.packageNode || !Number.isSafeInteger(map.PackageNodes?.Count) || map.PackageNodes.Count < 0) return null;
     const node = receipt.packageNode;
     const open = Array.from({ length: map.PackageNodes.Count }, (_, i) => map.PackageNodes.Items(i)).includes(node);
     const path = open && typeof node.PackageFileName === 'string' && node.PackageFileName
       ? '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '')
       : null;
-    return { receipt, connection, session: connection.Session, node, form, proxy: open ? node.Package : null,
+    return { preparation, receipt, node, connection, session: connection.Session, form, proxy: open ? node.Package : null,
       open, path, packageCount: map.PackageNodes.Count };
   };
 
   const before = snapshot();
   if (!before) return null;
   if (!before.open) return { open: false, path: null, modified: null, packageCount: before.packageCount };
+  const { preparation } = before;
+  // Keep the native read registered until it settles, including after a timeout.
   const readModified = async (timeout = 3000) => {
-    if (!before.proxy || timeout <= 0) return null;
+    if (!before.proxy || preparation.packageStateRead || timeout <= 0) return null;
     let timer;
     try {
-      const value = await Promise.race([
-        before.session.IsPackageModified(before.proxy),
-        new Promise(resolve => { timer = setTimeout(resolve, timeout); }),
-      ]);
+      const pending = Promise.resolve(before.session.IsPackageModified(before.proxy))
+        .finally(() => { delete preparation.packageStateRead; });
+      preparation.packageStateRead = pending;
+      const value = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, timeout); })]);
       return typeof value === 'boolean' ? value : null;
     } catch {
       return null;
@@ -85,7 +88,11 @@ export async function readPackageState({ origin, build, documentId, operationId,
     }
     return null;
   }
-  return { open: true, path: before.path, modified };
+  // A pathless draft and a replacement node can have identical paths.
+  if (preparation.packageStateIdentity?.node !== before.node) {
+    preparation.packageStateIdentity = { node: before.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
+  }
+  return { open: true, path: before.path, modified, packageId: preparation.packageStateIdentity.id };
 }
 
 export function packageTarget(metadata, context, origin) {
@@ -100,30 +107,82 @@ export function packageTarget(metadata, context, origin) {
   } };
 }
 
-export function createPackageStateReader(metadata, loginomUrl, now = Date.now) {
+export function createPackageStateReader(metadata, loginomUrl, { now = Date.now, isPreparationBound = () => true } = {}) {
   const origin = loginomUrl && new URL(loginomUrl).origin;
+  const browserPending = Symbol('browser read pending');
+  let evaluation;
   let dirty;
-  return async (context, lastSavedPackage, busy) => {
+  let lastConfirmed;
+  return async (context, lastConfirmedSave, busy) => {
+    const lastSave = lastConfirmedSave ? { path: lastConfirmedSave.path, confirmedAt: lastConfirmedSave.confirmedAt } : null;
     const preparation = metadata.workspacePreparation;
     const prepared = preparation?.state;
-    const lastSave = lastSavedPackage ? { path: lastSavedPackage.path, confirmedAt: lastSavedPackage.confirmedAt } : null;
-    let observation = null;
+    const stillPrepared = () => !!prepared && metadata.workspaceReady === true
+      && metadata.workspacePreparation === preparation && isPreparationBound(preparation);
+    const cachedSnapshot = () => ({
+      ...lastConfirmed.snapshot,
+      lastSave,
+      staleForSeconds: Math.floor(Math.max(0, now() - lastConfirmed.at) / 1000),
+    });
+    let observation = evaluation ? browserPending : null;
     if (!preparation && !busy) observation = { open: false, path: null, modified: null };
-    const target = !busy && packageTarget(metadata, context, origin);
-    if (target) {
-      observation = await target.page.evaluate(readPackageState, target.owner).catch(() => null);
-      if (metadata.workspacePreparation !== preparation || metadata.workspaceReady !== true) observation = null;
+    if (stillPrepared() && origin && !busy && !evaluation) {
+      const pages = context.pages().filter(page => URL.canParse(page.url()) && new URL(page.url()).origin === origin);
+      if (pages.length === 1) {
+        let timer;
+        try {
+          evaluation = pages[0].evaluate(readPackageState, {
+            origin,
+            build: metadata.targetIdentity?.loginom_build,
+            documentId: prepared.document_id,
+            operationId: preparation.operation_id,
+            account: prepared.loginom_account,
+            sessionId: metadata.sessionId,
+          }).finally(() => { evaluation = undefined; });
+          observation = await Promise.race([
+            evaluation,
+            // Bound the browser round trip, including time before page code can run.
+            new Promise(resolve => { timer = setTimeout(resolve, 4000, browserPending); }),
+          ]);
+        } catch {
+          observation = null;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (!stillPrepared()) observation = null;
     }
 
-    const identity = JSON.stringify([prepared?.document_id, prepared?.workflow_ref?.tab_tid, observation?.path]);
+    if (stillPrepared() && lastConfirmed?.preparation === preparation) {
+      if (busy || observation === browserPending) return cachedSnapshot();
+      // Without a valid binding, future requests need a fresh observation.
+      if (observation === null) lastConfirmed = undefined;
+    }
+    if (observation === browserPending) observation = null;
+
+    const identity = JSON.stringify([prepared?.document_id, prepared?.loginom_account, observation?.packageId, observation?.path]);
+    if (observation?.open && observation.modified === null && lastConfirmed?.identity === identity
+      && typeof lastConfirmed.snapshot.modified === 'boolean') {
+      // The browser verified the same package under this preparation.
+      lastConfirmed.preparation = preparation;
+      return cachedSnapshot();
+    }
     if (observation?.open === false || observation?.modified === false) dirty = undefined;
-    if (observation?.modified === true && dirty?.identity !== identity) dirty = { identity, at: now() };
-    return {
+    const at = now();
+    const savedAt = lastSave?.path === observation?.path ? lastSave?.confirmedAt : undefined;
+    if (observation?.modified === true
+      && (dirty?.identity !== identity || (savedAt !== undefined && dirty.savedAt !== savedAt))) {
+      dirty = { identity, at, savedAt };
+    }
+    const snapshot = {
       open: observation?.open ?? null,
       path: observation?.path ?? null,
       modified: observation?.modified ?? null,
       modifiedDetectedAt: observation?.modified === true ? dirty.at : null,
       lastSave,
+      staleForSeconds: null,
     };
+    if (observation) lastConfirmed = { snapshot, at, identity, preparation };
+    return snapshot;
   };
 }
