@@ -40,6 +40,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Snapshot } from "@opencode/core/snapshot"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionStatusEvent } from "@opencode/schema/session-status-event"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -1175,6 +1176,31 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("advertises tool changes from a preparation hook scoped to the resolved model provider", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const registry = yield* Tool.Service
+    const scope = yield* Scope.Scope
+    yield* hooks.register(
+      "session",
+      "experimental.tools.prepare",
+      () =>
+        registry
+          .transform((editor) => {
+            editor.update("echo", (tool) => {
+              tool.description = "Echo prepared for the fake provider"
+            })
+          })
+          .pipe(Scope.provide(scope), Effect.asVoid),
+      { providerID: "fake" },
+    )
+    yield* s.llm.push(TestLLM.text("Done", "text-done"))
+    yield* s.runPrompt("Echo text")
+
+    expect(s.requests[0]?.tools.find((tool) => tool.name === "echo")?.description).toBe(
+      "Echo prepared for the fake provider",
+    )
+  })
+
   scenario("executes a tool renamed by a session context hook", function* (s) {
     const hooks = yield* PluginHooks.Service
     yield* hooks.register("session", "context", (event) =>
@@ -1219,6 +1245,39 @@ describe("SessionRunnerLLM", () => {
     const compiled = yield* compileRequest(s.requests[0]!)
     expect(JSON.stringify(compiled.body)).toContain("CANARY-TOKEN")
     expect(JSON.stringify(compiled.body)).not.toContain('"metadata"')
+  })
+
+  scenario("lets a context hook supply content for a stored user message with metadata only", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "context", (event) =>
+      Effect.sync(() => {
+        event.messages = event.messages.map((message) =>
+          message.role === "user" && message.metadata?.publish === true
+            ? Message.make({ id: message.id, role: "user", content: "Published by the hook" })
+            : message,
+        )
+      }),
+    )
+    const omitted = yield* s.session.prompt({
+      sessionID,
+      text: "",
+      metadata: { publish: false },
+      resume: false,
+    })
+    const published = yield* s.session.prompt({
+      sessionID,
+      text: "",
+      metadata: { publish: true },
+      resume: false,
+    })
+    yield* s.llm.push(TestLLM.text("Done", "text-done"))
+    yield* s.runPrompt("Start")
+
+    const messages = s.requests[0]?.messages ?? []
+    expect(messages.some((message) => message.id === omitted.id)).toBe(false)
+    expect(messages.find((message) => message.id === published.id)?.content).toEqual([
+      Message.text("Published by the hook"),
+    ])
   })
 
   scenario("keeps context hook edits to messages without stored metadata", function* (s) {
@@ -5064,7 +5123,18 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.inbox).toMatchObject([{ id: queued.id, delivery: "queue", payload: { text: "Leave this queued" } }])
   })
 
-  scenario("parks queued prompts admitted during a failed turn", function* (s) {
+  scenario("parks queued prompts admitted during a failed turn without signaling idle", function* (s) {
+    const completions: string[] = []
+    yield* Effect.acquireRelease(
+      s.bus.listen((event) => {
+        if (event.type !== SessionStatusEvent.Status.type || !Schema.is(SessionStatusEvent.Status.data)(event.data))
+          return Effect.void
+        return event.data.sessionID === sessionID && event.data.status.type === "idle"
+          ? Effect.sync(() => void completions.push(event.id))
+          : Effect.void
+      }),
+      (unsubscribe) => unsubscribe,
+    )
     yield* s.admit("Start working")
     const failure = invalidRequest()
     yield* s.llm.push(Stream.fail(failure), Stream.fail(failure))
@@ -5075,6 +5145,7 @@ describe("SessionRunnerLLM", () => {
     expect(yield* active.finish.pipe(Effect.flip)).toBe(failure)
     yield* s.session.wait(sessionID)
 
+    expect(completions).toEqual([])
     expect(s.requests.map(userTexts)).toEqual([["Start working"]])
     expect((yield* s.inbox).map(({ id, delivery }) => ({ id, delivery }))).toEqual([
       { id: first.id, delivery: "queue" },
@@ -5085,6 +5156,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.session.wait(sessionID)
     expect(s.requests.map(userTexts)).toEqual([["Start working"], ["Start working", "First queued"]])
     expect(yield* s.inbox).toMatchObject([{ id: second.id, delivery: "queue", payload: { text: "Second queued" } }])
+    expect(completions).toEqual([])
   })
 
   scenario("settles abandoned compactions before continuing after a process crash", function* (s) {
