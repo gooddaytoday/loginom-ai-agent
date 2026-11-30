@@ -3832,34 +3832,40 @@ test.describe("Loginom node output review", () => {
     await page.screenshot({ path: testInfo.outputPath("node-output-historical-preview.png"), animations: "disabled" })
   })
 
-  test("exposes completed output to accessibility tools during a live turn", async ({ page }) => {
-    await setupTimeline(page, {
-      locale: "ru",
-      settings: { newTimeline: true, timelineDetail: timelinePresets[1].value },
-      messages: [
-        userMessage(),
-        assistantMessage(
-          [
-            toolPart(
-              "prt_live_output",
-              "loginom_dock_node_wait",
-              "completed",
-              {},
-              {
-                metadata: { loginom: nodeOutput.sales },
-              },
-            ),
-          ],
-          { completed: false },
-        ),
-      ],
-    })
+  for (const { name, settings } of [
+    { name: "default timeline", settings: {} },
+    { name: "new timeline", settings: { newTimeline: true } },
+  ]) {
+    test(`exposes completed output to accessibility tools during a live turn in the ${name}`, async ({ page }) => {
+      const id = "prt_live_output"
+      const tool = "loginom_dock_node_wait"
+      const liveText = "Проверяю результаты расчёта."
 
-    await expect(page.getByRole("button", { name: "Остановить", exact: true })).toBeVisible()
-    const disclosure = page.getByRole("button", { name: "132 строки · 4 столбца" })
-    await expect(disclosure).toBeVisible()
-    await disclosure.press("Enter")
-    await expect(disclosure).toHaveAttribute("aria-expanded", "true")
-    await expect(page.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(3)
-  })
+      const timeline = await setupTimeline(page, {
+        locale: "ru",
+        settings: { ...settings, timelineDetail: timelinePresets[1].value },
+        messages: [userMessage(), assistantMessage([toolPart(id, tool, "running", {})], { completed: false })],
+      })
+
+      const stop = page.getByRole("button", { name: "Остановить", exact: true })
+      const label = "132 строки · 4 столбца"
+      await expect(stop).toBeVisible()
+      await expect(page.getByText(label, { exact: true })).toHaveCount(0)
+
+      await timeline.send(partUpdated(toolPart(id, tool, "completed", {}, { metadata: { loginom: nodeOutput.sales } })))
+      await timeline.send(partUpdated(textPart("prt_live_text", liveText)))
+
+      await expect(page.getByText(liveText, { exact: true })).toBeVisible()
+      await expect(page.getByRole("paragraph", { includeHidden: true }).filter({ hasText: liveText })).toHaveCount(1)
+      await expect(page.getByRole("paragraph").filter({ hasText: liveText })).toHaveCount(0)
+      await expect(page.getByText(label, { exact: true })).toBeVisible()
+      await expect(stop).toBeVisible()
+
+      const disclosure = page.getByRole("button", { name: label })
+      await expect(disclosure).toBeVisible()
+      await disclosure.press("Enter")
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true")
+      await expect(page.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(3)
+    })
+  }
 })
