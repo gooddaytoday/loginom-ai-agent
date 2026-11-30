@@ -476,21 +476,25 @@ async function handle(message) {
     }
     if (message.operation === "preparePackageQuit") {
       const page = state.windowPage
-      if (!page || page.isClosed() || state.browser.pages().length !== 1 || state.controller || state.packageAction
+      const browser = state.browser
+      if (!page || page.isClosed() || browser.pages().length !== 1 || state.controller || state.packageAction
         || state.packageReleased || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()) {
         send({ id: message.id, result: false })
         return
       }
+      const closeNewPage = (newPage) => { if (newPage !== page) void newPage.close().catch(() => undefined) }
+      browser.on("page", closeNewPage)
       const lock = state.packageQuit = {
         attempt: message.input,
+        closeNewPage,
         ready: (async () => {
-          const session = await state.browser.newCDPSession(page)
+          const session = await browser.newCDPSession(page)
           lock.session = session
           await session.send("Input.setIgnoreInputEvents", { ignore: true })
           lock.inputLocked = true
           await state.packageStateRead
           const snapshot = await state.bridge.packageState(page, false, true)
-          const pages = state.browser.pages()
+          const pages = browser.pages()
           return !lock.releasing && !page.isClosed() && pages.length === 1 && pages.includes(page)
             && (snapshot?.open === false || snapshot?.modified === false)
         })(),
@@ -506,7 +510,10 @@ async function handle(message) {
             try { await lock.session.send("Input.setIgnoreInputEvents", { ignore: false }) }
             finally { await lock.session.detach().catch(() => undefined) }
           }
-        }).finally(() => { if (state.packageQuit === lock) state.packageQuit = undefined })
+        }).finally(() => {
+          state.browser.off("page", lock.closeNewPage)
+          if (state.packageQuit === lock) state.packageQuit = undefined
+        })
         await lock.releasing
       }
       send({ id: message.id, result: true })

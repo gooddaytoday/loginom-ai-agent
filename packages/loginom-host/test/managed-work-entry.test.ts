@@ -72,6 +72,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       export const loginomAddress = value => value;
       export const loginBrowser = async ({ onContextCreated, onWindowPage }) => {
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
+        const pages = [];
         onContextCreated?.(context);
         let bounds = { left: 0, top: 0, width: 1600, height: 900, windowState: 'maximized' };
         let startupRead = true;
@@ -82,6 +83,13 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           async send(method, input) {
             if (method === 'Input.setIgnoreInputEvents') {
               context.inputLocked = input.ignore;
+              if (input.ignore && JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).newPageOnQuit) {
+                const popup = Object.assign(new EventEmitter(), {
+                  close: async () => { pages.splice(pages.indexOf(popup), 1); },
+                });
+                pages.push(popup);
+                context.emit('page', popup);
+              }
               return;
             }
             if (method === 'Browser.getWindowForTarget') {
@@ -120,7 +128,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           isClosed: () => false, context: () => context, evaluate: async (_fn, { packagePath }) => ({ packages: [{ path: packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
-        context.pages = () => [page];
+        pages.push(page);
+        context.pages = () => [...pages];
         await onWindowPage?.(page);
         context.emit('response', { url: () => 'http://example.test/app/', fromServiceWorker: () => false });
         return { context, page };
@@ -410,7 +419,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ dirty: true }))
     expect(await runtime.request("preparePackageQuit", "dirty")).toBe(false)
     expect(await runtime.request("releasePackageQuit", "dirty")).toBe(true)
-    await Bun.write(work, JSON.stringify({ dirty: false }))
+    await Bun.write(work, JSON.stringify({ dirty: false, newPageOnQuit: true }))
     expect(await runtime.request("preparePackageQuit", "clean")).toBe(true)
     await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
     expect(await runtime.request("releasePackageQuit", "clean")).toBe(true)
