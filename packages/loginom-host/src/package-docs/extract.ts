@@ -140,8 +140,8 @@ function reviewFilterValue(item: Element, field: string, operand: string) {
   if (raw === null) return null
 
   const cleaned = createRedactor([], { logQueries: true }).redact({ [field]: raw })
-  if (!cleaned || typeof cleaned !== "object" || !Object.hasOwn(cleaned, field)) return "[redacted]"
-  const value: unknown = Reflect.get(cleaned, field)
+  if (!cleaned || typeof cleaned !== "object") return "[redacted]"
+  const value: unknown = Object.getOwnPropertyDescriptor(cleaned, field)?.value
   return typeof value === "string" ? value : "[redacted]"
 }
 
