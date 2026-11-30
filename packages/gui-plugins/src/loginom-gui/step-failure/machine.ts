@@ -6,17 +6,31 @@ import { Option, Predicate, Schema } from "effect"
 
 type Write = { kind: "write"; operationId: string; step?: typeof Step.Type }
 
-export type Failure = { id: string; tool: string } & ({ kind: "read" } | Write)
+type Identity = { id: string; messageID: string; tool: string }
+
+type WriteFailure = Identity & Write
+
+export type Failure = Identity & ({ kind: "read" } | Write)
 
 export type Retry = { id: string; status: "pending" | "failed" }
 
 type Recovery = { failure: Failure; retry?: Retry }
 
-type TurnRecovery = { current?: Recovery; confirmed?: string }
+type TurnRecovery = { current?: Recovery; confirmed?: string; missing?: RetryOrigin }
 
-type Attempt = { call: SessionMessageAssistantTool; result: SessionMessageAssistantTool }
+type Attempt = { messageID: string; call: SessionMessageAssistantTool; result: SessionMessageAssistantTool }
 
 type Source = { call: SessionMessageAssistantTool; failure: Failure }
+
+export type RetryOrigin = { callID: string; messageID?: string; before: number }
+
+type History = {
+  current?: Recovery
+  confirmed: ReadonlySet<string>
+  attempted: ReadonlySet<string>
+  writes: readonly WriteFailure[]
+  missing: readonly RetryOrigin[]
+}
 
 const metadata = Schema.decodeUnknownOption(LoginomMetadata)
 
@@ -42,6 +56,10 @@ function isRead(tool: SessionMessageAssistantTool) {
   )
 }
 
+function requestedPhase(input: Record<string, JsonValue>, tool: string) {
+  return input.finish ?? input.execution ?? (tool === "loginom_dock_node_read" ? "existing" : input.phase)
+}
+
 function stepInput(input: Record<string, JsonValue>, tool: string, nodeKnown: boolean) {
   const target = Predicate.isObject(input.target) ? input.target : undefined
   const ref = Predicate.isObject(target?.ref) ? target.ref : undefined
@@ -55,7 +73,7 @@ function stepInput(input: Record<string, JsonValue>, tool: string, nodeKnown: bo
     input.node_id ?? ref?.node_id ?? target?.label,
     target?.kind,
     target?.type,
-    input.finish ?? input.execution ?? input.phase,
+    requestedPhase(input, tool),
     input.action_key ?? input.kind,
     input.mode,
     nodeKnown ? undefined : input.source_operation_id,
@@ -83,13 +101,18 @@ function sameStep(original: SessionMessageAssistantTool, candidate: SessionMessa
   const before = facts(original)
   const after = facts(candidate)
   const input = original.state.input
-  const requestedPhase = input.finish ?? input.execution ?? input.phase
 
   if (before?.node && after?.node && before.node.guid !== after.node.guid) return false
 
   if (before?.kind && after?.kind && before.kind !== after.kind) return false
 
-  if (requestedPhase === undefined && before?.phase && after?.phase && before.phase !== after.phase) return false
+  if (
+    requestedPhase(input, original.name) === undefined &&
+    before?.phase &&
+    after?.phase &&
+    before.phase !== after.phase
+  )
+    return false
 
   const nodeKnown = !!(before?.node && after?.node)
 
@@ -104,7 +127,7 @@ function isPoll(tool: SessionMessageAssistantTool) {
   )
 }
 
-function attemptsIn(messages: readonly SessionMessageInfo[]) {
+function attemptsIn(messages: readonly SessionMessageInfo[], writes: ReadonlyMap<string, WriteFailure>) {
   const attempts: Attempt[] = []
   const byOperation = new Map<string, Attempt>()
 
@@ -115,6 +138,7 @@ function attemptsIn(messages: readonly SessionMessageInfo[]) {
       if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
 
       const value = facts(part)
+      const current = { messageID: message.id, call: part, result: part }
 
       if (isPoll(part)) {
         if (value?.state !== "settled") continue
@@ -125,14 +149,13 @@ function attemptsIn(messages: readonly SessionMessageInfo[]) {
           const node = facts(attempt.call)?.node
 
           if (!node || !value.node || node.guid === value.node.guid) attempt.result = part
-        } else if (writeFailure({ call: part, result: part })) {
-          attempts.push({ call: part, result: part })
+        } else if (writes.has(value.operationId) || writeFailure(current)) {
+          attempts.push(current)
         }
       } else {
-        const attempt = { call: part, result: part }
-        attempts.push(attempt)
+        attempts.push(current)
 
-        if (value) byOperation.set(value.operationId, attempt)
+        if (value) byOperation.set(value.operationId, current)
       }
     }
   }
@@ -140,7 +163,7 @@ function attemptsIn(messages: readonly SessionMessageInfo[]) {
   return attempts
 }
 
-function writeFailure(attempt: Attempt): Failure | undefined {
+function writeFailure(attempt: Attempt): WriteFailure | undefined {
   const value = facts(attempt.result)
 
   if (value?.state !== "settled") return
@@ -156,6 +179,7 @@ function writeFailure(attempt: Attempt): Failure | undefined {
   ) {
     return {
       id: attempt.call.id,
+      messageID: attempt.messageID,
       tool: attempt.call.name,
       kind: "write",
       operationId: id,
@@ -173,8 +197,20 @@ function receiptPending(result: SessionMessageAssistantTool) {
   )
 }
 
+function unresolvedWrite(attempt: Attempt) {
+  const failure = writeFailure(attempt)
+
+  if (failure || attempt.call === attempt.result || succeeded(attempt.result)) return failure
+
+  const value = facts(attempt.result)
+
+  if (value?.state === "settled" && value.status === "NOT_APPLIED") return
+
+  return writeFailure({ ...attempt, result: attempt.call })
+}
+
 function failedRead(attempt: Attempt) {
-  if (!isRead(attempt.call) || isPoll(attempt.call) || receiptPending(attempt.result) || writeFailure(attempt))
+  if (!isRead(attempt.call) || isPoll(attempt.call) || receiptPending(attempt.result) || unresolvedWrite(attempt))
     return false
 
   const value = facts(attempt.result)
@@ -183,7 +219,7 @@ function failedRead(attempt: Attempt) {
 }
 
 function failureOf(attempt: Attempt, previous?: Attempt): Failure | undefined {
-  const write = writeFailure(attempt)
+  const write = unresolvedWrite(attempt)
 
   if (write) return write
 
@@ -194,7 +230,7 @@ function failureOf(attempt: Attempt, previous?: Attempt): Failure | undefined {
 
   if (current && prior?.operationId === current.operationId && prior.attempt === current.attempt) return
 
-  return { id: attempt.call.id, tool: attempt.call.name, kind: "read" }
+  return { id: attempt.call.id, messageID: attempt.messageID, tool: attempt.call.name, kind: "read" }
 }
 
 function succeeded(result: SessionMessageAssistantTool) {
@@ -213,10 +249,12 @@ function recoverTurn(
   user: Extract<SessionMessageInfo, { type: "user" }> | undefined,
   turn: readonly SessionMessageInfo[],
   sources: Map<string, Source>,
+  writes: Map<string, WriteFailure>,
+  older: ReadonlyMap<string, SessionMessageAssistantTool> | undefined,
 ): TurnRecovery {
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
   const original = source && sources.get(source)
-  const attempts = attemptsIn(turn)
+  const attempts = attemptsIn(turn, writes)
   let failure: Failure | undefined
   let previous: Attempt | undefined
 
@@ -224,19 +262,43 @@ function recoverTurn(
     failure = failureOf(attempt, previous)
 
     if (failure) sources.set(failure.id, { failure, call: attempt.call })
+
+    if (failure?.kind === "write") {
+      writes.set(failure.operationId, failure)
+    } else {
+      const value = facts(attempt.result)
+
+      if (value?.state === "settled" && (succeeded(attempt.result) || value.status === "NOT_APPLIED")) {
+        const unknown = writes.get(value.operationId)
+
+        if (unknown && (isPoll(attempt.call) || (unknown.tool === attempt.call.name && !isRead(attempt.call))))
+          writes.delete(value.operationId)
+      }
+    }
+
     previous = attempt
   }
 
   const current = failure ? { failure } : undefined
 
-  if (!user || !original) return { current }
+  if (!user || !source) return { current }
 
-  const result = attempts.findLast((attempt) => sameStep(original.call, attempt.call))?.result
+  const call = (original && original.call) || older?.get(source)
+
+  if (!call) {
+    if (!attempts.some((attempt) => succeeded(attempt.result))) return { current }
+
+    const messageID = Option.getOrUndefined(retrySource(user.metadata?.loginomRetryMessage))
+
+    return { current, missing: { callID: source, messageID, before: user.time.created } }
+  }
+
+  const result = attempts.findLast((attempt) => sameStep(call, attempt.call))?.result
 
   if (result && succeeded(result))
     return { confirmed: result.id, current: failure?.kind === "write" ? current : undefined }
 
-  if (failure?.kind === "write") return { current }
+  if (!original || failure?.kind === "write") return { current }
 
   const finished = turn.some(
     (message) =>
@@ -252,14 +314,14 @@ function recoverTurn(
   }
 }
 
-export function recoveryHistory(messages: readonly SessionMessageInfo[]) {
+export function recoveryHistory(
+  messages: readonly SessionMessageInfo[],
+  older?: ReadonlyMap<string, SessionMessageAssistantTool>,
+): History {
   const confirmed = new Set<string>()
-
-  if (
-    !messages.some((message) => message.type === "user" && Option.isSome(retrySource(message.metadata?.loginomRetry)))
-  )
-    return { current: currentRecovery(messages), confirmed }
-
+  const attempted = new Set<string>()
+  const writes = new Map<string, WriteFailure>()
+  const missing: RetryOrigin[] = []
   const sources = new Map<string, Source>()
   let start = 0
   let user: Extract<SessionMessageInfo, { type: "user" }> | undefined
@@ -267,28 +329,54 @@ export function recoveryHistory(messages: readonly SessionMessageInfo[]) {
   for (const [index, message] of messages.entries()) {
     if (message.type !== "user") continue
 
-    const turn = recoverTurn(user, messages.slice(start, index), sources)
+    const source = Option.getOrUndefined(retrySource(message.metadata?.loginomRetry))
+
+    if (source) attempted.add(source)
+
+    const turn = recoverTurn(user, messages.slice(start, index), sources, writes, older)
 
     if (turn.confirmed) confirmed.add(turn.confirmed)
+
+    if (turn.missing) missing.push(turn.missing)
     user = message
     start = index + 1
   }
 
-  const latest = recoverTurn(user, messages.slice(start), sources)
+  const latest = recoverTurn(user, messages.slice(start), sources, writes, older)
 
   if (latest.confirmed) confirmed.add(latest.confirmed)
 
-  return { current: latest.current, confirmed }
+  if (latest.missing) missing.push(latest.missing)
+
+  return { current: latest.current, confirmed, attempted, writes: [...writes.values()], missing }
 }
 
-export function currentRecovery(messages: readonly SessionMessageInfo[]): Recovery | undefined {
-  const lastUser = messages.findLastIndex((message) => message.type === "user")
-  const user = messages[lastUser]
+export function currentRecovery(history: History, state: (failure: Failure) => State): Recovery | undefined {
+  const unresolved = history.writes.find((failure) => {
+    const check = checkedOperation(failure, state(failure))
 
-  if (user?.type === "user" && Option.isSome(retrySource(user.metadata?.loginomRetry)))
-    return recoveryHistory(messages).current
+    return check?.kind !== "applied" && check?.kind !== "not_applied" && failure.step?.outcome !== "not_applied"
+  })
 
-  return recoverTurn(undefined, messages.slice(lastUser + 1), new Map()).current
+  if (!unresolved) {
+    if (history.current) return history.current
+
+    const failed = history.writes.findLast((failure) => {
+      if (history.attempted.has(failure.id)) return false
+
+      const check = checkedOperation(failure, state(failure))
+
+      return check ? check.kind === "not_applied" : failure.step?.outcome === "not_applied"
+    })
+
+    return failed ? { failure: failed } : undefined
+  }
+
+  const current = history.current
+
+  if (current?.failure.kind === "write" && current.failure.operationId === unresolved.operationId) return current
+
+  return { failure: unresolved }
 }
 
 export type Check = { operationId: string } & (

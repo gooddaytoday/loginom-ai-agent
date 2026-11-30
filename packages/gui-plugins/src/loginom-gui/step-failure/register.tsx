@@ -1,25 +1,75 @@
-import { createKeyed, type Plugin } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, onIdle } from "@opencode/plugin/gui/builtin"
 import { createMemo, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import type definition from "../index"
-import { checkedOperation, currentRecovery, recoveryHistory, pending, type State } from "./machine"
+import { checkedOperation, currentRecovery, recoveryHistory, pending, type Failure, type State } from "./machine"
+import { readRetryOrigins } from "./retry-origin"
+
+function failureKey(failure: Failure) {
+  return failure.kind === "write" ? `write:${failure.operationId}` : `read:${failure.id}`
+}
 
 export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const Block = lazy(() => import("./block"))
-  const [outcomes, setOutcome] = createStore<{ [session: string]: { id: string; state: State } | undefined }>({})
+  const [outcomes, setOutcome] = createStore<{ [session: string]: State | undefined }>({})
   const [histories, setHistory] = createStore<{ [session: string]: (() => ReadonlySet<string>) | undefined }>({})
+
+  const stateFor = (key: string, failure: Failure): State =>
+    outcomes[`${key}\n${failureKey(failure)}`] ?? { kind: "idle" }
 
   onCleanup(onIdle(() => void Block.preload()))
 
   ctx.add(BuiltinSlot, {
     at: "session.timeline.end",
     render(input) {
-      const history = createMemo(() =>
-        recoveryHistory(input.session.server.data.session.message.list(input.session.id)),
+      const messages = () => input.session.server.data.session.message.list(input.session.id)
+      const local = createMemo(() => recoveryHistory(messages()))
+
+      const request = createMemo(
+        () => {
+          const origins = local().missing
+          const session = input.session
+
+          if (!input.active || !session.server.connected || !origins.length) return
+
+          return {
+            key: session.key,
+            sessionID: session.id,
+            client: session.server.client,
+            origins,
+            signature: JSON.stringify(origins),
+          }
+        },
+        undefined,
+        {
+          equals: (left, right) =>
+            left?.key === right?.key && left?.client === right?.client && left?.signature === right?.signature,
+        },
       )
 
-      const current = () => history().current
+      const evidence = createLatest(request, async (target, signal) => ({
+        owns: () => target.key === input.session.key && target.client === input.session.server.client,
+        origins: await readRetryOrigins(target.client, target.sessionID, target.origins, signal),
+      }))
+
+      const history = createMemo(() => {
+        const fetched = evidence.latest
+
+        return fetched?.owns() && fetched.origins.size ? recoveryHistory(messages(), fetched.origins) : local()
+      })
+
+      const current = createMemo(() => {
+        const key = input.session.key
+
+        return currentRecovery(history(), (failure) => stateFor(key, failure))
+      })
+
+      const currentKey = () => {
+        const value = current()
+
+        return value ? failureKey(value.failure) : undefined
+      }
 
       createKeyed(
         () => input.session.key,
@@ -33,7 +83,7 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
       )
 
       return (
-        <Show when={current()?.failure.id} keyed>
+        <Show when={currentKey()} keyed>
           {(id) => {
             const initial = current()
 
@@ -42,7 +92,7 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
             const active = () => {
               const value = current()
 
-              return value?.failure.id === id ? value : initial
+              return value && failureKey(value.failure) === id ? value : initial
             }
 
             const key = input.session.key
@@ -55,11 +105,11 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
                   session={input.session}
                   active={input.active}
                   busy={input.busy}
-                  state={outcomes[key]?.id === id ? (outcomes[key]?.state ?? { kind: "idle" }) : { kind: "idle" }}
+                  state={stateFor(key, active().failure)}
                   update={(state) =>
                     setOutcome(
                       produce((draft) => {
-                        draft[key] = { id, state }
+                        draft[`${key}\n${id}`] = state
                       }),
                     )
                   }
@@ -80,15 +130,19 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
         const id = input.sessionID
 
         if (!server || !id) return false
-        const current = currentRecovery(server.data.session.message.list(id))
+        const key = `${server.id}\n${id}`
+
+        const current = currentRecovery(recoveryHistory(server.data.session.message.list(id)), (failure) =>
+          stateFor(key, failure),
+        )
 
         if (!current) return false
-        const entry = outcomes[`${server.id}\n${id}`]
-        const state = entry?.id === current.failure.id ? (entry.state ?? { kind: "idle" }) : { kind: "idle" as const }
+
+        const state = stateFor(key, current.failure)
 
         return (
           checkedOperation(current.failure, state)?.kind !== "applied" &&
-          (!input.busy || !!current.retry || pending(state))
+          (current.failure.kind === "write" || !input.busy || !!current.retry || pending(state))
         )
       })
 

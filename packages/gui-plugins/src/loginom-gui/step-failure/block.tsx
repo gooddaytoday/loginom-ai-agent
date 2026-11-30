@@ -159,6 +159,7 @@ export default function Block(props: {
           text: `Retry only the failed Loginom step (${failure.tool}, call ${failure.id}). Verify the original target first. Do not replay preceding steps.`,
           metadata: {
             loginomRetry: failure.id,
+            loginomRetryMessage: failure.messageID,
             displayText: ctx.t("failure.retrySent"),
             comments: [],
             attachments: [],
@@ -202,7 +203,7 @@ export default function Block(props: {
   }
 
   return (
-    <Show when={!props.busy || waiting() || props.retry !== undefined}>
+    <Show when={props.failure.kind === "write" || !props.busy || waiting() || props.retry !== undefined}>
       <section
         class="flex flex-col gap-2 rounded-lg border border-v2-border-border-muted p-4 text-13-regular text-v2-text-text-base"
         role="status"
