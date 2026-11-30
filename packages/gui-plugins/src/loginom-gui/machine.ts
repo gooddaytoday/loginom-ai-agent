@@ -9,6 +9,43 @@ import {
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Schema } from "effect"
+import type { Package } from "./package-model"
+
+export type UploadFailure = "invalidFile" | "fileTooLarge" | "nameTaken" | "sessionLimit" | "uploadFailed" | "uploadUncertain"
+
+export type UploadState =
+  | { kind: "idle"; file?: File; failure?: UploadFailure }
+  | { kind: "uploading"; file: File; attempt: AbortController }
+  | { kind: "uploaded"; file: File; entry: Package }
+
+type UploadEvent =
+  | { type: "choose"; file: File }
+  | { type: "reject"; failure: UploadFailure }
+  | { type: "start"; attempt: AbortController }
+  | { type: "failed"; attempt: AbortController; failure?: UploadFailure }
+  | { type: "saved"; attempt: AbortController; entry: Package }
+
+export function transitionUpload(state: UploadState, event: UploadEvent): UploadState {
+  if (state.kind === "uploaded") return state
+
+  if (state.kind === "uploading") {
+    if (event.type === "saved" && state.attempt === event.attempt)
+      return { kind: "uploaded", file: state.file, entry: event.entry }
+
+    if (event.type === "failed" && state.attempt === event.attempt)
+      return { kind: "idle", file: state.file, failure: event.failure }
+
+    return state
+  }
+
+  if (event.type === "choose") return { kind: "idle", file: event.file }
+
+  if (event.type === "reject") return { kind: "idle", failure: event.failure }
+
+  if (event.type === "start" && state.file) return { kind: "uploading", file: state.file, attempt: event.attempt }
+
+  return state
+}
 
 type Draft = { url: string; username: string; password: string; noPassword: boolean }
 
@@ -19,7 +56,7 @@ type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword
 type State = { attempt: number } & (
   | { type: "unavailable" | "disposed" }
   | { type: "loading"; until: number; starting: boolean }
-  | (Form & { type: "editing"; issue?: Issue; submitted?: SavedIdentity })
+  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: SavedIdentity })
   | (Form & { type: "checking"; submit: "check" | "save" })
   | (Form & { type: "verified"; validation: Validation })
   | (Form & { type: "saving"; submitted: SavedIdentity })
@@ -78,6 +115,10 @@ function preservesPassword({ status, draft }: Form) {
 
 function waiting(status: Status) {
   return status.state === "starting" || (status.state === "pending" && !status.failed)
+}
+
+function restoring(status: Status) {
+  return status.state === "starting" && status.failed
 }
 
 function draftCandidate(current: Form): Candidate | { issue: Issue } {
@@ -139,7 +180,7 @@ export function transition(state: State, event: Event): Transition {
         background: event.background,
         edited: event.preserveDraft ?? false,
         submitted: state.submitted,
-        issue: event.background ? state.issue : undefined,
+        issue: event.background && state.issue !== "restoreTimedOut" ? state.issue : undefined,
       })
     case "reset": {
       if (!("draft" in state) || state.type === "saving") return keep
@@ -154,13 +195,17 @@ export function transition(state: State, event: Event): Transition {
       }
     }
 
-    case "acknowledge":
+    case "acknowledge": {
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
+      const issue = state.issue === "restoreTimedOut" ? undefined : state.issue
+
 
       return {
-        state: { ...state, type: "refreshing", attempt, edited: false },
+        state: { ...state, type: "refreshing", attempt, issue, edited: false },
         effects: [{ type: "acknowledge", attempt, id: state.status.pendingNotice }],
       }
+    }
+
     case "recover":
       if (state.type !== "editing" || !state.status.recoveryPending || state.status.revision !== event.input.revision ||
         state.status.recoveryToken !== event.input.token)
@@ -302,13 +347,13 @@ export function transition(state: State, event: Event): Transition {
         const pendingDraft =
           state.type === "saving" || (recovered && !edited) ? { ...state.draft, password: "" } : draft
 
-        // Drains and startup of the retained connection can keep polling while the service responds.
-        const restored = status.state === "starting" && status.failed
-
+        // Restarting the retained connection is a service startup (Host, Runtime, browser, sign-in), so it gets the
+        // startup wait once, when it begins; repeated replies in that state do not extend it.
         const until =
-          state.type === "applying" && !restored && !waitingTasks(state.status) && !waitingTasks(status)
+          state.type === "applying" &&
+          (restoring(status) ? restoring(state.status) : !waitingTasks(state.status) && !waitingTasks(status))
             ? state.until
-            : event.now + applicationWait
+            : event.now + (restoring(status) ? startupWait : applicationWait)
 
         if (state.type === "refreshing" && state.background && !waitingTasks(status))
           return { state: { type: "editing", attempt, status, draft: pendingDraft, submitted }, effects: [] }
@@ -335,7 +380,8 @@ function pollApplication(state: Extract<State, { type: "applying" }>, now: numbe
   const { attempt, status, draft, until } = state
   const timeout = until - now - statusPollDelay
 
-  if (timeout <= 0) return { state: { type: "editing", attempt, status, draft, issue, submitted: state.submitted }, effects: [] }
+  if (timeout <= 0)
+    return { state: { type: "editing", attempt, status, draft, issue: restoring(status) ? "restoreTimedOut" : issue, submitted: state.submitted }, effects: [] }
 
   return { state, effects: [{ type: "status", attempt, delay: statusPollDelay, timeout }] }
 }
@@ -412,6 +458,7 @@ export function view(state: State) {
       password: issue === "passwordRequired" || issue === "credentialsRejected" ? issue : undefined,
     },
     issue:
+      issue === "restoreTimedOut" ||
       issue === "unavailable" ||
       issue === "changed" ||
       issue === "expired" ||

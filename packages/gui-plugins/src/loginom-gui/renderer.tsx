@@ -6,22 +6,27 @@ import { bindPlugin, ComposerPill, createKeyed, SettingsPage, type MountedSessio
 import {
   builtinContext,
   BuiltinProviderSetup,
+  ComposerAddItem,
   Page as PluginPage,
   QuestionRenderer,
   ToolRenderer,
   subscribeBuiltinDeepLinks,
+  type ComposerAddInput,
   type ProviderSetupProps,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createSignal, lazy, onCleanup, onMount, Show, Suspense } from "solid-js"
+import { createMemo, createSignal, lazy, onCleanup, onMount, Show, Suspense, type Accessor, type Setter } from "solid-js"
 import { unwrap } from "solid-js/store"
-import { DashboardLink } from "./contract"
+import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
+import { remember } from "./package-model"
+import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerStartScreen } from "./start-screen"
 import { profileService } from "./target"
 
+import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
 
@@ -29,7 +34,12 @@ const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
 const publicAddress = new URL(Product.connection.url).href
 
+function packageInput(selection: PackageSelection): PackageInput {
+  return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
+}
+
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  setupSteps(ctx)
   registerStartScreen(ctx)
   windowSetup(ctx)
 
@@ -133,7 +143,166 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     )),
   })
 
+  const Settings = lazy(() => import("./page"))
   const Catalog = lazy(() => import("./catalog-page"))
+  const Picker = lazy(() => import("./package-picker"))
+  const Packages = lazy(() => import("./packages-page"))
+  const history = ctx.stores.recent
+  const [connectionCheck, setConnectionCheck] = createSignal(0)
+  const [selected, setSelected] = createSignal<PackageSelection>()
+  const [actions, setActions] = createSignal<readonly PackageAction[]>([])
+  const drafts = new WeakMap<object, [Accessor<PackageSelection | undefined>, Setter<PackageSelection | undefined>]>()
+
+  const draftPackage = (draft: ComposerAddInput["draft"]) => {
+    const existing = drafts.get(draft)
+
+    if (existing) return existing
+    const selection = createSignal<PackageSelection>()
+    drafts.set(draft, selection)
+
+    return selection
+  }
+
+  function open(options: {
+    action?: PackageAction
+    showPage?: () => void
+    upload?: true
+    file?: File
+    select?: (input: PackageSelection) => void
+  }) {
+    ctx.dialogs.open((dialog) => (
+      <Suspense>
+        <Picker
+          title={
+            options.action
+              ? ctx.t("packages.actionTitle", { action: options.action.title })
+              : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
+          }
+          upload={!!options.upload}
+          initialFile={options.file}
+          acceptsFile={options.action?.acceptsFile ?? !options.action}
+          recent={(account) => history.value.accounts[account] ?? []}
+          refreshSelection={() => {
+            setConnectionCheck((value) => value + 1)
+
+            if (!settingsOpen && !confirmingRecovery)
+              dispatch({ type: "refresh", now: Date.now(), background: true })
+          }}
+          connectionGeneration={connectionGeneration()}
+          connectionCard={() => (
+            <ConnectionCard openOwn={() => openSettings({ source: "picker", reopen: () => open(options) }, dialog.close)} />
+          )}
+          close={dialog.close}
+          showPage={options.showPage}
+          select={(input) => {
+            if (input.kind === "loginom") {
+              history.update((draft) => {
+                const usage = {
+                  package: input.package,
+                  usedAt: Date.now(),
+                }
+
+                const recent = options.action ? { ...usage, action: options.action.title } : usage
+                const account = input.connection.key
+                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+              })
+            }
+
+            dialog.close()
+            options.action?.run(packageInput(input))
+            options.select?.(input)
+          }}
+        />
+      </Suspense>
+    ))
+  }
+
+  const upload = (file?: File) => open({ upload: true, file, select: setSelected })
+
+  const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
+    open({ select: (selection) => select(packageInput(selection)), showPage })
+
+  ctx.provide(PackagePicker, {
+    open: (action) => open({ action }),
+    pick,
+    register(action) {
+      setActions((list) => [...list.filter((item) => item.id !== action.id), action])
+
+      return () => setActions((list) => list.filter((item) => item !== action))
+    },
+  })
+
+  ctx.add(ComposerAddItem, {
+    get title() {
+      return ctx.t("packages.pickFromLoginom")
+    },
+    icon: "file-document",
+    run({ draft, openPage }) {
+      open({ select: draftPackage(draft)[1], showPage: () => openPage("packages") })
+    },
+    renderSelection({ draft, openPage }) {
+      const [selection, setSelection] = draftPackage(draft)
+      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), connectionCheck)
+
+      return (
+        <Show when={guard.visible()}>
+          {(item) => {
+            const name = () => {
+              const input = item()
+
+              return input.kind === "loginom" ? input.package.name : input.file.name
+            }
+
+            return (
+              <div class="flex min-w-0 items-center gap-2 rounded-lg border border-border-weak-base px-2 py-1">
+                <ctx.ui.Icon name="file-document" />
+                <span class="min-w-0 flex-1 truncate" title={name()}>{name()}</span>
+                <ctx.ui.Button onClick={() => { setSelected(item()); openPage("packages") }}>
+                  {ctx.t("packages.diagram")}
+                </ctx.ui.Button>
+                <ctx.ui.Button aria-label={ctx.t("packages.removeSelection")} onClick={() => setSelection(undefined)}>
+                  <ctx.ui.Icon name="close" />
+                </ctx.ui.Button>
+              </div>
+            )
+          }}
+        </Show>
+      )
+    },
+  })
+  ctx.add(PluginPage, {
+    id: "packages",
+    get title() {
+      return ctx.t("packages.title")
+    },
+    render: () => {
+      const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
+
+      return (
+        <Suspense>
+          <Packages
+            selected={guard.visible()}
+            actions={actions()}
+            choose={() => open({ select: setSelected })}
+            upload={upload}
+            run={async (action, selection) => {
+              if (!(await guard.verify(selection)) || selected() !== selection) return
+              const { package: entry, connection } = selection
+              history.update((draft) => {
+                const items = draft.accounts[connection.key]
+
+                if (items?.some((item) => item.package.path === entry.path))
+                  draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+              })
+
+              action.run(packageInput(selection))
+            }}
+          />
+        </Suspense>
+      )
+    },
+  })
+
   ctx.add(PluginPage, {
     id: "catalog",
     nav: {},
@@ -146,9 +315,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       </Suspense>
     ),
   })
-  const Page = lazy(() => import("./page"))
   const service = profileService(ctx, activated)
   const { server, client, page, dispatch } = service
+  const connectionGeneration = createMemo(() => page().connected?.generation)
   const current = ctx.sessions.current
   const matches = (session: MountedSession | undefined) => !!session && session.server.id === server()?.id
 
@@ -172,23 +341,29 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   let settingsOpen = false
   let confirmingRecovery = false
 
-  type Intent =
-    | { source: "settings" | "card"; session: MountedSession; client: NonNullable<ReturnType<typeof client>> }
-    | { source: "pill"; client: NonNullable<ReturnType<typeof client>> }
+  type Turn = { session: MountedSession; turnID: string }
+
+  type SettingsOrigin = { source: "settings"; turn: Turn } | { source: "picker"; reopen: () => void }
+
+  type Client = NonNullable<ReturnType<typeof client>>
+
+  type Intent = { client: Client } & (SettingsOrigin | { source: "card"; turn: Turn } | { source: "pill" })
 
   const [intent, setIntent] = createSignal<Intent>()
 
-  const hasContinuation = (session?: MountedSession) => {
+  const hasContinuation = (turn?: Turn) => {
     const action = intent()
 
-    return !!action && action.source !== "pill" &&
-      (!session || (action.session.id === session.id && action.session.server.id === session.server.id))
+    return turn && action && "turn" in action && action.turn.session.key === turn.session.key &&
+      action.turn.turnID === turn.turnID
   }
+
+  const settingsOrigin = () => intent()?.source === "settings" || intent()?.source === "picker"
 
   const refresh = () => {
     if (confirmingRecovery || document.hidden || !client()) return
 
-    if (page().awaitingActivation || (!settingsOpen && intent()?.source !== "settings" && matches(current())))
+    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && matches(current())))
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
@@ -209,11 +384,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     { otherwise: () => setIntent(undefined) },
   )
 
-  function openSettings(session?: MountedSession) {
+  function openSettings(origin?: SettingsOrigin, close?: () => void) {
     if (page().busy || page().awaitingActivation) return
     const target = client()
 
-    setIntent(session && target ? { source: "settings", client: target, session } : undefined)
+    setIntent(origin && target ? { ...origin, client: target } : undefined)
+    close?.()
     ctx.layout.settings("loginom")
   }
 
@@ -225,25 +401,46 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
     ctx.toast.show({ title: ctx.t("connectedTo", { url: status.url }) })
 
-    if (action.source === "settings" && settingsOpen) ctx.commands.run("common.goBack")
+    if ((action.source === "settings" || action.source === "picker") && settingsOpen) {
+      ctx.commands.run("common.goBack")
 
-    if (action.source === "pill") return
-    const session = action.session
+      if (action.source === "picker") action.reopen()
+    }
 
-    void action.client.session
-      .synthetic({ sessionID: session.id, text: ctx.t("continueTask"), resume: true }, { signal: ctx.signal })
-      .catch(() => {
-        if (!ctx.signal.aborted) ctx.toast.show({ title: ctx.t("resumeFailed"), variant: "error" })
-      })
+    if ("turn" in action) void resume(action.client, action.turn)
   }
 
-  function connect(session?: MountedSession) {
+  async function resume(target: Client, turn: Turn) {
+    const sessionID = turn.session.id
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(12_000)])
+    let cursor: string | undefined
+
+    try {
+      do {
+        const messages = await target.message.list(cursor ? { sessionID, cursor } : { sessionID, order: "desc" }, { signal })
+        const latest = messages.data.find((message) => message.type === "user" || message.type === "synthetic")
+
+        if (latest) {
+          if (latest.id === turn.turnID && target === client() && !signal.aborted)
+            await target.session.synthetic({ sessionID, text: ctx.t("continueTask"), resume: true }, { signal })
+
+          return
+        }
+
+        cursor = messages.cursor.next ?? undefined
+      } while (cursor && !signal.aborted)
+    } catch {
+      if (!ctx.signal.aborted) ctx.toast.show({ title: ctx.t("resumeFailed"), variant: "error" })
+    }
+  }
+
+  function connect(turn?: Turn) {
     if ((!publicStand() && !savedServer()) || page().connected || page().busy || page().awaitingActivation || page().status?.recoveryPending) return
     const target = client()
 
     if (!target) return
 
-    setIntent(session ? { source: "card", client: target, session } : { source: "pill", client: target })
+    setIntent(turn ? { source: "card", client: target, turn } : { source: "pill", client: target })
     dispatch({ type: "reset" })
     dispatch({ type: "submit", submit: "save", now: Date.now() })
   }
@@ -269,6 +466,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     }
   }
 
+  const Instructions = lazy(() => import("./instructions"))
+
   ctx.add(SettingsPage, {
     id: "loginom",
     icon: "arrow-up-right",
@@ -277,7 +476,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Page
+        <Settings
           service={service}
           onRecover={recover}
           canCancelContinue={() => intent()?.source === "settings" && (page().checking || page().awaitingActivation)}
@@ -287,7 +486,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
             if (page().awaitingActivation || page().checking) return
 
-            const fromCard = intent()?.source === "settings"
+            const fromCard = settingsOrigin()
             dispatch({ type: "reset", blank: fromCard && !savedServer() })
 
             if (!fromCard && client()) dispatch({ type: "refresh", now: Date.now() })
@@ -297,7 +496,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
             if (page().awaitingActivation || page().checking) return
 
-            if (intent()?.source === "settings") setIntent(undefined)
+            if (settingsOrigin()) setIntent(undefined)
 
             dispatch({ type: "reset" })
           }}
@@ -305,6 +504,76 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       </Suspense>
     ),
   })
+
+  function ConnectionCard(props: { turn?: Turn; openOwn: () => void }) {
+    return (
+      <section
+        class="grid min-w-0 gap-3 rounded-lg border border-border-base p-4"
+        aria-label={ctx.t("connectTitle")}
+      >
+        <h3 class="text-14-medium text-text-strong">{ctx.t("connectTitle")}</h3>
+        <Show
+          when={!page().status?.recoveryPending}
+          fallback={
+            <div class="flex flex-wrap gap-2">
+              <Show when={page().status?.recoveryToken}>
+                <ctx.ui.Button variant="contrast" disabled={page().busy} onClick={() => void recover()}>
+                  {ctx.t("finishRecovery")}
+                </ctx.ui.Button>
+              </Show>
+              <ctx.ui.Button disabled={page().busy} onClick={() => dispatch({ type: "refresh", now: Date.now() })}>
+                {ctx.t("checkStatus")}
+              </ctx.ui.Button>
+            </div>
+          }
+        >
+          <Show when={publicStand()}>
+            <p class="text-13-regular text-text-base">{ctx.t("publicStandDescription")}</p>
+          </Show>
+          <Show when={savedServer()}>
+            {(status) => <p class="break-all text-13-regular text-text-base">{status().url}</p>}
+          </Show>
+          <div class="flex flex-wrap gap-2">
+            <Show when={publicStand() || savedServer()}>
+              <ctx.ui.Button
+                variant="contrast"
+                disabled={page().busy || page().awaitingActivation}
+                onClick={() => connect(props.turn)}
+              >
+                {ctx.t(page().checking ? "checking" : page().saving ? "saving" : publicStand() ? "connectPublic" : "connect")}
+              </ctx.ui.Button>
+            </Show>
+            <ctx.ui.Button
+              disabled={page().busy || page().awaitingActivation || !page().status}
+              onClick={props.openOwn}
+            >
+              {ctx.t(savedServer() ? "editConnection" : "ownServer")}
+            </ctx.ui.Button>
+          </div>
+        </Show>
+        <Show when={hasContinuation(props.turn) && (page().checking || page().awaitingActivation)}>
+          <div>
+            <ctx.ui.Button onClick={() => setIntent(undefined)}>{ctx.t("cancelContinue")}</ctx.ui.Button>
+          </div>
+        </Show>
+        <Show
+          when={
+            page().issue ??
+            page().fieldErrors.url ??
+            page().fieldErrors.username ??
+            page().fieldErrors.password ??
+            (page().message !== "disconnected" && page().message)
+          }
+        >
+          {(message) => (
+            <p role="status" class="text-12-regular text-text-base">
+              {ctx.t(message())}
+            </p>
+          )}
+        </Show>
+      </section>
+    )
+  }
 
   ctx.add(ToolRenderer, {
     tool: connectionRequiredTool,
@@ -318,80 +587,25 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           when={!page().connected}
           fallback={<p class="text-13-regular text-text-base">{ctx.t("connectedTrace")}</p>}
         >
-          <Show when={props.latest}>
-            <section
-              class="grid min-w-0 gap-3 rounded-lg border border-border-base p-4"
-              aria-label={ctx.t("connectTitle")}
-            >
-              <h3 class="text-14-medium text-text-strong">{ctx.t("connectTitle")}</h3>
-              <Show
-                when={!page().status?.recoveryPending}
-                fallback={
-                  <div class="flex flex-wrap gap-2">
-                    <Show when={page().status?.recoveryToken}>
-                      <ctx.ui.Button variant="contrast" disabled={page().busy} onClick={() => void recover()}>
-                        {ctx.t("finishRecovery")}
-                      </ctx.ui.Button>
-                    </Show>
-                    <ctx.ui.Button disabled={page().busy} onClick={() => dispatch({ type: "refresh", now: Date.now() })}>
-                      {ctx.t("checkStatus")}
-                    </ctx.ui.Button>
-                  </div>
-                }
-              >
-                <Show when={publicStand()}>
-                  <p class="text-13-regular text-text-base">{ctx.t("publicStandDescription")}</p>
-                </Show>
-                <Show when={savedServer()}>
-                  {(status) => <p class="break-all text-13-regular text-text-base">{status().url}</p>}
-                </Show>
-                <div class="flex flex-wrap gap-2">
-                  <Show when={publicStand() || savedServer()}>
-                    <ctx.ui.Button
-                      variant="contrast"
-                      disabled={page().busy || page().awaitingActivation}
-                      onClick={() => {
-                        const session = current()
+          <Show when={props.latest && props.turnID ? current() : undefined}>
+            {(session) => {
+              const turn = () => {
+                const turnID = props.turnID
 
-                        if (props.latest && session && matches(session)) connect(session)
-                      }}
-                    >
-                      {ctx.t(page().checking ? "checking" : page().saving ? "saving" : publicStand() ? "connectPublic" : "connect")}
-                    </ctx.ui.Button>
-                  </Show>
-                  <ctx.ui.Button
-                    disabled={page().busy || page().awaitingActivation || !page().status}
-                    onClick={() => {
-                      const session = current()
+                return turnID ? { session: session(), turnID } : undefined
+              }
 
-                      if (props.latest && session && matches(session)) openSettings(session)
-                    }}
-                  >
-                    {ctx.t(savedServer() ? "editConnection" : "ownServer")}
-                  </ctx.ui.Button>
-                </div>
-              </Show>
-              <Show when={current() && hasContinuation(current()) && (page().checking || page().awaitingActivation)}>
-                <div>
-                  <ctx.ui.Button onClick={() => setIntent(undefined)}>{ctx.t("cancelContinue")}</ctx.ui.Button>
-                </div>
-              </Show>
-              <Show
-                when={
-                  page().issue ??
-                  page().fieldErrors.url ??
-                  page().fieldErrors.username ??
-                  page().fieldErrors.password ??
-                  (page().message !== "disconnected" && page().message)
-                }
-              >
-                {(message) => (
-                  <p role="status" class="text-12-regular text-text-base">
-                    {ctx.t(message())}
-                  </p>
-                )}
-              </Show>
-            </section>
+              return (
+                <ConnectionCard
+                  turn={turn()}
+                  openOwn={() => {
+                    const origin = turn()
+
+                    if (origin) openSettings({ source: "settings", turn: origin })
+                  }}
+                />
+              )
+            }}
           </Show>
         </Show>
       </Show>
@@ -405,6 +619,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       return {
         label: ctx.t("title"),
+        icon: "status-dot",
         title: ctx.t("title"),
         tone: page().connected ? "success" : "warning",
       }
@@ -434,6 +649,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         </div>
       )
     },
+  })
+
+  ctx.add(SettingsPage, {
+    id: "instructions",
+    icon: "file-document",
+    get title() {
+      return ctx.t("instructionsTitle")
+    },
+    render: () => (
+      <Suspense>
+        <Instructions />
+      </Suspense>
+    ),
   })
 
   ctx.add(QuestionRenderer, {

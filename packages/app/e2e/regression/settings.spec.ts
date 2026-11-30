@@ -10,10 +10,11 @@ import type {
 } from "@opencode/client/promise"
 import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session, sessionHref } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
-import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
+import { mockRemoteServer, mockWorkspace, openDraft, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
 import { recordNotifications } from "../utils/notifications"
 import { installSseTransport } from "../utils/sse-transport"
+import { inboxDelivered, inboxEnqueued } from "../utils/timeline"
 import {
   loginomAddress,
   loginomDiagnosticKey,
@@ -35,20 +36,24 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
-for (const { viewport, cancel } of [
-  { viewport: { width: 1440, height: 900 }, cancel: false },
-  { viewport: { width: 390, height: 844 }, cancel: false },
-  { viewport: { width: 1440, height: 900 }, cancel: true },
+for (const { width, height, mode, scenario } of [
+  { width: 1440, height: 900, mode: "resume", scenario: "resumes the original session (1440)" },
+  { width: 390, height: 844, mode: "resume", scenario: "resumes the original session (390)" },
+  { width: 1440, height: 900, mode: "cancel", scenario: "can cancel task continuation" },
+  { width: 1440, height: 900, mode: "superseded", scenario: "does not interrupt a new prompt in the original tab" },
+  { width: 1440, height: 900, mode: "background", scenario: "does not interrupt a new prompt in the background tab" },
 ]) {
-  const scenario = cancel ? "can cancel task continuation" : `resumes the original session (${viewport.width})`
 
   test(`Loginom setup ${scenario}`, async ({ page }, testInfo) => {
     test.setTimeout(90_000)
-    await page.setViewportSize(viewport)
+    await page.setViewportSize({ width, height })
     const id = "ses_loginom_setup"
     const other = "ses_loginom_other"
     const request = "Открой пакет из Loginom"
-    const own = viewport.width === 390
+    const own = width === 390
+    const superseded = mode === "superseded" || mode === "background"
+    const cancel = mode === "cancel"
+    const next = { id: "msg_loginom_new_task", type: "user", text: "Новая задача", time: { created: 6 } } satisfies SessionMessageInfo
     const address = own ? "https://loginom.example.test/" : "https://app.loginom.ai/"
     const username = own ? "analyst" : "user"
     const captures: { sessionID: string; body: Schema.Json }[] = []
@@ -56,6 +61,7 @@ for (const { viewport, cancel } of [
     const saves: unknown[] = []
     const recoveries: unknown[] = []
     let prompted = false
+    let newTask = false
     let saved = false
     let ready = false
     let allowLateReady = false
@@ -127,7 +133,9 @@ for (const { viewport, cancel } of [
       sessions: [{ id, title: "Loginom setup" }, ...(own ? [] : [{ id: other, title: "Other conversation" }])],
       seed: { locale: "ru" },
       plugins: [loginomProductPlugin],
-      pageMessages: (sessionID) => ({ items: prompted && sessionID === id ? [...previous, ...task] : [] }),
+      pageMessages: (sessionID) => ({
+        items: prompted && sessionID === id ? [...previous, ...task, ...(newTask ? [next] : [])] : [],
+      }),
       onPrompt: ({ sessionID, body }) => {
         prompted = sessionID === id && body.text === request
       },
@@ -199,7 +207,7 @@ for (const { viewport, cancel } of [
       ),
     ).toBeVisible()
 
-    if (!cancel) await page.screenshot({ path: testInfo.outputPath(`loginom-card-${viewport.width}.png`) })
+    if (mode === "resume") await page.screenshot({ path: testInfo.outputPath(`loginom-card-${width}.png`) })
 
     const tab = (sessionID: string) => page.locator(`[data-titlebar-tab-link][href="${sessionHref(sessionID)}"]`)
 
@@ -221,13 +229,49 @@ for (const { viewport, cancel } of [
       await card.getByRole("button", { name: "Подключить публичный стенд" }).click()
 
       if (cancel) await card.getByRole("button", { name: "Отменить продолжение задачи" }).click()
+      else if (superseded) await expect.poll(() => saved).toBe(true)
       else await expect(card.getByRole("status")).toHaveText(/Подключение ещё не применено/, { timeout: 22_000 })
       expect(captures).toEqual([])
 
-      await tab(other).click()
-      await expect(page).toHaveURL(sessionHref(other))
+      if (mode !== "superseded") {
+        await tab(other).click()
+        await expect(page).toHaveURL(sessionHref(other))
+      }
+
+      if (superseded) {
+        newTask = true
+        await push([
+          inboxEnqueued({
+            sessionID: id, inboxID: next.id, item: { type: "user", payload: { text: next.text }, delivery: "steer" },
+          }),
+          inboxDelivered({ sessionID: id, inboxID: next.id }),
+        ])
+
+        if (mode === "superseded") {
+          await expect(page.getByText(next.text, { exact: true })).toBeVisible()
+          await expect(card).toHaveCount(0)
+        }
+      }
+
+      const history = superseded ? page.waitForResponse((response) => {
+        const url = new URL(response.url())
+
+        return url.pathname.endsWith(`/${id}/message`) && url.searchParams.get("order") === "desc"
+      }) : undefined
+
       allowLateReady = true
       await expect.poll(() => ready).toBe(true)
+
+      if (superseded) {
+        expect((await history)?.ok()).toBe(true)
+        await expect(page.getByText(`Подключено к ${address}`, { exact: true })).toBeVisible()
+
+        if (mode === "background") await tab(id).click()
+        await expect(page.getByText(next.text, { exact: true })).toBeVisible()
+        expect(captures).toEqual([])
+
+        return
+      }
 
       if (!cancel) {
         await expect.poll(() => captures.map(({ sessionID }) => sessionID)).toEqual([id])
@@ -315,6 +359,125 @@ for (const { viewport, cancel } of [
     }
   })
 }
+
+test("Loginom package picker connects before listing packages and keeps the selection in the draft", async ({ page }) => {
+  let ready = false
+  const calls: string[] = []
+
+  const { editor } = await openDraft(page, {
+    name: "Loginom picker setup",
+    seed: { locale: "ru" },
+    plugins: [loginomProductPlugin],
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID === "loginom.connection") {
+        calls.push(method)
+
+        if (method === "check")
+          return { output: { ok: true, value: { validationId: "picker-check", expiresAt: Date.now() + 60_000 } } }
+
+        if (method === "save") ready = true
+
+        return { output: { ok: true, value: {
+          revision: ready ? 1 : 0, generation: ready ? 1 : 0, url: "https://app.loginom.ai/", username: "user",
+          folder: "/user", hasPassword: false, failed: false, state: ready ? "ready" : "unconfigured",
+        } } }
+      }
+
+      if (rpcID === "loginom.packages" && method === "list") {
+        calls.push(method)
+
+        return { output: { folder: "/user", slow: false, entries: [
+          { kind: "package", name: "Выручка.lgp", path: "/user/Выручка.lgp", modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 64 },
+        ] } }
+      }
+    },
+  })
+
+  await editor.fill("Проверь пакет")
+  await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
+  await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+  const picker = page.getByRole("dialog", { name: "Из Loginom" })
+  const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
+  await expect(card.getByRole("button", { name: "Свой сервер Loginom" })).toBeEnabled()
+  expect(calls).not.toContain("list")
+  await card.getByRole("button", { name: "Подключить публичный стенд" }).click()
+  await picker.getByRole("button", { name: /Выручка\.lgp/ }).click()
+  await expect(picker).toHaveCount(0)
+  await expect(page.getByText("Выручка.lgp", { exact: true })).toBeVisible()
+  await expect(editor).toHaveText("Проверь пакет")
+  expect(calls.filter((method) => method !== "status")).toEqual(["check", "save", "list"])
+})
+
+test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
+  const draft = "Новые инструкции"
+  const serviceDirectory = "/service"
+  let saved = "Исходные инструкции"
+  let rejectRead = true
+  let reject = true
+  await mockWorkspace(page, {
+    name: "Profile instructions",
+    directory: serviceDirectory,
+    sessions: [],
+    seed: { locale: "ru" },
+    onRpc: ({ rpcID, method, body, directory }) => {
+      if (rpcID !== "loginom.instructions") return
+      expect(directory).toBe(serviceDirectory)
+
+      if (method === "read") return rejectRead ? { unavailable: true } : { output: { text: saved } }
+
+      if (method !== "save") return
+      expect(body).toEqual({ input: { text: draft } })
+
+      if (reject) return { unavailable: true }
+      saved = draft
+
+      return { output: { text: saved } }
+    },
+  })
+  const loading = await holdRoute(page, (url) => url.pathname === "/api/rpc/loginom.instructions/read", { method: "POST" })
+  await page.goto("/settings")
+  const settings = page.getByTestId("settings-screen")
+  await settings.getByRole("tab", { name: "Инструкции", exact: true }).click()
+
+  try {
+    await expect(settings.getByRole("status", { name: "", exact: true }).filter({ hasText: "Загружаем инструкции…" })).toBeVisible()
+  } finally {
+    loading.release()
+  }
+
+  await expect(settings.getByRole("alert").filter({ hasText: "Не удалось загрузить инструкции." })).toBeVisible()
+  rejectRead = false
+  await settings.getByRole("button", { name: "Повторить", exact: true }).click()
+  const text = settings.getByRole("textbox", { name: "Инструкции", exact: true })
+  const save = settings.getByRole("button", { name: "Сохранить", exact: true })
+  const unsaved = settings.getByText("Не сохранено", { exact: true })
+  await expect(text).toHaveValue(saved)
+  await expect(save).toBeDisabled()
+  await text.fill("я".repeat(8192) + "a")
+  await expect(settings.getByText("16385 / 16384 байт (UTF-8)", { exact: false })).toBeVisible()
+  await expect(settings.getByText("Чтобы сохранить инструкции, сократите их до 16 КиБ.")).toBeVisible()
+  await expect(save).toBeDisabled()
+
+  await text.fill(draft)
+  await expect(unsaved).toBeVisible()
+  await save.click()
+  const failure = settings.getByRole("alert").filter({ hasText: "Не удалось сохранить инструкции" })
+  await expect(failure).toBeVisible()
+  await expect(text).toHaveValue(draft)
+  await expect(unsaved).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("instructions-desktop.png") })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(save).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath("instructions-narrow.png") })
+
+  reject = false
+  await save.click()
+  await expect(failure).toBeHidden()
+  await expect(unsaved).toBeHidden()
+  await expect(save).toBeDisabled()
+  await page.reload()
+  await expect(text).toHaveValue(draft)
+})
 
 // One project with 12 worktrees, each with one session, and a configured zsh shell.
 function open(page: Page, input: Partial<WorkspaceInput> = {}) {

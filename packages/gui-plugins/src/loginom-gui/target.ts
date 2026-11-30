@@ -3,6 +3,7 @@ import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import type definition from "./index"
 import { initial, transition, view } from "./machine"
+import { profileDirectory, profileService as findProfileService } from "./profile-service"
 
 type Activated = Extract<ReturnType<typeof transition>["effects"][number], { type: "activated" }>
 
@@ -10,17 +11,7 @@ export function profileService(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   onActivated: (status: Activated["status"]) => void,
 ) {
-  const server = createMemo(() => {
-    const servers = ctx.servers.list().flatMap((id) => ctx.servers.get(id) ?? [])
-
-    if (ctx.desktop) return servers.find((item) => item.builtin)
-    const serving = ctx.servers.get(location.origin)
-
-    if (serving) return serving
-    const local = servers.filter((item) => item.local)
-
-    if (local.length === 1) return local.at(0)
-  })
+  const server = createMemo(() => findProfileService(ctx))
 
   const client = () => server()?.client
   const [state, setState] = createSignal(initial)
@@ -71,9 +62,7 @@ export function profileService(
       const target = untrack(server)
       const current = target?.client
 
-      const directory =
-        target?.data.location.default().directory ||
-        (await current?.location.get({}, { signal }).catch(() => undefined))?.directory
+      const directory = await profileDirectory(target, signal)
 
       if (canceled.aborted) return
 
