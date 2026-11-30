@@ -88,17 +88,7 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const counters = createMemo(() => {
     const receipt = output()
 
-    if (!receipt) return []
-
-    return receipt.reads.flatMap((read) => {
-      const port = receipt.ports.find(
-        (port) => port.guid === read.portGuid && port.index === read.port && port.rowCount === read.rowCount,
-      )
-
-      return port?.details
-        ? []
-        : [{ guid: read.portGuid, rowCount: read.rowCount, rowsRead: read.rowsRead, columns: port?.columnCount }]
-    })
+    return (receipt?.reads ?? []).filter((read) => !ports().some((port) => port.guid === read.portGuid))
   })
 
   const rowID = createUniqueId()
@@ -153,7 +143,7 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
     return ctx.t(`phase.${step.phase}`)
   }
 
-  const shownPorts = createMemo(() => new Set([...ports(), ...counters()].map((port) => port.guid)))
+  const shownPorts = createMemo(() => new Set(ports().map((port) => port.guid)))
 
   const details = createMemo(() => {
     const values = stepDetails(ctx, facts(), shownPorts())
@@ -228,22 +218,11 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
           </For>
         )}
       </Show>
-      <For each={counters()}>
-        {(counter) => (
-          <div class="min-w-0 ps-7 leading-5">
-            {detailed() && counter.columns !== undefined
-              ? ctx.t("output.count", {
-                  rows: ctx.plural("output.rows", counter.rowCount),
-                  columns: ctx.plural("output.columns", counter.columns),
-                })
-              : ctx.plural("output.rows", counter.rowCount)}
-            <Show when={detailed() && counter.rowsRead < counter.rowCount}>
-              {" · "}
-              {ctx.t("output.agentSeen", { seen: counter.rowsRead, total: counter.rowCount })}
-            </Show>
-          </div>
-        )}
-      </For>
+      <Show when={!open()}>
+        <For each={counters()}>
+          {(counter) => <div class="min-w-0 ps-7 leading-5">{ctx.plural("output.rows", counter.rowCount)}</div>}
+        </For>
+      </Show>
     </div>
   )
 }

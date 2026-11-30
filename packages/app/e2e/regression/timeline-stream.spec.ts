@@ -3658,7 +3658,8 @@ for (const width of [1280, 390]) {
     await expect(agent).toHaveCount(0)
 
     await detailed.click()
-    await expect(page.getByText("7 строк · 1 столбец · Агент видел 2 из 7")).toBeVisible()
+    await expect(page.getByText("Выход 1 · строк: 7, столбцов: 1", { exact: true })).toBeVisible()
+    await expect(page.getByText("Выход 1 · прочитано 2 из 7 строк", { exact: true })).toBeVisible()
     const sales = page.getByRole("button", { name: "132 строки · 4 столбца" })
     const filtered = page.getByRole("button", { name: "16 строк · 4 столбца" })
     await sales.click()
