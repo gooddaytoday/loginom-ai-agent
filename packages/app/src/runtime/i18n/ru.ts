@@ -1152,6 +1152,7 @@ export const dict = {
   "desktop.loginom.quit.save": "Сохранить в Loginom",
   "desktop.loginom.quit.discard": "Закрыть без сохранения",
   "desktop.loginom.quit.cancel": "Отмена",
+  "desktop.loginom.quit.changed": "Выход отменён: пакеты Loginom изменились или их не удалось проверить. Проверьте окна Loginom и повторите выход.",
   "desktop.loginom.quit.discardFailed": "Выход отменён: не удалось закрыть все открытые пакеты Loginom.",
   "desktop.loginom.quit.saveFailed":
     "Выход отменён: Loginom подтвердил не все сохранения. Сначала сохраните пакеты в Loginom. Для нового пакета выберите «Сохранить как» и укажите путь.",

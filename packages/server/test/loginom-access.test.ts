@@ -7,7 +7,9 @@ import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
+import { Model } from "@opencode/core/model"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
+import { Provider } from "@opencode/core/provider"
 import { Schedule } from "@opencode/core/schedule"
 import { Session } from "@opencode/core/session"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -19,6 +21,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
+import { Rpc } from "@opencode/schema/rpc"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
 import { Global } from "@opencode/util/global"
@@ -321,6 +324,7 @@ const boot = (
     return {
       context,
       sessions,
+      directory,
       create,
       prompt,
       wizard,
@@ -351,6 +355,48 @@ const dashboardWork = Effect.acquireRelease(
   }),
   (folder) => Effect.promise(() => fs.rm(folder, { recursive: true, force: true })),
 ).pipe(Effect.map((folder) => path.join(folder, "work")))
+
+it.live(
+  "package access and package schema answer under separate public RPC IDs",
+  () =>
+    Effect.gen(function* () {
+      const schemaRpc = Rpc.define({
+        id: "loginom.package",
+        methods: { schema: { input: Schema.Struct({}), output: Schema.String } },
+        events: {},
+      })
+      const test = yield* boot(
+        (ctx) => ctx.rpc.register(schemaRpc, { schema: () => Effect.succeed("schema response") }).pipe(Effect.orDie),
+        { catalog: "missing" },
+      )
+      const sessionID = yield* test.create("package access")
+      yield* test.skills
+      const packagePath = "/user/shared/plan.lgp"
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const access = yield* test.post(`/api/rpc/loginom.package-access/recheck?${at}`, {
+        input: { sessionID, packagePath },
+      })
+      expect(access.status).toBe(200)
+      expect(yield* Effect.promise(() => access.json())).toEqual({ output: { kind: "unavailable", packagePath } })
+      const other = yield* tmpdirScoped("package-access-other-")
+      const foreign = yield* test.sessions
+        .create({
+          title: "another location",
+          agent: Agent.ID.make("build"),
+          model: { providerID: Provider.ID.make("test"), id: Model.ID.make("fixture") },
+          location: Location.Ref.make({ directory: AbsolutePath.make(other.path) }),
+        })
+        .pipe(Effect.map((session) => session.id))
+      const denied = yield* test.post(`/api/rpc/loginom.package-access/recheck?${at}`, {
+        input: { sessionID: foreign, packagePath },
+      })
+      expect(denied.status).not.toBe(200)
+      const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: {} })
+      expect(schema.status).toBe(200)
+      expect(yield* Effect.promise(() => schema.json())).toEqual({ output: "schema response" })
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
 
 describe("loginom.product access and tool gate (G1)", () => {
   it.live(

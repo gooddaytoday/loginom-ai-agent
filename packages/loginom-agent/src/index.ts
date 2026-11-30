@@ -2,13 +2,23 @@
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { join } from "node:path"
+import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
-import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
+import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
+import {
+  ConnectionSettingsRpc,
+  InstructionsDefinition,
+  instructionsBytes,
+  instructionsMaxBytes,
+} from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
+import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
@@ -27,6 +37,8 @@ import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
+import { packageAccessRpc, visiblePackageAccess } from "./package-access"
+import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import {
   classify,
   declinedText,
@@ -53,6 +65,12 @@ export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
+
+export const instructionsKey = "profile-instructions"
+
+export function profileInstructions(text: unknown) {
+  return typeof text === "string" && text.trim() && instructionsBytes(text) <= instructionsMaxBytes ? text : undefined
+}
 
 // The wizard's RPC: grant a profile to one prompt and admit it. The UI is stage C.
 const runner = {
@@ -104,6 +122,17 @@ const writeOutcome = {
   events: {},
 } as const
 
+const work = {
+  id: "loginom.work",
+  methods: {
+    busy: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ busy: Schema.NullOr(Busy) })),
+    },
+  },
+  events: {},
+} as const
+
 const loginomStep = {
   id: "loginom.step",
   methods: {
@@ -143,9 +172,15 @@ const permission = {
   events: {},
 } as const
 
-export default Plugin.define({
-  id: "loginom.product",
+export const pluginID = "loginom.product"
+
+export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+  id: pluginID,
   setup: async (ctx) => {
+    const readInstructions = async () => {
+      const text = await ctx.storage.get(instructionsKey)
+      return { text: typeof text === "string" ? text : "" }
+    }
     const pending = new Map<string, { sessionID: string; profile: Grant }>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
@@ -564,10 +599,33 @@ export default Plugin.define({
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    await ctx.rpc.register(InstructionsDefinition, {
+      read: readInstructions,
+      save: async ({ text }) => {
+        await ctx.storage.set(instructionsKey, text)
+        return { text }
+      },
+    })
     await ctx.rpc.register(preflight, {
       check: async (value) => {
         const code = await ServiceHost.preflight((value as { automation: boolean }).automation)
         return code ? { code } : {}
+      },
+    })
+    await ctx.rpc.register(work, {
+      busy: async ({ sessionID }, call) => {
+        const { location } = await ctx.session.get({ sessionID })
+        if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
+        call.signal.throwIfAborted()
+        return { busy: await LoginomHost.busy(sessionID) }
+      },
+    })
+    await ctx.rpc.register(packageAccessRpc, {
+      recheck: async (input) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")
+        const value = await ServiceHost.recheckPackage(input).catch(() => undefined)
+        return (await visiblePackageAccess(value, (sessionID) => ctx.session.get({ sessionID })))
+          ?? { packagePath: input.packagePath, kind: "unavailable" as const }
       },
     })
     // A dashboard's folder before its chat (B2.9h): Desktop and the CLI ask on the Location of their own working directory.
@@ -581,6 +639,36 @@ export default Plugin.define({
       },
     })
     await ctx.rpc.register(Packages, packageListHandlers())
+    await ctx.rpc.register(packageVariablesRpc, {
+      variables: packageVariablesHandler({
+        directory: ctx.location.directory,
+        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
+          (session) => session.location.directory,
+          () => undefined,
+        ),
+        canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
+      }),
+    })
+    await ctx.rpc.register(UploadRpc, {
+      async upload(input, call) {
+        try {
+          const result = await ServiceHost.uploadPackage(input, call.signal)
+          if (Schema.is(Package)(result)) return result
+        } catch (error) {
+          call.signal.throwIfAborted()
+          if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
+            return call.error("connection_changed", "Loginom connection changed")
+          if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+            return call.error("name_taken", "Package name is already in use")
+          if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
+            return call.error("session_limit", "All Loginom sessions are in use")
+          if (error instanceof Error && [
+            "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
+          ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
+        }
+        return call.error("unavailable", "Package upload not confirmed")
+      },
+    })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
         await bound(input.sessionID)
@@ -589,18 +677,21 @@ export default Plugin.define({
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({ sessionID: Schema.String, path: Schema.NullOr(Schema.String) })
     const closePackageInput = Schema.Struct({
       ...packageActionInput.fields,
       decision: Schema.Literals(["clean", "save", "discard", "cancel"]),
+      targetId: Schema.optional(Schema.String),
     })
     const packageConversation = async (sessionID: string) => {
+      if (!(await ownsSession(sessionID).catch(() => false))) return
       const session = await ctx.session.get({ sessionID }).catch(() => undefined)
       return session?.location.directory === ctx.location.directory ? session : undefined
     }
     const actOnPackage = async (session: NonNullable<Awaited<ReturnType<typeof packageConversation>>>,
-      path: string | null, decision: "clean" | "save" | "discard", close: boolean) => {
-      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close })
+      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
+      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
         .then(Schema.decodeUnknownPromise(PackageActionReply))
         .catch((error: unknown): typeof PackageActionReply.Type => {
           if (decision !== "save") return { status: "blocked" }
@@ -621,7 +712,7 @@ export default Plugin.define({
       snapshot: async (value, call) => {
         if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
           return call.error("invalid_session", "A conversation ID is required", {})
-        if (!(await packageConversation(value.sessionID)))
+        if (!(await ownsSession(value.sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
         return ServiceHost.packageState(value.sessionID)
       },
@@ -633,6 +724,8 @@ export default Plugin.define({
           directory: (await ctx.session.get({ sessionID: entry.sessionID }).catch(() => null))?.location.directory ?? null,
         })))
       },
+      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
         const input = Schema.decodeUnknownSync(packageActionInput)(value)
         const session = await packageConversation(input.sessionID)
@@ -644,7 +737,7 @@ export default Plugin.define({
         const session = await packageConversation(input.sessionID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
-        return actOnPackage(session, input.path, input.decision, true)
+        return actOnPackage(session, input.path, input.decision, true, input.targetId)
       },
     })
     await ctx.rpc.register(permission, {

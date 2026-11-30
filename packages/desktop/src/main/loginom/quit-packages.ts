@@ -1,4 +1,5 @@
 import type { OpenCode } from "@opencode/client"
+import { randomUUID } from "node:crypto"
 import { Schema } from "effect"
 
 const Inventory = Schema.Array(
@@ -7,9 +8,10 @@ const Inventory = Schema.Array(
     directory: Schema.NullOr(Schema.String),
     state: Schema.NullOr(
       Schema.Struct({
-        open: Schema.NullOr(Schema.Boolean),
+        open: Schema.Boolean,
         path: Schema.NullOr(Schema.String),
         modified: Schema.NullOr(Schema.Boolean),
+        targetId: Schema.NullOr(Schema.String),
       }),
     ),
   }),
@@ -29,13 +31,13 @@ const ClosedReply = Schema.Struct({ status: Schema.Literal("closed") })
 export async function confirmPackageQuit(input: {
   rpc: Pick<ReturnType<typeof OpenCode.make>["rpc"], "call">
   ask: (kind: "unsaved" | "unknown", choices: readonly Decision[]) => Promise<Decision>
-  failed: (key: "saveFailed" | "saveUnknown" | "discardFailed") => Promise<void>
+  failed: (key: "saveFailed" | "saveUnknown" | "discardFailed" | "changed") => Promise<void>
 }) {
   const rpcID = "loginom.package-state"
 
   const read = () =>
     input.rpc
-      .call({ rpcID, method: "active", input: {} }, { signal: AbortSignal.timeout(4000) })
+      .call({ rpcID, method: "active", input: {} }, { signal: AbortSignal.timeout(6000) })
       .then(({ output }) =>
         Schema.decodeUnknownSync(Inventory)(output).filter(
           ({ state }) => state?.open !== false && state?.modified !== false,
@@ -43,9 +45,19 @@ export async function confirmPackageQuit(input: {
       )
       .catch(() => null)
 
+  const seal = async () => {
+    const target = { rpcID, input: { attempt: randomUUID() } }
+    const confirmed = await input.rpc.call({ ...target, method: "prepareQuit" }, { signal: AbortSignal.timeout(10500) })
+      .then(({ output }) => output === true, () => false)
+    if (confirmed) return true
+    await input.rpc.call({ ...target, method: "releaseQuit" }, { signal: AbortSignal.timeout(2000) }).catch(() => undefined)
+    await input.failed("changed")
+    return false
+  }
+
   const candidates = await read()
 
-  if (candidates?.length === 0) return true
+  if (candidates?.length === 0) return seal()
 
   const uncertain = !candidates || candidates.some(({ state, directory }) => state?.open !== true || state.modified !== true || !directory)
   const decision = uncertain
@@ -53,11 +65,20 @@ export async function confirmPackageQuit(input: {
     : await input.ask("unsaved", ["save", "discard", "cancel"])
 
   if (decision === "discard") {
+    const current = await read()
+    if (!current || current.some(({ sessionID, directory, state }) =>
+      !state?.targetId || !directory || state.modified !== true || !candidates?.some((previous) =>
+        previous.sessionID === sessionID && previous.directory === directory
+        && previous.state?.targetId === state.targetId && previous.state.path === state.path)
+    )) {
+      await input.failed("changed")
+      return false
+    }
     const results = await Promise.allSettled(
-      (candidates ?? []).map(async ({ sessionID, directory, state }) => {
-        if (!directory || state?.open !== true || state.modified !== true) return
+      current.map(async ({ sessionID, directory, state }) => {
+        if (!directory || !state?.targetId) throw Error("Package identity unavailable")
         const { output } = await input.rpc.call(
-          { rpcID, method: "close", location: { directory }, input: { sessionID, path: state.path, decision } },
+          { rpcID, method: "close", location: { directory }, input: { sessionID, path: state.path, targetId: state.targetId, decision } },
           { signal: AbortSignal.timeout(145_000) },
         )
         Schema.decodeUnknownSync(ClosedReply)(output)
@@ -69,7 +90,7 @@ export async function confirmPackageQuit(input: {
       return false
     }
 
-    return true
+    return seal()
   }
 
   if (decision === "cancel" || uncertain) return false
@@ -91,9 +112,5 @@ export async function confirmPackageQuit(input: {
     return false
   }
 
-  if ((await read())?.length === 0) return true
-
-  await input.failed("saveUnknown")
-
-  return false
+  return seal()
 }

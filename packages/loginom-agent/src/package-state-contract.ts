@@ -2,41 +2,42 @@ import { Schema } from "effect"
 
 const sessionID = { type: "string", minLength: 1 } as const
 const path = { type: ["string", "null"] } as const
-const lastSave = {
+const targetId = { type: "string", minLength: 1, maxLength: 512 } as const
+const quitRequest = {
   type: "object",
-  properties: { path: { type: "string" }, confirmedAt: { type: "integer" } },
-  required: ["path", "confirmedAt"],
+  properties: { attempt: { type: "string", format: "uuid" } },
+  required: ["attempt"],
   additionalProperties: false,
 } as const
-const stateProperties = {
-  open: { type: ["boolean", "null"] },
-  path,
-  modified: { type: ["boolean", "null"] },
-  modifiedDetectedAt: { type: ["integer", "null"] },
-  lastSave: { anyOf: [lastSave, { type: "null" }] },
-} as const
-const state = {
+const inventoryState = {
   type: "object",
-  properties: stateProperties,
-  required: Object.keys(stateProperties),
+  properties: { open: { type: "boolean" }, path, modified: { type: ["boolean", "null"] }, targetId: { type: ["string", "null"] } },
+  required: ["open", "path", "modified", "targetId"],
   additionalProperties: false,
 } as const
-const errors = { invalid_session: { type: "object", additionalProperties: false } } as const
 const statuses = ["blocked", "clean", "saved", "closed", "cancelled", "not_attempted", "unknown", "needs_destination"] as const
-const actionOutput = {
-  type: "object",
-  properties: {
-    status: { enum: statuses },
-    lastSave,
-    metadata: {
-      type: "object",
-      properties: { loginom: { type: "object" } },
-      required: ["loginom"],
-      additionalProperties: false,
+const action = {
+  errors: { invalid_session: { type: "object", additionalProperties: false } },
+  output: {
+    type: "object",
+    properties: {
+      status: { enum: statuses },
+      lastSave: {
+        type: "object",
+        properties: { path: { type: "string" }, confirmedAt: { type: "integer" } },
+        required: ["path", "confirmedAt"],
+        additionalProperties: false,
+      },
+      metadata: {
+        type: "object",
+        properties: { loginom: { type: "object" } },
+        required: ["loginom"],
+        additionalProperties: false,
+      },
     },
+    required: ["status"],
+    additionalProperties: false,
   },
-  required: ["status"],
-  additionalProperties: false,
 } as const
 
 export const PackageActionReply = Schema.Struct({
@@ -46,18 +47,41 @@ export const PackageActionReply = Schema.Struct({
   _meta: Schema.optional(Schema.Struct({ loginomFields: Schema.Unknown })),
 })
 
+/**
+ * Read-only snapshot for an existing conversation. Null means unavailable
+ * for open/modified, and no known path for a draft. Timestamps are Unix
+ * milliseconds for detection and confirmation, respectively.
+ * A non-null staleForSeconds gives the age of a cached package observation.
+ */
 export const packageStateRpc = {
   id: "loginom.package-state",
   methods: {
     snapshot: {
       input: {
         type: "object",
-        properties: { sessionID },
+        properties: { sessionID: { type: "string", minLength: 1 } },
         required: ["sessionID"],
         additionalProperties: false,
       },
-      errors,
-      output: state,
+      errors: { invalid_session: { type: "object", additionalProperties: false } },
+      output: {
+        type: "object",
+        properties: {
+          open: { type: ["boolean", "null"] },
+          path: { type: ["string", "null"] },
+          modified: { type: ["boolean", "null"] },
+          modifiedDetectedAt: { type: ["integer", "null"] },
+          staleForSeconds: { type: ["integer", "null"], minimum: 0 },
+          lastSave: {
+            type: ["object", "null"],
+            properties: { path: { type: "string" }, confirmedAt: { type: "integer" } },
+            required: ["path", "confirmedAt"],
+            additionalProperties: false,
+          },
+        },
+        required: ["open", "path", "modified", "modifiedDetectedAt", "lastSave", "staleForSeconds"],
+        additionalProperties: false,
+      },
     },
     active: {
       input: { type: "object", additionalProperties: false },
@@ -65,31 +89,26 @@ export const packageStateRpc = {
         type: "array",
         items: {
           type: "object",
-          properties: { sessionID, directory: path, state: { anyOf: [state, { type: "null" }] } },
+          properties: { sessionID, directory: path, state: { anyOf: [inventoryState, { type: "null" }] } },
           required: ["sessionID", "directory", "state"],
           additionalProperties: false,
         },
       },
     },
+    prepareQuit: { input: quitRequest, output: { type: "boolean" } },
+    releaseQuit: { input: quitRequest, output: { type: "boolean" } },
     save: {
-      input: {
-        type: "object",
-        properties: { sessionID, path },
-        required: ["sessionID", "path"],
-        additionalProperties: false,
-      },
-      errors,
-      output: actionOutput,
+      ...action,
+      input: { type: "object", properties: { sessionID, path }, required: ["sessionID", "path"], additionalProperties: false },
     },
     close: {
+      ...action,
       input: {
         type: "object",
-        properties: { sessionID, path, decision: { enum: ["clean", "save", "discard", "cancel"] } },
+        properties: { sessionID, path, targetId, decision: { enum: ["clean", "save", "discard", "cancel"] } },
         required: ["sessionID", "path", "decision"],
         additionalProperties: false,
       },
-      errors,
-      output: actionOutput,
     },
   },
   events: {},

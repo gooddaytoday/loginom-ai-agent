@@ -70,6 +70,7 @@ async function fixture(desktopWindow = false) {
       if (message.operation === 'work') send(work);
       if (message.operation === 'packageState')
         send({ open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null });
+      if (message.operation === 'preparePackageQuit' || message.operation === 'releasePackageQuit') send(true);
       if (message.operation === 'packageAction')
         send({ status: message.input?.decision === 'discard' && message.input?.path === '/user/package.lgp' && message.input?.close ? 'closed' : 'blocked' });
       if (message.operation === 'fixture.state') { work = message.input; send(true); }
@@ -129,6 +130,26 @@ test("package inventory reads only existing conversation runtimes, and explicit 
     await reopened.request("fixture.exit")
     await reopened.exited
     expect(await f.host.packageInventory([sessionID])).toEqual([{ sessionID, state: null }])
+  } finally {
+    await f.close()
+  }
+})
+
+test("quit admission prevents new runtime work until the attempt is released", async () => {
+  const f = await fixture()
+  try {
+    await f.host.runtime(1, "existing")
+    const lease = f.host.acquire("active")
+    expect(lease).toBeDefined()
+    expect(await f.host.preparePackageQuit("busy")).toBe(false)
+    lease?.release()
+    expect(await f.host.preparePackageQuit("quit")).toBe(true)
+    expect(f.host.acquire("late")).toBeUndefined()
+    await expect(f.host.runtime(1, "late")).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+    expect(await f.host.releasePackageQuit("other")).toBe(false)
+    expect(await f.host.releasePackageQuit("quit")).toBe(true)
+    await f.host.runtime(1, "late")
+    expect((await readFile(f.launches, "utf8")).trim().split("\n")).toHaveLength(2)
   } finally {
     await f.close()
   }

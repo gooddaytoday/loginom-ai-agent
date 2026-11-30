@@ -55,10 +55,17 @@ function fixture(overrides = {}) {
     getComputedStyle:() => ({visibility:'visible'}), bg:{app:{Version:'7.4.2', Application:{FInstance:{FMainForm:{FMapTree:m}}}}}});
   vm.runInContext(`globalThis.__loginomDockPreparationV1={document,id:'owned-document',receipts:new Map([['prepare',{request:JSON.stringify({session:'owned-session'}),packageNode:ownedPackage,tab:ownedTab}]])}`,context);
   Object.assign(context.__loginomDockPreparationV1.receipts.get('prepare'), {
-    phase:'verified',openConnection:m.FServerConnection,openServerSession:m.FServerConnection.Session,
+    phase:'verified',stepSession:{connection:m.FServerConnection,nativeSession:m.FServerConnection.Session},
   });
   const locator = query => ({
     locator:() => locator(query+' input'),
+    async evaluate(fn, arg) {
+      const logout = query.includes('btnLogOut');
+      return vm.runInContext('('+fn.toString()+')',context)({
+        getBoundingClientRect: () => ({width:10,height:10}), closest: () => null,
+        click: () => { events.push(logout ? 'locked-logout' : 'locked-avatar'); if (logout) state.loggedOut=true; },
+      },arg);
+    },
     async waitFor(settings) {
       assert.ok(settings.timeout > 0 && settings.timeout <= (state.timeoutMs??options.timeoutMs));
       timed(query.includes('LoginForm')?'login_form_wait':'tab_detach',settings);
@@ -138,6 +145,21 @@ test('saved owned package closes with native guards, tabs disappear, then logout
   assert.equal(result.unsaved_changes_discarded,false);
   assert.deepEqual(f.events,['modified-read','close','tab-detached','avatar','logout','login-visible']);
   const again=await f.run();assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
+});
+
+test('quit cleanup logs out without re-enabling Chromium input',async()=>{
+  const f=fixture(), result=await f.run({inputLocked:true});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(f.events,['modified-read','close','tab-detached','locked-avatar','locked-logout','login-visible']);
+});
+
+test('discard does not close a replacement package at the same path',async()=>{
+  const f=fixture({modified:true});
+  const prep=f.context.__loginomDockPreparationV1;
+  prep.packageStateIdentity={id:1,node:{}};
+  const result=await f.run({userDecision:'discard',packageIdentity:1});
+  assert.equal(result.reason,'PACKAGE_IDENTITY_CHANGED');
+  assert.deepEqual(f.events,[]);
 });
 
 test('an already closed conversation logs out of its original session without repeating Close',async()=>{
