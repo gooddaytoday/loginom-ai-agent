@@ -141,6 +141,7 @@
     {
       "id": "CAT-25",
       "title": "Durable next-turn queue, atomic edits and composer controls (C3.15)",
+      "note": "LAB-2383: reuse the composer's model-limit gate and warning for queue-row Send/Steer. A steer that waited behind another queue operation while the limit started returns its row without the generic toast (quiet failure). The file-admission regression checks that active-prompt reads do not grow with the task's tool calls.",
       "paths": [
         "packages/core/src/session.ts", "packages/core/src/session/session.ts",
         "packages/core/src/session/execution.ts", "packages/core/src/session/run-coordinator.ts",
@@ -160,7 +161,9 @@
         "packages/server/test/loginom-local-file.test.ts", "packages/server/test/loginom-access.test.ts",
         "packages/app/src/composer/editor/editor.tsx", "packages/app/src/composer/model.ts",
         "packages/app/src/composer/adapter.ts", "packages/app/src/composer/composer-touch.stories.tsx",
+        "packages/app/src/session/composer/controller.ts",
         "packages/app/src/session/composer/queue*.ts", "packages/app/src/session/composer/queue-panel.tsx",
+        "packages/app/test-browser/session-queue-limit.test.ts",
         "packages/app/src/runtime/i18n/en.ts", "packages/app/src/runtime/i18n/ru.ts",
         "packages/ui/src/i18n/en.ts", "packages/ui/src/i18n/ru.ts",
         "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/mock-api.ts",
