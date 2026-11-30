@@ -28,7 +28,13 @@ const Receipt = Schema.Struct({
   state: Schema.Literals(["running", "settled"]),
   status: displayField(Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED", "AMBIGUOUS"])),
   kind: displayField(Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"])),
-  upload: displayField(Schema.Struct({ operationId: text, name: text, folder: text, destination: text })),
+  upload: displayField(Schema.Struct({
+    operationId: text,
+    name: text,
+    folder: text,
+    destination: text,
+    issue: displayField(Schema.Literals(["open_unconfirmed", "response_budget"])),
+  })),
   node: displayField(Schema.Struct({ guid: text, label: Schema.String, type: text })),
   attempt: displayField(positive),
   error: displayField(
@@ -108,7 +114,12 @@ function savedPath(facts?: Facts) {
 }
 
 export function completedUpload(facts?: Facts) {
-  return facts?.kind === "upload" && facts.state === "settled" && facts.status === "SUCCEEDED" ? facts.upload : undefined
+  // This field is projected only from a confirmed transfer, independently of the companion operation.
+  return facts?.upload
+}
+
+export function uploadPhrase(copy: Copy, upload: NonNullable<Facts["upload"]>) {
+  return copy.t("step.upload", { name: upload.name, directory: upload.folder })
 }
 
 function operation(facts?: Facts) {
@@ -141,7 +152,7 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   switch (kind) {
     case "upload": {
       const upload = completedUpload(facts)
-      if (upload) return copy.t("step.upload", { name: upload.name, directory: upload.folder })
+      if (upload) return uploadPhrase(copy, upload)
       break
     }
     case "import":

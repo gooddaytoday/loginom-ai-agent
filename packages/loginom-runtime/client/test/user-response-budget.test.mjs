@@ -71,7 +71,7 @@ test('an oversized delivery retains its verified transfer receipt and reuse flag
   assert.equal(JSON.parse(reply.content[0].text).error.code,'USER_RESPONSE_BUDGET');
   assert.ok(bytes(reply)<=46000);
   assert.deepEqual(JSON.parse(JSON.stringify(reply.structuredContent)),JSON.parse(JSON.stringify({
-    operation_id:'deliver',state:'settled',status:'SUCCEEDED',output,
+    operation_id:'deliver',state:'settled',status:'SUCCEEDED',output,result_delivery:'refused',
   })));
  }
 });
@@ -334,6 +334,14 @@ test('local open_package delivers its first full knowledge bundle and retains ge
  const result=await promisify(execFile)(process.execPath,['--test','--test-reporter=tap','--experimental-test-module-mocks',
    new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
    env:{...process.env,NODE_TEST_CONTEXT:undefined,LOGINOM_TEST_OPEN_PACKAGE:'1'}});
+ assert.match(result.stdout,/# pass 1/);
+ assert.match(result.stdout,/# fail 0/);
+});
+
+for(const failure of ['ordinary','oversized'])test('confirmed local package upload survives an '+failure+' open failure',async()=>{
+ const result=await promisify(execFile)(process.execPath,['--test','--test-reporter=tap','--experimental-test-module-mocks',
+  new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
+  env:{...process.env,NODE_TEST_CONTEXT:undefined,LOGINOM_TEST_PACKAGE_OPEN_FAILURE:failure}});
  assert.match(result.stdout,/# pass 1/);
  assert.match(result.stdout,/# fail 0/);
 });

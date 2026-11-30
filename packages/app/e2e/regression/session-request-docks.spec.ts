@@ -630,6 +630,10 @@ for (const width of [1280, 390]) {
   test(`Loginom upload permission shows the filename and one exact destination at ${width}px`, async ({ page }, testInfo) => {
     const destination = `/user/${"a".repeat(64)}-0-sales_2025.csv`
     await page.setViewportSize({ width, height: 900 })
+    const locale = width === 1280 ? "en" : "ru"
+    await page.addInitScript((locale) => {
+      localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale }))
+    }, locale)
     await mockServer(page, {
       sessionPermissions: {
         [sessionID]: [{
@@ -637,7 +641,7 @@ for (const width of [1280, 390]) {
           sessionID,
           action: "loginom_dock_artifact_deliver",
           resources: [destination],
-          metadata: { input: { Файл: "sales#2025.csv", "Место назначения": destination } },
+          metadata: { input: { file: "sales#2025.csv", destination } },
           save: [destination],
         }],
       },
@@ -646,8 +650,10 @@ for (const width of [1280, 390]) {
     await expectSessionTitle(page, title)
     const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
     await expect(permission.getByText(/Upload a file to Loginom|Загрузить файл в Loginom/)).toBeVisible()
-    await expect(permission.getByText("Файл: sales#2025.csv", { exact: true })).toBeVisible()
-    await expect(permission.getByText(`Место назначения: ${destination}`, { exact: true })).toBeVisible()
+    const fileLabel = locale === "en" ? "File" : "Файл"
+    const destinationLabel = locale === "en" ? "Destination" : "Место назначения"
+    await expect(permission.getByText(`${fileLabel}: sales#2025.csv`, { exact: true })).toBeVisible()
+    await expect(permission.getByText(`${destinationLabel}: ${destination}`, { exact: true })).toBeVisible()
     await expect(permission.getByText(destination, { exact: true })).toHaveCount(0)
     await expect(permission.getByText("loginom_dock_artifact_deliver", { exact: true })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-upload-permission-${width}.png`), animations: "disabled" })

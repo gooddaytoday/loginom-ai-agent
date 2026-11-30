@@ -28,8 +28,16 @@ export function SessionPermissionDock(props: {
   }
 
   const input = () => Option.getOrUndefined(decodeToolInput(props.request.metadata?.input))
+  const isLoginomUpload = () => props.request.action === "loginom_dock_artifact_deliver" ||
+    (props.request.action === "loginom_dock_prepare" && props.request.resources.includes("local_package"))
+  const inputLabel = (key: string) => {
+    if (!isLoginomUpload()) return key
+    if (key === "file") return language.t("ui.permission.uploadFile")
+    if (key === "destination") return language.t("ui.permission.uploadDestination")
+    return key
+  }
   const inputLines = () => Object.entries(input() ?? {}).map(
-    ([key, item]) => `${key}: ${isString(item) ? item : JSON.stringify(item)}`,
+    ([key, item]) => `${inputLabel(key)}: ${isString(item) ? item : JSON.stringify(item)}`,
   )
   const resources = () => {
     const inputValues = Object.values(input() ?? {})

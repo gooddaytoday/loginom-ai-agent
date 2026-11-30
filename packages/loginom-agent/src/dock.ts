@@ -283,7 +283,7 @@ export async function dockTools(input: {
       resources: [resource],
       save: [artifactTarget?.destination ?? "*"],
       ...(uploadTarget
-        ? { metadata: { input: { Файл: uploadTarget.name, "Место назначения": uploadTarget.destination } } }
+        ? { metadata: { input: { file: uploadTarget.name, destination: uploadTarget.destination } } }
         : {}),
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error

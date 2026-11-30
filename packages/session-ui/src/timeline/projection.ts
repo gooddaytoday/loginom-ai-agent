@@ -1,5 +1,5 @@
 import type { ToolSeparation } from "../context/data"
-import { currentToolMetadata, repeatedToolParts } from "../message/current-tool-state"
+import { currentToolMetadata } from "../message/current-tool-state"
 import { collapseToolGroups, toolGroupSummary } from "../message/tool-group"
 import type {
   ModelRef,
@@ -415,9 +415,7 @@ export namespace Timeline {
         : [],
     )
 
-    const repeated = repeatedToolParts(messages, toolSeparate?.repeatKey)
     const visible = (content: Content, showReasoning: boolean, detail?: TimelineDetail) =>
-      (content.type !== "tool" || !repeated.has(content.id)) &&
       !(detail?.commentary.placement === "hidden" && commentary.has(content)) &&
       isRenderable(content, showReasoning, detail)
 

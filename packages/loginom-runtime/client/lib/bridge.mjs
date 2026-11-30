@@ -966,7 +966,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       } catch (error) {
         const message = config.apiKey ? String(error.message).replaceAll(config.apiKey, '[redacted]') : String(error.message);
         if(localPackageUpload){
-          const structuredContent={local_package_upload:localPackageUpload};
+          const structuredContent={local_package_upload:localPackageUpload,local_package_open:'unconfirmed'};
           return boundedUserToolReply({isError:true,structuredContent,content:[{type:'text',text:JSON.stringify({
             code:'LOCAL_PACKAGE_OPEN_UNCONFIRMED',message,prepared:false,local_package_upload:localPackageUpload,
             workspace:session.metadata.workspacePreparation?.state??null,

@@ -3614,7 +3614,8 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("Жду подтверждения передачи.", { exact: true })).toBeVisible()
     await expect(phrase).toHaveCount(0)
     await timeline.send(partUpdated(toolPart("prt_verified_status", name, "error", {}, {
-      error: "USER_RESPONSE_BUDGET", metadata: { ...metadata, isError: true },
+      error: "USER_RESPONSE_BUDGET",
+      metadata: { isError: true, loginom: { ...metadata.loginom, upload: { ...upload, issue: "response_budget" } } },
     })))
     await expect(phrase).toBeVisible()
 
@@ -3626,5 +3627,53 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("Загрузил «north.tsv» в /user", { exact: true })).toBeVisible()
     await expect(phrase).toHaveCount(1)
     await page.screenshot({ path: testInfo.outputPath(`loginom-upload-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom preserves companion results for verified uploads at ${width}px`, async ({ page }, testInfo) => {
+    const packageUpload = {
+      operationId: "package:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
+    }
+    const dataUpload = {
+      operationId: "data:upload", name: "sales.csv", folder: "/user", destination: "/user/sales.csv",
+    }
+    const settled = { v: 1, state: "settled", status: "SUCCEEDED" }
+    const read = {
+      ...settled, operationId: "node:read", kind: "read", upload: dataUpload,
+      node: { guid: "sales", label: "Sales", type: "transform.filter_data" },
+    }
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_data_read", "loginom_dock_node_read", "completed", {}, { metadata: { loginom: read } }),
+          toolPart("prt_data_status", "loginom_dock_artifact_delivery_status", "completed", {}, {
+            metadata: { loginom: { ...settled, operationId: dataUpload.operationId, kind: "upload", upload: dataUpload } },
+          }),
+          toolPart("prt_package_open", "loginom_dock_prepare", "error", {}, {
+            error: "LOCAL_PACKAGE_OPEN_UNCONFIRMED",
+            metadata: { isError: true, loginom: {
+              ...settled, operationId: packageUpload.operationId, kind: "upload",
+              upload: { ...packageUpload, issue: "open_unconfirmed" },
+            } },
+          }),
+          toolPart("prt_data_other_read", "loginom_dock_node_read", "completed", {}, {
+            metadata: { loginom: { ...read, operationId: "other:read", node: { ...read.node, guid: "other", label: "Other" } } },
+          }),
+        ]),
+      ],
+    })
+    await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
+    await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()
+    await expect(page.getByText("Прочитал результат узла «Other»", { exact: true })).toBeVisible()
+    const upload = page.getByText("Загрузил «sales.csv» в /user", { exact: true })
+    await expect(upload).toBeVisible()
+    await expect(upload).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-upload-companion-${width}.png`), animations: "disabled" })
   })
 }

@@ -147,6 +147,7 @@ const Upload = Schema.Struct({
   name: Schema.NonEmptyString,
   folder: Schema.NonEmptyString,
   destination: Schema.NonEmptyString,
+  issue: Schema.optional(Schema.Literals(["open_unconfirmed", "response_budget"])),
 }).check(Schema.makeFilter((upload) => loginomMetadataBytes(upload) <= LOGINOM_METADATA_FIELD_MAX_BYTES.upload))
 const isUpload = Schema.is(Upload)
 const extensionFields = {

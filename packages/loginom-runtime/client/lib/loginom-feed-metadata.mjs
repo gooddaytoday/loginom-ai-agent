@@ -227,7 +227,10 @@ export function withUploadFeedFields(tool, reply) {
   const name = typeof proof.source_name === 'string' ? proof.source_name
     : stagedName ? serverName.replace(/^[a-f0-9]{64}-\d+-/, '') : serverName;
   if (!name) return reply;
-  const upload = {operationId, name, folder: destination.slice(0, slash) || '/', destination};
+  const issue = isPackage && result.local_package_open === 'unconfirmed' ? 'open_unconfirmed'
+    : result.result_delivery === 'refused' ? 'response_budget' : undefined;
+  const upload = {operationId, name, folder: destination.slice(0, slash) || '/', destination,
+    ...(issue ? {issue} : {})};
   if (loginomMetadataBytes(upload) > LOGINOM_METADATA_FIELD_MAX_BYTES.upload) return reply;
 
   return {

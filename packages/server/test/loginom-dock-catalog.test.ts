@@ -660,7 +660,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const pending = yield* test.question(id)
         expect(pending).toMatchObject({
           action: "loginom_dock_prepare",
-          metadata: { input: { Файл: "Демо.lgp", "Место назначения": destination } },
+          metadata: { input: { file: "Демо.lgp", destination } },
         })
         expect((yield* test.call(`/api/session/${id}/form`)).body.data).toEqual([])
         expect(host.requests("call")).toHaveLength(0)
@@ -718,7 +718,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(pending).toMatchObject({
           action: "loginom_dock_artifact_deliver",
           resources: [destination],
-          metadata: { input: { Файл: name, "Место назначения": destination } },
+          metadata: { input: { file: name, destination } },
         })
         expect(host.requests("artifactUploadTarget")).toMatchObject([
           { artifactId: args.artifact_id, grantId: args.upload_grant_id },

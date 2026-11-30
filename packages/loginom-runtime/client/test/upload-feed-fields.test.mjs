@@ -36,3 +36,11 @@ test('a local package supplies structured transfer facts even when the response 
   }}},
  });
 });
+
+test('a budget refusal identifies response delivery without erasing a confirmed transfer',()=>{
+ const reply={...delivery(proof),isError:true};
+ reply.structuredContent.result_delivery='refused';
+ assert.deepEqual(withUploadFeedFields('dock_artifact_delivery_status',reply)._meta.loginomFields.upload,{
+  ...fields.upload,issue:'response_budget',
+ });
+});

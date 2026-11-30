@@ -67,6 +67,6 @@ export function boundedUserToolReply(reply,{tool,operationId,modes,refresh,retai
        :{instruction:'Request a smaller reply. This delivery refusal does not establish the state of any browser effect.'}};
  const limited={...textReply(refusal),isError:true};
  if(!retainedStructuredContent)return limited;
- const withReceipt={...limited,structuredContent:retainedStructuredContent};
+ const withReceipt={...limited,structuredContent:{...retainedStructuredContent,result_delivery:'refused'}};
  return Buffer.byteLength(JSON.stringify(withReceipt),'utf8')<=USER_PREVIEW_WIRE_BUDGET?withReceipt:limited;
 }

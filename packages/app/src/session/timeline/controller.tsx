@@ -1,3 +1,4 @@
+import { projectUploadSteps } from "@opencode/gui-plugins/loginom-gui/upload-timeline"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { Button } from "@opencode/ui/button"
@@ -124,7 +125,7 @@ export function createTimelineController(input: {
 
   // A handoff projects after visibility: its prompt commits any staged revert, so the boundary does not hide it.
   const projectedMessages = createMemo(() =>
-    applyTimelineMessageHandoff(visibleMessages(), handoffItem()!.value, input.session.data.info()),
+    projectUploadSteps(applyTimelineMessageHandoff(visibleMessages(), handoffItem()!.value, input.session.data.info())),
   )
 
   // Inputs that wait behind the active turn. A starting steer opens the next turn instead, so the turn before it

@@ -71,7 +71,6 @@ export type ToolRenderContribution = {
 
 export type ToolSeparation = {
   has(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"]): boolean
-  repeatKey?(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"]): string | undefined
 }
 
 /** Lookups scoped to the host that owns the session's contributed tools. */

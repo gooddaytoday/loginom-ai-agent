@@ -6,7 +6,7 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
-import { completedUpload, decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { completedUpload, decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails, uploadPhrase } from "./step-phrase"
 
 const modes = ["compact", "detailed"] as const
 
@@ -47,10 +47,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     matches: (status, metadata) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),
-    repeatKey: (metadata) => {
-      const upload = completedUpload(Option.getOrUndefined(decodeFacts(metadata.loginom)))
-      return upload && JSON.stringify(["loginom-upload", metadata.generation, upload.operationId])
-    },
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
       return Boolean(completedUpload(facts) || failureReason(ctx, facts))
@@ -65,11 +61,13 @@ function Step(props: ToolRendererProps) {
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
 
+  const upload = () => completedUpload(facts())
+  const uploadIsPrimary = () => facts()?.kind === "upload"
+
   const failed = () =>
-    !completedUpload(facts()) &&
-    (props.status === "error" ||
-      props.metadata.isError === true ||
-      (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED"))
+    upload()?.issue === "open_unconfirmed" ||
+    (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
+    (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true))
 
   const running = () => !failed() && (props.status === "streaming" || props.status === "running")
 
@@ -100,7 +98,8 @@ function Step(props: ToolRendererProps) {
   })
 
   const title = () => {
-    if (failed()) return failureTitle(ctx, facts())
+    if (failed())
+      return upload()?.issue === "open_unconfirmed" ? ctx.t("failure.packageOpenUnconfirmed") : failureTitle(ctx, facts())
 
     if (!running())
       return loginomStepPhrase(ctx, outcome(), {
@@ -129,6 +128,16 @@ function Step(props: ToolRendererProps) {
 
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
+      <Show when={props.metadata.loginomUploadRepeated !== true && (failed() || !uploadIsPrimary()) ? upload() : undefined}>
+        {(receipt) => (
+          <div class="flex min-w-0 items-start gap-2">
+            <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+              <Icon name="check" size="small" />
+            </span>
+            <span class="min-w-0 break-words leading-5">{uploadPhrase(ctx, receipt())}</span>
+          </div>
+        )}
+      </Show>
       <div class="flex min-w-0 items-start gap-2">
         <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
           <Show

@@ -31,6 +31,7 @@ export const dict = {
   "field.reopenedGraphRead.activeWorkflow": "В перечитанном сценарии · узлов: {{count}}",
   "field.reopenedGraphRead.package": "В перечитанном пакете · узлов: {{count}}",
   "field.file": "«{{name}}»: {{bytes}} байт",
+  "failure.packageOpenUnconfirmed": "Не удалось подтвердить открытие пакета в Loginom",
   "failure.generic": "Не удалось выполнить шаг в Loginom",
   "failure.import": "Не удалось прочитать таблицу",
   "failure.save": "Не удалось сохранить пакет в Loginom",

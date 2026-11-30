@@ -1311,6 +1311,8 @@ export const dict = {
   "settings.models.disableAll": "Disable all models",
 
   "settings.permissions.tool.read.title": "Read",
+  "ui.permission.uploadFile": "File",
+  "ui.permission.uploadDestination": "Destination",
   "settings.permissions.tool.loginom_dock_artifact_deliver.description": "Upload a file to Loginom",
   "settings.permissions.tool.read.description": "Reading a file (matches the file path)",
   "settings.permissions.tool.edit.title": "Edit",

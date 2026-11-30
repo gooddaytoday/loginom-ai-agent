@@ -1,5 +1,5 @@
 import type { ToolSeparation } from "../context/data"
-import { currentToolMetadata, repeatedToolParts } from "../message/current-tool-state"
+import { currentToolMetadata } from "../message/current-tool-state"
 import { collapseToolGroups, toolGroupSummary } from "../message/tool-group"
 import type {
   ModelRef,
@@ -279,9 +279,7 @@ function constructRows(input: Input) {
       : [],
   )
 
-  const repeated = repeatedToolParts(input.messages, input.toolSeparate?.repeatKey)
   const visible = (content: Content) =>
-    (content.type !== "tool" || !repeated.has(content.id)) &&
     !(input.detail.commentary.placement === "hidden" && commentary.has(content)) && input.shows(content)
 
   const noticeShows = (message: Notice) => noticePlacement(input.detail, message) !== "hidden"

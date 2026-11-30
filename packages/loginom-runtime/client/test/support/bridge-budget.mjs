@@ -12,7 +12,7 @@ import {describeJavascriptKnowledge} from '../../lib/javascript-knowledge.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {userResultSchema} from '../../lib/user-results.mjs';
-import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
+import {withLoginomMetadata,withUploadFeedFields} from '../../lib/loginom-feed-metadata.mjs';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 
 // Real bridge, factories, bundled skill, MCP Server/Client and schemas; only
@@ -23,7 +23,8 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
  const platform={darwin:'macos',linux:'linux',win32:'windows'}[process.platform];
  const compatibility={profile_id:`loginom-7.4.2-${platform}-chromium-ru`,loginom_build:'7.4.2',platform,browser:'chromium'};
  const catalog=await createActionCatalogFixture(compatibility);
- const openPackage=process.env.LOGINOM_TEST_OPEN_PACKAGE==='1';
+ const openFailure=process.env.LOGINOM_TEST_PACKAGE_OPEN_FAILURE;
+ const openPackage=process.env.LOGINOM_TEST_OPEN_PACKAGE==='1'||!!openFailure;
  const threeFiles=process.env.LOGINOM_TEST_THREE_FILES;
  const sevenFiles=process.env.LOGINOM_TEST_SEVEN_FILES==='1';
  const smoothingHp=process.env.LOGINOM_TEST_SMOOTHING_HP==='1',fullWorkspace=openPackage||smoothingHp||sevenFiles;
@@ -48,6 +49,8 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
    assert.equal(this.browser,true);assert.equal(request.name,'browser_run_code_unsafe');browserCalls++;
    const code=request.arguments.code;
    if(fullWorkspace){
+   if(openFailure&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true'))
+    throw Error(openFailure==='oversized'?'Opening refused '.repeat(4000):'Opening refused by fixture');
    const value=code.includes('"identityOnly":true')?{status:'BOUND',target:compatibility,authenticated:true,
       created_draft:false,effect_possible:false,document_id:documentId,loginom_account:account,target_verified:true}
      :code.includes('async function prepareWorkspace(')?{status:'READY',reason:null,phase:'exact_workflow_ready',target:compatibility,
@@ -93,7 +96,8 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
   return {...runtime,inspect:async args=>args.operationId===worker.operation_id?inspection:runtime.inspect(args),
   ...(openPackage?{async deliverPackageArtifact(request){
    const artifact=options.artifactStore.getUploadGrant(request.artifact_id,request.upload_grant_id);
-   return {outcome:{status:'SUCCEEDED',artifact_id:artifact.artifact_id,destination:artifact.upload.destination,bytes:artifact.bytes,
+   return {outcome:{status:'SUCCEEDED',artifact_id:artifact.artifact_id,upload_operation_id:request.operation_id+':upload',
+    destination:artifact.upload.destination,bytes:artifact.bytes,
     bytes_source:'native_file_store',upload_completion_verified:true,load_count:3,
     files_entry:{document_id:documentId,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb',directory:'/'+account},
     source_sha256:artifact.sha256,cleanup_complete:true}};
@@ -246,6 +250,20 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
    const prepared=await bridge.prepareLocalPackage({intent:'open_package',operation_id:operationId},
     {artifactID:packageArtifact.artifact_id,uploadGrantID:packageArtifact.upload.grant_id},{signal:new AbortController().signal});
    const diagnosticPath=join(directory,'diagnostics',createHash('sha256').update('dock:'+session.metadata.sessionId).digest('hex'),'events.jsonl');
+   if(openFailure){
+    assert.equal(prepared.isError,true);
+    assert.ok(size(prepared)<=46000);
+    assert.equal(prepared.structuredContent.local_package_open,'unconfirmed');
+    assert.equal(prepared.structuredContent.local_package_upload.destination,packageArtifact.upload.destination);
+    assert.equal(prepared.structuredContent.local_package_upload.upload_completion_verified,true);
+    const reply=withUploadFeedFields('dock_prepare',prepared);
+    assert.equal(reply._meta.loginomFields.upload.issue,'open_unconfirmed');
+    if(openFailure==='oversized'){
+     assert.equal(parse(prepared).error.code,'USER_RESPONSE_BUDGET');
+     assert.equal(prepared.structuredContent.result_delivery,'refused');
+    }else assert.equal(parse(prepared).code,'LOCAL_PACKAGE_OPEN_UNCONFIRMED');
+    return;
+   }
    const retained=JSON.parse((await readFile(diagnosticPath,'utf8')).trim().split('\n')[0]).result;
    const original=structuredClone(retained);
    for(const step of original.workspace.trace)delete step.blocking_windows;

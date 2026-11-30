@@ -8,7 +8,6 @@ type RendererEntry = {
   renderer: ToolRenderContribution
   separate: boolean
   matches?: ToolRenderer["matches"]
-  repeatKey?: ToolRenderer["repeatKey"]
 }
 
 export function createToolRenderers(): ToolRenderers {
@@ -52,9 +51,7 @@ export function createToolRenderers(): ToolRenderers {
         } satisfies ToolRenderContribution)
 
       wrapped.set(item, renderer)
-      const entry = {
-        renderer, separate: item.value.separate === true, matches: item.value.matches, repeatKey: item.value.repeatKey,
-      }
+      const entry = { renderer, separate: item.value.separate === true, matches: item.value.matches }
 
       if (name.endsWith("*")) prefixes.push({ prefix: name.slice(0, -1), entry })
       else byTool.set(name, entry)
@@ -75,10 +72,7 @@ export function createToolRenderers(): ToolRenderers {
     const hasSeparate = [...byTool.values(), ...prefixes.map(({ entry }) => entry)].some(({ separate }) => separate)
 
     const separate: ToolSeparation | undefined = hasSeparate
-      ? {
-          has: (name, status, metadata) => find(name, status, metadata)?.separate === true,
-          repeatKey: (name, status, metadata) => find(name, status, metadata)?.repeatKey?.(metadata),
-        }
+      ? { has: (name, status, metadata) => find(name, status, metadata)?.separate === true }
       : undefined
 
     return { find, separate }

@@ -184,7 +184,6 @@
         "packages/gui-plugins/README.md",
         "packages/plugin/src/gui/builtin.ts",
         "packages/session-ui/src/context/data.tsx",
-        "packages/session-ui/src/message/current-tool-state.ts",
         "packages/session-ui/src/timeline-next/projection.ts",
         "packages/session-ui/src/timeline-next/rules.ts",
         "packages/session-ui/src/timeline-next/tools/context-group.tsx",
