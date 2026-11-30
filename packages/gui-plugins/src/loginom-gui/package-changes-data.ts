@@ -1,4 +1,3 @@
-import { Schema } from "effect"
 import {
   compareFacts,
   packageChangeSchemas,
@@ -8,19 +7,20 @@ import {
   type TranslateFacts,
 } from "./package-changes-facts"
 
-export const packageChangesTool = "loginom_package_changes"
+import { Schema } from "effect"
+import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
+import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
+
+export const packageChangesTools = ["loginom_dock_action_run", "loginom_dock_operation_inspect"]
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
-
 const node = Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String })
-
 const link = Schema.Struct({
   source: node.fields.guid,
   target: node.fields.guid,
   output: Schema.NonEmptyString,
   input: Schema.NonEmptyString,
 })
-
 const edit = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["node_added", "node_removed"]), node }),
   Schema.Struct({
@@ -36,6 +36,7 @@ const edit = Schema.Union([
     from: position,
     to: position,
   }),
+  Schema.Struct({ kind: Schema.Literal("node_configured"), guid: node.fields.guid, label: node.fields.label }),
   Schema.Struct({
     kind: Schema.Literals(["link_added", "link_removed"]),
     link,
@@ -58,28 +59,25 @@ const run = Schema.Struct({
 })
 
 const metadata = Schema.Struct({
-  loginom: Schema.Struct({
-    packageChanges: Schema.Struct({
-      v: Schema.Literal(1),
-      sessionID: Schema.NonEmptyString,
-      turnID: Schema.NonEmptyString,
-      packageName: Schema.NonEmptyString,
-      copyPath: Schema.NonEmptyString,
-      copyUrl: Schema.optionalKey(Schema.String),
-      originalUrl: Schema.optionalKey(Schema.String),
-      schemaUrl: Schema.optionalKey(Schema.String),
-      edits: Schema.Array(edit).check(Schema.isMaxLength(1600)),
-      schemas: Schema.optionalKey(packageChangeSchemas),
-      comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
-    }),
+  loginomPackageChanges: Schema.Struct({
+    v: Schema.Literal(1),
+    sessionID: Schema.NonEmptyString,
+    turnID: Schema.NonEmptyString,
+    packageName: Schema.NonEmptyString,
+    copyPath: PackagePath,
+    originalPath: PackagePath,
+    revision: CopyRevision,
+    schemaUrl: Schema.optionalKey(Schema.String),
+    edits: Schema.Array(edit).check(Schema.isMinLength(1), Schema.isMaxLength(1600)),
+    schemas: Schema.optionalKey(packageChangeSchemas),
+    comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
   }),
 })
 
-export type PackageChanges = typeof metadata.Type.loginom.packageChanges
-
+export type PackageChanges = typeof metadata.Type.loginomPackageChanges
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
 
-type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "settings" }
+type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "configured" }
 
 type LinkPort = { direction: Direction; peers: Parameters<typeof portFact>[1][number][] }
 
@@ -119,6 +117,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
       renamed.reasons.push({ kind: "renamed", from: entry.from })
     }
 
+    if (entry.kind === "node_configured") row(entry.guid, entry.label).reasons.push({ kind: "configured" })
+
     if (entry.kind === "node_moved") {
       const moved = row(entry.guid, entry.label)
       moved.move = entry
@@ -155,14 +155,6 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
   }
 
   const snapshots = snapshotFacts(changes.schemas, t)
-
-  for (const [guid, after] of snapshots?.after ?? []) {
-    const before = snapshots?.before.get(guid)
-
-    if (before && compareFacts(before.settings, after.settings).some((fact) => !fact.same)) {
-      row(guid, after.label).reasons.push({ kind: "settings" })
-    }
-  }
 
   const editPorts = (ports: Map<string, LinkPort>) =>
     new Map([...ports].map(([id, port]) => [id, portFact(port.direction, port.peers, t)]))
@@ -204,10 +196,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
 export function comparisonRows(comparison: PackageChanges["comparison"]) {
   if (!comparison) return
   const { original, copy } = comparison
-
   if (original.run.executionId === copy.run.executionId) return
-
   if (original.table.executionId !== original.run.executionId || copy.table.executionId !== copy.run.executionId) return
-
   return { original: original.table.rowCount, copy: copy.table.rowCount }
 }

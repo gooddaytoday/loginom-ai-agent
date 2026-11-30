@@ -29,6 +29,7 @@ import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { visiblePackageAccess } from "./package-access"
+import { packageChanges } from "./package-changes"
 
 type Lease = ServiceHost.Lease
 type Files = Awaited<ReturnType<typeof localFiles>>
@@ -246,11 +247,14 @@ export async function dockTools(input: {
             resolve(directory, args.local_package_path),
         )
     }
+    const editCopy = name === "dock_prepare" && args.copy_for_edit === true
+    if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
+      throw Error("copy_for_edit requires open_package with a server package_path")
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     // The resource tells the product's permission kinds apart (B2.6a): an uploaded local package is a save, an export
     // node writes outside the package.
     const target = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
-    const resource = localPackage ? "local_package" : typeof target === "string" ? target : "*"
+    const resource = localPackage ? "local_package" : editCopy ? "agent_copy" : typeof target === "string" ? target : "*"
     await input.files.ask(call, { action: key, resources: [resource], save: ["*"] }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
@@ -310,6 +314,7 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
+      packageReview: { sessionID: call.sessionID, turnID: call.messageID },
     })
   }
 
@@ -334,6 +339,7 @@ export async function dockTools(input: {
 
 type DockMetadataInput = LoginomMetadataInput & {
   hasSession?: (id: SessionID) => Promise<unknown>
+  packageReview?: { sessionID: string; turnID: string }
 }
 
 export function prepareOperationId(callId: string) {
@@ -373,6 +379,9 @@ export async function dockToolResult(
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
+  const changes = feed?.packageReview && state !== "pending"
+    ? await packageChanges(result._meta?.packageCopyReview, feed.packageReview.sessionID, feed.packageReview.turnID)
+    : undefined
   const images = result.content.flatMap((block) =>
     block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string"
       ? [{ type: "file" as const, uri: `data:${block.mimeType};base64,${block.data}`, mime: block.mimeType }]
@@ -382,6 +391,7 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
+      ...(changes ? { loginomPackageChanges: changes } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
       // A reply within OpenCode's limits is left to it; a larger one with a control summary was shortened here.
       ...(outputPath ? { truncated: true, outputPath } : {}),

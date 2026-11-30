@@ -143,8 +143,8 @@ C5.4: отдельная сессия в `packages/gui-plugins/src/updater/platf
 
 - **Формы подключения провайдеров (C2.6, В-90).** `plugin/src/gui/builtin.ts` объявляет реестр `BuiltinProviderSetup`; `app/src/runtime/plugin/host.tsx` разрешает его только встроенным плагинам. `app/component-tests/plugin-host.spec.ts` (CAT-21) проверяет попытку зарегистрировать тот же ID из стороннего плагина.
 
-C3.20 добавляет `loginom-gui` в реестр встроенных плагинов (`packages/gui-plugins/src/renderer.ts` и `packages/gui-plugins/src/main.ts`, без main-entry). Карточка
-использует `ToolRenderer`, правок ленты или `session-ui` нет. E2E-проверка идёт через существующий мок истории
+C3.20 добавляет карточку в существующий `loginom-gui` через `ToolRenderer`, правок ленты или `session-ui` нет.
+E2E-проверка идёт через существующий мок истории
 и RPC в `packages/app/e2e`, в наборе `session-timeline-tool-projection`.
 
 - **Принятое исключение.** План этапа C, C3 «шов отрисовки инструментов», разрешает встроенным плагинам отрисовывать вызовы своих инструментов в строках ленты, где общее правило `packages/gui-plugins/AGENTS.md` («Never add work to timeline rows») запрещает работу плагинов. Исключение действует только для имени вызова, принятого в реестр `ToolRenderer`.

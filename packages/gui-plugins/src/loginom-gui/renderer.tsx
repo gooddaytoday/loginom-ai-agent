@@ -22,6 +22,7 @@ import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerStartScreen } from "./start-screen"
 import setupSteps from "./step-renderer"
+import setupPackageChanges from "./package-changes-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
 
@@ -33,6 +34,7 @@ function packageInput(selection: PackageSelection): PackageInput {
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupSteps(ctx)
+  setupPackageChanges(ctx)
   registerStartScreen(ctx)
   windowSetup(ctx)
 
