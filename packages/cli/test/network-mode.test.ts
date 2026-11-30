@@ -41,6 +41,31 @@ describe("network mode in the global config", () => {
 })
 
 describe("product defaults of the server", () => {
+  test("the diagnostics report masks an effective provider config key without contacting the provider", async () => {
+    const root = await temporary("cli-network-diagnostics-")
+    const project = path.join(root, "project")
+    await fs.mkdir(project)
+    const key = "fixture-provider-config-value"
+    const provider = stub("http://127.0.0.1:9/v1").stub
+    const model = `test/${key}`
+    await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), JSON.stringify({
+      network: "device",
+      model,
+      providers: { test: { ...provider, settings: { ...provider.settings, apiKey: key }, models: { [key]: { name: "Fixture" } } } },
+    }))
+
+    const result = await serve(root, async (call) => {
+      await active(call, project)
+      const query = `location[directory]=${encodeURIComponent(project)}`
+      const status = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
+      expect(status.output).toMatchObject({ model: { id: model, available: true } })
+      const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+      return JSON.parse(report.output)
+    })
+    expect(result.requests).toEqual([])
+    expect(result.value).toMatchObject({ model: "[redacted]" })
+  }, 60_000)
+
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {
     const root = await temporary("cli-network-device-")
     const project = path.join(root, "project")
@@ -130,7 +155,7 @@ describe("product defaults of the server", () => {
     expect(result.value.status).toMatchObject({
       network: "device",
       model: { id: "stub/missing", available: false },
-      catalog: "sourceNotConnected",
+      catalog: { bundled: false, source: "notConnected" },
     })
     expect(result.value.report).toMatchObject({ model: "stub/missing" })
   }, 60_000)

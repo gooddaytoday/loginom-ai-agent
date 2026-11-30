@@ -116,7 +116,9 @@ export default function DiagnosticsPage() {
       case "help":
         return ctx.t(item?.help ? "diagnostics.helpReady" : "diagnostics.helpHint")
       case "catalog":
-        return ctx.t(item?.catalog === "sourceNotConnected" ? "diagnostics.catalogHint" : "diagnostics.unknown")
+        if (!item) return ctx.t("diagnostics.unknown")
+
+        return `${ctx.t(item.catalog.bundled ? "diagnostics.catalogBundledReady" : "diagnostics.catalogBundledMissing")} ${ctx.t("diagnostics.catalogHint")}`
       case "policy": {
         if (!item) return ctx.t("diagnostics.unknown")
 

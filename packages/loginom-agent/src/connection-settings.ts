@@ -34,6 +34,7 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
       hasPassword: view.hasPassword,
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
+      ...(view.browser ? { browser: view.browser } : {}),
       failed: !!view.failure || view.state === "recoverable-error",
       ...(view.cleanupFailure ? { pendingCleanupFailed: true } : {}),
       ...(pendingOutcome ? { pendingOutcome } : {}),

@@ -10,30 +10,41 @@ import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Global } from "@opencode/util/global"
 import { connectionSettings } from "./connection-settings"
 import { ServiceHost } from "./host"
+import { bundled } from "./skills"
 
 export async function diagnostics(
   models: Pick<Context["model"], "list" | "transform">,
   connection = connectionSettings(),
 ) {
-  let selected: ReturnType<ModelEditor["default"]["get"]>
+  let configuration: { selected?: ReturnType<ModelEditor["default"]["get"]>; keys: string[] } = { keys: [] }
   await models.transform((editor) => {
-    selected = editor.default.get()
+    configuration = {
+      selected: editor.default.get(),
+      keys: editor.provider.list().flatMap(({ provider }) => {
+        const key: unknown = provider.settings?.apiKey
+        return typeof key === "string" && key.length > 0 ? [key] : []
+      }),
+    }
   })
 
   async function modelStatus() {
     const response = await models.list().catch(() => undefined)
-    if (!selected) return null
+    const { selected, keys } = configuration
+    if (!selected) return { model: null, keys }
     const { providerID, modelID } = selected
     return {
-      id: `${providerID}/${modelID}`,
-      available: response?.data?.some((model) => model.providerID === providerID && model.id === modelID) ?? false,
+      keys,
+      model: {
+        id: `${providerID}/${modelID}`,
+        available: response?.data?.some((model) => model.providerID === providerID && model.id === modelID) ?? false,
+      },
     }
   }
 
-  async function snapshot(check: boolean, signal: AbortSignal): Promise<DiagnosticsStatus> {
+  async function snapshot(check: boolean, signal: AbortSignal) {
     const profile = ServiceHost.diagnosticsProfile()
     const policyFile = policyPath()
-    const [saved, model, help, policy] = await Promise.all([
+    const [saved, { model, keys }, help, policy, catalog] = await Promise.all([
       connection.status(),
       modelStatus(),
       profile?.resources
@@ -43,12 +54,16 @@ export async function diagnostics(
           )
         : false,
       policyStatus(policyFile),
+      bundled(profile?.resources),
     ])
     const status = saved.ok && "value" in saved ? saved.value : undefined
     async function loginom() {
       if (saved.ok && "state" in saved) return saved.state
       if (!status?.url || !status.username || status.state === "unconfigured") return "failed"
-      if (!check) return status.failed ? "failed" : status.state === "ready" ? "ready" : "unchecked"
+      if (!check) {
+        if (status.failed || status.browser?.state === "failed") return "failed"
+        return status.browser?.state === "verified" ? "ready" : "unchecked"
+      }
       const result = await connection.check(
         {
           revision: status.revision,
@@ -60,25 +75,27 @@ export async function diagnostics(
       )
       return result.ok ? "ready" : "failed"
     }
-    return {
+    const diagnosticsStatus: DiagnosticsStatus = {
       loginom: await loginom(),
       address: status?.url ?? "",
       model,
       help,
-      catalog: "sourceNotConnected",
+      catalog: { bundled: catalog.length > 0, source: "notConnected" },
       policy,
       policyFile,
       network: profile?.network ?? null,
     }
+    return { status: diagnosticsStatus, keys }
   }
   return {
-    status: ({ check }, { signal }) => snapshot(check, signal),
+    status: async ({ check }, { signal }) => (await snapshot(check, signal)).status,
     async report(_input, { signal }) {
-      const status = await snapshot(false, signal)
+      const { status, keys } = await snapshot(false, signal)
       const profile = ServiceHost.diagnosticsProfile()
       const secrets = await profileSecrets({
         loginom: profile?.root,
         data: Global.Path.data,
+        extra: keys,
         codec: profile?.resources
           ? cliCredentials(process.platform, { root: profile.root, resources: profile.resources })
           : undefined,

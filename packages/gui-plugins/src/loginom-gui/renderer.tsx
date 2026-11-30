@@ -317,6 +317,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
   ctx.add(SettingsPage, {
     id: "diagnostics",
+    group: "about",
     icon: "checklist",
     get title() {
       return ctx.t("diagnostics.title")

@@ -1226,6 +1226,7 @@ export const dict = {
   "settings.plugins.part.tui": "Интерфейс терминала",
   "settings.plugins.parts.note":
     "Переключатели скрывают только интерфейс расширения. Чтобы отключить серверную часть, добавьте «-<id>» в список plugins файла loginom-ai-agent.json. Чтобы отключить часть для терминала, добавьте её идентификатор с префиксом «-» в список plugins файла cli.json.",
+  "settings.group.application": "Приложение",
   "settings.tab.about": "О программе",
   "settings.about.version": "Версия {{version}}",
   "settings.about.devVersion": "разработка",

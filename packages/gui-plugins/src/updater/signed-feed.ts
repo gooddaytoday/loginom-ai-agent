@@ -215,7 +215,7 @@ export function readUpdateBytes(url: string, request: (url: string) => UpdateReq
 type SelectedUpdate = {
   source: UpdateSource["kind"]
   feed: string
-  signed: UpdateInfo
+  signed: SignedUpdateInfo
   url(file: string, signed?: boolean): string
 }
 
@@ -458,16 +458,19 @@ export function compareUpdateVersions(left: string, right: string) {
   return 0
 }
 
+type SignedUpdateInfo = UpdateInfo & { minSupportedVersion: string; stagingPercentage?: number }
+
 // Verify the exact response bytes before YAML parsing; either pinned key may sign a release.
 function verifyUpdateManifest(
   raw: Buffer,
   signature: string,
   feed: string,
   keys: readonly string[] = updateKeys,
-) {
+): SignedUpdateInfo {
   if (!verifyUpdateSignature(raw, signature, keys)) throw Error("LOGINOM_UPDATE_SIGNATURE_INVALID")
-  const info = parseUpdateInfo(raw.toString("utf8"), "latest.yml", new URL(feed))
-  compareUpdateVersions(info.version, Object.getOwnPropertyDescriptor(info, "minSupportedVersion")?.value)
+  // SAFETY: the parser's type omits the signed extension; the version check immediately rejects invalid values before use.
+  const info = parseUpdateInfo(raw.toString("utf8"), "latest.yml", new URL(feed)) as SignedUpdateInfo
+  compareUpdateVersions(info.version, info.minSupportedVersion)
 
   if (
     info.stagingPercentage !== undefined &&
@@ -501,7 +504,7 @@ function verifyUpdateManifest(
   return info
 }
 
-export function matchUpdateManifest(signed: UpdateInfo, info: UpdateInfo) {
+export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo & { minSupportedVersion?: string }) {
   if (
     "packages" in info ||
     JSON.stringify([
@@ -509,7 +512,7 @@ export function matchUpdateManifest(signed: UpdateInfo, info: UpdateInfo) {
       signed.path,
       signed.sha512,
       signed.files,
-      "minSupportedVersion" in signed ? signed.minSupportedVersion : undefined,
+      signed.minSupportedVersion,
       signed.stagingPercentage,
     ]) !==
       JSON.stringify([
@@ -517,7 +520,7 @@ export function matchUpdateManifest(signed: UpdateInfo, info: UpdateInfo) {
         info.path,
         info.sha512,
         info.files,
-        "minSupportedVersion" in info ? info.minSupportedVersion : undefined,
+        info.minSupportedVersion,
         info.stagingPercentage,
       ])
   )

@@ -53,7 +53,7 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
           address: "",
           model: { id: "test/test-model", available: true },
           help: true,
-          catalog: "sourceNotConnected",
+          catalog: { bundled: true, source: "notConnected" },
           policy: "absent",
           policyFile: "policy.json",
           network: "online",
@@ -65,7 +65,12 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto("/settings")
   const screen = page.getByTestId("settings-screen")
-  await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
+  const application = screen.locator(".settings-nav-group").filter({ has: page.getByText("Приложение", { exact: true }) })
+  const diagnostics = application.getByRole("tab", { name: "Диагностика", exact: true })
+
+  await expect(application.getByRole("tab", { name: "О программе", exact: true })).toBeVisible({ timeout: APP_READY_TIMEOUT })
+  await expect(application.getByRole("tab", { name: "Loginom", exact: true })).toHaveCount(0)
+  await diagnostics.click({ timeout: APP_READY_TIMEOUT })
   const settings = screen.getByRole("tabpanel", { name: "Диагностика" })
 
   const loginom = settings.locator('[data-component="settings-row"]').filter({
@@ -87,7 +92,7 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   await expect(attention).toHaveCount(0)
   await expect(hint).toHaveCount(0)
   await expect(openLoginom).toHaveCount(0)
-  await expect(catalog.getByText("Источник каталога не подключён.", { exact: true })).toBeVisible()
+  await expect(catalog.getByText("Встроенный каталог доступен. Внешний источник не подключён.", { exact: true })).toBeVisible()
   await expect(catalog.getByText("Нужно внимание", { exact: true })).toBeVisible()
   await expect(openCatalog).toBeVisible()
   expect(checks).toEqual([{ input: { check: false } }])

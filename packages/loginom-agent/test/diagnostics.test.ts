@@ -4,7 +4,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
+import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { Product } from "@loginom-ai-agent/product"
+import { reservedSkillNames } from "@loginom-ai-agent/product/skills"
+import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { connectionSettings } from "../src/connection-settings"
 import { diagnostics } from "../src/diagnostics"
 import { ServiceHost, type Connection } from "../src/host"
@@ -92,7 +95,14 @@ test("the diagnostics report RPC masks nonempty credentials shorter than four ch
   expect(await readReport("fixture-model")).toMatchObject({ model: "test/fixture-model" })
 })
 
-test("diagnostics reports a disconnected catalog source both on open and on manual check", async () => {
+test("diagnostics distinguishes verified bundled skills from the disconnected external catalog", async () => {
+  await using profile = await temporaryData()
+  const resources = join(profile.directory, "resources")
+  for (const name of reservedSkillNames)
+    await Bun.write(join(resources, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: Fixture skill.\n---\n`)
+  await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ protocol: 1, files: await resourceInventory(resources) }))
+  const handshake = Promise.withResolvers<Connection>()
+  await ServiceHost.start({ data: profile.directory, resources, connect: () => handshake.promise })
   const rpc = await diagnostics(models)
   const call = {
     signal: new AbortController().signal,
@@ -101,11 +111,48 @@ test("diagnostics reports a disconnected catalog source both on open and on manu
     },
   }
 
-  for (const check of [false, true]) {
-    const result = await rpc.status({ check }, call)
-    expect(result.catalog).toBe("sourceNotConnected")
+  try {
+    const result = await rpc.status({ check: false }, call)
+    expect(result.catalog).toEqual({ bundled: true, source: "notConnected" })
     expect(await DiagnosticsRpc.methods.status.output["~standard"].validate(result)).toEqual({ value: result })
+    await Bun.write(join(resources, "skills", "package-docs", "SKILL.md"), "Corrupted fixture")
+    expect((await rpc.status({ check: true }, call)).catalog).toEqual({ bundled: false, source: "notConnected" })
+  } finally {
+    handshake.reject(new Error("Fixture finished"))
+    await ServiceHost.close()
   }
+})
+
+test("a failed browser sign-in stays failed after reopening diagnostics even when Help is ready", async () => {
+  let browser: Loginom.BrowserStatus = { state: "failed", failure: "LOGINOM_LOGIN_REJECTED" }
+  const connection = connectionSettings(async (method) => {
+    if (method === "connection.settings.check") throw new Error("LOGINOM_LOGIN_REJECTED")
+    if (method !== "connection.status") throw new Error("Unexpected Host request")
+    return {
+      revision: 3,
+      generation: 2,
+      url: "https://loginom.example/app/",
+      username: "analyst",
+      folder: "/analyst",
+      hasPassword: true,
+      state: "ready",
+      browser,
+    }
+  })
+  const rpc = await diagnostics(models, connection)
+  const call = {
+    signal: new AbortController().signal,
+    error: () => {
+      throw new Error("Unexpected RPC error")
+    },
+  }
+  const results = []
+  for (const check of [false, true, false]) results.push((await rpc.status({ check }, call)).loginom)
+  expect(results).toEqual(["failed", "failed", "failed"])
+  browser = { state: "unknown" }
+  expect((await rpc.status({ check: false }, call)).loginom).toBe("unchecked")
+  browser = { state: "verified" }
+  expect((await rpc.status({ check: false }, call)).loginom).toBe("ready")
 })
 
 test("diagnostics reports a pending Host handshake instead of a connection failure", async () => {

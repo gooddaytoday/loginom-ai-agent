@@ -204,6 +204,8 @@ function RootSettings() {
       .filter((item) => item.value.group === group)
       .map((item) => ({ value: item.value.id, icon: item.value.icon ?? pageIcons.extensions, label: item.value.title }))
 
+  const aboutPlugins = createMemo(() => pluginTabs("about"))
+
   const groups = createMemo<SettingsNavGroup[]>(() => [
     {
       items: serverTabs.map((item) => ({
@@ -224,8 +226,9 @@ function RootSettings() {
       ],
     },
     {
+      label: aboutPlugins().length ? language.t("settings.group.application") : undefined,
       items: [
-        ...pluginTabs("about"),
+        ...aboutPlugins(),
         ...(experimentalSettingsAvailable
           ? experimentalTab.map((item) => ({ ...item, label: language.t(item.label) }))
           : []),

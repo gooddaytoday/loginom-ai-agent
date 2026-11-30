@@ -4,7 +4,7 @@ import { Loginom } from "./loginom"
 
 export const Status = Loginom.View.mapFields((fields) => ({
   ...Struct.pick(fields, [
-    "revision", "generation", "url", "username", "folder", "hasPassword", "state", "application", "pendingNotice",
+    "revision", "generation", "url", "username", "folder", "hasPassword", "state", "application", "browser", "pendingNotice",
   ]),
   failed: Schema.Boolean,
   pendingCleanupFailed: Schema.optionalKey(Schema.Literal(true)),

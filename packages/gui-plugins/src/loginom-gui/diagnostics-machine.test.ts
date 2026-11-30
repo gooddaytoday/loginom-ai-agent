@@ -8,7 +8,7 @@ const operational: DiagnosticsStatus = {
   address: "http://127.0.0.1:8080/",
   model: { id: "test/model", available: true },
   help: true,
-  catalog: "sourceNotConnected",
+  catalog: { bundled: true, source: "notConnected" },
   policy: "absent",
   policyFile: "policy.json",
   network: "device",

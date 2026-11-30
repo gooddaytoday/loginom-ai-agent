@@ -52,6 +52,15 @@ test("administrator report allows only four fields and excludes profile credenti
   }
 })
 
+test("administrator reports intentionally omit even unrecognized credentials in different installation paths", () => {
+  const origin = "https://loginom.example.org:8443"
+  const reports = ["/team-a/s/opaque-fixture-token/", "/team-b;jsessionid=fixture-session"].map((path) =>
+    administratorReport({ network: "online", policy: "absent", address: origin + path, model: null, knownSecrets: [] }),
+  )
+  expect(reports[0]).toBe(reports[1])
+  expect(JSON.parse(reports[0])).toEqual({ network: "online", policy: "absent", loginom: origin, model: null })
+})
+
 test("diagnostics distinguishes missing, readable and invalid administrator policy files", async () => {
   const file = join(profile().root, "policy.json")
   expect(await policyStatus(file)).toBe("absent")
