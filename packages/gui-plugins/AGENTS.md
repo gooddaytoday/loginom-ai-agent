@@ -6,6 +6,7 @@ Built-in features of the desktop and web app, each behind the GUI plugin SDK, `@
 
 - The SDK and the contracts `file`, `review`, `browser` and `updater` live in `packages/plugin/src/gui/`; all but `updater` publish with `@opencode/plugin` as `@opencode/plugin/gui*`. Built-ins, hosts and third-party plugin bundles all import them by that name; this package holds only the built-ins. Three subpaths are workspace-only and never published: `gui/host` (the hosts' protocol), `gui/builtin` (what only built-ins use) and `gui/updater` (the app's own updater contract).
 - Keep the public SDK for third-party plugins. API only built-ins use goes in `@opencode/plugin/gui/builtin` (`packages/plugin/src/gui/builtin.ts`), which no public SDK module imports: import `onIdle`, `BuiltinStore`, `BuiltinPanel`, `BuiltinPanelTab`, `BuiltinCommand`, `BuiltinSlot`, `ToolRenderer`, `QuestionRenderer`, `Page`, `builtinContext`, `builtinMainContext` and `builtinCatalog` from there. For registries with a public counterpart, the built-in token shares its id and the hosts read every item through it. The host accepts `Page` and `QuestionRenderer` registrations only from built-ins. Keep the underlying form usable in clients without the custom renderer.
+- `BuiltinProviderSetup` contributes a form to the host's Connect Provider dialog. The window host rejects this registry ID from third-party bundles, even when they make their own registry token.
 - Built-ins declare with `Plugin.define` like any plugin, as TUI built-ins do; "built-in" is only the host's flag for what `src/renderer.ts` and `src/main.ts` load. A third-party `./gui-experimental` bundle default-exports one `Plugin.define({ setup?, main?, ...declarations })`. No definition declares an id: the host gives a built-in its key in `compose` and a bundle the server plugin's id, as `ctx.id`. Main alone lists the plugins on the app's own server and sends windows their bundles; both hosts evaluate bundles only through `evaluatePluginBundle` in `@opencode/plugin/gui/host`, which owns the shape checks.
 - Every declaration field is declared once, in `Plugin.Declarations` (`packages/plugin/src/gui/declarations.ts`). `Plugin.Definition` adds the setups; the host's `Entry` (`@opencode/plugin/gui/host`) adds the lazy `windowEntry` and `mainEntry`. Every OS check goes through `runsOn`. A plugin from the config whose `os` leaves out this system never runs, and Extensions › Plugins keeps its row with "Not available on this system."
 - One folder per built-in: `index.ts` (`Plugin.define({ os?, stores?, i18n })`), `contract.ts`, `renderer.tsx`, an optional `main.ts`, and `i18n/<locale>.ts`.
@@ -31,6 +32,7 @@ Built-in features of the desktop and web app, each behind the GUI plugin SDK, `@
 - Host code must not name a plugin or know its internals: no plugin ids, command ids, DOM selectors, or stored key formats. When the host needs something from plugins, add a generic, documented field to the SDK (for example `PanelTab.file`, `Command.featured`, `Command.section`).
 - `ShellNavigation` is a built-in-only replacement for the Desktop sidecar's conversation sidebar. Use the live inventory and shell actions from its render input. Draft policy keeps explicit project folders intact, honors cancellation, and discards only unused private workspaces.
 - A plugin owns its settings: declare a store and render the toggle from your `SettingsPage`, as a page, a section on a host page (`page`), or rows in a host section (`section`). The host exposes no preferences of its own.
+- Only built-in plugins may extend the `+` menu, through `ComposerAddItem`. For example, `ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })`. The supplied `draft` is stable across editor remounts; use it to scope the selection to its composer. Open the Loginom package dialog through the shared `PackagePicker` contract.
 - Accepted exceptions: the built-in lists, the keybind rename map in `packages/app/src/settings/keybinds/migration.ts`, the legacy `type: "browser"` comment decode in `packages/app/src/composer/schema.ts` (drafts and message metadata written before plugin notes), and the crash page's use of the updater contract.
 
 ## Lifetimes
@@ -95,6 +97,11 @@ Read [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-a
   - Make a state change that may suspend inside `startTransition`, so the current content stays until the next is ready.
 - Return stable objects from `Panel.list` and reactive contributions, so the host never remounts a trigger or a panel.
 - Never add work to timeline rows. The session header slot is the only timeline surface, besides `CodeBlock` and `CodeBlockAction` content: the host renders it only for a complete fenced block of a language a plugin lists, and blocks of other languages cost a set lookup.
+- Built-in tool renderers can target an owned tool namespace with a `*` suffix. Use `matches(status, metadata)`
+  to opt in per call. Supply `handlesFailure(metadata)` when the decoded metadata gives a safe reason. Keep rendering
+  limited to the receipt and display options.
+- Use `BuiltinSlot` with `session.header.mobile` for narrow-header controls and `builtinContext(ctx).timeline` for the
+  shared persisted preset. The host restricts both to built-ins. Document new host seams in the README and catalog.
 
 ## Localization
 

@@ -18,6 +18,30 @@ import { expect, sourceURL, story } from "../../stories/playwright/story"
 
 const fixture = sourceURL(new URL("./plugin-host.fixture.tsx", import.meta.url))
 
+story("only built-ins may register composer attachment menu items", async ({ page }) => {
+  const result = await page.evaluate(async (source) => {
+    const { ComposerAddItem, mountPluginHost, until } = await import(source)
+    const counts = []
+
+    for (const builtin of [false, true]) {
+      const host = mountPluginHost({ builtins: new Set(builtin ? ["fixture"] : []) })
+
+      try {
+        await until(() => host.count() > 0)
+        host.load((ctx: Context) => { ctx.add(ComposerAddItem, { title: "Open assets", run: () => undefined }) })
+        await until(() => host.status() === (builtin ? "active" : "failed"))
+        counts.push(host.entries(ComposerAddItem.id))
+      } finally {
+        host.unmount()
+      }
+    }
+
+    return counts
+  }, fixture)
+
+  expect(result).toEqual([0, 1])
+})
+
 /** What the code block cases drive from the page. */
 type CodeBlocksHost = ReturnType<typeof mountCodeBlocks>
 
@@ -39,6 +63,17 @@ type Reads = { state?: () => string; font?: () => string; prefs?: { value?: { co
 story.beforeEach(async ({ mount }) => {
   // Any story loads the app; the fixture mounts the real host beside it.
   await mount("ui-line-comment--editor")
+})
+
+story("only a built-in plugin can add a form to the provider dialog", async ({ page }) => {
+  const [builtin, thirdParty] = await page.evaluate(async (fixture) => {
+    const { canAddProviderSetup } = await import(fixture)
+
+    return [await canAddProviderSetup(true), await canAddProviderSetup(false)]
+  }, fixture)
+
+  expect(builtin).toBe(1)
+  expect(thirdParty).toBe(0)
 })
 
 for (const viewport of [
@@ -96,6 +131,33 @@ for (const viewport of [
     await host.evaluate((dashboard) => dashboard.unmount())
   })
 }
+
+story("a stalled dashboard preview stops loading and leaves editing available", async ({ page }) => {
+  await page.clock.install()
+
+  const host = await page.evaluateHandle(async (fixture) => {
+    const { mountDashboard } = await import(fixture)
+
+    return mountDashboard(
+      {
+        id: "665afd45-1298-4c90-9086-1dd73ca94902",
+        directory: "/data/dashboards/orders/work",
+        nodeName: "Заказы",
+        action: "edit",
+      },
+      "stalled",
+    )
+  }, fixture)
+
+  await expect.poll(() => host.evaluate((dashboard) => dashboard.opens())).toBe(1)
+  await page.clock.fastForward(15_000)
+
+  const panel = page.getByRole("region", { name: "Дашборд", exact: true })
+  await expect(panel.getByText("Не удалось открыть предпросмотр. Дашборд всё ещё можно открыть в чате.")).toBeVisible()
+  await panel.getByRole("button", { name: "Изменить в чате" }).click()
+  await expect.poll(() => host.evaluate((dashboard) => dashboard.drafts.length)).toBe(1)
+  await host.evaluate((dashboard) => dashboard.unmount())
+})
 
 story(
   "a plugin page uses its contribution context and becomes unavailable when its plugin is disabled",
@@ -182,6 +244,46 @@ for (const registry of ["page", "question.renderer", "shell-navigation"]) {
     expect(result).toEqual({ status: "failed", entries: 0 })
   })
 }
+
+story("the narrow session header and timeline preferences are restricted to built-in plugins", async ({ page }) => {
+  const results = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const result = []
+
+    for (const builtin of [false, true]) {
+      const host = mountPluginHost({
+        builtins: new Set(builtin ? ["fixture"] : []),
+      })
+
+      let hasTimeline = false
+
+      try {
+        host.load((ctx: Context) => {
+          hasTimeline = "timeline" in ctx
+          ctx.add(Registry.define("slot"), () => ({
+            at: "session.header.mobile",
+            render: () => "Header action",
+          }))
+        })
+        await until(() => host.status() === "failed" || host.status() === "active")
+        result.push({
+          status: host.status(),
+          slots: host.entries("slot"),
+          hasTimeline,
+        })
+      } finally {
+        host.unmount()
+      }
+    }
+
+    return result
+  }, fixture)
+
+  expect(results).toEqual([
+    { status: "failed", slots: 0, hasTimeline: false },
+    { status: "active", slots: 1, hasTimeline: true },
+  ])
+})
 
 story("a plugin that finishes loading after the host unmounts is never set up", async ({ page }) => {
   const setups = await page.evaluate(async (fixture) => {

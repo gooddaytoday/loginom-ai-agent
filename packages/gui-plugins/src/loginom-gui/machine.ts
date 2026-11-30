@@ -8,6 +8,7 @@ import {
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Schema } from "effect"
+import type { Package } from "./package-model"
 
 const conversationPageSize = 6
 
@@ -59,13 +60,50 @@ export function transitionProjectForm(state: ProjectForm, event: ProjectFormEven
   }
 }
 
+export type UploadFailure = "invalidFile" | "fileTooLarge" | "nameTaken" | "sessionLimit" | "uploadFailed" | "uploadUncertain"
+
+export type UploadState =
+  | { kind: "idle"; file?: File; failure?: UploadFailure }
+  | { kind: "uploading"; file: File; attempt: AbortController }
+  | { kind: "uploaded"; file: File; entry: Package }
+
+type UploadEvent =
+  | { type: "choose"; file: File }
+  | { type: "reject"; failure: UploadFailure }
+  | { type: "start"; attempt: AbortController }
+  | { type: "failed"; attempt: AbortController; failure?: UploadFailure }
+  | { type: "saved"; attempt: AbortController; entry: Package }
+
+export function transitionUpload(state: UploadState, event: UploadEvent): UploadState {
+  if (state.kind === "uploaded") return state
+
+  if (state.kind === "uploading") {
+    if (event.type === "saved" && state.attempt === event.attempt)
+      return { kind: "uploaded", file: state.file, entry: event.entry }
+
+    if (event.type === "failed" && state.attempt === event.attempt)
+      return { kind: "idle", file: state.file, failure: event.failure }
+
+    return state
+  }
+
+  if (event.type === "choose") return { kind: "idle", file: event.file }
+
+  if (event.type === "reject") return { kind: "idle", failure: event.failure }
+
+  if (event.type === "start" && state.file) return { kind: "uploading", file: state.file, attempt: event.attempt }
+
+  return state
+}
+
 type Draft = { url: string; username: string; password: string; noPassword: boolean }
 
 type Form = { status: Status; draft: Draft }
 
 type State = { attempt: number } & (
-  | { type: "unavailable" | "loading" | "disposed" }
-  | (Form & { type: "editing"; issue?: Issue })
+  | { type: "unavailable" | "disposed" }
+  | { type: "loading"; until: number; starting: boolean }
+  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut" })
   | (Form & { type: "checking"; submit: "check" | "save" })
   | (Form & { type: "verified"; validation: Validation })
   | (Form & { type: "saving" })
@@ -74,18 +112,21 @@ type State = { attempt: number } & (
 )
 
 type Event =
-  | { type: "target"; available: boolean }
+  | { type: "target"; available: boolean; now: number }
   | { type: "disposed" }
-  | { type: "refresh" }
-  | { type: "application"; revision: number; generation: number }
+  | { type: "refresh"; now: number }
+  | { type: "acknowledge" }
+  | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
   | { type: "submit"; submit: "check" | "save"; now: number }
-  | { type: "status" | "saved"; attempt: number; result: StatusResult; now: number }
+  | { type: "status"; attempt: number; result: StatusResult | undefined; now: number }
+  | { type: "saved"; attempt: number; result: StatusResult; now: number }
   | { type: "checked"; attempt: number; result: CheckResult }
 
 type Effect =
   | { type: "cancel" }
   | { type: "status"; attempt: number; delay?: number; timeout?: number }
+  | { type: "acknowledge"; attempt: number; id: string }
   | { type: "check"; attempt: number; input: Candidate }
   | { type: "save"; attempt: number; input: { revision: number; validationId: string } }
 
@@ -93,7 +134,9 @@ type Transition = { state: State; effects: Effect[] }
 
 const applicationWait = 15_000
 
-const applicationPollDelay = 1_000
+const startupWait = 180_000
+
+const statusPollDelay = 1_000
 
 export const initial: State = { type: "unavailable", attempt: 0 }
 
@@ -114,7 +157,11 @@ function preservesPassword({ status, draft }: Form) {
 }
 
 function waiting(status: Status) {
-  return !status.failed && (status.state === "pending" || status.state === "starting")
+  return status.state === "starting" || (status.state === "pending" && !status.failed)
+}
+
+function restoring(status: Status) {
+  return status.state === "starting" && status.failed
 }
 
 function draftCandidate(current: Form): Candidate | { issue: Issue } {
@@ -154,25 +201,40 @@ export function transition(state: State, event: Event): Transition {
       return { state: { type: "disposed", attempt }, effects: [{ type: "cancel" }] }
     case "target":
       return event.available
-        ? { state: { type: "loading", attempt }, effects: [{ type: "cancel" }, { type: "status", attempt }] }
+        ? {
+            state: { type: "loading", attempt, until: event.now + startupWait, starting: false },
+            effects: [{ type: "cancel" }, { type: "status", attempt }],
+          }
         : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
     case "refresh":
-      if (state.type === "unavailable") return transition(state, { type: "target", available: true })
+      if (state.type === "unavailable") return transition(state, { type: "target", available: true, now: event.now })
 
       if (state.type !== "editing") return keep
 
       return refresh(state, attempt)
+    case "acknowledge": {
+      if (state.type !== "editing" || !state.status.pendingNotice) return keep
+      const issue = state.issue === "restoreTimedOut" ? undefined : state.issue
+
+
+      return {
+        state: { ...state, type: "refreshing", attempt, issue, edited: false },
+        effects: [{ type: "acknowledge", attempt, id: state.status.pendingNotice }],
+      }
+    }
+
     case "application":
       if (state.type !== "applying" && state.type !== "editing") return keep
 
       if (!waiting(state.status) || event.revision < state.status.revision || event.generation < state.status.generation)
         return keep
 
-      if (state.type === "editing") return refresh(state, attempt)
-
       return {
-        state: { ...state, attempt },
-        effects: [{ type: "cancel" }, { type: "status", attempt }],
+        state: {
+          type: "applying", attempt, status: state.status, draft: state.draft,
+          until: event.now + applicationWait, edited: state.type === "editing" || state.edited,
+        },
+        effects: [{ type: "cancel" }, { type: "status", attempt, timeout: applicationWait }],
       }
     case "edit": {
       if (!("draft" in state) || state.type === "saving") return keep
@@ -234,21 +296,39 @@ export function transition(state: State, event: Event): Transition {
       )
         return keep
 
-      if (!event.result.ok) {
-        if (state.type === "saving" && event.result.issue === "saveFailed") return refresh(state, attempt, "saveFailed")
+      if (state.type === "loading" && event.now >= state.until)
+        return { state: { type: "unavailable", attempt }, effects: [] }
+
+      const reply = event.result
+      const result = !reply || "state" in reply ? ({ ok: false, issue: "unavailable" } as const) : reply
+
+      if (
+        state.type === "loading" &&
+        (result.ok
+          ? result.value.state === "starting" && !result.value.failed && result.value.application?.state !== "pending"
+          : !("reason" in result))
+      ) {
+        return {
+          state: { ...state, attempt, starting: true },
+          effects: [{ type: "status", attempt, delay: Math.min(statusPollDelay, state.until - event.now) }],
+        }
+      }
+
+      if (!result.ok) {
+        if (state.type === "saving" && result.issue === "saveFailed") return refresh(state, attempt, "saveFailed")
 
         if (state.type === "loading") return { state: { type: "unavailable", attempt }, effects: [] }
 
         if (state.type === "applying")
-          return pollApplication({ ...state, attempt }, event.now, event.result.issue)
+          return pollApplication({ ...state, attempt }, event.now, result.issue)
 
         if ("draft" in state)
-          return failed(state, state.type === "refreshing" ? (state.issue ?? event.result.issue) : event.result.issue)
+          return failed(state, state.type === "refreshing" ? (state.issue ?? result.issue) : result.issue)
 
         return keep
       }
 
-      const status = event.result.value
+      const status = result.value
 
       const recovered =
         state.type === "refreshing" && state.issue === "saveFailed" && state.status.revision !== status.revision
@@ -262,11 +342,13 @@ export function transition(state: State, event: Event): Transition {
         const pendingDraft =
           state.type === "saving" || (recovered && !edited) ? { ...state.draft, password: "" } : draft
 
-        // Drains can last as long as the tasks. Bound the wait for startup once the tasks finish.
+        // Restarting the retained connection is a service startup (Host, Runtime, browser, sign-in), so it gets the
+        // startup wait once, when it begins; repeated replies in that state do not extend it.
         const until =
-          state.type === "applying" && !waitingTasks(state.status) && !waitingTasks(status)
+          state.type === "applying" &&
+          (restoring(status) ? restoring(state.status) : !waitingTasks(state.status) && !waitingTasks(status))
             ? state.until
-            : event.now + applicationWait
+            : event.now + (restoring(status) ? startupWait : applicationWait)
 
         return pollApplication({ type: "applying", attempt, status, draft: pendingDraft, until, edited }, event.now)
       }
@@ -280,11 +362,12 @@ export function transition(state: State, event: Event): Transition {
 
 function pollApplication(state: Extract<State, { type: "applying" }>, now: number, issue?: Issue): Transition {
   const { attempt, status, draft, until } = state
-  const timeout = until - now - applicationPollDelay
+  const timeout = until - now - statusPollDelay
 
-  if (timeout <= 0) return { state: { type: "editing", attempt, status, draft, issue }, effects: [] }
+  if (timeout <= 0)
+    return { state: { type: "editing", attempt, status, draft, issue: restoring(status) ? "restoreTimedOut" : issue }, effects: [] }
 
-  return { state, effects: [{ type: "status", attempt, delay: applicationPollDelay, timeout }] }
+  return { state, effects: [{ type: "status", attempt, delay: statusPollDelay, timeout }] }
 }
 
 function waitingTasks(status: Status) {
@@ -308,13 +391,17 @@ function failed(state: Form & { attempt: number }, issue: Issue): Transition {
 function message(state: State) {
   if (state.type === "disposed") return
 
-  if (state.type === "loading" || state.type === "refreshing") return "loading"
+  if (state.type === "loading") return state.starting ? "serviceStarting" : "loading"
+
+  if (state.type === "refreshing") return "loading"
 
   if (state.type === "unavailable") return "serviceUnavailable"
 
   if (state.type === "verified") return "verified"
 
   if (!("status" in state)) return
+
+  if (state.status.pendingOutcome) return state.status.pendingOutcome
 
   if (state.status.failed) return "activationFailed"
 
@@ -334,8 +421,10 @@ export function view(state: State) {
 
   return {
     draft: form?.draft,
-    connected: form?.status.state === "ready" && !form.status.failed ? form.status : undefined,
+    connected: form?.status.state === "ready" ? form.status : undefined,
     message: message(state),
+    pendingCleanupFailed: form?.status.pendingCleanupFailed,
+    canAcknowledge: state.type === "editing" && !!state.status.pendingNotice,
     waitingTasks: state.type === "applying" ? waitingTasks(state.status) : 0,
     fieldErrors: {
       url: issue === "invalidAddress" || issue === "loginUnavailable" ? issue : undefined,
@@ -343,10 +432,12 @@ export function view(state: State) {
       password: issue === "passwordRequired" || issue === "credentialsRejected" ? issue : undefined,
     },
     issue:
+      issue === "restoreTimedOut" ||
       issue === "unavailable" ||
       issue === "changed" ||
       issue === "expired" ||
       issue === "saveFailed" ||
+      issue === "acknowledgeFailed" ||
       issue === "knowledgeAuthFailed" ||
       issue === "checkFailed" ||
       issue === "logoutUnconfirmed"

@@ -36,7 +36,13 @@ import {
   type StorageScope,
   type Tabs,
 } from "@opencode/plugin/gui"
-import { BuiltinPanel, type BuiltinStoreFrom, type BuiltinStoreOptions } from "@opencode/plugin/gui/builtin"
+import {
+  BuiltinPanel,
+  type BuiltinStoreFrom,
+  type BuiltinStoreOptions,
+  type BuiltinTimeline,
+} from "@opencode/plugin/gui/builtin"
+import { timelinePreset, timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { usePlatform } from "@/runtime/platform/platform"
 import { same } from "@/runtime/persistence/equality"
 import { Persist, persisted, removePersisted } from "@/runtime/persistence/storage"
@@ -110,6 +116,7 @@ type Attached = {
     side: Layout["side"]
   }
   settings: (page?: string) => void
+  timeline: BuiltinTimeline
   project: (server: string, title: string) => void
   draft: Layout["draft"]
   command: (id: string) => void
@@ -485,6 +492,10 @@ export function createHostApis() {
       project: (server, title) => write((value) => value.project(server, title)),
       draft: (input) => write((value) => value.draft(input)),
       command: (id) => write((value) => value.command(id)),
+    }),
+    timeline: () => ({
+      detail: () => current()?.timeline.detail() ?? "compact",
+      setDetail: (mode) => write((value) => value.timeline.setDetail(mode)),
     }),
     embeds: () => embeds,
     ui: () => ui,
@@ -1107,13 +1118,12 @@ export function createPluginAttachment(apis: HostApis) {
     return true
   }
 
-  // Follows the user's settings for the app's own notifications: Agent, or Errors for `error`. The coordinator shows a
-  // keyed notification once across windows, and only while none of them has focus.
+  // The coordinator follows the completion or error preference and only notifies once across unfocused windows.
   const notify = async (plugin: string, options: NotifyOptions): Promise<NotifyResult> => {
     const error = options.variant === "error"
 
     const allowed = untrack(() => ({
-      notification: error ? settings.notifications.errors() : settings.notifications.agent(),
+      notification: error ? settings.notifications.errors() : settings.notifications.turnFinished(),
       sound: options.sound !== false && (error ? settings.sounds.errorsEnabled() : settings.sounds.agentEnabled()),
       id: error ? settings.sounds.errors() : settings.sounds.agent(),
     }))
@@ -1142,14 +1152,16 @@ export function createPluginAttachment(apis: HostApis) {
           return playSoundById(allowed.id)
         }),
       allowed.notification &&
-        global.notifications.system(key, () => {
-          result.notification = true
-
-          return platform.notify(
+        global.notifications.system(key, async () => {
+          const sent = await platform.notify(
             options.title,
             options.message,
             session && (() => openSession(session, { focus: true })),
           )
+
+          result.notification = sent === true
+
+          return sent
         }),
     ])
 
@@ -1199,6 +1211,18 @@ export function createPluginAttachment(apis: HostApis) {
     server,
     // SAFETY: a plugin names a page it contributed through `SettingsPage`, which settings lists as a plugin tab.
     settings: (page) => surface.open(page as Parameters<typeof surface.open>[0]),
+    timeline: {
+      detail: () => {
+        const preset = timelinePreset(settings.general.timelineDetail())?.id
+
+        return preset === "detailed" || preset === "everything" ? "detailed" : "compact"
+      },
+      setDetail: (mode) => {
+        const preset = timelinePresets.find(({ id }) => id === mode)
+
+        if (preset) settings.general.setTimelineDetail(preset.value)
+      },
+    },
     layout: {
       ready: layout.ready,
       open,

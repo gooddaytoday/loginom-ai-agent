@@ -206,7 +206,15 @@ Built-in window plugins can import `ToolRenderer` from `@opencode/plugin/gui/bui
 `ctx.add(ToolRenderer, { tool, title, separate, render })` in setup for a tool they own. The host rejects native or
 already registered tool names and withdraws the renderer when the plugin unloads. `separate: true` gives visible calls
 their own row in grouped timelines. The renderer receives live data, including partial input. The timeline shows a tool
-error card if rendering throws and retries rendering at the next call status.
+error card if rendering throws and retries rendering at the next call status. An exact tool name takes priority over
+namespace prefixes ending in `*`. Use `matches(status, metadata)` to restrict rendering, labels and separation to
+the calls the contribution can present. A renderer can provide `handlesFailure(metadata)` to render failures with the
+facts it understands. The host keeps the standard error card for other failures.
+
+Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
+`session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
+compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
@@ -347,6 +355,8 @@ directory when a draft is closed or promoted. An explicit project directory is n
 
 `@opencode/plugin/gui/builtin` holds what only the built-ins use. It is never published and is not in the modules a plugin bundle may require; a public SDK module never imports it.
 
+`BuiltinProviderSetup` contributes a form to the Connect Provider dialog. The host checks the contributing plugin's built-in identity at registration and rejects third-party bundles even if they recreate the registry token. The form receives the Location fixed when the dialog opens. `preferFirst` can use the host's event subscription, which survives server-stream reconnects; unsubscribe when the dialog's signal aborts.
+
 | Export                                                  | What it adds                                                                                   |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | `onIdle(fn)`                                            | Runs work while the main thread is idle, e.g. a lazy chunk's preload                           |
@@ -354,6 +364,7 @@ directory when a draft is closed or promoted. An explicit project directory is n
 | `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
 | `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
 | `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
+| `ComposerAddItem`                                       | A menu item under the composer `+`, optionally with content above the current draft           |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
 | `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
@@ -364,6 +375,14 @@ Registry tokens that extend a public registry share its id, so the host reads ev
 ```ts
 i18n: builtinCatalog({ en, de: () => import("./i18n/de") }),
 ```
+
+For example, open a contributed page from the composer menu:
+
+```ts
+ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
+```
+
+Use `ComposerAddItem` to extend the `+` menu. The opaque `draft` identity passed to `run` and `renderSelection` survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI provides one `PackagePicker` contract for opening the package dialog.
 
 ## Ipc: main ↔ window
 
