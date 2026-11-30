@@ -3,13 +3,22 @@ import { Schema } from "effect"
 import { Package, ReadFolder } from "./package-folder"
 
 export const MAX_PACKAGE_BYTES = 16 * 1024 * 1024
+export const PackageContent = Schema.String.check(Schema.isMaxLength(4 * Math.ceil(MAX_PACKAGE_BYTES / 3)))
+
+export function decodeStoredPackage(content: unknown) {
+  if (!Schema.is(PackageContent)(content)) throw Error("LOGINOM_REPLY_INVALID")
+  const bytes = Buffer.from(content, "base64")
+  if (!bytes.length || bytes.length > MAX_PACKAGE_BYTES || bytes.toString("base64") !== content)
+    throw Error("LOGINOM_REPLY_INVALID")
+  return bytes
+}
 export const PackageName = Schema.String.check(
   Schema.isPattern(/^(?!(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$))[^./\\:*?"<>|\x00-\x1f\x7f][^/\\:*?"<>|\x00-\x1f\x7f]{0,169}\.lgp$(?![\s\S])/iu),
 )
 export const UploadInput = Schema.Struct({
   generation: ReadFolder.fields.generation,
   name: PackageName,
-  content: Schema.String.check(Schema.isMaxLength(4 * Math.ceil(MAX_PACKAGE_BYTES / 3))),
+  content: PackageContent,
 })
 export type UploadInput = typeof UploadInput.Type
 

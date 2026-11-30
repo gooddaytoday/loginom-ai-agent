@@ -153,6 +153,41 @@ async function readPackageFolder(page, input, signal) {
 const maxSearchFolders = 40
 const maxSearchMs = 60_000
 
+export async function downloadPackage(page, { origin, username, signal, path, maxBytes, deadline = Infinity }) {
+  const timeout = Math.min(60_000, deadline - Date.now() - 6_000)
+  if (timeout <= 0 || !isPackageFolder(path) || !/\.lgp$/i.test(path)) throw Error(unavailable)
+  const content = await bounded(() => page.evaluate(async ({ origin, username, path, maxBytes }) => {
+    const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
+    const connection = mapTree()?.FServerConnection
+    const session = connection?.Session
+    const ownsSession = () => location.origin === origin && connection?.Connected === true
+      && connection.UserName === username && mapTree()?.FServerConnection === connection && connection.Session === session
+    if (!session || !ownsSession()) return null
+    const storage = await session.get_FileStorage()
+    if (!ownsSession()) return null
+    const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead)
+    try {
+      const info = await storage.GetFileInfo(path)
+      if (!info) return null
+      let size
+      try { size = await info.Size } finally { await ReleaseObject(info, true) }
+      if (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes) return null
+      let encoded = ""
+      for (let offset = 0; offset < size; offset += 48 * 1024) {
+        if (!ownsSession()) return null
+        const chunk = new Uint8Array(Math.min(48 * 1024, size - offset))
+        await stream.ReadBuffer(chunk)
+        encoded += btoa(String.fromCharCode(...chunk))
+      }
+      return ownsSession() ? encoded : null
+    } finally {
+      await ReleaseObject(stream, true)
+    }
+  }, { origin, username, path, maxBytes }), timeout, signal)
+  if (content === null) throw Error(unavailable)
+  return content
+}
+
 export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
   const timeout = Math.min(60_000, deadline - Date.now() - 6_000)
   if (timeout <= 0) throw Error(unavailable)

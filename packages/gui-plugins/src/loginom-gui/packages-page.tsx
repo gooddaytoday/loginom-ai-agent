@@ -1,13 +1,17 @@
 import { usePlugin } from "@opencode/plugin/gui"
+import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { For, Match, Show, Switch } from "solid-js"
-import type { PackageAction, PackageSelection } from "./contract"
+import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
+import { PackageVariables } from "./package-variables"
+import { loginomLocation } from "./server"
 
 export default function Packages(props: {
   selected?: PackageSelection
   actions: readonly PackageAction[]
   choose: () => void
   upload: (file?: File) => void
+  verify: (entry: RemotePackageSelection, signal: AbortSignal) => Promise<boolean>
   run: (action: PackageAction, entry: Extract<PackageSelection, { kind: "loginom" }>) => void
 }) {
   const ctx = usePlugin<typeof definition>()
@@ -36,16 +40,26 @@ export default function Packages(props: {
               </div>
             )}
           </Match>
-          <Match when={remote()}>
+          <Match when={remote()} keyed>
             {(entry) => (
               <section class="rounded-xl border border-border-weak-base p-4">
                 <div class="flex items-start gap-3">
                   <ui.Icon name="file-document" />
                   <div class="min-w-0 break-all">
-                    <h2 class="text-16-medium">{entry().package.name}</h2>
-                    <p class="text-12-regular text-text-weak">{entry().package.path}</p>
+                    <h2 class="text-16-medium">{entry.package.name}</h2>
+                    <p class="text-12-regular text-text-weak">{entry.package.path}</p>
                   </div>
                 </div>
+                <PackageVariables load={async (signal) => {
+                  if (!(await props.verify(entry, signal))) return null
+                  const server = ctx.servers.get(entry.connection.server)
+                  if (!server) return null
+                  const location = await loginomLocation(server, signal)
+                  const result = await server.client.rpc(packageVariablesRpc).stored(
+                    { path: entry.package.path, generation: entry.connection.generation }, { location, signal },
+                  )
+                  return result.snapshot
+                }} />
                 <div class="mt-4 grid min-h-40 place-items-center rounded-lg border border-dashed border-border-weak-base p-3 text-text-weak">
                   {ctx.t("packages.diagram")}
                 </div>

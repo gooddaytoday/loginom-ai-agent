@@ -33,7 +33,7 @@ test.use({ serviceWorkers: "block" })
 const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message: Schema.String })
 
 for (const viewport of [
-  { width: 1440, height: 900 },
+  { width: 1280, height: 900 },
   { width: 390, height: 844 },
 ]) {
   test(`Loginom package picker and page at ${viewport.width}px`, async ({ page }, testInfo) => {
@@ -99,7 +99,7 @@ for (const viewport of [
       },
     })
 
-    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload)\//, async (route) => {
+    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package-variables)\//, async (route) => {
       const url = new URL(route.request().url())
       expect(url.searchParams.get("location[directory]")).toBe(directory)
       const method = url.pathname.split("/").at(-1)
@@ -139,6 +139,26 @@ for (const viewport of [
       }
 
       if (method === "upload") return answer(entry(copy))
+      if (method === "stored") {
+        const { path } = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
+        const populated = path === archive.path
+        const usage = { name: "Дата отчёта", kind: "binding", module: "Unit1", branch: [] }
+        return answer({ snapshot: {
+          source: "saved",
+          definitionsCoverage: "complete",
+          defaultsCoverage: "complete",
+          usagesCoverage: "partial",
+          truncated: false,
+          definitions: populated ? [{ name: "Дата отчёта", type: "Дата" }, { name: "Режим", type: "Строка" }] : [],
+          defaults: populated ? [{ name: "Дата отчёта", value: "2026-11-27" }] : [],
+          usages: populated
+            ? [
+                { ...usage, scope: "package", nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125e", nodeLabel: "Фильтр продаж", parameter: "Условие" },
+                { ...usage, scope: "control", nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125f", nodeLabel: "Локальный тёзка", parameter: "Порог" },
+              ]
+            : [],
+        } })
+      }
       const { folder, cursor } = filter(input)
 
       if (method === "search") {
@@ -208,6 +228,26 @@ for (const viewport of [
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("packages.png") })
+    const variables = page.getByText("Переменные", { exact: true })
+    const table = page.getByRole("table", { name: "Переменные" })
+    const savedSelection = { path: archive.path, generation: 1 }
+    expect(calls).not.toContainEqual(savedSelection)
+    await variables.click()
+    await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
+    await expect(table.getByRole("columnheader")).toHaveText(["Имя", "Тип", "Значение", "Где используется"])
+    const reportDate = table.getByRole("row", { name: /Дата отчёта/ })
+    await expect(reportDate.getByText("Дата", { exact: true })).toBeVisible()
+    await expect(reportDate.getByText("Фильтр продаж · Условие")).toBeVisible()
+    await expect(reportDate.getByRole("link")).toHaveCount(0)
+    await expect(reportDate.getByText("Локальный тёзка", { exact: false })).toHaveCount(0)
+    await expect(table.getByRole("row", { name: /Режим/ }).getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
+    const name = await reportDate.getByText("Дата отчёта", { exact: true }).boundingBox()
+    const value = await reportDate.getByText("2026-11-27", { exact: true }).boundingBox()
+    if (!name || !value) throw Error("Visible variable cells are missing")
+    if (viewport.width === 390) expect(value.y).toBeGreaterThan(name.y + name.height)
+    else expect(value.y).toBeLessThan(name.y + name.height)
+    expect(calls).toContainEqual(savedSelection)
+    await page.screenshot({ path: testInfo.outputPath(`package-variables-${viewport.width}.png`) })
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
     await packageActions.locator("..").getByRole("link", { name: "Ещё действия в каталоге" }).click()
@@ -274,6 +314,9 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "Копия.lgp" })).toBeVisible()
     expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 1 })
     expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 2 })
+    await variables.click()
+    await expect(page.getByText("В пакете нет переменных", { exact: true })).toBeVisible()
+    await expect(table).toHaveCount(0)
     const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
     const listRoute = /\/api\/rpc\/loginom\.packages\/list(?:\?|$)/
     const statusResponse = await holdRoute(page, statusRoute)

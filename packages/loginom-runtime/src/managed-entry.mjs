@@ -166,6 +166,11 @@ async function handle(message) {
         throw Error("LOGINOM_START_INVALID")
       if (input.packageUpload !== undefined && (!packageReader || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packageDownload !== undefined && (!packageReader || input.packageUpload !== undefined || input.packageQuery !== undefined
+          || !input.packageDownload || !packageReader.isPackageFolder(input.packageDownload.path)
+          || input.packageDownload.path.slice(0, input.packageDownload.path.lastIndexOf("/")) !== input.packageFolder
+          || !Number.isSafeInteger(input.packageDownload.maxBytes) || input.packageDownload.maxBytes <= 0))
+        throw Error("LOGINOM_START_INVALID")
       if (packageReader && (!packageReader.isPackageFolder(input.packageFolder) || input.validation === true
           || acceptanceCleanupPackage || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
       if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"
@@ -229,6 +234,15 @@ async function handle(message) {
       }
       if (packageReader) {
         const owner = { origin: new URL(input.connection.url).origin, username: input.connection.username }
+        if (input.packageDownload) {
+          const downloaded = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
+            readAuthenticated: (page, readDeadline) => packageReader.downloadPackage(page, {
+              ...owner, ...input.packageDownload, signal: state.startupController.signal, deadline: readDeadline,
+            }),
+          })
+          send({ id: message.id, result: { downloaded, protocol: 1, generation: input.generation } })
+          return
+        }
         if (input.packageUpload) {
           const uploaded = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.uploadPackage(page, {

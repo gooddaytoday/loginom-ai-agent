@@ -269,6 +269,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             actions={actions()}
             choose={() => open({ select: setSelected })}
             upload={upload}
+            verify={guard.verify}
             run={async (action, selection) => {
               if (!(await guard.verify(selection)) || selected() !== selection) return
               const { package: entry, connection } = selection

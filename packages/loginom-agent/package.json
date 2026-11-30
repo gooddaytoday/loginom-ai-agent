@@ -10,7 +10,8 @@
     "./host": "./src/host.ts",
     "./package-state-contract": "./src/package-state-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",
-    "./package-list": "./src/package-list-contract.ts"
+    "./package-list": "./src/package-list-contract.ts",
+    "./package-variables": "./src/package-variables-contract.ts"
   },
   "scripts": {
     "typecheck": "bun check --no-script",

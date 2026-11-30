@@ -40,6 +40,18 @@ export const dict = {
   "failure.withReason": "{{action}} · {{reason}}",
   "failure.withAttempt": "{{action}} · {{attempt}}",
   "failure.withReasonAndAttempt": "{{action}} · {{reason}} · {{attempt}}",
+  "variables.title": "Variables",
+  "variables.name": "Name",
+  "variables.type": "Type",
+  "variables.value": "Value",
+  "variables.usedIn": "Used in",
+  "variables.saved": "From the saved file",
+  "variables.window": "From the Loginom window",
+  "variables.partial": "the list may be incomplete",
+  "variables.loading": "Reading variables…",
+  "variables.unavailable": "Could not read the package variables.",
+  "variables.empty": "This package has no variables",
+  "variables.emptyValue": "Empty string",
 }
 
 export default {

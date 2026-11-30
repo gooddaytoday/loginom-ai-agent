@@ -23,8 +23,8 @@ import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
 import { decodeBusy } from "./step-progress"
-import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
-import { UploadInput, validUpload } from "./package-upload"
+import { decodeFolderListings, Package, packageConnectionError, ReadFolder, ReadStoredPackage } from "./package-folder"
+import { MAX_PACKAGE_BYTES, PackageContent, UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
@@ -385,7 +385,12 @@ export async function createLoginomHost(options: {
   async function launch(
     connection: ActiveConnection,
     chat: string,
-    purpose: "validation" | "dashboard" | "chat" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput },
+    purpose: "validation" | "dashboard" | "chat" | {
+      packageFolder: string
+      packageQuery?: string
+      packageUpload?: UploadInput
+      packageDownload?: { path: string; maxBytes: number }
+    },
     signal?: AbortSignal,
     deadline?: number,
     validationHttpCache = false,
@@ -494,6 +499,7 @@ export async function createLoginomHost(options: {
         packageFolder,
         packageQuery: typeof purpose === "object" ? purpose.packageQuery : undefined,
         packageUpload: typeof purpose === "object" ? purpose.packageUpload : undefined,
+        packageDownload: typeof purpose === "object" ? purpose.packageDownload : undefined,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -683,7 +689,7 @@ export async function createLoginomHost(options: {
   let packageTail: Promise<Awaited<ReturnType<typeof performPackageStorage>>> | undefined
   const packageOperations = new Set<AbortController>()
 
-  function enqueuePackageStorage(input: ReadFolder | UploadInput, signal?: AbortSignal) {
+  function enqueuePackageStorage(input: ReadFolder | UploadInput | ReadStoredPackage, signal?: AbortSignal) {
     signal?.throwIfAborted()
     const controller = new AbortController()
     if ("folder" in input) {
@@ -727,11 +733,16 @@ export async function createLoginomHost(options: {
       await rename(temporary, log)
     }
   }
-  async function performPackageStorage(input: ReadFolder | UploadInput, signal: AbortSignal) {
+  async function performPackageStorage(input: ReadFolder | UploadInput | ReadStoredPackage, signal: AbortSignal) {
     signal.throwIfAborted()
     const purpose = "folder" in input
       ? { packageFolder: input.folder, packageQuery: input.query }
-      : { packageFolder: "/user", packageUpload: input }
+      : "path" in input
+        ? {
+            packageFolder: input.path.slice(0, input.path.lastIndexOf("/")),
+            packageDownload: { path: input.path, maxBytes: MAX_PACKAGE_BYTES },
+          }
+        : { packageFolder: "/user", packageUpload: input }
     const chat = randomUUID()
     const lease = service.acquire(chat)
     if (!lease) {
@@ -830,6 +841,12 @@ export async function createLoginomHost(options: {
         skippedFolders: "skippedFolders" in ready ? ready.skippedFolders : undefined,
         truncated: "truncated" in ready ? ready.truncated : undefined,
       }, input)
+    },
+    async downloadPackage(input: ReadStoredPackage, signal?: AbortSignal) {
+      if (!Schema.is(ReadStoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const ready = await enqueuePackageStorage(input, signal)
+      if (!("downloaded" in ready) || !Schema.is(PackageContent)(ready.downloaded)) throw Error("LOGINOM_REPLY_INVALID")
+      return ready.downloaded
     },
     async uploadPackage(input: UploadInput, signal?: AbortSignal) {
       if (!Schema.is(UploadInput)(input) || !validUpload(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")

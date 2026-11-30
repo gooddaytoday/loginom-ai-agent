@@ -1,25 +1,47 @@
-import { copyFile, realpath } from "node:fs/promises"
+import { copyFile, readFile, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
+import { Rpc } from "@opencode/core/rpc"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { ServiceHost } from "../../loginom-agent/src/host"
 import { createEmbeddedRoutes } from "../src/routes"
+import { scriptedHost } from "./fixture/loginom-dock-host"
 import { pluginsLoaded } from "./fixture/routes"
 
 const fixture = new URL("../../../evals/tasks/node-evals/crosstable-local-variable-bindings/reference.lgp", import.meta.url)
 
-it.live("routes the real variables RPC after plugin activation", Effect.gen(function* () {
+it.live("routes local and stored variables alongside the schema namespace in the same Location", Effect.gen(function* () {
   const temp = yield* tmpdirScoped("loginom-package-variables-")
   const directory = yield* Effect.promise(() => realpath(temp.path))
   yield* Effect.promise(() => copyFile(fixture, join(directory, "reference.lgp")))
+  const bytes = yield* Effect.promise(() => readFile(fixture))
+  const downloads: unknown[] = []
+  const host = scriptedHost()
+  yield* Effect.acquireRelease(
+    Effect.promise(() => ServiceHost.start({
+      data: join(temp.path, "profile"),
+      connect: async () => ({
+        ...await host.connect(),
+        request: async (method, input) => {
+          if (method === "connection.status") return { url: "https://loginom.test/", generation: 7, state: "ready" }
+          expect(method).toBe("packages.download")
+          downloads.push(input)
+          return bytes.toString("base64")
+        },
+      }),
+    })),
+    () => Effect.promise(() => ServiceHost.close()),
+  )
   const context = yield* Layer.build(createEmbeddedRoutes({
     app: { channel: "dev", version: "test" },
     config: { directory, project: false, content: "{}", claude: false },
@@ -36,23 +58,44 @@ it.live("routes the real variables RPC after plugin activation", Effect.gen(func
     location,
   })
   const handler = Context.get(context, HttpRouter.HttpRouter).asHttpEffect().pipe(HttpEffect.toWebHandlerWith(context))
-  const call = (method: string, input: Record<string, string>) => Effect.promise(async () => {
+  const call = (method: string, input: Record<string, unknown>, status = 200) => Effect.promise(async () => {
     const query = new URLSearchParams({ "location[directory]": directory })
     const response = await handler(new Request(`http://opencode.local/api/rpc/${method}?${query}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ input: { sessionID: session.id, ...input } }),
+      body: JSON.stringify({ input }),
     }))
-    expect(response.status).toBe(200)
-    return ((await response.json()) as { output: unknown }).output
+    expect(response.status).toBe(status)
+    return response.json()
   })
-  expect(yield* call("loginom.package-variables/variables", { localPath: "reference.lgp" })).toMatchObject({
-    snapshot: { definitions: [], truncated: false, usages: [
+  const schemaRpc = Rpc.define({
+    id: "loginom.package",
+    methods: { schema: { input: Schema.Struct({ sessionID: Schema.String }), output: Schema.Struct({ snapshot: Schema.Null }) } },
+    events: {},
+  })
+  const locations = Context.get(context, LocationServiceMap.Service)
+  yield* Effect.gen(function* () {
+    const rpc = yield* Rpc.Service
+    yield* rpc.register(schemaRpc, { schema: () => Effect.succeed({ snapshot: null }) })
+    const sessionID = session.id
+    expect(yield* call("loginom.package/schema", { sessionID })).toEqual({ output: { snapshot: null } })
+    const local = yield* call("loginom.package-variables/variables", { sessionID, localPath: "reference.lgp" })
+    expect(local).toMatchObject({
+      output: { snapshot: { definitions: [], truncated: false, usages: [
       { name: "CaptionSeparator", scope: "control", nodeId: "43c6846e-3081-4be7-8bac-3092f35fbecb" },
       { name: "GroupLimit", scope: "control" },
       { name: "CategoryNames", scope: "control" },
-    ] },
-  })
-  expect(yield* call("loginom.package-variables/variables", {}))
-    .toMatchObject({ snapshot: null, reason: "server_snapshot_unavailable" })
+      ] } },
+    })
+    expect(yield* call("loginom.package-variables/variables", { sessionID }))
+      .toEqual({ output: { snapshot: null, reason: "server_snapshot_unavailable" } })
+    const selection = { path: "/common/reference.lgp", generation: 7 }
+    expect(yield* call("loginom.package-variables/stored", { ...selection, generation: 6 }, 400))
+      .toMatchObject({ type: "unreadable_package" })
+    expect(yield* call("loginom.package-variables/stored", { ...selection, path: "/common/../reference.lgp" }, 400))
+      .toMatchObject({ type: "rpc.invalid_input" })
+    expect(yield* call("loginom.package-variables/stored", selection)).toEqual(local)
+    expect(downloads).toEqual([selection])
+    expect(yield* call("loginom.package/schema", { sessionID })).toEqual({ output: { snapshot: null } })
+  }).pipe(Effect.provide(locations.get(location)))
 }), 30_000)

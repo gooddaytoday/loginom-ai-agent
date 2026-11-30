@@ -46,7 +46,7 @@ for (const failure of ["none", "starting", "ready", "logout"]) test(
       process.on("message", message => {
         const reply = result => process.send({ id: message.id, result });
         if (message.operation === "start") {
-          const { stateDir, generation, chat, packageFolder, packageUpload, headless } = message.input;
+          const { stateDir, generation, chat, packageFolder, packageUpload, packageDownload, headless } = message.input;
           const profile = join(stateDir, "generations", String(generation), "chats", chat);
           mkdirSync(profile, { recursive: true });
           writeFileSync(join(profile, "browser-profile"), "fixture");
@@ -54,7 +54,7 @@ for (const failure of ["none", "starting", "ready", "logout"]) test(
           if (packageFolder && headless !== true) throw Error("picker opened a browser window");
           if (!packageFolder) return reply({ ...started, ready: true, chat });
           folder = packageFolder;
-          label = packageUpload ? "upload " + packageUpload.name : folder;
+          label = packageDownload ? "download " + packageDownload.path : packageUpload ? "upload " + packageUpload.name : folder;
           appendFileSync(join(stateDir, "reads"), "start " + label + "\\n");
           appendFileSync(join(stateDir, "startup-phases.jsonl"),
             JSON.stringify({ phase: "fixture.read", folder, chat }) + "\\n");
@@ -66,6 +66,7 @@ for (const failure of ["none", "starting", "ready", "logout"]) test(
               sizeBytes: Buffer.from(content, "base64").length, modifiedAt: "2026-02-03T14:30:00.000Z"
             } });
           }
+          if (packageDownload) return reply({ ...started, downloaded: "ZGVtbw==" });
           if (folder === "/user" && failure !== "ready") { startMessage = message; return }
           return reply({ ...started, listings: [{ folder, entries: [], slow: false }], skippedFolders: [], truncated: false });
         }
@@ -146,6 +147,12 @@ for (const failure of ["none", "starting", "ready", "logout"]) test(
       expect(await readdir(join(root, "runtime", "generations", "1", "chats"))).toEqual(["conversation"])
       expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
       if (failure === "none") {
+        const path = "/common/Read.lgp"
+        await expect(host.downloadPackage({ path, generation: 2 })).rejects.toThrow("LOGINOM_GENERATION_UNAVAILABLE")
+        expect(await host.downloadPackage({ path, generation: 1 })).toBe("ZGVtbw==")
+        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-2))
+          .toEqual(["start download " + path, "close download " + path])
+        expect(await readdir(chats)).toEqual([])
         const input = { generation: 1, name: "Copy.lgp", content: "ZGVtbw==" }
         const read = host.readPackageFolders({ folder: "/common/before", generation: 1 })
         const saved = host.uploadPackage(input)

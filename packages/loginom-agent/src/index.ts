@@ -37,7 +37,8 @@ import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
-import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
+import { packageVariablesHandler } from "./package-variables"
+import { packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
   declinedText,
@@ -647,6 +648,18 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         ),
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
+      async stored(input, call) {
+        try {
+          const bytes = await ServiceHost.readStoredPackage(input, call.signal)
+          const { extractPackageVariables } = await import("@loginom-ai-agent/loginom-host/package-docs/extract")
+          const snapshot = await extractPackageVariables(bytes)
+          call.signal.throwIfAborted()
+          return { snapshot }
+        } catch {
+          call.signal.throwIfAborted()
+          return call.error("unreadable_package", "The saved package could not be read in Loginom", {})
+        }
+      },
     })
     await ctx.rpc.register(UploadRpc, {
       async upload(input, call) {

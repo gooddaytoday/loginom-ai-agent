@@ -42,6 +42,18 @@ export const dict = {
   "failure.withReason": "{{action}} · {{reason}}",
   "failure.withAttempt": "{{action}} · {{attempt}}",
   "failure.withReasonAndAttempt": "{{action}} · {{reason}} · {{attempt}}",
+  "variables.title": "Переменные",
+  "variables.name": "Имя",
+  "variables.type": "Тип",
+  "variables.value": "Значение",
+  "variables.usedIn": "Где используется",
+  "variables.saved": "Из сохранённого файла",
+  "variables.window": "Из окна",
+  "variables.partial": "список может быть неполным",
+  "variables.loading": "Читаем переменные…",
+  "variables.unavailable": "Не удалось прочитать переменные пакета.",
+  "variables.empty": "В пакете нет переменных",
+  "variables.emptyValue": "Пустая строка",
 } satisfies Record<keyof typeof en, string>
 
 export default {
