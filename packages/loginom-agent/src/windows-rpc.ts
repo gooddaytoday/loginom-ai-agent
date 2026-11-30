@@ -4,7 +4,7 @@ import { Schema } from "effect"
 
 const empty = { type: "object", additionalProperties: false } as const
 
-// A profile-wide snapshot of headed conversation runtimes. Use sessionID with
+// A snapshot of headed conversation runtimes in the requested Location. Use sessionID with
 // the existing window actions and read a fresh snapshot on every invalidation.
 export const windowsRpc = Rpc.define({
   id: "loginom.windows",
