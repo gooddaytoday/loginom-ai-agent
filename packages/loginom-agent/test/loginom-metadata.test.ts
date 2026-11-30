@@ -163,7 +163,10 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
 
 test("Dock uses the hashed tool call ID for package metadata without a runtime receipt", async () => {
   const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
-  const host = { packageAccess: { kind: "writable", packagePath: "/copy.lgp" } }
+  const host = {
+    packageAccess: { kind: "writable", packagePath: "/copy.lgp" },
+    package_schema: { source: "window", generation: 4, document_id: "doc", workflow_id: "workflow" },
+  }
   const result = await dockToolResult(
     { content: [{ type: "text", text: "prepared" }], _meta: { loginomFields: host } },
     4,

@@ -131,6 +131,13 @@ export const LoginomPackageVariables = Schema.Struct({
 })
 const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
 
+export const PackageSchemaRef = Schema.Struct({
+  source: Schema.Literal("window"),
+  generation: count,
+  document_id: id,
+  workflow_id: id,
+})
+
 const identity = Schema.Struct({
   v: Schema.Literal(1),
   operationId: id,
@@ -149,6 +156,7 @@ const extensionFields = {
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
+  package_schema: PackageSchemaRef,
 }
 const fields = {
   ...extensionFields,

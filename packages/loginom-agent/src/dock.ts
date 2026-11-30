@@ -26,9 +26,10 @@ import { local, type Profile } from "./access"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
-import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
+import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { manualEditNotice } from "./manual-edits"
+import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
 type Lease = ServiceHost.Lease
@@ -52,6 +53,7 @@ const Reply = Schema.Struct({
 })
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(Reply)
+const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepMetadata)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
@@ -72,6 +74,7 @@ export async function dockTools(input: {
     location: Pick<Plugin.Context["location"], "directory">
     model: Pick<Plugin.Context["model"], "list">
     session: Pick<Plugin.Context["session"], "context" | "get">
+    storage: Pick<Plugin.Context["storage"], "set">
   }
   files: Pick<Files, "ask" | "snapshot">
   profiles: string
@@ -256,14 +259,14 @@ export async function dockTools(input: {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
     const forwarded = { ...args }
-    const packageInput = packagePath
+    const packageSource = packagePath
       ? await (async () => {
           const source = await input.files.snapshot(packagePath, call)
           if (extname(source.file.name).toLowerCase() !== ".lgp")
             throw Error("local_package_path requires a .lgp file. Путь: " + source.sourcePath)
           delete forwarded.local_package_path
           if (forwarded.operation_id === undefined) forwarded.operation_id = prepareOperationId(call.id)
-          return { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: source.file }
+          return source
         })()
       : undefined
     const parameters = args.parameters as { source_switch?: { profile_id?: unknown } } | undefined
@@ -285,7 +288,7 @@ export async function dockTools(input: {
         signal,
         // Help and connection diagnostics carry no attachments (0.4 `toolPolicy.isLocalLoginom`).
         local.has(key) ? undefined : await admissions(call.sessionID),
-        packageInput,
+        packageSource && { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: packageSource.file },
         scanReceipt,
         (update) => {
           const metadata = { ...progressMetadata, ...update }
@@ -308,6 +311,11 @@ export async function dockTools(input: {
         })
         throw Error(message)
       })
+    const schemaRef = name === "dock_prepare" ? decodeSchemaRef(result._meta?.loginomFields) : undefined
+    if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
+      // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
+      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource).catch(() => undefined)
+    }
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
