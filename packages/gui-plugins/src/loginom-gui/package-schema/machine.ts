@@ -4,7 +4,7 @@ export type SessionRequest = { sessionID: string; serverID: string; directory: s
 
 export type StoredRequest = { serverID: string; path: string; generation: number }
 
-export type Request = SessionRequest | StoredRequest
+export type Request = SessionRequest | StoredRequest | { file: File }
 
 export type State =
   | { status: "closed" }
@@ -47,7 +47,7 @@ export function transition(state: State, event: Event): State {
         return { ...state, status: "empty" }
       }
 
-      if ("path" in state.request && snapshot.source !== "saved") return { ...state, status: "empty" }
+      if (!("sessionID" in state.request) && snapshot.source !== "saved") return { ...state, status: "empty" }
 
       if (snapshot.source === "saved" && finding) {
         for (const guid of finding.nodeGuids) {

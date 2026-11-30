@@ -33,6 +33,11 @@ export const StoredPackage = Schema.Struct({
 })
 export type StoredPackage = typeof StoredPackage.Type
 
+export const StoredPackageSchemaErrors = {
+  session_limit: Schema.toStandardSchemaV1(Schema.Undefined),
+  unavailable: Schema.toStandardSchemaV1(Schema.Undefined),
+}
+
 const FolderReadResult = Schema.Struct({
   listings: Schema.Array(FolderListing),
   skippedFolders: Schema.Array(Folder),

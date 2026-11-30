@@ -1,4 +1,4 @@
-import { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { StoredPackage, StoredPackageSchemaErrors } from "@loginom-ai-agent/loginom-host/package-folder"
 import { Rpc } from "@opencode/schema/rpc"
 import { Option, Schema } from "effect"
 
@@ -110,6 +110,7 @@ export const PackageSchema = Rpc.define({
     storedSchema: {
       input: Schema.toStandardSchemaV1(StoredPackage),
       output: Schema.toStandardSchemaV1(Schema.Struct({ snapshot: Schema.NullOr(snapshot) })),
+      errors: StoredPackageSchemaErrors,
     },
     schema: {
       input: Schema.toStandardSchemaV1(

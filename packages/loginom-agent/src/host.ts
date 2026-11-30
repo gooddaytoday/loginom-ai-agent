@@ -227,11 +227,14 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
 export async function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
   signal.throwIfAborted()
   const view = await connectionView()
-  if (view.generation !== input.generation || view.state !== "ready") return null
+  if (view.generation !== input.generation) return null
+  if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   const snapshot = await request("packages.schema", input, 145_000, signal)
   signal.throwIfAborted()
   const after = await connectionView()
-  return after.generation === input.generation && after.state === "ready" ? snapshot : null
+  if (after.generation !== input.generation) return null
+  if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  return snapshot
 }
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {

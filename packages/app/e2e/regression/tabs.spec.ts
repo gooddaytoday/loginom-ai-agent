@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import {
@@ -37,6 +38,39 @@ for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
+  test(`Loginom local package card opens its diagram at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const workspace = await openSession(page, { name: "Packages", seed: { locale: "ru" } })
+    const packageFile = fileURLToPath(new URL("../../../../evals/tasks/filter-active-rows/reference.lgp", import.meta.url))
+    const packageRequests: string[] = []
+
+    await page.route(/\/api\/rpc\/loginom\.(?:package|package-upload)\//, (route) => {
+      packageRequests.push(new URL(route.request().url()).pathname)
+
+      return route.abort()
+    })
+    await expect(workspace.editor).toBeEditable()
+    await page
+      .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
+      .filter({ visible: true })
+      .click()
+    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    await picker.locator('input[accept=".lgp"]').setInputFiles(packageFile)
+    await expect(page.getByText("reference.lgp", { exact: true })).toBeVisible()
+    await page.getByRole("button", { name: "Схема пакета" }).click()
+    await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
+    await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+
+    await graph.getByRole("button", { name: "Filter", exact: false }).click()
+    await expect(page.getByRole("heading", { name: "Filter", exact: true })).toBeVisible()
+    await expect(page.getByText("Условие", { exact: true }).locator("..")).toContainText("Active")
+    await expect(page.getByRole("button", { name: "Загрузить копию и открыть" })).toBeVisible()
+    expect(packageRequests).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath("local-package.png") })
+  })
+
   test(`Loginom package picker and page at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
 
@@ -73,6 +107,7 @@ for (const viewport of [
     let generation = 1
     let username = "analyst"
     let holdStatus: Promise<void> | undefined
+    let packageSchemaAvailable = false
 
     let nextSearchPage = Promise.withResolvers<void>()
     const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
@@ -141,6 +176,9 @@ for (const viewport of [
 
       if (method === "storedSchema") {
         const selected = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
+
+        if (selected.path === archive.path && !packageSchemaAvailable)
+          return route.fulfill({ status: 400, json: RpcError.make({ type: "session_limit", message: "Sessions busy" }) })
 
         return answer(Schema.decodeUnknownSync(Schema.Json)({
           snapshot: selected.path === archive.path
@@ -220,6 +258,12 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
+    await expect(page.getByText("Не удалось загрузить схему пакета.")).toBeVisible()
+    await expect(page.getByText("Для этого сохранённого пакета нет доступной схемы.")).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath("retry-package.png") })
+    packageSchemaAvailable = true
+    await page.getByRole("button", { name: "Повторить" }).click()
+    await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await graph.getByRole("button", { name: "Фильтр продаж" }).click()
     await expect(page.getByRole("heading", { name: "Фильтр продаж" })).toBeVisible()
     await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()

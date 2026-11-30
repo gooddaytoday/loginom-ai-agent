@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { lstat, realpath } from "node:fs/promises"
 import { basename } from "node:path"
-import { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { StoredPackage, StoredPackageSchemaErrors } from "@loginom-ai-agent/loginom-host/package-folder"
 import { maxPackageBytes, savedPackageSchema } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Plugin } from "@opencode/plugin"
 import { Option, Schema } from "effect"
@@ -39,6 +39,7 @@ const rpc = {
         additionalProperties: false,
       },
       output,
+      errors: StoredPackageSchemaErrors,
     },
   },
   events: {},
@@ -75,12 +76,19 @@ export async function registerPackageSchema(
   files: Pick<Awaited<ReturnType<typeof localFiles>>, "attachedPackage" | "checkPackagePath">,
 ) {
   await ctx.rpc.register(rpc, {
-    async storedSchema(value, { signal }) {
+    async storedSchema(value, { signal, error }) {
       const input = Schema.decodeUnknownOption(StoredPackage)(value)
       if (Option.isNone(input)) return { snapshot: null }
-      const snapshot = await ServiceHost.storedPackageSchema(input.value, signal).catch(() => null)
-      signal.throwIfAborted()
-      return { snapshot }
+      try {
+        const snapshot = await ServiceHost.storedPackageSchema(input.value, signal)
+        signal.throwIfAborted()
+        return { snapshot }
+      } catch (cause) {
+        signal.throwIfAborted()
+        if (cause instanceof Error && cause.message === "LOGINOM_SESSION_LIMIT")
+          return error("session_limit", "All Loginom sessions are in use")
+        return error("unavailable", "Could not read the saved package diagram")
+      }
     },
     async schema(value, { signal }) {
       const input = Schema.decodeUnknownSync(Request)(value)

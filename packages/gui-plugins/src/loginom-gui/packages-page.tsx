@@ -2,7 +2,7 @@ import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
-import { StoredPackageDiagram } from "./package-schema/page"
+import { SelectedPackageDiagram } from "./package-schema/page"
 
 export default function Packages(props: {
   selected?: PackageSelection
@@ -29,12 +29,17 @@ export default function Packages(props: {
           </div>
         </header>
         <Switch fallback={<p class="text-text-weak">{ctx.t("packages.noSelection")}</p>}>
-          <Match when={local()}>
+          <Match when={local()} keyed>
             {(file) => (
-              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border-weak-base p-3">
-                <h2 class="min-w-0 break-all">{file().name}</h2>
-                <ui.Button onClick={() => props.upload(file())}>{ctx.t("packages.copy")}</ui.Button>
-              </div>
+              <section class="rounded-xl border border-border-weak-base p-4">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="min-w-0 break-all">{file.name}</h2>
+                  <ui.Button onClick={() => props.upload(file)}>{ctx.t("packages.copy")}</ui.Button>
+                </div>
+                <div class="mt-4">
+                  <SelectedPackageDiagram entry={{ kind: "file", file }} />
+                </div>
+              </section>
             )}
           </Match>
           <Match when={remote()} keyed>
@@ -48,7 +53,7 @@ export default function Packages(props: {
                   </div>
                 </div>
                 <div class="mt-4">
-                  <StoredPackageDiagram entry={entry} />
+                  <SelectedPackageDiagram entry={entry} />
                 </div>
               </section>
             )}

@@ -59,7 +59,8 @@ test("loginom.package.schema reads the requested source and confines it to the c
                 if (method === "connection.status") return { generation, state: "ready", url: "https://loginom.test" }
                 if (method === "packages.schema") {
                   storedRequests.push(input)
-                  if (storedRequests.length === 2) generation++
+                  if (storedRequests.length === 1) throw Error("LOGINOM_SESSION_LIMIT")
+                  if (storedRequests.length === 3) generation++
                   return stored
                 }
                 expect(method).toBe("package.schema")
@@ -216,9 +217,12 @@ test("loginom.package.schema reads the requested source and confines it to the c
       expect(yield* readStored({ ...selected, path: "/user/../Archive.lgp" })).toEqual(unavailable)
       expect(yield* readStored({ ...selected, generation: 2 })).toEqual(unavailable)
       expect(storedRequests).toEqual([])
+      expect(yield* readStored(selected)).toMatchObject({
+        status: 400, body: { _tag: "RpcError", type: "session_limit" },
+      })
       expect(yield* readStored(selected)).toEqual({ status: 200, body: { output: { snapshot: stored } } })
       expect(yield* readStored(selected)).toEqual(unavailable)
-      expect(storedRequests).toEqual([selected, selected])
+      expect(storedRequests).toEqual([selected, selected, selected])
     })
     await Effect.runPromise(run.pipe(Effect.scoped))
   } finally {

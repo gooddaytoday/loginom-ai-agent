@@ -2,7 +2,7 @@ import { usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
-import type { RemotePackageSelection } from "../contract"
+import type { PackageSelection } from "../contract"
 import { loginomLocation } from "../server"
 import { PackageSchema, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, nativePortKey, type Diagram } from "./graph"
@@ -503,10 +503,24 @@ export default function SchemaPage(props: DiagramProps) {
   )
 }
 
-export function StoredPackageDiagram(props: { entry: RemotePackageSelection }) {
+export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
   const ctx = usePlugin<typeof definition>()
 
   const model = createSchemaModel(async (request, lifetime) => {
+    if ("file" in request) {
+      const { maxPackageBytes, savedPackageSchema } = await import("@loginom-ai-agent/loginom-host/package-schema")
+      const { file } = request
+
+      lifetime.throwIfAborted()
+
+      if (file.size > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
+      const bytes = new Uint8Array(await file.arrayBuffer())
+
+      lifetime.throwIfAborted()
+
+      return savedPackageSchema(file.name, bytes)
+    }
+
     if (!("path" in request)) return null
     const server = ctx.servers.get(request.serverID)
 
@@ -522,13 +536,13 @@ export function StoredPackageDiagram(props: { entry: RemotePackageSelection }) {
     return ctx.servers.get(request.serverID)?.client === client ? snapshot : null
   })
 
-  onMount(() =>
-    model.load({
-      serverID: props.entry.connection.server,
-      generation: props.entry.connection.generation,
-      path: props.entry.package.path,
-    }),
-  )
+  onMount(() => {
+    const entry = props.entry
+
+    model.load(entry.kind === "file"
+      ? { file: entry.file }
+      : { serverID: entry.connection.server, generation: entry.connection.generation, path: entry.package.path })
+  })
 
   return <SchemaDiagram {...model} t={ctx.t} embedded />
 }
