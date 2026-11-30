@@ -816,7 +816,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     observationId:args.observation_id,operationId:args.operation_id,signal:extra.signal})
                   : request.params.name === 'dock_ui_action' ? await actionRuntime.uiAct(args.action,
                     { observationId: args.observation_id, operationId: args.operation_id, recoveryOperationId: args.recovery_operation_id, signal: extra.signal })
-                    : await actionRuntime.run(args.action_key, args.parameters, { signal: extra.signal, operationId, deadlineAt: quitSave?.deadline });
+                    : await actionRuntime.run(args.action_key, args.parameters, { signal: extra.signal, operationId,
+                      deadlineAt: quitSave?.deadline, quitPackage: quitSave?.package });
             if (quitSave) quitSave.outcome = outcome;
             // Validation throws, earlier reconciliation and proven no-effect
             // refusals do not admit this Save. Bind only its returned receipt;
@@ -1033,13 +1034,21 @@ export async function createBridge(config, session, { browserTransport: managedB
               if (packageBusy()) return false;
               const target = ownedPackage(page);
               const observed = await target?.page.evaluate(readOwnedPackage, target.owner);
-              if (close && observed?.open === false && observed.packageCount === 0
-                || observed?.open === true && observed.path === path && observed.modified === false) {
+              if (close && observed?.open === false && observed.packageCount === 0) {
                 result = { status: 'clean' };
                 return false;
               }
-              if (observed?.open !== true || observed.path !== path || observed.modified !== true) return false;
-              if (path !== null) return true;
+              if (!targetId || !target || targetId !== packageQuitTarget(runtimeId, target.owner.documentId, observed)
+                || observed.path !== path) return false;
+              if (observed.modified === false) {
+                result = { status: 'clean' };
+                return false;
+              }
+              if (observed.modified !== true) return false;
+              if (path !== null) {
+                quitSave.package = { documentId: target.owner.documentId, packageId: observed.packageId, path };
+                return true;
+              }
               await page.bringToFront();
               result = { status: 'needs_destination' };
               return false;

@@ -162,25 +162,32 @@ test('closing Save dispatches only for the pinned package and publishes only a v
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
   const client=new AgentClient({name:'quit-save',version:'1'});
-  let observed={open:true,path,modified:true};
+  let observed={open:true,path,modified:true,packageId:1,packageCount:1};
   let foregrounded=false;
   const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,
     evaluate:async()=>observed,bringToFront:async()=>{foregrounded=true;}};
-  const save=requested=>bridge.packageAction(page,{decision:'save',path:requested,close:false});
+  const save=(requested,targetId,close=false)=>bridge.packageAction(page,{decision:'save',path:requested,close,targetId});
+  const targetId=async()=> (await bridge.packageState(page,false,true)).targetId;
   try{
     const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
     await bridge.server.connect(serverTransport);await client.connect(clientTransport);
     await client.callTool({name:'dock_prepare',arguments:{}});
-    assert.deepEqual(await save('/test-2/foreign.lgp'),{status:'not_attempted'});
-    observed={open:true,path:null,modified:true};
-    assert.deepEqual(await save(null),{status:'needs_destination'});
+    const original=await targetId();
+    assert.deepEqual(await save(path),{status:'not_attempted'});
+    assert.deepEqual(await save('/test-2/foreign.lgp',original),{status:'not_attempted'});
+    observed.packageId=2;
+    assert.deepEqual(await save(path,original),{status:'not_attempted'});
+    assert.deepEqual(await save(path,original,true),{status:'not_attempted'});
+    observed.path=null;
+    assert.deepEqual(await save(null,await targetId()),{status:'needs_destination'});
     assert.equal(foregrounded,true);
-    observed={open:true,path,modified:false};
-    assert.deepEqual(await save(path),{status:'clean'});
+    Object.assign(observed,{path,modified:false});
+    const replacement=await targetId();
+    assert.deepEqual(await save(path,replacement),{status:'clean'});
     assert.equal(f.saveCalls,0);
 
     observed.modified=true;
-    const confirmed=await save(path);
+    const confirmed=await save(path,replacement);
     assert.equal(confirmed.status,'saved');
     assert.equal(confirmed.lastSave.path,path);
     assert.equal(confirmed.operationId,f.saved.operation_id);
@@ -189,12 +196,12 @@ test('closing Save dispatches only for the pinned package and publishes only a v
     assert.equal(fields.kind,'save');
     assert.equal(fields.receiptWindow.documentId,'own-doc');
     assert.ok(fields.receiptWindow.confirmedSequence>fields.receiptWindow.startSequence);
-    const next=(await save(path))._meta.loginomFields.receiptWindow;
+    const next=(await save(path,replacement))._meta.loginomFields.receiptWindow;
     assert.equal(next.runtimeId,fields.receiptWindow.runtimeId);
     assert.ok(next.startSequence>fields.receiptWindow.confirmedSequence);
 
     f.lost=true;
-    assert.deepEqual(await save(path),{status:'unknown'});
+    assert.deepEqual(await save(path,replacement),{status:'unknown'});
     assert.equal(f.saveCalls,3);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });

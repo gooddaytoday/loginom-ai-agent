@@ -679,10 +679,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     })
     const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({ sessionID: Schema.String, path: Schema.NullOr(Schema.String) })
+    const targetId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
+    const savePackageInput = Schema.Struct({ ...packageActionInput.fields, targetId })
     const closePackageInput = Schema.Struct({
       ...packageActionInput.fields,
       decision: Schema.Literals(["clean", "save", "discard", "cancel"]),
-      targetId: Schema.optional(Schema.String),
+      targetId: Schema.optional(targetId),
     })
     const packageConversation = async (sessionID: string) => {
       if (!(await ownsSession(sessionID).catch(() => false))) return
@@ -727,10 +729,10 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
-        const input = Schema.decodeUnknownSync(packageActionInput)(value)
+        const input = Schema.decodeUnknownSync(savePackageInput)(value)
         const session = await packageConversation(input.sessionID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return actOnPackage(session, input.path, "save", false)
+        return actOnPackage(session, input.path, "save", false, input.targetId)
       },
       close: async (value, call) => {
         const input = Schema.decodeUnknownSync(closePackageInput)(value)

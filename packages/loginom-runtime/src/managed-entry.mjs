@@ -486,6 +486,7 @@ async function handle(message) {
       browser.on("page", closeNewPage)
       const lock = state.packageQuit = {
         attempt: message.input,
+        page,
         closeNewPage,
         ready: (async () => {
           const session = await browser.newCDPSession(page)
@@ -495,7 +496,7 @@ async function handle(message) {
           await state.packageStateRead
           const snapshot = await state.bridge.packageState(page, false, true)
           const pages = browser.pages()
-          return !lock.releasing && !page.isClosed() && pages.length === 1 && pages.includes(page)
+          return !lock.cancelled && !page.isClosed() && pages.length === 1 && pages.includes(page)
             && (snapshot?.open === false || snapshot?.modified === false)
         })(),
       }
@@ -504,19 +505,28 @@ async function handle(message) {
     }
     if (message.operation === "releasePackageQuit") {
       const lock = state.packageQuit
-      if (lock?.attempt === message.input) {
-        lock.releasing ??= lock.ready.catch(() => false).then(async () => {
-          if (lock.session) {
-            try { await lock.session.send("Input.setIgnoreInputEvents", { ignore: false }) }
-            finally { await lock.session.detach().catch(() => undefined) }
-          }
-        }).finally(() => {
-          state.browser.off("page", lock.closeNewPage)
-          if (state.packageQuit === lock) state.packageQuit = undefined
-        })
-        await lock.releasing
+      if (!lock || lock.attempt !== message.input || lock.releasing && !lock.page.isClosed()) {
+        send({ id: message.id, result: !lock })
+        return
       }
-      send({ id: message.id, result: true })
+      lock.cancelled = true
+      const clear = () => {
+        state.browser.off("page", lock.closeNewPage)
+        if (state.packageQuit === lock) state.packageQuit = undefined
+        if (lock.session) void lock.session.detach().catch(() => undefined)
+        return true
+      }
+      if (lock.page.isClosed()) {
+        send({ id: message.id, result: clear() })
+        return
+      }
+      lock.releasing = lock.ready.catch(() => false).then(async () => {
+        if (lock.session && !lock.page.isClosed())
+          await lock.session.send("Input.setIgnoreInputEvents", { ignore: false })
+        return clear()
+      }).catch(() => lock.page.isClosed() ? clear() : false)
+        .finally(() => { lock.releasing = undefined })
+      send({ id: message.id, result: await lock.releasing })
       return
     }
     if (message.operation === "packageState") {

@@ -82,8 +82,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         const cdp = {
           async send(method, input) {
             if (method === 'Input.setIgnoreInputEvents') {
+              const { newPageOnQuit, failQuitRelease } = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+              if (!input.ignore && failQuitRelease) throw Error('Input release not acknowledged');
               context.inputLocked = input.ignore;
-              if (input.ignore && JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).newPageOnQuit) {
+              if (input.ignore && newPageOnQuit) {
                 const popup = Object.assign(new EventEmitter(), {
                   close: async () => { pages.splice(pages.indexOf(popup), 1); },
                 });
@@ -422,6 +424,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ dirty: false, newPageOnQuit: true }))
     expect(await runtime.request("preparePackageQuit", "clean")).toBe(true)
     await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    await Bun.write(work, JSON.stringify({ failQuitRelease: true }))
+    expect(await runtime.request("releasePackageQuit", "clean")).toBe(false)
+    await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    await Bun.write(work, JSON.stringify({}))
     expect(await runtime.request("releasePackageQuit", "clean")).toBe(true)
     expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
   } finally {

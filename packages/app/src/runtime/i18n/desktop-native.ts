@@ -282,7 +282,7 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.dialog.files": "Files",
   "desktop.onboarding.defaultProject": "Default Project",
   "desktop.loginom.quit.unsaved": "Save changes to open Loginom packages before quitting? For a new package, choose a path in Loginom.",
-  "desktop.loginom.quit.unknown": "Loginom could not check all open packages for unsaved changes.",
+  "desktop.loginom.quit.unknown": "Loginom could not check all open packages for unsaved changes. Check the Loginom windows and try again.",
   "desktop.loginom.quit.save": "Save in Loginom",
   "desktop.loginom.quit.discard": "Close Without Saving",
   "desktop.loginom.quit.cancel": "Cancel",

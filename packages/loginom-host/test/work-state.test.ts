@@ -49,6 +49,7 @@ async function fixture(desktopWindow = false) {
     import { appendFileSync } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
     let chat;
+    let quit = { allowed: true, acknowledge: true, locked: false };
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
       const send = result => process.send({ id: message.id, result });
@@ -70,7 +71,18 @@ async function fixture(desktopWindow = false) {
       if (message.operation === 'work') send(work);
       if (message.operation === 'packageState')
         send({ open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null });
-      if (message.operation === 'preparePackageQuit' || message.operation === 'releasePackageQuit') send(true);
+      if (message.operation === 'preparePackageQuit') {
+        quit.locked = true;
+        send(quit.allowed);
+      }
+      if (message.operation === 'releasePackageQuit' && quit.acknowledge) {
+        quit.locked = false;
+        send(true);
+      }
+      if (message.operation === 'fixture.quit') {
+        Object.assign(quit, message.input);
+        send(quit.locked);
+      }
       if (message.operation === 'packageAction')
         send({ status: message.input?.decision === 'discard' && message.input?.path === '/user/package.lgp' && message.input?.close ? 'closed' : 'blocked' });
       if (message.operation === 'fixture.state') { work = message.input; send(true); }
@@ -154,6 +166,26 @@ test("quit admission prevents new runtime work until the attempt is released", a
     await f.close()
   }
 })
+
+test("a missed Runtime release acknowledgment leaves Host admission closed", async () => {
+  const f = await fixture()
+  try {
+    const runtime = await f.host.runtime(1, "existing")
+    await runtime.request("fixture.quit", { allowed: false, acknowledge: false })
+    expect(await f.host.preparePackageQuit("dirty")).toBe(false)
+    expect(await runtime.request("fixture.quit")).toBe(true)
+    expect(f.host.acquire("late")).toBeUndefined()
+    await expect(f.host.runtime(1, "late")).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+    await runtime.request("fixture.quit", { acknowledge: true })
+    expect(await f.host.releasePackageQuit("dirty")).toBe(true)
+    expect(await runtime.request("fixture.quit")).toBe(false)
+    const lease = f.host.acquire("late")
+    expect(lease).toBeDefined()
+    lease?.release()
+  } finally {
+    await f.close()
+  }
+}, 10_000)
 
 test("work state rereads the existing child after asynchronous changes and never creates another chat", async () => {
   const f = await fixture()

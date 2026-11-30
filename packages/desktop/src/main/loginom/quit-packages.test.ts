@@ -39,7 +39,7 @@ test.each([
     dialogs: ["unsaved", "discardFailed"],
   },
   {
-    name: "unknown package has no Save choice",
+    name: "unknown package can only cancel",
     modified: null,
     decision: "cancel",
     output: null,
@@ -95,16 +95,16 @@ test.each([
         if (request.method === "active") return { output: [conversation(row.modified)] }
         if (request.method === "prepareQuit") return { output: true }
 
-        const target = { sessionID: "ses_chat", path }
+        const target = { sessionID: "ses_chat", path, targetId: "original" }
         expect(request.location).toEqual({ directory: "/project" })
-        expect(request.input).toEqual(request.method === "close" ? { ...target, targetId: "original", decision: "discard" } : target)
+        expect(request.input).toEqual(request.method === "close" ? { ...target, decision: "discard" } : target)
 
         return { output: row.output }
       },
     },
     ask: async (kind, choices) => {
       dialogs.push(kind)
-      expect(choices).toEqual(kind === "unknown" ? ["discard", "cancel"] : ["save", "discard", "cancel"])
+      expect(choices).toEqual(kind === "unknown" ? ["cancel"] : ["save", "discard", "cancel"])
 
       return row.decision
     },
@@ -144,9 +144,10 @@ test.each(["during-dialog", "replacement", "after-close", "after-clean-inventory
           return { output: false }
         },
       },
-      ask: async (kind) => {
+      ask: async (kind, choices) => {
         if (when === "foreign") {
           expect(kind).toBe("unknown")
+          expect(choices).toEqual(["cancel"])
           return "cancel"
         }
         if (when === "during-dialog") inventory = [...inventory, { ...conversation(true), sessionID: "new_session" }]

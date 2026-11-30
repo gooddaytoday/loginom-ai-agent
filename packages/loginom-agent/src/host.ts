@@ -179,23 +179,24 @@ export async function preparePackageQuit(attempt: string) {
   if (!current) return true
   if (current.packageQuit || current.closing) return false
   current.packageQuit = attempt
-  const expiry = setTimeout(() => {
+  if (!connected() && !current.sessions.size) {
+    setTimeout(() => {
+      if (current.packageQuit === attempt) current.packageQuit = undefined
+    }, 120_000).unref()
+    return true
+  }
+  try {
+    return await request("package.quit.prepare", attempt, 8000).catch(() => false) === true
+  } finally {
     if (current.packageQuit === attempt) current.packageQuit = undefined
-  }, 120_000)
-  expiry.unref()
-  if (!connected() && !current.sessions.size) return true
-  const allowed = await request("package.quit.prepare", attempt, 8000).catch(() => false)
-  if (allowed === true && current.packageQuit === attempt) return true
-  await releasePackageQuit(attempt)
-  return false
+  }
 }
 
 export async function releasePackageQuit(attempt: string) {
   const current = state.current
-  if (current?.packageQuit !== attempt) return true
-  if (connected()) await request("package.quit.release", attempt, 1500).catch(() => undefined)
-  if (current.packageQuit === attempt) current.packageQuit = undefined
-  return true
+  const released = !connected() || await request("package.quit.release", attempt, 4500).catch(() => false) === true
+  if (released && current?.packageQuit === attempt) current.packageQuit = undefined
+  return released
 }
 
 export async function checkStepState(input: typeof StepCheckRequest.Type): Promise<typeof StepCheckResult.Type> {

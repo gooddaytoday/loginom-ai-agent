@@ -1148,7 +1148,7 @@ export const dict = {
   "settings.general.row.followUpBehavior.steer": "Направить",
   "desktop.onboarding.defaultProject": "Проект по умолчанию",
   "desktop.loginom.quit.unsaved": "Сохранить изменения в открытых пакетах Loginom перед выходом? Для нового пакета укажите путь в Loginom.",
-  "desktop.loginom.quit.unknown": "Не удалось проверить несохранённые изменения во всех открытых пакетах Loginom.",
+  "desktop.loginom.quit.unknown": "Не удалось проверить несохранённые изменения во всех открытых пакетах Loginom. Проверьте окна Loginom и повторите выход.",
   "desktop.loginom.quit.save": "Сохранить в Loginom",
   "desktop.loginom.quit.discard": "Закрыть без сохранения",
   "desktop.loginom.quit.cancel": "Отмена",

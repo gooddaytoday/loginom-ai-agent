@@ -99,7 +99,7 @@ export const packageStateRpc = {
     releaseQuit: { input: quitRequest, output: { type: "boolean" } },
     save: {
       ...action,
-      input: { type: "object", properties: { sessionID, path }, required: ["sessionID", "path"], additionalProperties: false },
+      input: { type: "object", properties: { sessionID, path, targetId }, required: ["sessionID", "path", "targetId"], additionalProperties: false },
     },
     close: {
       ...action,

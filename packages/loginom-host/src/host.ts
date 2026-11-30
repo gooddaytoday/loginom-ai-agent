@@ -337,10 +337,12 @@ export async function createLoginomHost(options: {
     )
   type Runtime = Awaited<ReturnType<typeof supervise>>
   const readyRuntimes = new WeakMap<Promise<Runtime>, Runtime>()
+  const exitedRuntimes = new WeakSet<Runtime>()
   function retain(generation: { children: Map<string, Promise<Runtime>> }, chat: string, child: Promise<Runtime>) {
     const tracked = child.then((runtime) => {
       const closing: { requested: boolean; promise?: Promise<void> } = { requested: false }
       void runtime.exited.then(() => {
+        exitedRuntimes.add(ready)
         if (options.closeSavedPackageOnShutdown === true && !closing.requested) shutdown.failed = true
         if (generation.children.get(chat) !== tracked) return
         lost.add(chat)
@@ -759,18 +761,39 @@ export async function createLoginomHost(options: {
   }
   const chatKey = (sessionID: string) => createHash("sha256").update(sessionID).digest("hex")
   const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
-  type PackageQuit = { attempt: string; children: Runtime[]; expiry: ReturnType<typeof globalThis.setTimeout>; releasing?: Promise<boolean> }
+  type PackageQuit = {
+    attempt: string
+    children: Set<Runtime>
+    expiry: ReturnType<typeof globalThis.setTimeout>
+    cancelled: boolean
+    releasing?: Promise<boolean>
+  }
   let packageQuit: PackageQuit | undefined
   let closingPackages = false
   function releasePackageQuit(attempt: string): Promise<boolean> {
     const lock = packageQuit
-    if (!lock || lock.attempt !== attempt || closingPackages) return Promise.resolve(false)
+    if (!lock) return Promise.resolve(true)
+    if (lock.attempt !== attempt || closingPackages) return Promise.resolve(false)
+    if (lock.releasing) return lock.releasing
+    lock.cancelled = true
     globalThis.clearTimeout(lock.expiry)
-    lock.releasing ??= Promise.allSettled(lock.children.map((child) => child.request("releasePackageQuit", attempt, 4000)))
+    lock.releasing = Promise.all([...lock.children].map(async (child) => {
+      if (exitedRuntimes.has(child) || await child.request("releasePackageQuit", attempt, 4000).catch(() => false) === true
+        || exitedRuntimes.has(child))
+        lock.children.delete(child)
+    }))
       .then(() => {
-        if (packageQuit === lock) packageQuit = undefined
-        return true
+        if (!lock.children.size) {
+          if (packageQuit === lock) packageQuit = undefined
+          return true
+        }
+        if (!closingPackages) {
+          lock.expiry = globalThis.setTimeout(() => { void releasePackageQuit(attempt) }, 1000)
+          lock.expiry.unref()
+        }
+        return false
       })
+      .finally(() => { lock.releasing = undefined })
     return lock.releasing
   }
   async function conversationPackageState(sessionID: string, inventory = false) {
@@ -832,16 +855,18 @@ export async function createLoginomHost(options: {
       if (packageQuit || closingPackages) return false
       const expiry = globalThis.setTimeout(() => { void releasePackageQuit(attempt) }, 120_000)
       expiry.unref()
-      const lock: PackageQuit = { attempt, children: [], expiry }
+      const lock: PackageQuit = { attempt, children: new Set(), expiry, cancelled: false }
       packageQuit = lock
       const leases = service.updateWorkState()
       const tracked = [...generations.values()].flatMap((entry) => [...entry.children.values()])
       if (!leases.activeWork && !leases.unsettledWork && !lost.size && !stale.size && !packageOperations.size && !dashboardOperations.size) {
         const ready = tracked.map((child) => readyRuntimes.get(child))
         if (ready.every((child) => child !== undefined)) {
-          lock.children = ready
+          for (const child of ready) {
+            lock.children.add(child)
+          }
           const results = await Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false)))
-          if (packageQuit === lock && !lock.releasing && !lost.size && !stale.size && results.every((result) => result === true))
+          if (packageQuit === lock && !lock.cancelled && !lost.size && !stale.size && results.every((result) => result === true))
             return true
         }
       }

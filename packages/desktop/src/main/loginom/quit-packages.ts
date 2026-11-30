@@ -59,15 +59,18 @@ export async function confirmPackageQuit(input: {
 
   if (candidates?.length === 0) return seal()
 
-  const uncertain = !candidates || candidates.some(({ state, directory }) => state?.open !== true || state.modified !== true || !directory)
-  const decision = uncertain
-    ? await input.ask("unknown", ["discard", "cancel"])
-    : await input.ask("unsaved", ["save", "discard", "cancel"])
+  if (!candidates || candidates.some(({ state, directory }) =>
+    state?.open !== true || state.modified !== true || !state.targetId || !directory
+  )) {
+    await input.ask("unknown", ["cancel"])
+    return false
+  }
+  const decision = await input.ask("unsaved", ["save", "discard", "cancel"])
 
   if (decision === "discard") {
     const current = await read()
     if (!current || current.some(({ sessionID, directory, state }) =>
-      !state?.targetId || !directory || state.modified !== true || !candidates?.some((previous) =>
+      !state?.targetId || !directory || state.modified !== true || !candidates.some((previous) =>
         previous.sessionID === sessionID && previous.directory === directory
         && previous.state?.targetId === state.targetId && previous.state.path === state.path)
     )) {
@@ -93,13 +96,13 @@ export async function confirmPackageQuit(input: {
     return seal()
   }
 
-  if (decision === "cancel" || uncertain) return false
+  if (decision === "cancel") return false
 
   for (const { sessionID, directory, state } of candidates) {
-    if (!directory || !state) return false
+    if (!directory || !state?.targetId) return false
     const result = await input.rpc
       .call(
-        { rpcID, method: "save", location: { directory }, input: { sessionID, path: state.path } },
+        { rpcID, method: "save", location: { directory }, input: { sessionID, path: state.path, targetId: state.targetId } },
         { signal: AbortSignal.timeout(58000) },
       )
       .then(({ output }) => Schema.decodeUnknownSync(SaveReply)(output))

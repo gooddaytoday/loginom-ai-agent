@@ -82,7 +82,8 @@ export function packageTarget(metadata, page, origin) {
 }
 
 export function packageQuitTarget(runtimeId, documentId, observation) {
-  if (observation?.open === true && observation.packageCount === 1)
+  if (observation?.open === true && observation.packageCount === 1
+    && Number.isSafeInteger(observation.packageId) && observation.packageId > 0)
     return JSON.stringify([runtimeId, documentId, observation.packageId]);
 }
 
