@@ -92,10 +92,12 @@ class ExternalClient {
     }
     else if(this.f.savedFixture && code.includes('function inSavedFileTab')){
       this.f.events.push('saved-file');
+      if(this.f.savedReadRejected)return {isError:true,content:[{type:'text',
+        text:'### Error\nError: Tool "browser_run_code_unsafe" does not handle the modal state.'}]};
       if(this.f.savedReadLost)throw Error('Read timed out with native stream cleanup pending');
       value={base64:this.f.savedFixture.toString('base64')};
     } else if(this.f.savedFixture && code.includes('__loginomDockSavedFileReadV1')){
-      value={released:this.f.savedReadReleased===true};
+      value={state:this.f.savedReadDocumentLost?'unavailable':this.f.savedReadReleased?'released':'pending'};
     }
     else if(code.includes('async function closeOwnedPackage')){
       this.f.events.push('package-cleanup');
@@ -184,6 +186,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   }
   return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
     saveNodeLabels:()=>new Map(),
+    stepReceipt:id=>f.receipts.get(id),stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
     savedGraphBefore:()=>f.savedFixture ? {
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
     } : undefined,
@@ -801,6 +804,54 @@ for(const action_key of ['package.save_checkpoint','package.save_as'])
    assert.equal(cleanup.status,'SUCCEEDED');assert.equal(cleanup.save_operation_id,lastSave.operation_id);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
+
+test('Desktop Save step distinguishes release pending, known preflight rejection and a lost document',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'cleanup-pending-read-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
+  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+   metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+   artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+   mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'pending-read',version:'1'});
+  try{
+   const [local,remote]=InMemoryTransport.createLinkedPair();await bridge.server.connect(remote);await client.connect(local);
+   await client.callTool({name:'dock_prepare',arguments:{}});
+   const save=operation_id=>{
+    const args={action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id};
+    return bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}));
+   };
+   f.savedReadLost=true;
+   assert.equal((await save('first-save'))._meta.loginomStep.step.outcome,'completed');
+   f.savedReadLost=false;
+   const refused=await save('refused-save');
+   assert.equal(JSON.parse(refused.content[0].text).error.code,'SAVED_PACKAGE_READ_CLEANUP_PENDING');
+   assert.equal(refused._meta.loginomStep.step.outcome,'not_applied');
+   assert.equal(refused._meta.loginomStep.step.retryAvailable,true);
+   assert.equal(refused._meta.loginomStep.step.persistence,'step_unsaved');
+   f.savedReadReleased=true;
+   f.savedReadRejected=true;
+   const settled=await save('refused-read');
+   assert.equal(JSON.parse(settled.content[0].text).status,'SUCCEEDED');
+   assert.equal(settled._meta.loginomStep.step.outcome,'completed');
+   assert.equal(settled._meta.loginomFields.savedPackageGraph.status,'unavailable');
+   assert.equal(bridge.hasUnsettledWork(),false);
+   assert.equal(f.saves,2);
+   f.savedReadRejected=false;
+   f.savedReadReleased=false;
+   f.savedReadLost=true;
+   assert.equal((await save('released-save'))._meta.loginomStep.step.outcome,'completed');
+   f.savedReadDocumentLost=true;
+   const restart=await save('restart-save');
+   assert.equal(JSON.parse(restart.content[0].text).error.code,'SAVED_PACKAGE_READ_RESTART_REQUIRED');
+   assert.equal(restart._meta.loginomStep.step.outcome,'not_applied');
+   assert.equal(bridge.hasUnsettledWork(),true);
+   assert.equal(f.saves,3);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
 
 test('storage return refusal is only an extra MCP text block',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'storage-return-bridge-'));

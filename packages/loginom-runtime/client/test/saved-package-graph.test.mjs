@@ -121,7 +121,7 @@ test('saved-file read releases the file for the next Save and closes only its ow
     const token='owned-read';
     const execute=Function('return '+makeSavedPackageGraphCode({origin,path,tabTid,build:'7.4.2',documentId:'doc',sessionId:'session',account:'account',token}))();
     const releaseStatus=Function('return '+makeSavedPackageReleaseCode(token))();
-    for (const scenario of ['success','read failed','return failed','read stalled','open stalled','release stalled','dispose stalled','existing']) {
+    for (const scenario of ['success','read failed','return failed','read stalled','open stalled','release stalled','dispose stalled','reload stalled','existing']) {
       await page.goto(origin);
       await page.evaluate(({scenario,path,tabTid})=>{
         const workflow=document.querySelector('[data-tid="'+tabTid+'"]');
@@ -158,7 +158,7 @@ test('saved-file read releases the file for the next Save and closes only its ow
             if(this.stream){locked=false;this.stream=null;}
           }
           async Dispose(){
-            if(scenario==='dispose stalled')await new Promise(resolve=>{finishDisposal=resolve;});
+            if(['dispose stalled','reload stalled'].includes(scenario))await new Promise(resolve=>{finishDisposal=resolve;});
             this.IsDisposed=true;
           }
           IsStreamReleased(){return !this.stream;}
@@ -177,15 +177,20 @@ test('saved-file read releases the file for the next Save and closes only its ow
       },{scenario,path,tabTid});
       if (scenario.endsWith('failed') || scenario.endsWith('stalled')) await assert.rejects(execute(page), /Read refused|Timeout|timed out/);
       else assert.deepEqual(await execute(page), {base64:'Kg=='});
-      const unsettled = ['open stalled','release stalled','dispose stalled'].includes(scenario);
-      assert.deepEqual(await releaseStatus(page),{released:!unsettled},scenario);
+      const unsettled = ['open stalled','release stalled','dispose stalled','reload stalled'].includes(scenario);
+      assert.deepEqual(await releaseStatus(page),{state:unsettled?'pending':'released'},scenario);
+      if (scenario==='reload stalled') {
+        await page.goto(origin);
+        assert.deepEqual(await releaseStatus(page),{state:'unavailable'});
+        continue;
+      }
       if(scenario==='open stalled')await page.evaluate(()=>globalThis.finishOpening());
       if(scenario==='release stalled'){
         assert.equal(await page.evaluate(()=>globalThis.trySave()),'locked',scenario);
         await page.evaluate(()=>globalThis.finishRelease());
       }
       if(scenario==='dispose stalled')await page.evaluate(()=>globalThis.finishDisposal());
-      assert.deepEqual(await releaseStatus(page),{released:true},scenario);
+      assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
       assert.equal(await page.evaluate(()=>globalThis.trySave()),'saved',scenario);
       assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:scenario==='existing',readStarted:scenario!=='open stalled'},scenario);
     }

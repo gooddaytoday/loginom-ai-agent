@@ -255,13 +255,26 @@ export function makeSavedPackageGraphCode(options) {
 export function makeSavedPackageReleaseCode(token) {
   return `async page=>page.evaluate(token=>{
     const read=globalThis.__loginomDockSavedFileReadV1;
-    return {released:read?.token===token && read.document===document && read.released===true};
+    return {state:!read || read.token!==token || read.document!==document
+      ? 'unavailable' : read.released===true ? 'released' : 'pending'};
   },${JSON.stringify(token)})`;
 }
 
-export function savedPackageReleaseConfirmed(response) {
-  return !response?.isError && response?.content?.some(block => block.type === 'text'
-    && /^\{\s*"released"\s*:\s*true\s*\}$/.test(resultText(block).trim()));
+export function savedPackageReleaseState(response) {
+  const [block, ...extra] = response?.content ?? [];
+  if (response?.isError || extra.length || block?.type !== 'text' || typeof block.text !== 'string') return;
+  return /^\{\s*"state"\s*:\s*"(released|pending|unavailable)"\s*\}$/.exec(resultText(block).trim())?.[1];
+}
+
+export function savedPackageReadRejected(response) {
+  const [block, ...extra] = response?.content ?? [];
+  if (response?.isError !== true || extra.length || block?.type !== 'text' || typeof block.text !== 'string') return false;
+  const [heading, error] = block.text.split('\n', 2);
+  return heading === '### Error' && [
+    'Tool "browser_run_code_unsafe" not found',
+    'Invalid arguments for tool "browser_run_code_unsafe":',
+    'Error: Tool "browser_run_code_unsafe" does not handle the modal state.',
+  ].includes(error);
 }
 
 const resultText = block => block.text.match(/^### Result\n([\s\S]*?)(?:\n### |$)/)?.[1] ?? block.text;

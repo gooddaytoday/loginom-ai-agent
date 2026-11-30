@@ -35,7 +35,7 @@ import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInv
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
 import { createPackageStateReader } from './package-state.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
-import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageBytes,savedGraphMessage,savedPackageReleaseConfirmed} from './saved-package-graph.mjs';
+import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageBytes,savedGraphMessage,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createStepRetry} from './step-retry.mjs';
@@ -168,14 +168,18 @@ export async function createBridge(config, session, { browserTransport: managedB
     try {
       const response=await browser.callTool({name:'browser_run_code_unsafe',
         arguments:{code:makeSavedPackageReleaseCode(savedFileRead.token)}},undefined,{timeout:2000});
-      if (savedPackageReleaseConfirmed(response)) {
+      const state=savedPackageReleaseState(response);
+      if (state==='released') {
         savedFileRead=undefined;
         return true;
       }
+      if (state==='unavailable') savedFileRead.restartRequired=true;
     } catch {}
     return false;
   };
-  const savedFileCleanupError={code:'SAVED_PACKAGE_READ_CLEANUP_PENDING',
+  const savedFileCleanupError=()=>savedFileRead?.restartRequired?{code:'SAVED_PACKAGE_READ_RESTART_REQUIRED',
+    message:'The previous Save is confirmed, but stream release cannot be verified in this page. Restart the Loginom runtime before another Save. Do not repeat the confirmed Save.'}
+    :{code:'SAVED_PACKAGE_READ_CLEANUP_PENDING',
     message:'The previous Save is confirmed, but its read stream may still lock the file. Save is blocked until native release is confirmed. Inspect the previous Save rather than repeating it.'};
   let lastSavedPackage = null;
   // The conversation retains Save evidence after the old document loses ownership.
@@ -815,8 +819,8 @@ export async function createBridge(config, session, { browserTransport: managedB
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
             if(saveRequest&&!(await savedFileReleased()))
               return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
-                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:false,
-                error:savedFileCleanupError,output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
+                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+                error:savedFileCleanupError(),output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
             if(userProfile&&saveRequest&&args.action_key==='package.save_checkpoint'
               &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
               return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
@@ -967,6 +971,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                       path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,account:savedState.account,token});
                     savedFileRead={token,operationId:savedOutcome.operation_id};
                     const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:24000});
+                    if(savedPackageReadRejected(response))savedFileRead=undefined;
                     const bytes=parseSavedPackageBytes(response);
                     savedFileRead=undefined;
                     const graph=await compareSavedPackageGraph({bytes,before,intendedLabels});
@@ -981,7 +986,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 savedPackageGraph=admission.savedGraph;
                 reply.content.push({type:'text',text:savedGraphMessage(savedPackageGraph,maskSavedGraph)});
                 if(savedFileRead)reply.content.push({type:'text',text:JSON.stringify({status:'BLOCKED',
-                  operation_id:savedFileRead.operationId,...savedFileCleanupError})});
+                  operation_id:savedFileRead.operationId,...savedFileCleanupError()})});
               }
             }
             try {
@@ -1268,7 +1273,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   || normalCleanup && lastSavedPackage && lastSavedPackage.document_id !== prepared.state?.document_id) {
                 cleanup = {status:'BLOCKED', reason:'CONFIRMED_SAVE_REQUIRED'};
               } else cleanup = await browserGate(async () => {
-                if (!(await savedFileReleased())) return {status:'BLOCKED', reason:savedFileCleanupError.code};
+                if (!(await savedFileReleased())) return {status:'BLOCKED', reason:savedFileCleanupError().code};
                 actionRuntime.assertPreparationAllowed();
                 if (actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
                 if (failedOpen || failedDraft) {

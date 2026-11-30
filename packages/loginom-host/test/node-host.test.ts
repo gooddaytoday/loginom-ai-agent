@@ -36,7 +36,7 @@ afterAll(async () => {
   if (fixture.directory) await rm(fixture.directory, { recursive: true, force: true })
 })
 
-test("Desktop keeps write evidence through lost replies, runtime replacement and restart, and allows only matching Stop and Cancel", async () => {
+test("Desktop keeps write evidence through lost replies, pending Save readback, runtime replacement and restart", async () => {
   const directory = await mkdtemp(join(fixture.directory, "desktop-writes-"))
   const root = join(directory, "profile")
   const resources = join(directory, "resources")
@@ -100,14 +100,21 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
       if (['dock_node_stop','dock_node_cancel'].includes(input.name)) return answer({control:input.name,id:input.arguments.operation_id});
       if (input.name !== 'dock_action_run') return answer({path,reconnected:existsSync(${JSON.stringify(reconnect)})});
       const operationID=input.arguments.operation_id;
-      if (operationID !== 'rejected') appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
+      if (!['rejected', 'refused-pending-read'].includes(operationID))
+        appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
       if (operationID === 'dead') return process.exit(0);
       if (['partial', 'committed', 'rejected'].includes(operationID)) {
         receipts.set(operationID, operationID === 'committed' ? step(operationID,'completed')
           : operationID === 'rejected' ? step(operationID,'not_applied') : step(operationID,'check_required','partial_effect'));
         return process.send({id,error:'LOGINOM_RUNTIME_FAILED'});
       }
-      answer({saved:true,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
+      const refused=operationID==='refused-pending-read';
+      const verdict=step(operationID,refused?'not_applied':'completed');
+      if (refused) verdict.persistence='step_unsaved';
+      const result={saved:!refused,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:verdict}}};
+      if (['saved-pending-read', 'saved-next-run', 'refused-pending-read'].includes(operationID))
+        return reply({result:{...result,runtimeOwner:owner},recoveryPending:true});
+      answer(result);
     });
   `)
   if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
@@ -128,6 +135,26 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
   }
   try {
     await host.request("connection.ready", {})
+    await prepare("read-first", "save-readback")
+    const savedWithPendingRead = await write("saved-pending-read", "read-first")
+    expect(savedWithPendingRead).toMatchObject({
+      saved: true, runtimeOwner: expect.any(String), _meta: { loginomStep: { step: { outcome: "completed" } } },
+    })
+    await host.request("release", { run: "read-first" })
+    await prepare("read-second", "save-readback")
+    const savedNextRun = await write("saved-next-run", "read-second")
+    expect(savedNextRun).toMatchObject({ saved: true, runtimeOwner: expect.any(String) })
+    if (!savedWithPendingRead || typeof savedWithPendingRead !== "object" || !("runtimeOwner" in savedWithPendingRead))
+      throw new Error("Missing runtime owner for the first Save")
+    expect(savedNextRun).not.toHaveProperty("runtimeOwner", savedWithPendingRead.runtimeOwner)
+    const refused = await write("refused-pending-read", "read-second")
+    expect(refused).toMatchObject({ saved: false, _meta: { loginomStep: { step: { outcome: "not_applied" } } } })
+    await host.request("release", { run: "read-second" })
+    await prepare("read-third", "save-readback")
+    expect(await write("saved-after-refusal", "read-third")).toMatchObject({ saved: true })
+    expect(await check("save-readback", "saved-pending-read")).toMatchObject({ status: "applied" })
+    expect(await check("save-readback", "refused-pending-read")).toMatchObject({ status: "not_applied" })
+    await host.request("release", { run: "read-third" })
     await prepare("one", "chat")
     await expect(write("committed")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "committed" } })
     await expect(write("blocked-first")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
@@ -184,7 +211,7 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
     expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
-      .toEqual(["committed", "partial", "unrelated", "undelivered", "dead"])
+      .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", "committed", "partial", "unrelated", "undelivered", "dead"])
   } finally {
     await host.close()
   }
