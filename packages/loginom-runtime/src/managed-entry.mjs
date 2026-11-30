@@ -270,7 +270,6 @@ async function handle(message) {
           })
         } })
       state.browser = authenticated.context
-      state.windowPage = authenticated.page
       const loginomUrl = loginomAddress(input.connection.url)
       const address = new URL(loginomUrl)
       state.owner.origin = address.origin

@@ -208,8 +208,14 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.equal(replaced.path,original);
     assert.equal(files.get(original),'edited');
     assert.equal(files.get(replaced.backupPath),'original');
+    const browser={pages:()=>[]};
+    const {lastSave}=await bridge.packageState(browser,false);
+    assert.equal(lastSave?.path,original);
     assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath},signal),{path:original});
     assert.equal(files.get(original),'original');
+    const restored=await bridge.packageState(browser,false);
+    assert.equal(restored.lastSave?.path,original);
+    assert.ok(restored.lastSave.confirmedAt>=lastSave.confirmedAt);
     assert.deepEqual(f.copy.opened,[draft,replaced.backupPath]);
   }finally{await bridge.close();}
 });

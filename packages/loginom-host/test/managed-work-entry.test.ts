@@ -59,7 +59,6 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     "runtime/client/lib/package-copy.mjs": await readFile(
       new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url),
       "utf8",
-      "utf8",
     ),
     "runtime/src/protected-operation.mjs": await readFile(
       new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",

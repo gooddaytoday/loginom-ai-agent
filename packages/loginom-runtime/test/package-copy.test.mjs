@@ -162,6 +162,79 @@ test('a busy original reports the lock and still permits an independent version'
   assert.equal((await server.execute('save-version')).path, firstVersion);
 });
 
+test('an interrupted discard resumes only the remaining sidecar after restart', async t => {
+  const {files, native, runtime, server, copy} = await fixture(t);
+  const sidecar = copy.slice(0,-4) + '.~lgp';
+  files.set(sidecar, 'owned previous copy');
+  const move = native.MoveFile.bind(native);
+  native.MoveFile = (source, target, overwrite) => {
+    if (source === sidecar) throw Error('System error, (OS Code 13): Permission denied');
+    return move(source, target, overwrite);
+  };
+  await assert.rejects(server.execute('discard'), {code:'state_check_required'});
+  assert.equal(files.has(copy), false);
+  assert.equal(files.get(sidecar), 'owned previous copy');
+  native.MoveFile = move;
+  const reopened = runtime();
+  assert.deepEqual(await reopened.execute('discard'), {});
+  assert.equal(files.has(sidecar), false);
+  assert.equal(await reopened.guard(original), undefined);
+  const replacement = await reopened.execute('begin', {originalPath:original});
+  assert.equal(files.get(replacement.path), 'original package');
+});
+
+test('a resumed discard removes its staged sidecar and preserves a changed public file', async t => {
+  const {files, native, runtime, server, copy} = await fixture(t);
+  const sidecar = copy.slice(0,-4) + '.~lgp';
+  files.set(sidecar, 'owned previous copy');
+  const remove = native.DeleteFile.bind(native);
+  let staged;
+  native.DeleteFile = path => {
+    if (files.get(path) === 'owned previous copy') {
+      staged = path;
+      throw Error('System error, (OS Code 13): Permission denied');
+    }
+    return remove(path);
+  };
+  await assert.rejects(server.execute('discard'), {code:'state_check_required'});
+  assert.equal(files.get(staged), 'owned previous copy');
+  assert.equal(files.has(copy), false);
+  assert.equal(files.has(sidecar), false);
+  native.DeleteFile = remove;
+  const reopened = runtime();
+  files.set(sidecar, 'another occupant');
+  await assert.rejects(reopened.execute('discard'), {code:'state_check_required'});
+  assert.equal(files.get(sidecar), 'another occupant');
+  assert.equal(files.get(staged), 'owned previous copy');
+  files.delete(sidecar);
+  assert.deepEqual(await reopened.execute('discard'), {});
+  assert.equal(files.has(staged), false);
+});
+
+test('abort during the checkpoint prevents publication and leaves the version available for retry', async t => {
+  const {files, server, save, runtime} = await fixture(t);
+  const controller = new AbortController();
+  save.checkpoint = async () => controller.abort();
+  await assert.rejects(server.execute('save-version', {}, controller.signal), {code:'not_applied'});
+  assert.equal(files.has(firstVersion), false);
+  assert.equal((await runtime().execute('save-version')).path, firstVersion);
+});
+
+test('abort after staging prevents moving the copy to its public version path', async t => {
+  const {files, native, server, runtime} = await fixture(t);
+  const controller = new AbortController();
+  const copy = native.CopyFile.bind(native);
+  native.CopyFile = (...args) => {
+    const copied = copy(...args);
+    controller.abort();
+    return copied;
+  };
+  await assert.rejects(server.execute('save-version', {}, controller.signal), {code:'not_applied'});
+  assert.equal(files.has(firstVersion), false);
+  assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
+  assert.equal((await runtime().execute('save-version')).path, firstVersion);
+});
+
 test('collision during publish preserves the competitor and allows another free name', async t => {
   const {native, files, server} = await fixture(t);
   const move = native.MoveFile.bind(native);

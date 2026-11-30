@@ -55,7 +55,7 @@ export function packageCopyStorage(page, {url, account}) {
     busy: path => evaluate('busy', path),
     ensureDirectory: path => evaluate('directory', path),
     workspace: path => evaluate('workspace', path),
-    async copy(source, target, expected, part) {
+    async copy(source, target, expected, part, signal) {
       try {
         await evaluate('copy', source, {target:part});
       } catch (error) {
@@ -67,6 +67,7 @@ export function packageCopyStorage(page, {url, account}) {
       }
       try {
         if (await digest(part) !== expected || await digest(source) !== expected) throw uncertain();
+        if (signal?.aborted) throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
         await evaluate('move', part, {target});
       } catch (error) {
         // Never delete by the public name. Only a proved collision or ACL refusal
@@ -81,13 +82,13 @@ export function packageCopyStorage(page, {url, account}) {
       }
       if (await digest(target) !== expected || await evaluate('exists', part)) throw uncertain();
     },
-    async remove(path, expected, part) {
-      if (await digest(path) !== expected) {
-        const error = new PackageCopyError('not_applied');
-        error.noEffect = true;
-        throw error;
+    async remove(path, expected, part, {resume = false} = {}) {
+      const publicHash = await digest(path);
+      if (publicHash === expected) {
+        await evaluate('move', path, {target:part, guard:true});
+      } else if (!resume || publicHash !== null || await digest(part) !== expected) {
+        throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
       }
-      await evaluate('move', path, {target:part, guard:true});
       try {
         // Verify the file we actually moved before deleting anything. A
         // competing save can change the public path after the first read.

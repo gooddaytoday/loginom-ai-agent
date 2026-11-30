@@ -448,7 +448,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
-          const runtime = await service.runtime(lease.generation, run.chat, undefined, run.sessionID)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           if (cancelled) {
             reply({ id: data.id, result: notApplied }, lease.generation)
             return

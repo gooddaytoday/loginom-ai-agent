@@ -13,6 +13,9 @@ export class PackageCopyError extends Error {
 const missing = () => new PackageCopyError('copy_missing');
 const uncertain = () => new PackageCopyError('state_check_required');
 const notApplied = () => new PackageCopyError('not_applied');
+const abortBeforeDispatch = signal => {
+  if (signal?.aborted) throw Object.assign(notApplied(), {noEffect:true});
+};
 const busy = path => new PackageCopyError('package_busy', {packagePath:path, kind:'other_loginom_session'});
 const stage = path => posix.join(posix.dirname(path), '.agent-copy-' + randomUUID() + '.part');
 const sidecar = path => path.slice(0,-4) + '.~lgp';
@@ -72,7 +75,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   const event = (pending, phase, details) => record({phase, operation_id:pending.id,
     action:pending.action, paths:pending.paths, ...details});
-  async function reconcile(state) {
+  async function reconcile(state, resumeDiscard = false, signal) {
     const {pending, ...previous} = state;
     if (!pending) return state;
     if (!pending.before) throw uncertain();
@@ -86,17 +89,37 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     const verification = pending.nativeSave;
     const applied = matches(pending.after) && (!verification || pending.verifiedHash
       || observed[verification.path] !== pending.before[verification.path]);
-    if (!applied && !matches(pending.before) && !matches(pending.backupOnly)) throw uncertain();
+    if (!applied && !matches(pending.before) && !matches(pending.backupOnly)) {
+      if (!resumeDiscard || pending.action !== 'discard' || !previous.copy) throw uncertain();
+      const packagePath = previous.copy.path;
+      const files = [packagePath, sidecar(packagePath)].filter(path => Object.hasOwn(pending.before, path)).map(path => {
+        // Discard journals pair each owned path with its private staging path.
+        const part = pending.paths[pending.paths.indexOf(path) + 1];
+        return {path, part, hash:pending.before[path]};
+      });
+      if (files.length * 2 !== pending.paths.length || !files.every(({path, part, hash}) =>
+        hash && pending.before[part] === null && pending.after[path] === null && pending.after[part] === null
+        && (observed[path] === null && [null, hash].includes(observed[part])
+          || observed[path] === hash && observed[part] === null))) throw uncertain();
+      for (const {path, part, hash} of files) {
+        if (observed[path] === null && observed[part] === null) continue;
+        if (signal?.aborted) throw uncertain();
+        await storage.remove(path, hash, part, {resume:true}).catch(() => { throw uncertain(); });
+      }
+      return reconcile(state);
+    }
     const next = applied ? pending.next : previous;
     await event(pending, applied ? 'package_copy_reconciled' : 'package_copy_not_applied');
     await persist(next);
     return next;
   }
-  async function transaction(state, action, {before, after, next, backupOnly, nativeSave}, run) {
+  async function transaction(state, action, {before, after, next, backupOnly, nativeSave}, run, signal) {
+    abortBeforeDispatch(signal);
     const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave};
     await persist({...state, pending});
     try {
       await event(pending, 'package_copy_admitted');
+      abortBeforeDispatch(signal);
       const output = await run(pending.id);
       if (nativeSave) {
         pending.after[nativeSave.path] = output;
@@ -119,9 +142,11 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     }
   }
   async function run(action, input, signal) {
-    const state = await reconcile(await read());
-    if (signal?.aborted) throw notApplied();
+    abortBeforeDispatch(signal);
+    const state = await reconcile(await read(), action === 'discard', signal);
     const copy = state.copy;
+    if (action === 'discard' && copy?.discarded) return {};
+    abortBeforeDispatch(signal);
     if (action === 'begin') {
       const original = input.originalPath;
       const directory = root + '/Копии агента';
@@ -142,7 +167,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await transaction(state, action, {
         before:snapshot([original, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
         next:{...state, copy:{original, path}},
-      }, () => storage.copy(original, path, hash, part));
+      }, () => storage.copy(original, path, hash, part, signal), signal);
       return {originalPath:original, path};
     }
     if (action === 'undo-save') {
@@ -158,7 +183,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       if (copy?.version === path) delete next.copy.version;
       await transaction(state, action, {
         before:snapshot([path, hash], [part, null]), after:snapshot([path, null], [part, null]), next,
-      }, () => storage.remove(path, hash, part));
+      }, () => storage.remove(path, hash, part), signal);
       return {};
     }
     if (action === 'restore-previous') {
@@ -174,7 +199,6 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     }
     if (!copy) throw missing();
     if (action === 'discard') {
-      if (copy.discarded) return {};
       await exact(copy.path);
       await storage.close(copy.path, true);
       await unlocked(copy.path);
@@ -186,16 +210,22 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         next:{...state, copy:{...copy, discarded:true}},
       }, async () => {
         for (const {path, hash, part} of files) {
-          try { await storage.remove(path, hash, part); }
-          catch (error) { if (path !== copy.path) throw uncertain(); throw error; }
+          try {
+            abortBeforeDispatch(signal);
+            await storage.remove(path, hash, part);
+          } catch (error) {
+            if (path !== copy.path) throw uncertain();
+            throw error;
+          }
         }
-      });
+      }, signal);
       return {};
     }
     if (action === 'save-version') {
       if (copy.discarded || copy.replacement) throw missing();
       await exact(copy.path);
       await checkpoint(copy.path, signal);
+      abortBeforeDispatch(signal);
       const hash = await exact(copy.path);
       if (copy.version && state.versions[copy.version]?.hash === hash && await storage.digest(copy.version) === hash)
         return {path:copy.version, name:posix.basename(copy.version)};
@@ -205,7 +235,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await transaction(state, action, {
         before:snapshot([copy.path, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
         next:{...state, versions:{...state.versions, [path]:{hash}}, copy:{...copy, version:path}},
-      }, () => storage.copy(copy.path, path, hash, part));
+      }, () => storage.copy(copy.path, path, hash, part, signal), signal);
       return {path, name:posix.basename(path)};
     }
     if (action !== 'replace-original' || input.confirmed !== true) throw new PackageCopyError('access_denied');
@@ -243,9 +273,14 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const after = snapshot([path, sourceHash], [sidecar(path), previous], [backupPath, restore ? sourceHash : previous]);
       if (!restore) after[backupPart] = null;
       await transaction(state, action, {before, after, next, backupOnly, nativeSave:{path, backupPath, restore}}, async id => {
-        if (!restore) await storage.copy(path, backupPath, previous, backupPart);
-        return executeSave(id);
-      });
+        if (!restore) await storage.copy(path, backupPath, previous, backupPart, signal);
+        try { return await executeSave(id); }
+        catch (error) {
+          // A published backup remains part of the transaction outcome.
+          if (!restore && error instanceof PackageCopyError) error.noEffect = false;
+          throw error;
+        }
+      }, signal);
     }
   }
   return {

@@ -613,7 +613,10 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await registerPackageCopy(ctx, async (sessionID) =>
-      !dashboard() && !await rules({ sessionID }, "loginom_package_copy"),
+      !dashboard() &&
+      await ownsSession(sessionID).catch(() => false) &&
+      !await rules({ sessionID }, "loginom_dock_action_run") &&
+      !await rules({ sessionID }, "loginom_package_copy"),
     )
     await ctx.rpc.register(work, {
       busy: async ({ sessionID }, call) => {

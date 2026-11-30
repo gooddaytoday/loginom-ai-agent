@@ -155,7 +155,6 @@ export async function createBridge(config, session, { browserTransport: managedB
   const heldLeases = new Set();
   const savedPackages = new Map();
   const saveAdmissions = new Map();
-  const saveRuntimeId = randomUUID();
   let saveSequence=0;
   let lastSavedPackage = null;
   // The conversation retains Save evidence after the old document loses ownership.
@@ -447,12 +446,10 @@ export async function createBridge(config, session, { browserTransport: managedB
       const outcome = JSON.parse(response.content[0].text);
       if (outcome.effect_possible === false && outcome.cleanup_complete === true && outcome.status !== 'SUCCEEDED')
         throw notApplied();
-      const admission = saveAdmissions.get(operationId);
-      if (!admission || outcome.operation_id !== operationId || outcome.output?.package_ref?.path !== path
+      if (lastConfirmedSave?.operation_id !== operationId || lastConfirmedSave.path !== path
+          || outcome.operation_id !== operationId
           || outcomeVerification(outcome, pinnedActions.actions.get(kind)).domain_effect.state !== 'verified')
         throw stateCheck();
-      await recordExecution({phase:'package_copy_save_receipt', operation_id:operationId, path,
-        runtime_instance_id:saveRuntimeId, sequence:admission.sequence});
     };
     const copyStorage = packageCopy?.storage;
     const copies = packageCopy && createPackageCopy({
