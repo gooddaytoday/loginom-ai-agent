@@ -3608,7 +3608,7 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
             time: { created: 2, ran: 2, completed: 3 },
             state: {
               status: "error",
-              input: {},
+              input: { intent: "open_package", local_package_path: "Demo.lgp" },
               error: { type: "aborted", message: "Tool execution interrupted" },
               metadata: { loginom: {
                 v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload,
