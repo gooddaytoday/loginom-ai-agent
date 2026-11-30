@@ -360,11 +360,11 @@ function SessionScreenContent(props: {
       />
       <TimelineQuote controller={quote} />
       <Show when={!isDesktop() && !!session.identity.params.id && !bottomMobileTabs()}>{mobileTabs()}</Show>
-      {/* Narrow screens hide the timeline header, so the session's location gets its own bar. */}
+      {/* Narrow screens keep the location and header actions above the conversation. */}
       <Show when={!isDesktop() && !!session.identity.params.id && mobileView() === "session"}>
         <div
           data-slot="session-location-bar"
-          class="flex h-9 shrink-0 items-center border-b border-v2-border-border-base px-2"
+          class="flex h-9 shrink-0 items-center gap-2 border-b border-v2-border-border-base px-2"
         >
           <SessionLocation
             project={location.project()}
@@ -377,7 +377,7 @@ function SessionScreenContent(props: {
               screen: props.screen,
             }}
           />
-          <div class="ms-auto flex items-center gap-2">
+          <div class="ms-auto flex shrink-0 items-center gap-2">
             <PluginSlot at="session.header.mobile" input={mobileHeader} />
           </div>
         </div>

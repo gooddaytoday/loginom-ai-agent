@@ -169,9 +169,9 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
     { equals: (previous, next) => previous.visit === next.visit, otherwise: () => setObservation(undefined) },
   )
 
-  function data(input: { session: MountedSession; active: boolean }) {
+  function data(input: { session: MountedSession; active?: boolean }) {
     const current = observation()
-    if (input.active && current?.visit === input.session.visit) return current
+    if (input.active !== false && current?.visit === input.session.visit) return current
   }
 
   function time(value: number) {
@@ -254,7 +254,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
     },
   })
 
-  function renderWindows(input: { session: MountedSession; active: boolean }) {
+  function renderWindows(input: { session: MountedSession; active?: boolean }) {
     const current = () => data(input)
     const canShow = () => !!ctx.desktop && input.session.server.builtin && ipc().status === "active"
 
