@@ -40,6 +40,7 @@ for (const { width, height, mode, scenario } of [
   { width: 1440, height: 900, mode: "resume", scenario: "resumes the original session (1440)" },
   { width: 390, height: 844, mode: "resume", scenario: "resumes the original session (390)" },
   { width: 1440, height: 900, mode: "cancel", scenario: "can cancel task continuation" },
+  { width: 1440, height: 900, mode: "settings-cancel", scenario: "returns from settings after cancelling task continuation" },
   { width: 1440, height: 900, mode: "superseded", scenario: "does not interrupt a new prompt in the original tab" },
   { width: 1440, height: 900, mode: "background", scenario: "does not interrupt a new prompt in the background tab" },
   { width: 1440, height: 900, mode: "failed", scenario: "can retry or change the server after failed activation" },
@@ -51,7 +52,8 @@ for (const { width, height, mode, scenario } of [
     const id = "ses_loginom_setup"
     const other = "ses_loginom_other"
     const request = "Открой пакет из Loginom"
-    const own = width === 390
+    const cancelInSettings = mode === "settings-cancel"
+    const own = width === 390 || cancelInSettings
     const superseded = mode === "superseded" || mode === "background"
     const cancel = mode === "cancel"
     const next = { id: "msg_loginom_new_task", type: "user", text: "Новая задача", time: { created: 6 } } satisfies SessionMessageInfo
@@ -147,7 +149,7 @@ for (const { width, height, mode, scenario } of [
         if (method === "status") {
           if (++reads === 1) return { unavailable: true }
 
-          if (saved && (own ? reads > readsAtSave + 1 : allowLateReady)) ready = true
+          if (saved && (allowLateReady || (own && !cancelInSettings && reads > readsAtSave + 1))) ready = true
 
           return { output: view() }
         }
@@ -230,6 +232,17 @@ for (const { width, height, mode, scenario } of [
       await page.getByText("Пароль не нужен", { exact: true }).click()
       await expect(noPassword).toBeChecked()
       await page.getByRole("button", { name: "Сохранить", exact: true }).click()
+
+      if (cancelInSettings) {
+        await expect.poll(() => saves.length).toBe(1)
+        const cancelContinue = page.getByRole("button", { name: "Отменить продолжение задачи" })
+        await cancelContinue.click()
+        await expect(cancelContinue).toHaveCount(0)
+        await expect(page).toHaveURL(/\/settings\?tab=loginom/)
+        allowLateReady = true
+        await expect.poll(() => ready).toBe(true)
+      }
+
       await expect(page).toHaveURL(new RegExp(id))
     } else {
       const connect = card.getByRole("button", { name: "Подключить публичный стенд" })
@@ -307,7 +320,8 @@ for (const { width, height, mode, scenario } of [
       await expect(page).toHaveURL(sessionHref(id))
     }
 
-    if (cancel) {
+    if (cancel || cancelInSettings) {
+      await expect(page.getByText(`Подключено к ${address}`, { exact: true })).toBeVisible()
       await expect(page.getByText("Подключено", { exact: true })).toHaveCount(2)
       await expect(card).toHaveCount(0)
       expect(captures).toEqual([])
@@ -382,6 +396,56 @@ for (const { width, height, mode, scenario } of [
     } else {
       await expect(pill.getByText("Не подключён", { exact: true })).toBeVisible()
     }
+  })
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`Loginom status follows the composer and general settings at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+
+    const { editor } = await openDraft(page, {
+      name: "Loginom connection status",
+      seed: { locale: "ru" },
+      plugins: [loginomProductPlugin],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.connection" && method === "status")
+          return { output: { ok: true, value: {
+            revision: 0, generation: 0, url: "https://app.loginom.ai/", username: "user", folder: "/user",
+            hasPassword: false, failed: false, state: "unconfigured",
+          } } }
+      },
+    })
+
+    const chip = page.getByRole("button", { name: "Loginom", exact: true })
+    const controls = page.locator('[data-slot="composer-controls"]')
+    const model = controls.locator('[data-action="composer-model"]')
+    await expect(chip).toHaveCount(1)
+    await expect(controls.getByRole("button", { name: "Loginom", exact: true })).toBeVisible()
+    await expect.poll(async () => {
+      const [loginom, selector] = await Promise.all([chip.boundingBox(), model.boundingBox()])
+
+      return !!loginom && !!selector && loginom.x + loginom.width <= selector.x
+    }).toBe(true)
+
+    await page.goto("/settings")
+    const settings = page.getByTestId("settings-screen")
+    await expect(settings).toBeVisible()
+    await expect(editor).toHaveCount(0)
+    await expect(chip).toHaveCount(1)
+    await expect(chip.getByText("Не подключён", { exact: true })).toBeInViewport({ ratio: 1 })
+    await expect.poll(async () => {
+      const [loginom, screen] = await Promise.all([chip.boundingBox(), settings.boundingBox()])
+
+      return !!loginom && !!screen && loginom.y < screen.y && loginom.x >= screen.x + screen.width / 2
+    }).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-settings-${viewport.width}.png`) })
+    await chip.click()
+    const connection = page.getByRole("dialog", { name: "Loginom", exact: true })
+    await expect(connection.getByText("https://app.loginom.ai/", { exact: true })).toBeVisible()
+    await expect(connection.getByText("/user", { exact: true })).toBeVisible()
+    await page.goBack()
+    await expect(controls.getByRole("button", { name: "Loginom", exact: true })).toBeVisible()
+    await expect(chip).toHaveCount(1)
   })
 }
 

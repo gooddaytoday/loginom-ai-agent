@@ -254,6 +254,7 @@
         "packages/app/e2e/regression/settings.spec.ts", "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/loginom-settings.ts",
         "packages/app/src/composer/composer.tsx", "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
+        "packages/app/src/shell/shell.tsx",
         "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
         "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
         "packages/core/src/session/error.ts", "packages/core/src/session/inbox.ts", "packages/core/src/session/session.ts",

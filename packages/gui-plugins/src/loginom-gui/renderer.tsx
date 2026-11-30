@@ -10,7 +10,7 @@ import {
   BuiltinProviderSetup,
   BuiltinSlot,
   ComposerAddItem,
-  Page as PluginPage,
+  Page,
   QuestionRenderer,
   ToolRenderer,
   subscribeBuiltinDeepLinks,
@@ -273,7 +273,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       )
     },
   })
-  ctx.add(PluginPage, {
+  ctx.add(Page, {
     id: "packages",
     get title() {
       return ctx.t("packages.title")
@@ -306,7 +306,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  ctx.add(PluginPage, {
+  ctx.add(Page, {
     id: "catalog",
     nav: {},
     get title() {
@@ -345,6 +345,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   let settingsOpen = false
   let confirmingRecovery = false
   let visibleChips = 0
+  const [composerChips, setComposerChips] = createSignal(0)
 
   type Turn = { session: MountedSession; turnID: string }
 
@@ -352,15 +353,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   type Client = NonNullable<ReturnType<typeof client>>
 
-  type Intent = { client: Client } & (SettingsOrigin | { source: "card"; turn: Turn } | { source: "pill" })
+  type Intent = { client: Client } & (
+    | { source: "settings" | "card"; turn: Turn | undefined }
+    | Extract<SettingsOrigin, { source: "picker" }>
+    | { source: "pill" }
+  )
 
   const [intent, setIntent] = createSignal<Intent>()
 
+  function cancelContinuation() {
+    setIntent((action) => action && "turn" in action ? { ...action, turn: undefined } : action)
+  }
+
   const hasContinuation = (turn?: Turn) => {
     const action = intent()
+    const pending = action && "turn" in action ? action.turn : undefined
 
-    return turn && action && "turn" in action && action.turn.session.key === turn.session.key &&
-      action.turn.turnID === turn.turnID
+    return turn && pending && pending.session.key === turn.session.key && pending.turnID === turn.turnID
   }
 
   const settingsOrigin = () => intent()?.source === "settings" || intent()?.source === "picker"
@@ -415,7 +424,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       if (action.source === "picker") action.reopen()
     }
 
-    if ("turn" in action) void resume(action.client, action.turn)
+    if ("turn" in action && action.turn) void resume(action.client, action.turn)
   }
 
   async function resume(target: Client, turn: Turn) {
@@ -492,8 +501,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Settings
           service={service}
           onRecover={recover}
-          canCancelContinue={() => intent()?.source === "settings" && (page().checking || page().awaitingActivation)}
-          onCancelContinue={() => setIntent(undefined)}
+          canCancelContinue={() => {
+            const action = intent()
+
+            return action?.source === "settings" && !!action.turn && (page().checking || page().awaitingActivation)
+          }}
+          onCancelContinue={cancelContinuation}
           onOpen={() => {
             settingsOpen = true
 
@@ -566,7 +579,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         </Show>
         <Show when={hasContinuation(props.turn) && (page().checking || page().awaitingActivation)}>
           <div>
-            <ctx.ui.Button onClick={() => setIntent(undefined)}>{ctx.t("cancelContinue")}</ctx.ui.Button>
+            <ctx.ui.Button onClick={cancelContinuation}>{ctx.t("cancelContinue")}</ctx.ui.Button>
           </div>
         </Show>
         <Show
@@ -625,7 +638,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
-  function ConnectionChip() {
+  function ConnectionChip(props: { placement: "top-start" | "bottom-end" }) {
     const [open, setOpen] = createSignal(false)
     const direct = () => !page().connected && (publicStand() || savedServer())
 
@@ -638,7 +651,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     return (
       <Popover
         open={open()}
-        placement="top-start"
+        placement={props.placement}
         gutter={8}
         onOpenChange={(value) => {
           setOpen(value)
@@ -687,11 +700,27 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     )
   }
 
-  ctx.add(BuiltinSlot, {
-    at: "composer.model.after",
-    render: () => (
+  function ComposerConnectionChip() {
+    setComposerChips((count) => count + 1)
+    onCleanup(() => setComposerChips((count) => count - 1))
+
+    return (
       <Show when={client() && (!current() || matches(current()))}>
-        <ConnectionChip />
+        <ConnectionChip placement="top-start" />
+      </Show>
+    )
+  }
+
+  ctx.add(BuiltinSlot, {
+    at: "composer.model.before",
+    render: () => <ComposerConnectionChip />,
+  })
+
+  ctx.add(BuiltinSlot, {
+    at: "window.header.end",
+    render: () => (
+      <Show when={client() && composerChips() === 0}>
+        <ConnectionChip placement="bottom-end" />
       </Show>
     ),
   })
@@ -741,7 +770,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   }
 
-  ctx.add(PluginPage, {
+  ctx.add(Page, {
     id: "dashboard",
     get title() {
       return ctx.t("dashboard")

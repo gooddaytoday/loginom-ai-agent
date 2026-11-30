@@ -136,6 +136,9 @@ export function Composer(props: {
         toolbar={props.toolbar}
         modelControl={
           <>
+            <Show when={host}>
+              <PluginSlot at="composer.model.before" input={{}} />
+            </Show>
             <ComposerModelControl
               loading={props.model.model.loading}
               preview={!!props.model.model.preview}
@@ -147,9 +150,6 @@ export function Composer(props: {
               onClose={props.model.restoreFocus}
               onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
             />
-            <Show when={host}>
-              <PluginSlot at="composer.model.after" input={{}} />
-            </Show>
           </>
         }
       />
