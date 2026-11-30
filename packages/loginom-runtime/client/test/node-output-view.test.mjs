@@ -88,6 +88,23 @@ test('detail stores one copy of all delivered rows when they fit without the ten
  assert.ok(loginomMetadataBytes(metadata)<=LOGINOM_METADATA_MAX_BYTES);
 });
 
+test('all 30 delivered rows fit beside both port summaries before optional previews',()=>{
+ const first=makeReceipt({values:Array.from({length:30},(_,index)=>'a'+index+'я'.repeat(165))});
+ const second=makeReceipt({portGuid:'second',values:Array.from({length:30},(_,index)=>'b'+index+'я'.repeat(165))});
+ first.outcome.output.output.ports.push({...readPort(second),port:1});
+ const reply=nodeResultReply(first,options);
+ const [delivered]=JSON.parse(reply.content[0].text).output.ports;
+ assert.equal(delivered.sample.length,30);
+ const metadata=withLoginomMetadata(reply,{receipt:project(first)})._meta.loginom;
+ const [main,other]=metadata.ports;
+ assert.deepEqual(main.details.delivered,{kind:'rows',rows:delivered.sample});
+ assert.equal(main.preview,undefined);
+ assert.equal(other.guid,'second');
+ assert.equal(other.rowCount,30);
+ assert.deepEqual(other.details.delivered,{kind:'unavailable',reason:'projection_limit'});
+ assert.ok(loginomMetadataBytes(metadata)<=LOGINOM_METADATA_MAX_BYTES);
+});
+
 test('the shared budget never presents a shortened or dropped table as the original delivered rows',()=>{
  const manualEdits={edits:[{kind:'node_renamed',guid:'node',from:'Item',to:'я'.repeat(1800)}],omitted:0};
  const savedPackageGraph={saveOperationId:'save',packagePath:'я'.repeat(3200),status:'unavailable'};
@@ -104,13 +121,29 @@ test('the shared budget never presents a shortened or dropped table as the origi
  }
 });
 
-test('detail does not expose redacted cells',()=>{
- const receipt=makeReceipt({values:['row 0']});
- readPort(receipt).schema[0].name='password';
- const metadata=project(receipt);
- assert.deepEqual(metadata.ports[0].details.delivered,{kind:'unavailable',reason:'rows_redacted'});
- assert.equal(metadata.ports[0].preview.sample[0][0].value,'[redacted]');
- assert.ok(!JSON.stringify(metadata).includes('row 0'));
+test('expanded rows and the stored preview share credential masking without changing NULL',()=>{
+ for(const name of ['password','cookie','accessKey']){
+  const receipt=makeReceipt({values:['opaque value',null]});
+  const port=readPort(receipt);
+  port.schema[0].name=name;
+  const metadata=project(receipt);
+  assert.deepEqual(metadata.ports[0].details.delivered,{kind:'unavailable',reason:'rows_redacted'});
+  const preview=metadata.ports[0].preview.sample;
+  const expanded=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output:port},createRedactor());
+  assert.equal(preview[0][0].value,'[redacted]');
+  assert.equal(preview[1][0].is_null,true);
+  assert.deepEqual(preview.map(row=>row[0].value),expanded.rows.map(row=>row[0].value));
+  assert.ok(!JSON.stringify(metadata).includes('opaque value'));
+ }
+});
+
+test('rereading rejects reordered columns rather than pairing values with old headers',()=>{
+ const port=readPort(makeReceipt({values:['left']}));
+ port.schema.push({index:1,name:'second',label:'Second',type:'string'});
+ port.sample[0].push(makeCell('right'));
+ const output={...port,schema:[...port.schema].reverse().map((column,index)=>({...column,index})),sample:[[...port.sample[0]].reverse()]};
+ assert.equal(sampleFromReceipt(port,{verified:true,cleanup_complete:true,output},createRedactor()),null);
+ assert.deepEqual(JSON.parse(JSON.stringify(sampleFromReceipt(port,{verified:true,cleanup_complete:true,output:port},createRedactor()).rows)),port.sample);
 });
 
 test('before and after uses the confirmed linked input, not a neighbouring receipt',()=>{

@@ -34,7 +34,7 @@ import { dockTools } from "./dock"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
-import { nodeOutputRpc, readNodeOutput } from "./node-output"
+import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
@@ -174,7 +174,7 @@ const permission = {
 
 export const pluginID = "loginom.product"
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+export default (ownsSession: (sessionID: string) => Promise<boolean>, readMessage: ReadNodeOutputMessage) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
     const readInstructions = async () => {
@@ -678,10 +678,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(nodeOutputRpc, {
-      sample: (value) => readNodeOutput(async (input) => {
-        if (!(await ownsSession(input.sessionID))) return []
-        return ctx.session.context(input)
-      }, value),
+      sample: (value) => readNodeOutput(async (input) =>
+        (await ownsSession(input.sessionID)) ? readMessage(input) : undefined, value),
     })
     await ctx.rpc.register(packageStateRpc, {
       snapshot: async (value, call) => {

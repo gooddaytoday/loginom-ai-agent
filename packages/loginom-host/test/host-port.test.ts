@@ -603,7 +603,8 @@ test("a killed runtime requires an explicit prepare before the next scenario cal
   }
 }, 15000)
 
-test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch"])(
+test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch",
+  "strict-sample-cleanup", "desktop-sample-cleanup"])(
   "a chat runtime restarts at most twice in one turn: %s",
   async (exitAt) => {
     const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
@@ -638,6 +639,9 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
       if (m.operation !== 'call') return;
       const action = m.input.arguments.action;
+      if (action === 'sample-cleanup') {
+        process.send({id:m.id,error:'LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED'}); return;
+      }
       appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ action }) + '\\n');
       if (action === 'kill') {
         if (${JSON.stringify(exitAt)} === 'disconnect-before-exit') {
@@ -667,8 +671,8 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       resources,
       codec: credentials("linux"),
       environment: {},
-      strictRecovery: exitAt === "strict-before-dispatch",
-      desktopWriteOutcomes: exitAt === "desktop-before-dispatch",
+      strictRecovery: exitAt.startsWith("strict-"),
+      desktopWriteOutcomes: exitAt.startsWith("desktop-"),
     })
     const requests = new EventEmitter()
     const replies = new EventEmitter()
@@ -728,6 +732,18 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       await waitForKnowledge(host)
       expect(await client.request("acquire", { run: "one", session: "chat" })).toEqual({ generation: 1 })
       await prepareRun(client, "one")
+      if (exitAt.endsWith("sample-cleanup")) {
+        const chat = createHash("sha256").update("chat").digest("hex")
+        const runtime = await host.runtime(1, chat)
+        await expect(call("one", "sample-cleanup")).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
+        expect(await Bun.file(calls).exists()).toBe(false)
+        expect(host.journal.pending()).toEqual([])
+        if (host.writes) expect(host.writes.find(chat)).toMatchObject({ status: "not_applied" })
+        await client.request("release", { run: "one" })
+        expect(await client.request("acquire", { run: "next", session: "chat" })).toEqual({ generation: 1 })
+        expect(await host.runtime(1, chat)).toBe(runtime)
+        return
+      }
       if (exitAt === "desktop-before-dispatch") {
         admission.exit = true
         await expect(call("one", "finish")).rejects.toThrow("LOGINOM_WRITE_NOT_DISPATCHED")

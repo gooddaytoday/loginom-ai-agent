@@ -108,9 +108,10 @@
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
         "packages/app/src/runtime/server/data.test.ts", "packages/core/src/config.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
-        "packages/server/test/loginom-model-server.test.ts"
+        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
       ],
       "notes": {
+        "packages/core/src/plugin/product.ts": "C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that model discovery and direct saves omit identifiers containing an echoed server secret."
       }
     },

@@ -22,6 +22,7 @@ import { createProtectedOperation } from "./protected-operation.mjs"
 import { withLoginomMetadata } from "../client/lib/loginom-feed-metadata.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
+const sampleCleanupUnconfirmed = Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
 process.umask(0o077)
 const state = {
   starting: false,
@@ -103,9 +104,18 @@ const send = (message, disconnect = false) => {
 function close(deadline) {
   if (state.closing) return state.closing
   state.controller?.abort()
+  state.nodeOutput?.controller.abort()
   state.startupController.abort(Error("LOGINOM_HOST_CLOSED"))
   state.closing = closeManagedResources(state, requests, { deadline })
   return state.closing
+}
+async function yieldNodeOutput() {
+  const sample = state.nodeOutput
+  if (sample) {
+    sample.controller.abort()
+    await sample.pending.catch(() => undefined)
+  }
+  if (state.bridge.hasUnconfirmedNodeOutputCleanup()) throw sampleCleanupUnconfirmed
 }
 const stop = (exitCode = 0) => {
   if (state.stopping) return
@@ -319,6 +329,7 @@ async function handle(message) {
       state.windowPage ??= authenticated.page
       state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport, nodeOutputSecrets: knownSecrets,
+        nodeOutputPages: () => authenticated.context.pages(),
         protectOperation: state.protectedOperation.begin,
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
@@ -425,18 +436,26 @@ async function handle(message) {
     }
     if (message.operation === "write-outcome.prepare") {
       if (state.controller) throw Error("LOGINOM_CALL_BUSY")
-      const { writeIntent } = await import("../client/lib/write-outcome.mjs")
-      const pair = message.input.packageArtifact
-      const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
-      const workspace = state.session.metadata.workspacePreparation?.state
-      const intent = writeIntent(message.input, workspace, {
-        owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
-      })
-      if (intent.effect === "save") {
-        const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-        intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+      const controller = new AbortController()
+      state.controller = controller
+      try {
+        await yieldNodeOutput()
+        controller.signal.throwIfAborted()
+        const { writeIntent } = await import("../client/lib/write-outcome.mjs")
+        const pair = message.input.packageArtifact
+        const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
+        const workspace = state.session.metadata.workspacePreparation?.state
+        const intent = writeIntent(message.input, workspace, {
+          owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
+        })
+        if (intent.effect === "save") {
+          const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
+          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+        }
+        send({ id: message.id, result: intent })
+      } finally {
+        state.controller = undefined
       }
-      send({ id: message.id, result: intent })
       return
     }
     if (message.operation === "write-outcome.readback") {
@@ -452,6 +471,7 @@ async function handle(message) {
         if (message.input?.generation !== state.owner.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
         if (message.input.origin !== state.owner.origin) throw Error("DASHBOARD_ORIGIN_MISMATCH")
       }
+      if (state.bridge.hasUnconfirmedNodeOutputCleanup()) throw sampleCleanupUnconfirmed
       if (state.controller || state.nodeOutput) throw Error("LOGINOM_REQUEST_INVALID")
       const controller = new AbortController()
       state.controller = controller
@@ -475,7 +495,7 @@ async function handle(message) {
       return
     }
     if (message.operation === "packageState") {
-      if (state.controller || state.nodeOutput || state.bridge.hasActiveWork()) {
+      if (state.controller || state.nodeOutput || state.bridge.hasUnconfirmedNodeOutputCleanup() || state.bridge.hasActiveWork()) {
         send({ id: message.id, result: await state.bridge.packageState(state.browser, true) })
         return
       }
@@ -528,16 +548,17 @@ async function handle(message) {
       return
     }
     if (message.operation === "nodeOutput") {
-      if (state.controller || state.nodeOutput || state.placingWindow || state.packageStateRead
+      if (state.controller || state.nodeOutput || state.bridge.hasUnconfirmedNodeOutputCleanup() || state.placingWindow || state.packageStateRead
         || state.protectedOperation.snapshot()?.active || message.input?.generation !== state.owner.generation) {
         send({ id: message.id, result: null })
         return
       }
-      const pending = Promise.resolve(state.bridge.readNodeOutput(message.input))
-      state.nodeOutput = pending
+      const controller = new AbortController()
+      const pending = Promise.resolve(state.bridge.readNodeOutput(message.input, controller.signal))
+      state.nodeOutput = { controller, pending }
       try {
         const result = await pending
-        send({ id: message.id, result: state.controller || state.closing ? null : result })
+        send({ id: message.id, result: controller.signal.aborted || state.closing ? null : result })
       } finally {
         state.nodeOutput = undefined
       }
@@ -554,7 +575,7 @@ async function handle(message) {
         send({ id: message.id, result: "owner_lost" })
         return
       }
-      if (state.controller || state.nodeOutput) {
+      if (state.controller || state.nodeOutput || state.bridge.hasUnconfirmedNodeOutputCleanup()) {
         send({ id: message.id, result: { state: "busy", retryAvailable: false } })
         return
       }
@@ -577,10 +598,8 @@ async function handle(message) {
       ? state.protectedOperation.subscribe(busy => send({ id: message.id, progress: { busy } }))
       : undefined
     try {
-      if (state.nodeOutput) {
-        await state.nodeOutput.catch(() => undefined)
-        controller.signal.throwIfAborted()
-      }
+      await yieldNodeOutput()
+      controller.signal.throwIfAborted()
       // Allow the bounded owned read and cleanup to return before the outer IPC
       // deadlines. Other tools retain room for a 60-second dock_node_wait.
       const options = {
@@ -646,7 +665,9 @@ async function handle(message) {
     }
     if (message.operation === "start" && error?.message === "LOGINOM_RUNTIME_CLEANUP_FAILED")
       state.startupCleanupFailed = true
-    const code = /^(?:LOGINOM|DASHBOARD)_[A-Z_]+$/.test(error?.message ?? "") ? error.message : "LOGINOM_RUNTIME_FAILED"
+    const code = error === sampleCleanupUnconfirmed ? error.message
+      : error?.message !== sampleCleanupUnconfirmed.message && /^(?:LOGINOM|DASHBOARD)_[A-Z_]+$/.test(error?.message ?? "")
+        ? error.message : "LOGINOM_RUNTIME_FAILED"
     send({ id: message.id, ...(artifactFailure(error) ?? { error: code }),
       ...(message.operation === "close" && code === "LOGINOM_RUNTIME_CLEANUP_FAILED" && error.audit_error
         ? { audit_error: error.audit_error } : {}),

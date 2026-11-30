@@ -96,7 +96,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, presentNodeReply, protectOperation, nodeOutputSecrets } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, presentNodeReply, protectOperation, nodeOutputSecrets, nodeOutputPages } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -285,7 +285,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         },
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
-        browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,
+        browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,nodeOutputPages,
         ...(userProfile ? { probePreparedPage } : {}),
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
@@ -1010,10 +1010,11 @@ export async function createBridge(config, session, { browserTransport: managedB
       return presentDeliveredNode(delivered,request.params.name);
     });
     return { server, catalog,
-      readNodeOutput(receipt) {
+      readNodeOutput(receipt,signal) {
         if(shutdownStarted||!nodeOutputRedactor||!userProfile||recovery.unsettled()||clipboardUncertain||heldLeases.size)return null;
-        return actionRuntime?.readNodeOutput(receipt)??null;
+        return actionRuntime?.readNodeOutput(receipt,signal)??null;
       },
+      hasUnconfirmedNodeOutputCleanup: () => actionRuntime?.hasUnconfirmedNodeOutputCleanup() === true,
       packageState(context, busy) {
         return readPackageState(context, lastConfirmedSave, busy);
       },

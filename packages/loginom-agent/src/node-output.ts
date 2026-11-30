@@ -1,15 +1,19 @@
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
-import type { Plugin } from "@opencode/plugin"
 import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Schema } from "effect"
 import { LoginomMetadata } from "./loginom-metadata"
 
 const Request = Schema.Struct({
   sessionID: Session.ID,
-  messageID: Schema.NonEmptyString,
+  messageID: SessionMessage.ID,
   toolCallID: Schema.NonEmptyString,
   port: Schema.Int,
 })
+
+export type ReadNodeOutputMessage = (
+  input: Pick<typeof Request.Type, "sessionID" | "messageID">,
+) => Promise<SessionMessage.Info | undefined>
 
 export const nodeOutputRpc = {
   id: "loginom.node-output",
@@ -56,15 +60,14 @@ function isNodeOutputTool(name: string) {
 }
 
 export async function readNodeOutput(
-  context: Plugin.Context["session"]["context"],
+  lookup: ReadNodeOutputMessage,
   value: unknown,
   read = LoginomHost.readNodeOutput,
 ) {
   const unavailable = { kind: "unavailable", reason: "historical_only" }
   if (!Schema.is(Request)(value)) return unavailable
-  const messages = await context({ sessionID: value.sessionID }).catch(() => [])
-  const message = messages.find((item) => item.type === "assistant" && item.id === value.messageID)
-  if (message?.type !== "assistant") return unavailable
+  const message = await lookup({ sessionID: value.sessionID, messageID: value.messageID }).catch(() => undefined)
+  if (message?.type !== "assistant" || message.id !== value.messageID) return unavailable
   const call = message.content.find((part) => part.type === "tool" && part.id === value.toolCallID)
   if (call?.type !== "tool" || !isNodeOutputTool(call.name) || call.state.status === "streaming" || call.state.status === "running")
     return unavailable

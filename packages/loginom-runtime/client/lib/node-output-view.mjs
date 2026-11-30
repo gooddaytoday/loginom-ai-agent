@@ -10,10 +10,9 @@ export function confirmedTablePort(port,executionId) {
 }
 
 export function sensitiveOutputColumn(column) {
- const name=`${column.name} ${column.label}`;
- const words=name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2');
- return /password|passwd|secret|token|api.?key|access.?key|authorization|cookie|private.?key|пароль|токен|credential/i.test(name)
-  ||/(?:^|[^\p{L}\p{N}])(?:pwd|pass|ключ)(?=$|[^\p{L}\p{N}])/iu.test(words);
+ return [column.name,column.label].some(name=>typeof name==='string'
+  &&/(?:^|[^\p{L}\p{N}])(?:(?:(?:api|access|private)[\s_-]?key|secret|token|password|passwd|authorization|cookie|credential)s?|pwd|pass|пароль|токен|ключ[\s_-]+(?:api|доступа))(?=$|[^\p{L}\p{N}])/iu
+   .test(name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2')));
 }
 
 export function redactOutputRows(rows,schema,redactor) {
@@ -34,6 +33,7 @@ export function sampleFromReceipt(port,result,redactor) {
  const output=result?.output;
  if(result?.verified!==true||result.cleanup_complete!==true||!confirmedTablePort(output,port.execution_id)
   ||output.port_guid!==port.port_guid||output.port!==port.port||output.row_count!==port.row_count)return null;
+ if(output.schema.some((column,index)=>column.name!==port.schema[index]?.name))return null;
  try{alignReadSchema(output.schema,port.schema);}catch{return null;}
  const rows=redactOutputRows(output.sample,output.schema,redactor);
  if(!rows)return null;

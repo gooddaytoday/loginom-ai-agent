@@ -24,7 +24,7 @@ import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspa
 import { createObservationPages } from './observation-pages.mjs';
 import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
-import {makeNodePortOutputCode} from './node-port-output.mjs';
+import {cancelNodePortOutput,makeNodePortOutputCode} from './node-port-output.mjs';
 import {readQualityPortOutput} from './quality-moda.mjs';
 import {linkedInputReceipt} from './user-results.mjs';
 import {confirmedTablePort,sampleFromReceipt} from './node-output-view.mjs';
@@ -2245,9 +2245,11 @@ export function parseCapabilityResult(response,{redactor}={}) {
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, protectOperation, nodeOutputRedactor }) {
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, protectOperation, nodeOutputRedactor, nodeOutputPages }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
+  let nextNodeOutputRead=0;
+  let nodeOutputCleanupUnconfirmed=false;
   const executeBrowser=execute;
   execute=async(...args)=>{
     let result;
@@ -3909,8 +3911,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(receipt)return receipt;
       }
     },
-    async readNodeOutput(receipt) {
-      if(!nodeOutputRedactor||running||pending||nodeJobs.unsettled||sourceReads.unsettled||delivery.unsettled)return null;
+    async readNodeOutput(receipt,signal) {
+      if(!nodeOutputRedactor||nodeOutputCleanupUnconfirmed||signal?.aborted||running||pending||nodeJobs.unsettled||sourceReads.unsettled||delivery.unsettled)return null;
       const operation=operations.get(receipt.operationId),outcome=operation?.outcome,node=outcome?.output;
       if(outcome?.status!=='SUCCEEDED'||outcome.cleanup_complete!==true||node?.execution?.status!=='completed'
         ||node.execution.execution_id!==receipt.executionId)return null;
@@ -3919,21 +3921,32 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!witness||witness.request.execution.execution_id!==receipt.executionId)return null;
       const {captureInput,rowOffset,...original}=witness.request;
       const request={...original,sampleRows:100,expectedPortGuid:port.port_guid};
-      const options={origin:targetOrigin,build:targetBuild,deadline:now()+12000};
-      const read=async(code,{timeout=15000}={})=>{
+      const options={origin:targetOrigin,build:targetBuild,deadline:now()+12000,cancelId:++nextNodeOutputRead};
+      const cancel=async()=>cancelNodePortOutput(nodeOutputPages(),witness.binding.document_id,options.cancelId);
+      const abort=()=>{void cancel().catch(()=>undefined);};
+      const dispatch=async(code,{timeout=15000}={})=>{
         const remaining=options.deadline-now();
-        if(remaining<=0)return;
         const response=await execute('async page=>({status:"SUCCEEDED",action_key:"node.output.read",action_revision:"1",operation_id:'
           +JSON.stringify(operation.id)+',phase:"read",effect_possible:false,cleanup_complete:true,trace:[],error:null,output:{value:await ('+code+')(page)}})',{timeout:Math.min(timeout,remaining+3000)});
         return response.output?.value;
       };
+      const read=async(code,settings)=>{
+        if(signal?.aborted||now()>=options.deadline)return;
+        const result=await dispatch(code,settings).catch(()=>undefined);
+        if(result?.cleanup_complete!==true){
+          nodeOutputCleanupUnconfirmed=true;
+          return;
+        }
+        return result;
+      };
       running=true;
+      signal?.addEventListener('abort',abort,{once:true});
       try{
         const result=operation.parameters.target.type==='research.quality'&&request.port===4?
-          await readQualityPortOutput(read,witness.binding,request,options):
+          await readQualityPortOutput(dispatch,witness.binding,request,options,read):
           await read(makeNodePortOutputCode(witness.binding,request,options));
-        return sampleFromReceipt(port,result,nodeOutputRedactor);
-      }finally{running=false;}
+        return signal?.aborted?null:sampleFromReceipt(port,result,nodeOutputRedactor);
+      }finally{signal?.removeEventListener('abort',abort);running=false;}
     },
     nodeApplyWorkflow:id=>nodeJobs.workflow(id),
     waitNodeApply:(id,options)=>sourceReads.has(id)?sourceReads.wait(id,options):nodeJobs.wait(id,options),
@@ -5111,7 +5124,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // recovery mode.
     hasActiveWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     knowsWriteOperation: id => operations.has(id) || auxiliary.has(id) || nodeJobs.has(id),
-    hasUnsettledWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
+    hasUnconfirmedNodeOutputCleanup:()=>nodeOutputCleanupUnconfirmed,
+    hasUnsettledWork:()=>!!(nodeOutputCleanupUnconfirmed||storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     deliverArtifact:(request,options)=>delivery.deliver(request,options),
     deliverPackageArtifact:(request,options)=>delivery.deliver(request,{...options,packageUpload:true}),
     resumeArtifactDelivery:(request,options)=>delivery.resume(request,options),

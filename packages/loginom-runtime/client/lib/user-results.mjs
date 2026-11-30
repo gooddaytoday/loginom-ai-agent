@@ -302,60 +302,84 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const previewKeyBytes = ',"preview":'.length;
   const columns = port => port.schema.map(column => ({index: column.index, name: text(column.name), label: text(column.label),
     type: text(column.type, 128), data_kind: text(column.data_kind, 128)}));
-  for (const {table, port} of tables) {
-    const remaining = Math.min(previewRemaining, blockRemaining - previewKeyBytes);
-    if (remaining <= 0) break;
+  const fits = () => loginomMetadataBytes(result) <= LOGINOM_METADATA_MAX_BYTES;
+  const makePreview = ({table, port}) => {
+    const remaining = Math.min(previewRemaining, LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result) - previewKeyBytes);
+    if (remaining <= 0) return;
     const rows = port.sample ?? [];
-    if (!rows.length && (table.rowCount !== 0 || !port.sample_complete)) continue;
-    const sensitive = port.schema.map(column => [column.name, column.label].some(name => {
-      if (typeof name !== 'string') return false;
-      const words = name.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
-      return /(?:^|[^\p{L}\p{N}])(?:api[\s_-]?key|secret|token|password|pwd|pass|пароль|ключ[\s_-]+(?:api|доступа)|credential)(?=$|[^\p{L}\p{N}])/iu.test(words);
-    }));
+    if (!rows.length && (table.rowCount !== 0 || !port.sample_complete)) return;
+    const redacted = redactOutputRows(rows.slice(0, 10),port.schema,redactor);
+    if (!redacted) return;
     const schema = columns(port);
     const sample = [];
     const preview = {schema, sample, sampleComplete: false};
-    if (loginomMetadataBytes(preview) > remaining) continue;
-    for (const row of rows.slice(0, 10)) {
+    if (loginomMetadataBytes(preview) > remaining) return;
+    for (const row of redacted) {
       if (row.length !== schema.length) break;
-      sample.push(row.map((cell, index) => {
-        if (sensitive[index] && cell.is_null !== true) return {type: text(cell.type, 128), is_null: cell.is_null, value: '[redacted]'};
-        return Object.fromEntries(Object.entries(pick(cell, ['type', 'value', 'decimal', 'representation', 'display_text',
+      sample.push(row.map(cell => Object.fromEntries(Object.entries(pick(cell, ['type', 'value', 'decimal', 'representation', 'display_text',
           'precision', 'is_null', 'timezone', 'cell_type', 'non_finite'])).flatMap(([key, value]) =>
           value === null || ['string', 'number', 'boolean'].includes(typeof value)
-            ? [[key, typeof value === 'string' ? redactor.text(value) : value]] : []));
-      }));
+            ? [[key, value]] : []))));
       if (loginomMetadataBytes(preview) > remaining) { sample.pop(); break; }
     }
-    if (rows.length && !sample.length) continue;
+    if (rows.length && !sample.length) return;
     preview.sampleComplete = port.sample_complete === true && sample.length === rows.length && sample.length === table.rowCount;
-    const previewBytes = loginomMetadataBytes(preview);
-    previewRemaining -= previewBytes;
-    blockRemaining -= previewBytes + previewKeyBytes;
+    return preview;
+  };
+  const storePreview = (table,preview) => {
     table.preview = preview;
-  }
-  if (execution?.status !== 'completed' || receipt.cleanup_complete !== true) return result;
-  const confirmed = tables.filter(({port}) => confirmedTablePort(port, result.executionId));
-  if (!confirmed.length) return result;
-  const fits = () => loginomMetadataBytes(result) <= LOGINOM_METADATA_MAX_BYTES;
+    previewRemaining -= loginomMetadataBytes(preview);
+  };
+  const confirmed = execution?.status === 'completed' && receipt.cleanup_complete === true
+    ? tables.filter(({port}) => confirmedTablePort(port, result.executionId)) : [];
   const configuration = matchingFacts?.configuration ?? receipt.configuration;
   const readback = configuration?.status === 'applied' ? configuration.readback : undefined;
-  result.outputConfiguration = {kind:'unavailable', reason:readback ? 'projection_limit' : 'configuration_not_confirmed'};
-  if (!fits()) delete result.outputConfiguration;
+  if (confirmed.length) {
+    result.outputConfiguration = {kind:'unavailable', reason:readback ? 'projection_limit' : 'configuration_not_confirmed'};
+    if (!fits()) delete result.outputConfiguration;
+  }
 
   for (const {table, port} of confirmed) {
     const rows = port.exact_table?.rows ?? port.sample;
-    const samePreview = isDeepStrictEqual(rows, JSON.parse(JSON.stringify(table.preview?.sample ?? null)));
     const details = {
       delivered:{kind:'unavailable',reason:'projection_limit'},
       ...(rows.length < Math.min(100,port.row_count) && {sampleLimitation:'more_rows_not_delivered'}),
-      ...(!table.preview && {columnsLimitation:'projection_limit'}),
     };
     table.details = details;
     if (!fits()) {
       delete table.details;
       continue;
     }
+  }
+  for (const entry of confirmed) {
+    const {table,port} = entry;
+    const {details} = table;
+    if (!details) continue;
+    const rows = port.exact_table?.rows ?? port.sample;
+    if (loginomMetadataBytes(rows) > LOGINOM_METADATA_MAX_BYTES) continue;
+    const fallback = details.delivered;
+    if (JSON.stringify(rows) !== JSON.stringify(redactOutputRows(rows,port.schema,redactor))) {
+      details.delivered = {kind:'unavailable',reason:'rows_redacted'};
+      if (!fits()) details.delivered = fallback;
+      continue;
+    }
+    const preview = rows.length <= 10 ? makePreview(entry) : undefined;
+    if (preview && isDeepStrictEqual(rows,preview.sample)) {
+      details.delivered = {kind:'preview'};
+      storePreview(table,preview);
+      continue;
+    }
+    details.columns = columns(port);
+    details.delivered = {kind:'rows',rows};
+    if (!fits()) {
+      delete details.columns;
+      details.delivered = fallback;
+    }
+  }
+  for (const {table,port} of confirmed) {
+    const {details} = table;
+    if (!details) continue;
+    const rows = port.exact_table?.rows ?? port.sample;
     const nullColumns = port.schema.flatMap((_,index) => rows.length && rows.every(row=>row[index]?.is_null===true) ? [index] : []);
     if (nullColumns.length) {
       details.nullColumns = nullColumns;
@@ -367,30 +391,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
       details.input = input;
       if (!fits()) delete details.input;
     }
-    if (!table.preview) {
-      details.columns = columns(port);
-      if (fits()) delete details.columnsLimitation;
-      else delete details.columns;
-    }
-    const fallback = details.delivered;
-    if (samePreview) details.delivered = {kind:'preview'};
-    else if (loginomMetadataBytes(rows) <= LOGINOM_METADATA_MAX_BYTES) {
-      const safeRows = JSON.stringify(redactOutputRows(rows,port.schema,redactor)) === JSON.stringify(rows);
-      if (!safeRows) details.delivered = {kind:'unavailable',reason:'rows_redacted'};
-      else {
-        const {preview} = table;
-        delete table.preview;
-        if (preview) details.columns = preview.schema;
-        details.delivered = {kind:'rows',rows};
-        if (!fits() && preview) {
-          table.preview = preview;
-          delete details.columns;
-        }
-      }
-    }
-    if (!fits()) details.delivered = fallback;
   }
-  if (readback) {
+  if (confirmed.length && readback) {
     const fallback = result.outputConfiguration;
     const safe = redactor.redact(readback,{preserveJsonText:true});
     if (safe?.type !== 'redaction_failure') {
@@ -398,6 +400,20 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
       if (!fits()) {
         if (fallback) result.outputConfiguration = fallback;
         else delete result.outputConfiguration;
+      }
+    }
+  }
+  for (const entry of tables) {
+    const {table,port} = entry;
+    if (table.preview || table.details?.delivered.kind === 'rows') continue;
+    const preview = makePreview(entry);
+    if (preview) storePreview(table,preview);
+    else if (table.details) {
+      table.details.columns = columns(port);
+      if (!fits()) {
+        delete table.details.columns;
+        table.details.columnsLimitation = 'projection_limit';
+        if (!fits()) delete table.details.columnsLimitation;
       }
     }
   }

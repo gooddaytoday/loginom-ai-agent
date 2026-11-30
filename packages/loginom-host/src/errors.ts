@@ -10,6 +10,7 @@ const codes = new Set([
   "DASHBOARD_DELETE_UNKNOWN",
   "DASHBOARD_CANCELLED",
   "LOGINOM_RUNTIME_CLEANUP_FAILED",
+  "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED",
   "LOGINOM_REPLY_INVALID",
   "DASHBOARD_INPUT_INVALID",
   "LOGINOM_GENERATION_UNAVAILABLE",
@@ -94,6 +95,7 @@ export function hostError(value: unknown) {
 }
 
 const reasons: Record<string, string> = {
+  LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Не подтверждено освобождение источника образца. До закрытия браузера новые операции недоступны.",
   DASHBOARD_CANCELLED: "Операция dashboard отменена.",
   DASHBOARD_WRITE_UNKNOWN: "Результат публикации неизвестен. Проверьте версию на стенде; повторная запись автоматически не выполняется.",
   DASHBOARD_DELETE_BUSY: "Этот дашборд уже удаляется. Повторите запрос после завершения операции.",

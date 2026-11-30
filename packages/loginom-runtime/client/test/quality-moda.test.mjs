@@ -62,3 +62,14 @@ test('a changed owner after a response never publishes native values and release
  await assert.rejects(f.run(),/owner/);assert.equal(f.stats().requests,1);assert.equal(f.stats().released,2);
  assert.equal(f.context.__loginomDockCollapseNativeV1.last.published,false);
 });
+test('cancelling Quality Moda drains the acquired frames before a subsequent read',async()=>{
+ const {args,context,run,stats}=fixture();let checks=0;
+ args.stable=()=>{if(++checks===3)throw Object.assign(Error('sample cancelled'),{code:'NODE_OUTPUT_SAMPLE_CANCELLED'});};
+ await assert.rejects(run(),{code:'NODE_OUTPUT_SAMPLE_CANCELLED',qualityNativeUncertain:false});
+ assert.deepEqual([stats().requests,stats().released],[1,2]);
+ args.bindingId='next-quality-read';
+ context.__loginomDockCollapseRuntimeV1.binding_id=args.bindingId;
+ args.stable=()=>{};
+ assert.equal((await run()).length,2);
+ assert.deepEqual([stats().requests,stats().released],[3,6]);
+});

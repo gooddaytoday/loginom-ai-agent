@@ -832,6 +832,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: body }, lease.generation)
           }
         } catch (error) {
+          if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
+            if (writes && write) await writes.finish(write, "not_applied")
+            if (recovery.id) {
+              await service.journal.settle(recovery.id, true)
+              run.active.delete(recovery.id)
+            }
+            throw error
+          }
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)
             throw uncertainCall(stepId)

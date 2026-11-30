@@ -26,6 +26,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   const directory = await mkdtemp(join(tmpdir(), "managed-work-entry-"))
   const work = join(directory, "work.json")
   const finishSample = join(directory, "finish-sample")
+  const cancelledSample = join(directory, "cancelled-sample")
   const snapshotRelease = join(directory, "release-snapshot")
   const src = join(directory, "runtime/src")
   const files = {
@@ -164,7 +165,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
        export const admitStartupArtifacts=artifacts.admitStartupArtifacts;
        export const artifactFailure=artifacts.artifactFailure ?? (()=>null);`,
     "runtime/client/lib/bridge.mjs": `
-      import { existsSync, readFileSync } from 'node:fs';
+      import { existsSync, readFileSync, writeFileSync } from 'node:fs';
       import { setTimeout } from 'node:timers/promises';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
       import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
@@ -172,13 +173,21 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       export let protect;
       export async function createBridge(_config, _session, {presentNodeReply, protectOperation}) {
        protect = protectOperation;
+       let cleanupUnconfirmed = false;
        return {
         server: { connect: async () => {} }, close: async () => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
-        hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
-        readNodeOutput: async () => {
-          while (!existsSync(${JSON.stringify(finishSample)})) await setTimeout(5);
+        hasActiveWork: () => work().activeWork, hasUnsettledWork: () => cleanupUnconfirmed || work().unsettledWork,
+        hasUnconfirmedNodeOutputCleanup: () => cleanupUnconfirmed,
+        readNodeOutput: async ({portGuid}, signal) => {
+          const uncertain = portGuid === 'uncertain-port';
+          if (uncertain || !existsSync(${JSON.stringify(finishSample)})) {
+            if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+            if (uncertain) { cleanupUnconfirmed = true; return null; }
+            writeFileSync(${JSON.stringify(cancelledSample)}, '');
+            while (!existsSync(${JSON.stringify(finishSample)})) await setTimeout(5);
+          }
           return { rows: [[{ value: 'sample' }]] };
         },
         async packageState(_context, busy) {
@@ -215,6 +224,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         async listTools() { return { tools: [{ name: 'fixture', inputSchema: { type: 'object' } }, { name: 'dock_node_apply', inputSchema: { type: 'object' } }] }; }
         async callTool(input, _unused, { signal }) {
           if (input.arguments.failAfterDispatch) throw Error('LOGINOM_FILE_CHANGED');
+          if (input.arguments.spoofCleanupRefusal) throw Error('LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED');
           if (input.arguments.afterSample) {
             if (!require('node:fs').existsSync(${JSON.stringify(finishSample)})) throw Error('sample still running');
             return { content: [{ type: 'text', text: 'new turn ran' }] };
@@ -386,6 +396,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .request("call", { name: "fixture", arguments: { afterSample: true } })
       .catch((error: unknown) => error)
     try {
+      const deadline = performance.now() + 2000
+      while (!(await Bun.file(cancelledSample).exists()) && performance.now() < deadline) await Bun.sleep(5)
+      expect(await Bun.file(cancelledSample).exists()).toBe(true)
+      expect(await runtime.request("work")).toMatchObject({ dispatching: true })
       expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
     } finally {
       await Bun.write(finishSample, "")
@@ -446,6 +460,19 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
     expect(await runtime.request("placeWindow", windowBounds)).toBe("moved")
     expect(await runtime.request("showWindow")).toBe(platform)
+    expect(await runtime.request("call", { name: "fixture", arguments: { spoofCleanupRefusal: true } })
+      .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_RUNTIME_FAILED" })
+    const uncertainSample = runtime.request("nodeOutput", { ...nodeOutputRequest, portGuid: "uncertain-port" })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const blocked = await runtime.request("call", { name: "fixture", arguments: { afterSample: true } })
+        .catch((error: unknown) => error)
+      expect(blocked).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    }
+    expect(await uncertainSample).toBeNull()
+    expect(await runtime.request("write-outcome.prepare", { name: "fixture", arguments: {} })
+      .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    expect(await runtime.request("work")).toMatchObject({ unsettledWork: true, dispatching: false })
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
