@@ -166,12 +166,13 @@ export async function downloadPackage(page, { origin, username, signal, path, ma
     const storage = await session.get_FileStorage()
     if (!ownsSession()) return null
     const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead)
+    if (!stream) return null
     try {
       const info = await storage.GetFileInfo(path)
       if (!info) return null
       let size
       try { size = await info.Size } finally { await ReleaseObject(info, true) }
-      if (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes) return null
+      if (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes || await stream.Size !== size) return null
       let encoded = ""
       for (let offset = 0; offset < size; offset += 48 * 1024) {
         if (!ownsSession()) return null
@@ -179,7 +180,7 @@ export async function downloadPackage(page, { origin, username, signal, path, ma
         await stream.ReadBuffer(chunk)
         encoded += btoa(String.fromCharCode(...chunk))
       }
-      return ownsSession() ? encoded : null
+      return await stream.Size === size && ownsSession() ? encoded : null
     } finally {
       await ReleaseObject(stream, true)
     }

@@ -26,6 +26,8 @@ it.live("routes local and stored variables alongside the schema namespace in the
   yield* Effect.promise(() => copyFile(fixture, join(directory, "reference.lgp")))
   const bytes = yield* Effect.promise(() => readFile(fixture))
   const downloads: unknown[] = []
+  let generation = 7
+  let replaceConnectionDuringDownload = false
   const host = scriptedHost()
   yield* Effect.acquireRelease(
     Effect.promise(() => ServiceHost.start({
@@ -33,9 +35,10 @@ it.live("routes local and stored variables alongside the schema namespace in the
       connect: async () => ({
         ...await host.connect(),
         request: async (method, input) => {
-          if (method === "connection.status") return { url: "https://loginom.test/", generation: 7, state: "ready" }
+          if (method === "connection.status") return { url: "https://loginom.test/", generation, state: "ready" }
           expect(method).toBe("packages.download")
           downloads.push(input)
+          if (replaceConnectionDuringDownload) generation++
           return bytes.toString("base64")
         },
       }),
@@ -96,6 +99,11 @@ it.live("routes local and stored variables alongside the schema namespace in the
       .toMatchObject({ type: "rpc.invalid_input" })
     expect(yield* call("loginom.package-variables/stored", selection)).toEqual(local)
     expect(downloads).toEqual([selection])
+    replaceConnectionDuringDownload = true
+    const stale = yield* call("loginom.package-variables/stored", selection, 400)
+    expect(stale).toMatchObject({ type: "unreadable_package" })
+    expect(stale).not.toHaveProperty("output")
+    expect(downloads).toEqual([selection, selection])
     expect(yield* call("loginom.package/schema", { sessionID })).toEqual({ output: { snapshot: null } })
   }).pipe(Effect.provide(locations.get(location)))
 }), 30_000)

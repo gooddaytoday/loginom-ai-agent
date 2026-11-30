@@ -72,6 +72,7 @@ for (const viewport of [
     let generation = 1
     let username = "analyst"
     let holdStatus: Promise<void> | undefined
+    let holdVariables: Promise<void> | undefined
 
     let nextSearchPage = Promise.withResolvers<void>()
     const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
@@ -141,6 +142,7 @@ for (const viewport of [
       if (method === "upload") return answer(entry(copy))
 
       if (method === "stored") {
+        await holdVariables
         const { path } = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
         const populated = path === archive.path
         const usage = { name: "Дата отчёта", kind: "binding", module: "Unit1", branch: [] }
@@ -237,6 +239,19 @@ for (const viewport of [
     const table = page.getByRole("table", { name: "Переменные" })
     const savedSelection = { path: archive.path, generation: 1 }
     expect(calls).not.toContainEqual(savedSelection)
+    const reading = Promise.withResolvers<void>()
+    holdVariables = reading.promise
+    const loadingVariables = page.getByRole("status").filter({ hasText: "Читаем переменные…" })
+
+    await variables.click()
+    await expect(loadingVariables).toBeVisible()
+    await expect.poll(() => calls).toContainEqual(savedSelection)
+    await variables.click()
+    await expect(loadingVariables).toHaveCount(0)
+    await expect(table).toHaveCount(0)
+    holdVariables = undefined
+    reading.resolve()
+
     await variables.click()
     await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
     await expect(table.getByRole("columnheader")).toHaveText(["Имя", "Тип", "Значение", "Где используется"])

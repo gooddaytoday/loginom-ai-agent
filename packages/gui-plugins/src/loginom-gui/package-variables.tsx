@@ -1,46 +1,41 @@
-import type { PackageVariablesSnapshot } from "@loginom-ai-agent/loginom-agent/package-variables"
-import { createLatest, usePlugin } from "@opencode/plugin/gui"
-import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from "solid-js"
+import { usePlugin } from "@opencode/plugin/gui"
+import { createMemo, For, Match, Show, Switch, type JSX } from "solid-js"
 import type definition from "./index"
+import type { VariablesSnapshot, VariablesState } from "./machine"
 
-type Snapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
-
-type Usage = Snapshot["usages"][number]
+type Usage = VariablesSnapshot["usages"][number]
 
 const columns = ["variables.name", "variables.type", "variables.value", "variables.usedIn"] as const
 
 const row = "grid gap-x-4 gap-y-1 px-2 py-2 @min-[36rem]:grid-cols-[1fr_0.8fr_1fr_1.6fr]"
 
 export function PackageVariables(props: {
-  load: (signal: AbortSignal) => Promise<Snapshot | null>
+  state: VariablesState
+  toggle: (open: boolean) => void
   nodeHref?: (usage: Usage) => string | undefined
 }) {
   const ctx = usePlugin<typeof definition>()
-  const [open, setOpen] = createSignal(false)
-
-  const data = createLatest(
-    () => (open() ? props.load : undefined),
-    (load, signal) => load(AbortSignal.any([signal, AbortSignal.timeout(150_000)])),
-  )
+  const ready = () => props.state.kind === "ready" ? props.state.snapshot : undefined
 
   return (
     <details
       class="@container mt-4 border-t border-border-weak-base pt-3"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+      open={props.state.kind !== "closed"}
+      onToggle={(event) => props.toggle(event.currentTarget.open)}
     >
       <summary class="cursor-pointer text-14-medium">{ctx.t("variables.title")}</summary>
-      <Show when={open()}>
+      <Show when={props.state.kind !== "closed"}>
         <div class="mt-3 flex min-w-0 flex-col gap-2 text-13-regular">
           <Switch>
-            <Match when={data.loading}>
+            <Match when={props.state.kind === "loading"}>
               <p role="status" class="text-text-weak">
                 {ctx.t("variables.loading")}
               </p>
             </Match>
-            <Match when={data.error || !data.latest}>
+            <Match when={props.state.kind === "unavailable"}>
               <p class="text-text-weak">{ctx.t("variables.unavailable")}</p>
             </Match>
-            <Match when={data.latest}>
+            <Match when={ready()}>
               {(snapshot) => <VariablesTable snapshot={snapshot()} nodeHref={props.nodeHref} />}
             </Match>
           </Switch>
@@ -50,7 +45,7 @@ export function PackageVariables(props: {
   )
 }
 
-function VariablesTable(props: { snapshot: Snapshot; nodeHref?: (usage: Usage) => string | undefined }) {
+function VariablesTable(props: { snapshot: VariablesSnapshot; nodeHref?: (usage: Usage) => string | undefined }) {
   const ctx = usePlugin<typeof definition>()
   const defaults = createMemo(() => new Map(props.snapshot.defaults?.map(({ name, value }) => [name, value])))
 

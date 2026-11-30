@@ -188,15 +188,15 @@ export const connectionSettings = {
   },
 }
 
-async function connectionView() {
-  const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
+async function connectionView(signal?: AbortSignal) {
+  const view = Option.getOrUndefined(decodeView(await request("connection.status", {}, undefined, signal)))
   if (!view) throw new Error("LOGINOM_REPLY_INVALID")
   return view
 }
 
 export const packageFolders = {
-  async generation() {
-    const view = await connectionView()
+  async generation(signal?: AbortSignal) {
+    const view = await connectionView(signal)
     const reason = packageConnectionError(view)
     if (reason) throw Error(reason)
     return view.generation
@@ -217,10 +217,15 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-export async function readStoredPackage(input: ReadStoredPackage, signal: AbortSignal) {
+export async function assertPackageGeneration(expected: number, signal: AbortSignal) {
   signal.throwIfAborted()
-  const generation = await packageFolders.generation()
-  if (generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+  const generation = await packageFolders.generation(signal)
+  signal.throwIfAborted()
+  if (generation !== expected) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+}
+
+export async function readStoredPackage(input: ReadStoredPackage, signal: AbortSignal) {
+  await assertPackageGeneration(input.generation, signal)
   const reply = await request("packages.download", input, 145_000, signal)
   signal.throwIfAborted()
   return decodeStoredPackage(reply)

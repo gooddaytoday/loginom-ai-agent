@@ -1,8 +1,10 @@
+import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { createKeyed, type Context } from "@opencode/plugin/gui"
 import { createSignal, onCleanup, type Accessor } from "solid-js"
 import type { PackageSelection, RemotePackageSelection } from "./contract"
+import { initialVariables, transitionVariables, type VariablesSnapshot, type VariablesState } from "./machine"
 import { packageConnection, samePackageConnection } from "./package-rpc"
-import { loginomServer } from "./server"
+import { loginomLocation, loginomServer } from "./server"
 
 export function watchPackageSelection(
   ctx: Context,
@@ -77,5 +79,64 @@ export function watchPackageSelection(
       return entry?.kind === "file" || entry === confirmed() ? entry : undefined
     },
     verify,
+  }
+}
+
+export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof watchPackageSelection>) {
+  const [state, setState] = createSignal<VariablesState>(initialVariables)
+
+  const remote = () => {
+    const entry = guard.visible()
+
+    return entry?.kind === "loginom" ? entry : undefined
+  }
+
+  function close() {
+    const previous = state()
+
+    setState((current) => transitionVariables(current, { type: "close" }))
+
+    if (previous.kind === "loading") previous.attempt.abort()
+  }
+
+  createKeyed(remote, () => onCleanup(close))
+
+  async function load(entry: RemotePackageSelection, signal: AbortSignal) {
+    if (!(await guard.verify(entry, signal))) return null
+    const server = ctx.servers.get(entry.connection.server)
+
+    if (!server) return null
+    const location = await loginomLocation(server, signal)
+
+    const { snapshot } = await server.client.rpc(packageVariablesRpc).stored(
+      { path: entry.package.path, generation: entry.connection.generation },
+      { location, signal },
+    )
+
+    return snapshot
+  }
+
+  return {
+    state(entry: RemotePackageSelection) {
+      const current = state()
+
+      return current.kind !== "closed" && current.entry === entry ? current : initialVariables
+    },
+    toggle(entry: RemotePackageSelection, open: boolean) {
+      if (remote() !== entry) return
+
+      if (!open) return close()
+
+      if (state().kind !== "closed") return
+      const attempt = new AbortController()
+
+      setState((current) => transitionVariables(current, { type: "open", entry, attempt }))
+      const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(150_000)])
+
+      const settle = (snapshot: VariablesSnapshot | null) =>
+        setState((current) => transitionVariables(current, { type: "settled", attempt, snapshot }))
+
+      void load(entry, signal).then(settle, () => settle(null))
+    },
   }
 }

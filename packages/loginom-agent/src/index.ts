@@ -659,7 +659,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           const bytes = await ServiceHost.readStoredPackage(input, call.signal)
           const { extractPackageVariables } = await import("@loginom-ai-agent/loginom-host/package-docs/extract")
           const snapshot = await extractPackageVariables(bytes)
-          call.signal.throwIfAborted()
+          await ServiceHost.assertPackageGeneration(input.generation, call.signal)
           return { snapshot }
         } catch {
           call.signal.throwIfAborted()

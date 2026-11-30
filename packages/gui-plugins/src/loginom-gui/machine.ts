@@ -1,3 +1,4 @@
+import type { PackageVariablesSnapshot } from "@loginom-ai-agent/loginom-agent/package-variables"
 import {
   Address,
   type Candidate,
@@ -8,7 +9,38 @@ import {
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Schema } from "effect"
+import type { RemotePackageSelection } from "./contract"
 import type { Package } from "./package-model"
+
+export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
+
+export type VariablesState =
+  | { kind: "closed" }
+  | { kind: "loading"; entry: RemotePackageSelection; attempt: AbortController }
+  | { kind: "ready"; entry: RemotePackageSelection; snapshot: VariablesSnapshot }
+  | { kind: "unavailable"; entry: RemotePackageSelection }
+
+export const initialVariables: VariablesState = { kind: "closed" }
+
+type VariablesEvent =
+  | { type: "open"; entry: RemotePackageSelection; attempt: AbortController }
+  | { type: "close" }
+  | { type: "settled"; attempt: AbortController; snapshot: VariablesSnapshot | null }
+
+export function transitionVariables(state: VariablesState, event: VariablesEvent): VariablesState {
+  switch (event.type) {
+    case "open":
+      return state.kind === "closed" ? { kind: "loading", entry: event.entry, attempt: event.attempt } : state
+    case "close":
+      return initialVariables
+    case "settled":
+      if (state.kind !== "loading" || state.attempt !== event.attempt) return state
+
+      return event.snapshot
+        ? { kind: "ready", entry: state.entry, snapshot: event.snapshot }
+        : { kind: "unavailable", entry: state.entry }
+  }
+}
 
 export type UploadFailure = "invalidFile" | "fileTooLarge" | "nameTaken" | "sessionLimit" | "uploadFailed" | "uploadUncertain"
 

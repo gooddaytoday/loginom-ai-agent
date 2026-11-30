@@ -21,6 +21,7 @@ test("a package download reads exactly the selected .lgp in read-only mode and r
   const info = { Size: bytes.length }
   let offset = 0
   const stream = {
+    Size: bytes.length,
     ReadBuffer(chunk) {
       chunk.set(bytes.subarray(offset, offset + chunk.length))
       offset += chunk.length
@@ -37,6 +38,37 @@ test("a package download reads exactly the selected .lgp in read-only mode and r
   await assert.rejects(downloadPackage(browser.page, { ...input, maxBytes: bytes.length - 1 }),
     { message: "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE" })
   assert.deepEqual(browser.released, [info, stream, info, stream])
+})
+
+test("a package download rejects metadata that would truncate the opened file", async () => {
+  const browser = fixture()
+  const info = { Size: 5 }
+  const stream = {
+    Size: 12,
+    ReadBuffer(chunk) { chunk.fill(1) },
+  }
+  browser.storage.OpenFile = () => stream
+  browser.storage.GetFileInfo = () => info
+  await assert.rejects(downloadPackage(browser.page, { origin, username, path: "/common/Report.lgp", maxBytes: 16 }),
+    { message: "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE" })
+  assert.deepEqual(browser.released, [info, stream])
+})
+
+test("a package download fails if the opened stream shrinks during the read", async () => {
+  const browser = fixture()
+  const info = { Size: 12 }
+  const stream = {
+    Size: 12,
+    ReadBuffer(chunk) {
+      chunk.fill(1, 0, 5)
+      this.Size = 5
+    },
+  }
+  browser.storage.OpenFile = () => stream
+  browser.storage.GetFileInfo = () => info
+  await assert.rejects(downloadPackage(browser.page, { origin, username, path: "/common/Report.lgp", maxBytes: 16 }),
+    { message: "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE" })
+  assert.deepEqual(browser.released, [info, stream])
 })
 
 test("uploads exact bytes as a copy and never overwrites an existing package", async () => {

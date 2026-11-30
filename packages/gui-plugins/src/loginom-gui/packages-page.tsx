@@ -1,38 +1,22 @@
 import { usePlugin } from "@opencode/plugin/gui"
-import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { For, Match, Show, Switch } from "solid-js"
-import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
+import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
+import type { watchPackageVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
-import { loginomLocation } from "./server"
 
 export default function Packages(props: {
   selected?: PackageSelection
   actions: readonly PackageAction[]
   choose: () => void
   upload: (file?: File) => void
-  verify: (entry: RemotePackageSelection, signal: AbortSignal) => Promise<boolean>
+  variables: ReturnType<typeof watchPackageVariables>
   run: (action: PackageAction, entry: Extract<PackageSelection, { kind: "loginom" }>) => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const local = () => props.selected?.kind === "file" ? props.selected.file : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
-
-  async function loadVariables(entry: RemotePackageSelection, signal: AbortSignal) {
-    if (!(await props.verify(entry, signal))) return null
-    const server = ctx.servers.get(entry.connection.server)
-
-    if (!server) return null
-    const location = await loginomLocation(server, signal)
-
-    const { snapshot } = await server.client.rpc(packageVariablesRpc).stored(
-      { path: entry.package.path, generation: entry.connection.generation },
-      { location, signal },
-    )
-
-    return snapshot
-  }
 
   return (
     <main class="h-full min-h-0 w-full overflow-auto">
@@ -68,7 +52,7 @@ export default function Packages(props: {
                 <div class="mt-4 grid min-h-40 place-items-center rounded-lg border border-dashed border-border-weak-base p-3 text-text-weak">
                   {ctx.t("packages.diagram")}
                 </div>
-                <PackageVariables load={(signal) => loadVariables(entry, signal)} />
+                <PackageVariables state={props.variables.state(entry)} toggle={(open) => props.variables.toggle(entry, open)} />
               </section>
             )}
           </Match>

@@ -18,7 +18,7 @@ import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, ty
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
 import { remember } from "./package-model"
-import { watchPackageSelection } from "./package-selection"
+import { watchPackageSelection, watchPackageVariables } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerStartScreen } from "./start-screen"
 import setupSteps from "./step-renderer"
@@ -261,6 +261,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => {
       const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
+      const variables = watchPackageVariables(ctx, guard)
 
       return (
         <Suspense>
@@ -269,7 +270,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             actions={actions()}
             choose={() => open({ select: setSelected })}
             upload={upload}
-            verify={guard.verify}
+            variables={variables}
             run={async (action, selection) => {
               if (!(await guard.verify(selection)) || selected() !== selection) return
               const { package: entry, connection } = selection
