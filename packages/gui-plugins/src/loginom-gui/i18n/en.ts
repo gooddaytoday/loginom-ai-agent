@@ -130,7 +130,8 @@ export default {
   title: "Loginom",
   dashboard: "Dashboard",
   dashboardOpenStudio: "Open a dashboard from Loginom Studio.",
-  dashboardSnapshotGone: "This Studio link has already been used or has expired. Open the dashboard in Studio and get a new link.",
+  dashboardSnapshotGone:
+    "This Studio link has already been used or has expired. Open the dashboard in Studio and get a new link.",
   dashboardConnect: "Connect to Loginom in Settings, then open a new dashboard link from Studio.",
   dashboardOpenFailed: "Could not open the dashboard. Check the Loginom connection and try a new link from Studio.",
   dashboardLoading: "Preparing the dashboard preview…",
@@ -177,9 +178,11 @@ export default {
   serviceUnavailable: "Loginom service unavailable",
   serviceStarting: "Starting the Loginom service…",
   activationFailed: "The service could not apply the connection. Check the settings and try again.",
-  restoreTimedOut: "The previous connection took too long to restart. Reload its status or try saving the settings again.",
+  restoreTimedOut:
+    "The previous connection took too long to restart. Reload its status or try saving the settings again.",
   pendingCleanupFailed: "Pending settings could not be deleted. The service will retry deletion on the next start.",
-  pendingResumeFailed: "Pending settings could not be applied on startup. Check profile write permissions and restart the service.",
+  pendingResumeFailed:
+    "Pending settings could not be applied on startup. Check profile write permissions and restart the service.",
   pendingNotApplied: "The new settings were not applied. Save them again.",
   pendingWriteFailed: "The service could not finish writing the new settings. Check the profile's write permissions.",
   acknowledgePendingNotice: "Got it",
@@ -257,7 +260,8 @@ export default {
   "packages.copying": "Uploading a copy…",
   "packages.cancel": "Cancel",
   "packages.uploadFailed": "Could not confirm that the copy was uploaded to Loginom.",
-  "packages.uploadUncertain": "Could not confirm the upload or temporary file cleanup. Check My Folder in Loginom before retrying.",
+  "packages.uploadUncertain":
+    "Could not confirm the upload or temporary file cleanup. Check My Folder in Loginom before retrying.",
   "packages.nameTaken": "My folder already contains a package with this name. Rename the file on your computer.",
   "packages.removeSelection": "Remove package",
   "packages.noSelection": "Open a package from Loginom or upload a copy from this computer.",

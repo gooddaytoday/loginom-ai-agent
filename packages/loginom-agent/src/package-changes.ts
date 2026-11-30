@@ -48,11 +48,11 @@ export async function packageChanges(value: unknown, sessionID: string, turnID: 
     if (!after.nodes.has(guid)) edits.push({ kind: "node_removed", node: { guid, label } })
 
   for (const [kind, left, right] of [
-    ["link_removed", before.links, after.links],
-    ["link_added", after.links, before.links],
-  ] satisfies [string, typeof before.links, typeof after.links][]) {
-    for (const [key, link] of left) {
-      if (right.has(key)) continue
+    ["link_removed", before, after],
+    ["link_added", after, before],
+  ] satisfies [string, typeof before, typeof after][]) {
+    for (const [key, link] of left.links) {
+      if (right.links.has(key)) continue
       const {
         source_node_guid: source,
         source_port_guid: output,
@@ -62,13 +62,15 @@ export async function packageChanges(value: unknown, sessionID: string, turnID: 
       edits.push({
         kind,
         link: { source, output, target, input },
-        sourceLabel: (after.nodes.get(source) ?? before.nodes.get(source))?.label ?? "",
-        targetLabel: (after.nodes.get(target) ?? before.nodes.get(target))?.label ?? "",
+        sourceLabel: left.nodes.get(source)?.label ?? "",
+        targetLabel: left.nodes.get(target)?.label ?? "",
       })
     }
   }
 
   if (!edits.length || Buffer.byteLength(JSON.stringify(edits), "utf8") > 16 * 1024) return
+
+  const schemas = { before: historySchema(before), after: historySchema(after) }
   return {
     v: 1,
     sessionID,
@@ -78,5 +80,26 @@ export async function packageChanges(value: unknown, sessionID: string, turnID: 
     originalPath: data.originalPath,
     revision: data.revision,
     edits,
+    ...(Buffer.byteLength(JSON.stringify(schemas), "utf8") <= 64 * 1024 ? { schemas } : {}),
+  }
+}
+
+function historySchema(
+  graph: Awaited<ReturnType<typeof import("@loginom-ai-agent/loginom-host/package-docs/extract").reviewGraph>>,
+) {
+  return {
+    source: "saved",
+    scope: "package",
+    complete: true,
+    workflows: [
+      {
+        nodes: [...graph.nodes.values()].map(({ guid, label, facts }) => ({ guid, label, ...facts })),
+        links: [...graph.links.values()].map((link) => ({
+          source: { node_guid: link.source_node_guid, port_guid: link.source_port_guid },
+          target: { node_guid: link.target_node_guid, port_guid: link.target_port_guid },
+        })),
+        submodels: [],
+      },
+    ],
   }
 }

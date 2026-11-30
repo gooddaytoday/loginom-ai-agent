@@ -17,34 +17,46 @@ import {
 export function PackageChangesCard(props: { changes: PackageChanges }) {
   const ctx = usePlugin<typeof definition>()
   const card = () => props.changes
+
   const [memory, update] = ctx.storage.memory(
     `package-changes:${ctx.sessions.current()?.key ?? card().sessionID}:${card().revision}`,
     {
       initial: { state: initial },
     },
   )
+
   const state = () => memory.state
+
   const send = (event: Parameters<typeof transition>[1]) =>
     update((draft) => {
       draft.state = transition(draft.state, event)
     })
+
   const session = () => {
     const current = ctx.sessions.current()
+
     if (current?.id === card().sessionID && !current.pending) return current
   }
+
   const rows = createMemo(() => nodeRows(card(), ctx.t))
   const comparison = createMemo(() => comparisonRows(card().comparison))
   const outcome = () => state().outcome
+
   const saved = () => {
     const value = outcome()
+
     if (value.kind === "saved") return value
   }
+
   const failure = () => {
     const value = state()
+
     if (value.kind === "ready") return value.failure
   }
+
   const [opening, setOpening] = createSignal(false)
   const [openFailed, setOpenFailed] = createSignal(false)
+
   const disabled = () =>
     !session() || opening() || state().kind === "working" || failure() === "stale" || failure() === "unconfirmed"
 
@@ -54,10 +66,12 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
     if (!current || opening() || state().kind === "working") return
     setOpenFailed(false)
     setOpening(true)
+
     try {
       const reply = await current.server.client
         .rpc(packageCopy)
         .open({ sessionID: current.id, path }, { location: { directory: current.directory } })
+
       setOpenFailed(decodeRestored(reply).path !== path)
     } catch {
       setOpenFailed(true)
@@ -68,11 +82,14 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
 
   async function act(action: Action) {
     const current = session()
+
     if (!current || disabled()) return
     const before = state()
     const working = transition(before, { kind: "start", action })
+
     if (working.kind !== "working" || working === before) return
     send({ kind: "start", action })
+
     try {
       if (
         action === "replace" &&
@@ -84,6 +101,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
         }))
       ) {
         send({ kind: "cancel" })
+
         return
       }
 
@@ -93,6 +111,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
       const mutatesCopy = action === "save" || action === "replace" || action === "discard"
       const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
       const boundary = latest.data.findIndex((message) => message.type === "user")
+
       const last = latest.data
         .slice(0, boundary < 0 ? undefined : boundary)
         .find(
@@ -106,6 +125,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
                 Boolean(part.state.metadata?.loginomPackageChanges),
             ),
         )
+
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
@@ -116,11 +136,13 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
             last.time.completed === undefined))
       ) {
         send({ kind: "failure", failure: "stale" })
+
         return
       }
 
       const rpc = client.rpc(packageCopy)
       const options = { location: { directory: current.directory } }
+
       const result = await (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
@@ -128,6 +150,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
           case "undo":
             if (working.outcome.kind !== "saved") return working.outcome
             decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
+
             return { kind: "draft" }
           case "replace":
             return {
@@ -136,6 +159,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
             }
           case "restore":
             if (working.outcome.kind !== "replaced") return working.outcome
+
             return {
               kind: "restored",
               ...decodeRestored(
@@ -144,9 +168,11 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
             }
           case "discard":
             decodeEmpty(await rpc.discard({ sessionID, revision }, options))
+
             return { kind: "discarded" }
         }
       })()
+
       send({ kind: "success", outcome: result })
     } catch (error) {
       send({ kind: "failure", failure: rpcFailure(error) })
@@ -155,6 +181,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
 
   const status = () => {
     const value = outcome()
+
     switch (value.kind) {
       case "draft":
         return card().copyPath
@@ -168,9 +195,12 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
         return ctx.t("changes.discarded")
     }
   }
+
   const viewedPackage = () => {
     const value = outcome()
+
     if (value.kind === "saved" || value.kind === "replaced" || value.kind === "restored") return value.path
+
     return card().copyPath
   }
 
@@ -402,5 +432,6 @@ function FactsTable(props: { facts: FactRow[] }) {
 function webUrl(value: string | undefined) {
   if (!value) return
   const url = URL.parse(value)
+
   if (url && (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) return url.href
 }

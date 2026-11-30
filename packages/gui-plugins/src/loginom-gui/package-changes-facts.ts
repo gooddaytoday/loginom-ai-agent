@@ -134,7 +134,7 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
     )
   }
 
-  add("facts.file", entry.text_import?.file_or_url?.replace(/(https?:\/\/)[^/|\s@]+@/gi, "$1"))
+  add("facts.file", entry.text_import?.file_or_url)
   const separator = entry.text_import?.column_separator
   add("facts.separator", separator === undefined ? undefined : settingValue(separator, t))
 

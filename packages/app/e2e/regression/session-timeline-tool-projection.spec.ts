@@ -146,6 +146,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
     width: 390,
     schema: true,
   })
+
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
   await expect(replace).toBeEnabled()
   await card.scrollIntoViewIfNeeded()
@@ -174,8 +175,8 @@ test("confirms replacement on a narrow screen and restores the previous version"
   ])
 })
 
-test("shows settings and connections before and after each package change", async ({ page }, testInfo) => {
-  const { card } = await setupPackageChanges(page, { facts: true })
+test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
+  const { card } = await setupPackageChanges(page, { review: "changes" })
   await page.setViewportSize({ width: 1280, height: 1080 })
   const disclosure = card.getByText("Изменённые узлы", { exact: true })
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeVisible()
@@ -194,7 +195,7 @@ test("shows settings and connections before and after each package change", asyn
     { useInnerText: true },
   )
   const file = settings.getByRole("row", { name: /^Имя файла\/URL / }).getByRole("cell")
-  await expect(file).toHaveText("продажи.csv · не менялось")
+  await expect(file).toHaveText("https://example.test/sales.csv|продажи.csv · не менялось")
   await expect(file).toHaveAttribute("colspan", "2")
   await importer.getByText("Настройки и связи", { exact: true }).click()
 
@@ -234,7 +235,7 @@ test("shows settings and connections before and after each package change", asyn
 })
 
 test("stacks a setting name over its labelled values on a narrow screen", async ({ page }, testInfo) => {
-  const { card } = await setupPackageChanges(page, { facts: true, width: 390 })
+  const { card } = await setupPackageChanges(page, { review: "changes", width: 390 })
   await page.setViewportSize({ width: 390, height: 1080 })
   await card.getByText("Изменённые узлы", { exact: true }).click()
   const node = card.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
@@ -261,6 +262,26 @@ test("stacks a setting name over its labelled values on a narrow screen", async 
   ).toBe(true)
   await card.scrollIntoViewIfNeeded()
   await page.screenshot({ path: testInfo.outputPath("settings-and-connections-390.png"), animations: "disabled" })
+})
+
+test("shows a revision-bound card when only a setting changes", async ({ page }) => {
+  const { card, calls, sessionID, revision } = await setupPackageChanges(page, { review: "setting" })
+  await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
+    "+0 добавлено",
+    "~1 изменено",
+    "−0 удалено",
+  ])
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+})
+
+test("a snapshot pair without a confirmed change offers no package actions", async ({ page }) => {
+  const { card, calls } = await setupPackageChanges(page, { review: "snapshot-only" })
+  await expect(page.getByText("Внёс изменения в копию пакета.")).toBeVisible()
+  await expect(card).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Заменить исходный…" })).toHaveCount(0)
+  expect(calls).toEqual([])
 })
 
 test("keeps the draft when Loginom says the package is busy", async ({ page }) => {

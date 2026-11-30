@@ -14,13 +14,16 @@ import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
 export const packageChangesTools = ["loginom_dock_action_run", "loginom_dock_operation_inspect"]
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
+
 const node = Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String })
+
 const link = Schema.Struct({
   source: node.fields.guid,
   target: node.fields.guid,
   output: Schema.NonEmptyString,
   input: Schema.NonEmptyString,
 })
+
 const edit = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["node_added", "node_removed"]), node }),
   Schema.Struct({
@@ -75,6 +78,7 @@ const metadata = Schema.Struct({
 })
 
 export type PackageChanges = typeof metadata.Type.loginomPackageChanges
+
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
 
 type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "configured" }
@@ -196,7 +200,10 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
 export function comparisonRows(comparison: PackageChanges["comparison"]) {
   if (!comparison) return
   const { original, copy } = comparison
+
   if (original.run.executionId === copy.run.executionId) return
+
   if (original.table.executionId !== original.run.executionId || copy.table.executionId !== copy.run.executionId) return
+
   return { original: original.table.rowCount, copy: copy.table.rowCount }
 }

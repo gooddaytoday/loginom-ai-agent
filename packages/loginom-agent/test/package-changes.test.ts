@@ -1,17 +1,12 @@
 import { expect, test } from "bun:test"
-import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 import { dockToolResult } from "../src/dock"
+import { publishReviewFixture, reviewPackageFile } from "./fixture/package-review"
 
 async function packageFile(nodes: string, output: string) {
-  const zip = new ZipWriter(new Uint8ArrayWriter())
-  await zip.add(
-    "Unit_0/Unit.xml",
-    new TextReader(
-      `<Unit><WorkFlow><Nodes>${nodes}</Nodes><Links><Item><SourcePort NodeGuid="import" PortGuid="${output}"/><TargetPort NodeGuid="filter" PortGuid="in"/></Item></Links></WorkFlow></Unit>`,
-    ),
-    { useWebWorkers: false },
+  return reviewPackageFile(
+    nodes,
+    `<Item><SourcePort NodeGuid="import" PortGuid="${output}"/><TargetPort NodeGuid="filter" PortGuid="in"/></Item>`,
   )
-  return Buffer.from(await zip.close()).toString("base64")
 }
 
 test("publishes the confirmed Save's package diff as history metadata, not model output", async () => {
@@ -43,7 +38,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   )
 
   expect(reply.content).toBe("Save complete")
-  expect(reply.metadata?.loginomPackageChanges).toEqual({
+  expect(reply.metadata?.loginomPackageChanges).toMatchObject({
     v: 1,
     sessionID: "ses_sales",
     turnID: "msg_save",
@@ -61,7 +56,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
         kind: "link_removed",
         link: { source: "import", target: "filter", output: "old", input: "in" },
         sourceLabel: "Импорт",
-        targetLabel: "Фильтр дат",
+        targetLabel: "Фильтр",
       },
       {
         kind: "link_added",
@@ -82,4 +77,35 @@ test("publishes the confirmed Save's package diff as history metadata, not model
     context,
   )
   expect(unchanged.metadata?.loginomPackageChanges).toBeUndefined()
+})
+
+test("publishes settings-only changes with sanitized before and after values in history", async () => {
+  const reply = await publishReviewFixture("setting", "ses_sales", "msg_save")
+  const packageChanges = reply.metadata?.loginomPackageChanges
+  expect(reply.content).toBe("Save complete")
+  expect(packageChanges?.edits).toEqual([{ kind: "node_configured", guid: "import", label: "Импорт продаж" }])
+  for (const [side, separator] of [
+    ["before", ";"],
+    ["after", ","],
+  ] as const) {
+    expect(packageChanges?.schemas?.[side]).toMatchObject({
+      workflows: [
+        {
+          nodes: expect.arrayContaining([
+            expect.objectContaining({
+              guid: "import",
+              text_import: {
+                file_or_url: "https://example.test/sales.csv|продажи.csv",
+                column_separator: separator,
+              },
+            }),
+          ]),
+        },
+      ],
+    })
+  }
+  const recorded = JSON.stringify(reply.metadata)
+  for (const value of ["demoUser", "examplePass", "stubQueryValue", "stubFragment"]) {
+    expect(recorded).not.toContain(value)
+  }
 })

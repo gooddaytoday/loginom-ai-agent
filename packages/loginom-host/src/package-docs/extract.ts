@@ -20,14 +20,15 @@ export type PackageStructure = Awaited<ReturnType<typeof extractPackage>>
 
 export function reviewGraph(bytes: Uint8Array) {
   return withPackageXml(bytes, async (xml, entries) => {
-    const nodes = new Map<string, { guid: string; label: string; x: number; y: number; settings: string }>()
+    const nodes = new Map<string, { guid: string; label: string; x: number; y: number; settings: string; facts: ReturnType<typeof reviewNodeFacts> }>()
     const links = new Map<string, ReturnType<typeof linkEndpoints>[number]>()
 
     function visit(root: Element | undefined, depth: number) {
       if (!root || depth > 12) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
       for (const raw of items(child(root, "Nodes"))) {
-        const engine = child(child(raw, "Component"), "Engine")
+        const component = child(raw, "Component")
+        const engine = child(component, "Engine")
         const { guid, label, engine_type } = nodeIdentity(raw, engine)
         const position = child(raw, "Position")
         const x = Number(position?.getAttribute("Left") ?? 0)
@@ -35,11 +36,13 @@ export function reviewGraph(bytes: Uint8Array) {
 
         if (!guid || nodes.has(guid) || nodes.size >= 200 || !Number.isFinite(x) || !Number.isFinite(y))
           throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+        const facts = reviewNodeFacts(raw, component, engine, engine_type)
         const settings = createHash("sha256")
           .update(Array.from(engine?.attributes ?? []).map(({ name, value }) => [name, value]).sort().flat().join("\0"))
           .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
+          .update(JSON.stringify([facts.grouping_fields, facts.ports]))
           .digest("hex")
-        nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings })
+        nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, facts })
 
         if (engine_type === "TBGModelGenericComponentEngine")
           visit(child(child(engine, "ModelUnit"), "WorkFlow"), depth + 1)
@@ -64,6 +67,61 @@ export function reviewGraph(bytes: Uint8Array) {
       throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
     return { nodes, links }
   }, 16 * 1024 * 1024)
+}
+
+// Only settings that the card can show belong in the saved history projection.
+function reviewNodeFacts(node: Element, component: Element | undefined, engine: Element | undefined, type: string) {
+  const filter = type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
+  const filter_conditions = filter && items(filter).map((item) => ({
+    field: item.getAttribute("Name") ?? "",
+    relation: item.getAttribute("RelationType") ?? "",
+    join: item.getAttribute("ConcatenationType") || null,
+    value: child(item, "CompareValue")?.textContent ?? item.getAttribute("CompareValue"),
+  }))
+  const grouping_fields = type === "TBGGroupDataEngine"
+    ? items(child(component, "InputSockets")).flatMap((input) =>
+        items(child(child(child(input, "Socket"), "DataSource"), "ColumnDefs")).flatMap((column) => {
+          const usage = column.getAttribute("UsageType")
+          const field = column.getAttribute("InputColumnInfoName") || column.getAttribute("Name")
+          if (!field || (usage !== "utGroup" && usage !== "utValue")) return []
+          const extension = items(child(column, "Extensions")).map((item) => child(item, "Extension"))
+            .find((value) => value?.getAttributeNS("http://www.w3.org/2001/XMLSchema-instance", "type") === "TBGGroupDataColumnDefExtension")
+          return [{ field, role: usage === "utGroup" ? "group" : "measure", functions: extension?.getAttribute("GroupFunctions") || null }]
+        }),
+      )
+    : undefined
+  const file = type === "TBGImportTextFile" ? engine?.getAttribute("FileName") : undefined
+  const separator = type === "TBGImportTextFile" ? engine?.getAttribute("DelimiterChar") : undefined
+  const text_import: { file_or_url?: string; column_separator?: string } = {}
+  if (file != null) text_import.file_or_url = reviewImportSource(file)
+  if (separator != null) text_import.column_separator = separator
+  const ports = [
+    ...nodePorts(node, "InputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "input" })),
+    ...nodePorts(node, "OutputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "output" })),
+    ...nodePorts(node, "ServiceInputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "input" })),
+    ...nodePorts(node, "ServiceOutputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "output" })),
+  ]
+  return {
+    ports,
+    ...(filter_conditions && { filter_conditions }),
+    ...(grouping_fields && { grouping_fields }),
+    ...(Object.keys(text_import).length && { text_import }),
+  }
+}
+
+function reviewImportSource(file: string) {
+  return file.split("|").map((source) => {
+    const value = source.trim()
+    const relative = value.startsWith("//")
+    if (!relative && !/^(?:https?:|[a-z][a-z\d+.-]*:\/\/)/i.test(value)) return source
+    const url = relative ? URL.parse(`https:${value}`) : URL.parse(value)
+    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return ""
+    url.username = ""
+    url.password = ""
+    url.search = ""
+    url.hash = ""
+    return relative ? url.href.slice("https:".length) : url.href
+  }).join("|")
 }
 
 export async function extractPackage(path: string) {
@@ -299,21 +357,24 @@ function nodeIdentity(node: Element, engine?: Element) {
   return { guid, name, display_name, label, engine_type }
 }
 
+function nodePorts(node: Element, section: string) {
+  return items(child(node, section)).map((port) => {
+    const guid = port.getAttribute("Guid") ?? ""
+    const name = port.getAttribute("Name") || portNames[guid.toLowerCase()] || ""
+    return { guid, name, display_name: port.getAttribute("DisplayName") || name }
+  })
+}
+
 function nodeEntry(node: Element, path: string, depth: number) {
   const component = child(node, "Component")
   const engine = child(component, "Engine") ?? component
   const { guid, name, display_name, label, engine_type } = nodeIdentity(node, engine)
   const service_name = engine_type === "TBGModelGenericComponentEngine" ? "Подмодель" : engine_type.replace(/^TBG/, "") || name || "Узел"
-  const ports = (section: string) => items(child(node, section)).map((port) => {
-    const guid = port.getAttribute("Guid") ?? ""
-    const name = port.getAttribute("Name") || portNames[guid.toLowerCase()] || ""
-    return { guid, name, display_name: port.getAttribute("DisplayName") || name }
-  })
   const expressions = engine_type === "TBGCalcData" ? items(child(engine, "Expressions")).map((expression) => ({
     Name: expression.getAttribute("Name") ?? "", DataType: expression.getAttribute("DataType") ?? "", Expression: expression.getAttribute("Expression") ?? "",
   })) : []
   return { guid, name, display_name, label, service_name, engine_type, vendor_guid: node.getAttribute("VendorGuid") ?? "",
-    input_ports: ports("InputPorts"), output_ports: ports("OutputPorts"), service_input_ports: ports("ServiceInputPorts"), service_output_ports: ports("ServiceOutputPorts"),
+    input_ports: nodePorts(node, "InputPorts"), output_ports: nodePorts(node, "OutputPorts"), service_input_ports: nodePorts(node, "ServiceInputPorts"), service_output_ports: nodePorts(node, "ServiceOutputPorts"),
     settings_main: Object.fromEntries([
       ...Array.from(engine?.attributes ?? []).filter((attribute) =>
         !["type", "Guid"].includes(attribute.localName) && attribute.namespaceURI !== "http://www.w3.org/2000/xmlns/" && attribute.value && attribute.value.length < 500)
