@@ -71,12 +71,17 @@ export type ToolRenderContribution = {
 }
 
 export type ToolSeparation = {
-  has(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"]): boolean
+  has(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"], stopped?: boolean): boolean
 }
 
 /** Lookups scoped to the host that owns the session's contributed tools. */
 export type ToolRenderers = {
-  find(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"]): ToolRenderContribution | undefined
+  find(
+    tool: string,
+    status: ToolProps["status"],
+    metadata: ToolProps["metadata"],
+    stopped?: boolean,
+  ): ToolRenderContribution | undefined
   separate(): ToolSeparation | undefined
   project?(messages: SessionMessageInfo[]): SessionMessageInfo[]
 }

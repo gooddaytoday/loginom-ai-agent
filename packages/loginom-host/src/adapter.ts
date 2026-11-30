@@ -9,6 +9,7 @@ import { DashboardDelete, DashboardDeleteResult, DashboardOperation, DashboardVe
 import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
+import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { Busy, decodeBusy, decodeStepProgress, type DockProgress } from "./step-progress"
 
 const PackageUploadTarget = Schema.Struct({ generation: Schema.Int, destination: Schema.NonEmptyString })
@@ -174,7 +175,13 @@ export async function acquire(session: string) {
               if (signal?.aborted || queue.released) return
               if (value && typeof value === "object" && "busy" in value) {
                 const busy = decodeBusy(value.busy)
-                if (busy) progress({ loginom: { busy } })
+                if (!busy) return
+                const { _meta } = withLoginomMetadata({}, {
+                  operationId: busy.operationId,
+                  state: busy.active ? "running" : "settled",
+                  busy,
+                })
+                if (_meta?.loginom) progress({ loginom: _meta.loginom })
               } else {
                 const update = decodeStepProgress(value)
                 if (update) progress({ loginomStep: update })

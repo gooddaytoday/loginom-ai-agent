@@ -21,7 +21,8 @@ export const projectUploadSteps: NonNullable<ToolRenderer["project"]> = (calls) 
     }
 
     const uploadOnly = receipt?.kind === "upload" && upload.issue !== "open_unconfirmed" &&
-      (call.state.status === "completed" || upload.issue === "response_budget")
+      (call.state.status === "completed" ||
+        (call.state.error.type !== "aborted" && upload.issue === "response_budget"))
     edits.set(call.id, uploadOnly ? null : { loginomUploadRepeated: true })
   }
   return edits

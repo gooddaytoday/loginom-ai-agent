@@ -47,9 +47,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     separate: true,
     project: projectUploadSteps,
-    matches: (status, metadata) =>
+    matches: (status, metadata, stopped) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
-      ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),
+      ((stopped || status === "running" || status === "streaming") &&
+        Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
       return Boolean(completedUpload(facts) || failureReason(ctx, facts))
@@ -68,11 +69,12 @@ function Step(props: ToolRendererProps) {
   const uploadIsPrimary = () => facts()?.kind === "upload"
 
   const failed = () =>
-    upload()?.issue === "open_unconfirmed" ||
-    (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
-    (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true))
+    !props.stopped &&
+    (upload()?.issue === "open_unconfirmed" ||
+      (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
+      (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
 
-  const running = () => !failed() && (props.status === "streaming" || props.status === "running")
+  const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
   const progress = createMemo(() =>
     running() ? Option.getOrUndefined(decodeProgress(props.metadata.loginomStep)) : undefined,
@@ -101,6 +103,8 @@ function Step(props: ToolRendererProps) {
   })
 
   const title = () => {
+    if (props.stopped) return ctx.t("step.stopped")
+
     if (failed())
       return upload()?.issue === "open_unconfirmed" ? ctx.t("failure.packageOpenUnconfirmed") : failureTitle(ctx, facts())
 
@@ -129,9 +133,19 @@ function Step(props: ToolRendererProps) {
   const detailed = () => timeline.detail() === "detailed"
   const open = () => detailed() || (props.open ?? localOpen())
 
+  const icon = () => {
+    if (props.stopped) return "stop"
+
+    return failed() ? "outline-hexagonal-warning" : "check"
+  }
+
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
-      <Show when={props.metadata.loginomUploadRepeated !== true && (failed() || !uploadIsPrimary()) ? upload() : undefined}>
+      <Show
+        when={props.metadata.loginomUploadRepeated !== true && (props.stopped || failed() || !uploadIsPrimary())
+          ? upload()
+          : undefined}
+      >
         {(receipt) => (
           <div class="flex min-w-0 items-start gap-2">
             <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
@@ -143,10 +157,7 @@ function Step(props: ToolRendererProps) {
       </Show>
       <div class="flex min-w-0 items-start gap-2">
         <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
-          <Show
-            when={running()}
-            fallback={<Icon name={failed() ? "outline-hexagonal-warning" : "check"} size="small" />}
-          >
+          <Show when={running()} fallback={<Icon name={icon()} size="small" />}>
             <Show when={showSpinner() || progress()}>
               <Spinner width={14} height={14} />
             </Show>
