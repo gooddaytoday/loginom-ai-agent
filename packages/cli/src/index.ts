@@ -17,6 +17,7 @@ import { Npm } from "@opencode/util/npm"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { Heap } from "./heap"
 import { CpuProfile } from "./cpu-profile"
+import { desktopServiceLogger } from "./desktop-service-logging"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
 // Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, so both
@@ -99,6 +100,8 @@ const Handlers = Runtime.handlers(Commands, {
   serve: () => import("./commands/handlers/serve"),
 })
 
+const serviceLogs = desktopServiceLogger()
+
 Effect.gen(function* () {
   yield* Heap.listen
   yield* CpuProfile.listen
@@ -146,13 +149,16 @@ Effect.gen(function* () {
     }),
   ),
   Effect.provide(
-    Observability.layer({
-      endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
-      headers: process.env.OTEL_EXPORTER_OTLP_HEADERS,
-      client: process.env.LOGINOM_AI_AGENT_CLIENT ?? LOGINOM_AI_AGENT_ARTIFACT,
-      version: LOGINOM_AI_AGENT_VERSION,
-      channel: LOGINOM_AI_AGENT_CHANNEL,
-    }),
+    Observability.layer(
+      {
+        endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
+        headers: process.env.OTEL_EXPORTER_OTLP_HEADERS,
+        client: process.env.LOGINOM_AI_AGENT_CLIENT ?? LOGINOM_AI_AGENT_ARTIFACT,
+        version: LOGINOM_AI_AGENT_VERSION,
+        channel: LOGINOM_AI_AGENT_CHANNEL,
+      },
+      serviceLogs?.logger,
+    ),
   ),
   Effect.provide(NodeServices.layer),
   Effect.scoped,
@@ -179,7 +185,10 @@ Effect.gen(function* () {
               : (code === 1 && process.exitCode) || code
         // process.exit drops output still queued for a pipe; ending the streams waits for it.
         void Promise.all(
-          [process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.end(() => resolve()))),
+          [
+            ...[process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.end(() => resolve()))),
+            serviceLogs?.flush(),
+          ],
         ).then(() => process.exit(status))
       }),
   }),
