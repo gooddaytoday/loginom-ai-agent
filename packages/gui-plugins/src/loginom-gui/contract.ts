@@ -2,6 +2,34 @@ import { Contract, Ipc } from "@opencode/plugin/gui"
 import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
 import type { NodeContext } from "./node-context"
+import type { Package } from "./package-model"
+
+export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
+
+export type PackageInput = { kind: "loginom"; package: Package } | { kind: "file"; file: File }
+
+export type RemotePackageSelection = Extract<PackageInput, { kind: "loginom" }> & {
+  connection: PackageConnectionIdentity
+}
+
+export type PackageSelection = Extract<PackageInput, { kind: "file" }> | RemotePackageSelection
+
+export type PackageAction = {
+  readonly id: string
+  readonly title: string
+  readonly description?: string
+  readonly acceptsFile?: boolean
+  run(input: PackageInput): void
+}
+
+export const PackagePicker = Contract.define<
+  {
+    open(action: PackageAction): void
+    pick(select: (input: PackageInput) => void, showPage: () => void): void
+    register(action: PackageAction): () => void
+  },
+  "loginom-gui.package-picker"
+>("loginom-gui.package-picker")
 
 /** Node actions supply the originating conversation and a node from a verified package snapshot. */
 export const LoginomNodeDraft = Contract.define<{ attach(context: NodeContext): void }, "loginom-gui.node-draft">(

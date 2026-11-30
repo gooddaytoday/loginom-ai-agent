@@ -38,6 +38,7 @@ import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
 
 export type ComposerModel = ComposerEditorModel & {
+  readonly draft: object
   readonly model: ComposerControls["model"]
   readonly modelStatus?: { text: string; changeModel?: true; retry?: () => void }
 }
@@ -580,9 +581,6 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
           if (queue?.undoing()) return
 
-          // Confirming an edit re-admits the queued prompt instead of sending
-          // the composer value as a new prompt. Enter keeps it queued in
-          // place; the alternate action sends it as a steer.
           if (queue?.editing()) {
             if (!modelLimited() && submitView().canSubmit)
               queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue", submission.checkEdit)
@@ -606,7 +604,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     },
   })
 
-  Object.defineProperties(controller, {
+  const model = Object.assign(controller, { draft: prompt.identity })
+  Object.defineProperties(model, {
     model: { get: () => adapter.controls().model },
     modelStatus: {
       get: () => {
@@ -676,7 +675,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   ])
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
-  return controller as ComposerModel
+  return model as ComposerModel
 }
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {

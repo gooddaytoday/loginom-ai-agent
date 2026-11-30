@@ -3,9 +3,11 @@ import { pagePlugin } from "../../component-tests/page-plugin.fixture"
 
 import { loginomNodeFixture } from "./loginom-node-fixture"
 
+const fixture = localStorage.getItem("opencode.e2e.page-plugin")
+
 const fixtureBuiltins = [
   ...builtins,
-  ...(localStorage.getItem("opencode.e2e.page-plugin") ? [pagePlugin()] : []),
+  ...(fixture ? [pagePlugin({ packageAction: fixture === "packages" })] : []),
   ...(localStorage.getItem("opencode.e2e.loginom-node") ? [loginomNodeFixture] : []),
 ]
 
