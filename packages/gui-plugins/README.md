@@ -213,7 +213,10 @@ facts it understands. The host keeps the standard error card for other failures.
 
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
 `session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
-compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+compact or detailed preset. A renderer can also contribute `project(calls)` for the
+settled calls that match it in the current session. It can omit a redundant display row or add
+display metadata by call ID. The app preserves the original transcript and displays it normally
+when the renderer is unavailable. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
 built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.

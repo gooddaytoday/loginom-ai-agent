@@ -100,11 +100,15 @@ export function classify(action: string, resources: readonly string[]) {
 
 /**
  * The kinds a conversation grant may cover: where the product asks by default, except the terminal (В-31) and a
- * dashboard's deletion (В-102), which ask every time.
+ * dashboard deletion (В-102) and a local-package upload whose approval is bound to the transfer.
  */
 export function grantable(entry: Entry | undefined) {
   return (
-    entry !== undefined && entry.kind !== "terminal" && entry.action !== "dashboard_delete" && entry.effect === "ask"
+    entry !== undefined &&
+    entry.kind !== "terminal" &&
+    entry.action !== "dashboard_delete" &&
+    entry.action !== "loginom_dock_prepare" &&
+    entry.effect === "ask"
   )
 }
 

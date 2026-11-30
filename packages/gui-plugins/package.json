@@ -10,7 +10,6 @@
     "./main": "./src/main.ts",
     "./terminal": "./src/terminal/index.ts",
     "./debug/options": "./src/debug/options.ts",
-    "./loginom-gui/upload-timeline": "./src/loginom-gui/upload-timeline.ts",
     "./loginom-gui/contract": "./src/loginom-gui/contract.ts",
     "./updater/proxy-preference": "./src/updater/proxy-preference.ts"
   },

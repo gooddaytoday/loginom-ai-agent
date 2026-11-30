@@ -257,7 +257,7 @@ test("shows a pending permission dock", async ({ page }) => {
           permission: "shell",
           patterns: ["git status", "git diff"],
           metadata: {},
-          always: [],
+          always: ["git status"],
         },
       ],
     },
@@ -294,7 +294,7 @@ test("sends one permission reply and closes the dock when it lands, before permi
           permission: "shell",
           patterns: ["git status"],
           metadata: {},
-          always: [],
+          always: ["git status"],
         },
       ],
     },
@@ -627,35 +627,41 @@ function mockServer(page: Page, requests: Pick<WorkspaceInput, "sessionPermissio
 }
 
 for (const width of [1280, 390]) {
-  test(`Loginom upload permission shows the filename and one exact destination at ${width}px`, async ({ page }, testInfo) => {
-    const destination = `/user/${"a".repeat(64)}-0-sales_2025.csv`
-    await page.setViewportSize({ width, height: 900 })
-    const locale = width === 1280 ? "en" : "ru"
-    await page.addInitScript((locale) => {
-      localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale }))
-    }, locale)
-    await mockServer(page, {
-      sessionPermissions: {
-        [sessionID]: [{
-          id: "permission-upload",
-          sessionID,
-          action: "loginom_dock_artifact_deliver",
-          resources: [destination],
-          metadata: { input: { file: "sales#2025.csv", destination } },
-          save: [destination],
-        }],
-      },
+  for (const kind of ["artifact", "local package"]) {
+    test(`Loginom upload permission shows the filename and one exact destination for ${kind} at ${width}px`, async ({ page }, testInfo) => {
+      const file = kind === "artifact" ? "sales#2025.csv" : "Demo.lgp"
+      const destination = `/user/${"a".repeat(64)}-0-${file.replace("#", "_")}`
+      await page.setViewportSize({ width, height: 900 })
+      const locale = width === 1280 ? "en" : "ru"
+      await page.addInitScript((locale) => {
+        localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale }))
+      }, locale)
+      await mockServer(page, {
+        sessionPermissions: {
+          [sessionID]: [{
+            id: "permission-upload",
+            sessionID,
+            action: kind === "artifact" ? "loginom_dock_artifact_deliver" : "loginom_dock_prepare",
+            resources: [kind === "artifact" ? destination : "local_package"],
+            metadata: { input: { file, destination } },
+            save: [],
+          }],
+        },
+      })
+      await page.goto(sessionHref(sessionID))
+      await expectSessionTitle(page, title)
+      const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+      await expect(permission.getByRole("button", { name: /Allow once|Разрешить один раз/ })).toBeVisible()
+      await expect(permission.getByRole("button", { name: /Allow always|Разрешить всегда/ })).toHaveCount(0)
+      const fileLabel = locale === "en" ? "File" : "Файл"
+      const destinationLabel = locale === "en" ? "Destination" : "Место назначения"
+      await expect(permission.getByText(`${fileLabel}: ${file}`, { exact: true })).toBeVisible()
+      await expect(permission.getByText(`${destinationLabel}: ${destination}`, { exact: true })).toBeVisible()
+      await expect(permission.getByText(destination, { exact: true })).toHaveCount(0)
+      await page.screenshot({
+        path: testInfo.outputPath(`loginom-upload-permission-${kind.replace(" ", "-")}-${width}.png`),
+        animations: "disabled",
+      })
     })
-    await page.goto(sessionHref(sessionID))
-    await expectSessionTitle(page, title)
-    const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
-    await expect(permission.getByText(/Upload a file to Loginom|Загрузить файл в Loginom/)).toBeVisible()
-    const fileLabel = locale === "en" ? "File" : "Файл"
-    const destinationLabel = locale === "en" ? "Destination" : "Место назначения"
-    await expect(permission.getByText(`${fileLabel}: sales#2025.csv`, { exact: true })).toBeVisible()
-    await expect(permission.getByText(`${destinationLabel}: ${destination}`, { exact: true })).toBeVisible()
-    await expect(permission.getByText(destination, { exact: true })).toHaveCount(0)
-    await expect(permission.getByText("loginom_dock_artifact_deliver", { exact: true })).toHaveCount(0)
-    await page.screenshot({ path: testInfo.outputPath(`loginom-upload-permission-${width}.png`), animations: "disabled" })
-  })
+  }
 }

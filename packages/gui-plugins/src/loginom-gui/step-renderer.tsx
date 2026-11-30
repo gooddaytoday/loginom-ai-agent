@@ -8,6 +8,8 @@ import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } fro
 import type definition from "./index"
 import { completedUpload, decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails, uploadPhrase } from "./step-phrase"
 
+import { projectUploadSteps } from "./upload-timeline"
+
 const modes = ["compact", "detailed"] as const
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
@@ -44,6 +46,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("step.label")
     },
     separate: true,
+    project: projectUploadSteps,
     matches: (status, metadata) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),

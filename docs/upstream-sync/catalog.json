@@ -72,6 +72,11 @@
     },
     { "id": "CAT-05", "title": "Session, tools, attachments, permissions, server", "paths": [], "pending": "B2.5, B2.6, B2.9" },
     {
+      "id": "CAT-29",
+      "title": "Explicit one-time permission requests (C3.23)",
+      "paths": ["packages/core/src/permission.ts", "packages/core/test/permission.test.ts"]
+    },
+    {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
       "paths": [
@@ -194,6 +199,7 @@
         "packages/app/src/session/screen.tsx",
         "packages/app/src/session/timeline/tool-renderers.tsx",
         "packages/app/component-tests/tool-renderer.fixture.tsx",
+        "packages/app/component-tests/plugin-tool-renderer.spec.ts",
         "packages/app/component-tests/plugin-host.spec.ts",
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",

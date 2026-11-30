@@ -55,6 +55,13 @@ const messages = (crash: Accessor<SessionMessageAssistantTool["state"]>): Sessio
         time: { created: 2, completed: 3 },
         state: { status: "error", input: {}, error: { type: "error", message: "Tool call failed" } },
       },
+      {
+        id: "repeated",
+        type: "tool",
+        name: "loginom_demo",
+        time: { created: 2, completed: 3 },
+        state: { status: "completed", input: { file: "sales.csv" }, content: [{ type: "text", text: "128 строк" }] },
+      },
       { type: "text", text: "Проверка завершена." },
     ],
   },
@@ -64,6 +71,9 @@ export const demoTool: ToolRenderer = {
   tool: "loginom_demo",
   title: "Проверка данных",
   separate: true,
+  project(calls) {
+    return new Map(calls.filter((call) => call.id === "repeated").map((call) => [call.id, null]))
+  },
   render(props) {
     if (props.status === "streaming") throw new Error("Renderer fixture failed on partial input")
 
@@ -95,7 +105,11 @@ export function mountToolRendererHost(next: boolean) {
           data={{ session: [], session_status: {}, session_diff: {} }}
           toolRenderers={toolRenderers}
         >
-          <Rows next={next} toolSeparate={toolRenderers.separate} messages={() => transcript} />
+          <Rows
+            next={next}
+            toolSeparate={toolRenderers.separate}
+            messages={() => toolRenderers.project?.(transcript) ?? transcript}
+          />
         </DataProvider>
       )
     },

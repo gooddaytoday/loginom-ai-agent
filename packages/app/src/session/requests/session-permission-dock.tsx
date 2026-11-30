@@ -28,12 +28,9 @@ export function SessionPermissionDock(props: {
   }
 
   const input = () => Option.getOrUndefined(decodeToolInput(props.request.metadata?.input))
-  const isLoginomUpload = () => props.request.action === "loginom_dock_artifact_deliver" ||
-    (props.request.action === "loginom_dock_prepare" && props.request.resources.includes("local_package"))
   const inputLabel = (key: string) => {
-    if (!isLoginomUpload()) return key
-    if (key === "file") return language.t("ui.permission.uploadFile")
-    if (key === "destination") return language.t("ui.permission.uploadDestination")
+    if (key === "file") return language.t("ui.permission.inputFile")
+    if (key === "destination") return language.t("ui.permission.inputDestination")
     return key
   }
   const inputLines = () => Object.entries(input() ?? {}).map(
@@ -62,14 +59,16 @@ export function SessionPermissionDock(props: {
             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
               {language.t("ui.permission.deny")}
             </Button>
-            <Button
-              variant="neutral"
-              size="normal"
-              onClick={() => props.onDecide("always")}
-              disabled={props.responding}
-            >
-              {language.t("ui.permission.allowAlways")}
-            </Button>
+            <Show when={props.request.save?.length}>
+              <Button
+                variant="neutral"
+                size="normal"
+                onClick={() => props.onDecide("always")}
+                disabled={props.responding}
+              >
+                {language.t("ui.permission.allowAlways")}
+              </Button>
+            </Show>
             <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
               {language.t("ui.permission.allowOnce")}
             </Button>

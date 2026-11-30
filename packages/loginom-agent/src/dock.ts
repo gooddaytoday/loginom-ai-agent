@@ -281,7 +281,7 @@ export async function dockTools(input: {
     await input.files.ask(call, {
       action: key,
       resources: [resource],
-      save: [artifactTarget?.destination ?? "*"],
+      save: uploadTarget ? [] : ["*"],
       ...(uploadTarget
         ? { metadata: { input: { file: uploadTarget.name, destination: uploadTarget.destination } } }
         : {}),

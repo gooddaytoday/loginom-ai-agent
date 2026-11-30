@@ -888,9 +888,8 @@ export const dict = {
   "settings.models.enableAll": "Включить все модели",
   "settings.models.disableAll": "Выключить все модели",
   "settings.permissions.tool.read.title": "Чтение",
-  "ui.permission.uploadFile": "Файл",
-  "ui.permission.uploadDestination": "Место назначения",
-  "settings.permissions.tool.loginom_dock_artifact_deliver.description": "Загрузить файл в Loginom",
+  "ui.permission.inputFile": "Файл",
+  "ui.permission.inputDestination": "Место назначения",
   "settings.permissions.tool.read.description": "Чтение файла (по совпадению пути)",
   "settings.permissions.tool.edit.title": "Редактирование",
   "settings.permissions.tool.edit.description":

@@ -1,6 +1,7 @@
 import type {
   FileDiffInfo,
   SessionInfo,
+  SessionMessageInfo,
   SessionStatus,
   ShellOutputInput,
   ShellOutputOutput,
@@ -77,6 +78,7 @@ export type ToolSeparation = {
 export type ToolRenderers = {
   find(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"]): ToolRenderContribution | undefined
   separate(): ToolSeparation | undefined
+  project?(messages: SessionMessageInfo[]): SessionMessageInfo[]
 }
 
 export const {

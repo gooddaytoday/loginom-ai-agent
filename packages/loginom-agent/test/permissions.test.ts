@@ -122,6 +122,9 @@ describe("permission kinds", () => {
     expect(grantable(classify("webfetch", ["https://example.com"]))).toBe(true)
     expect(grantable(classify("dashboard_publish", ["Заказы", "/a.lgp"]))).toBe(true)
     expect(grantable(classify("dashboard_delete", ["Заказы", "/a.lgp"]))).toBe(false)
+    expect(grantable(classify("loginom_dock_prepare", ["local_package"]))).toBe(false)
+    expect(settle({ action: "loginom_dock_prepare", resources: ["local_package"], effect: "ask" }, false, new Set(["save"])))
+      .toEqual({ effect: "ask" })
     // Asked only by OpenCode's own rules (a `.env` file) or never asked by the product.
     expect(grantable(classify("read", [".env"]))).toBe(false)
     expect(grantable(classify("shell", ["ls"]))).toBe(false)
