@@ -97,6 +97,7 @@
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
         "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-host-lease.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/fixture/loginom-dock-host.ts",
         "packages/cli/src/server-process.ts", "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
@@ -111,7 +112,9 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
-        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that model discovery and direct saves omit identifiers containing an echoed server secret."
+        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that model discovery and direct saves omit identifiers containing an echoed server secret.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures.",
+        "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
     { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": [], "pending": "B2.7" },

@@ -10,7 +10,9 @@ export function createRedactor(knownValues = [], { sanitizeNativeErrors = false 
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   function text(raw) {
-    let value = raw.replace(/\bpwd\b["']?[^\S\r\n]*[:=][^\S\r\n]*(?:\{(?:[^}]|}})*(?:}(?!})|$)|(?:"[^"\r\n]*"|'[^'\r\n]*')?[^;\r\n]*)/gi, marker);
+    let value = raw.replace(
+      /(?:\bpwd\b["']?[^\S\r\n]*[:=]|(?<![?&#])(\bpassword\b["']?[^\S\r\n]*=))[^\S\r\n]*(?:\{(?:[^}]|}})*(?:}(?!})|$)|(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')?[^;\r\n]*)/gi,
+      (_match, passwordAssignment) => passwordAssignment ? passwordAssignment + ' ' + marker : marker);
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
         value = value.replaceAll(variant, marker);

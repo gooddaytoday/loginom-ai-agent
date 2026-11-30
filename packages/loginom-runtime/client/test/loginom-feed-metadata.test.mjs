@@ -153,13 +153,14 @@ test('exports use only verified runtime files, never local paths or server desti
 
 test('node errors retain native attribution and mask credentials without changing model text', () => {
   const tool = 'dock_node_wait';
-  const message = 'Ошибка: credential-example';
+  const message = 'Ошибка: credential-example; Password=fixture several words;UID=reader';
   const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
   const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
   const reply = nodeResultReply(receipt({status:'FAILED', failure, ports:[port([[cell('irrelevant')]])]}), {userProfile:true, tool});
   const before = reply.content[0].text;
   const metadata = loginomFeedMetadata(reply, {tool, facts, knownSecrets:['credential-example']});
-  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]', source:'loginom', attribution:'verified_node',node:ref});
+  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]; Password= [redacted];UID=reader',
+    source:'loginom', attribution:'verified_node',node:ref});
   assert.equal(metadata.ports, undefined);
   assert.ok(before.includes('credential-example'));
   assert.equal(reply.content[0].text, before);
@@ -170,6 +171,10 @@ for (const [message, expected] of [
   ['ODBC: PWD={sample-first}};sample-last', 'ODBC: [redacted]'],
   ['ODBC: pWd=sample phrase, second part;UID=reader\r\nPWD=sample tail with spaces\nNext line',
     'ODBC: [redacted];UID=reader\r\n[redacted]\nNext line'],
+  ['Driver: Password=fixture several words;UID=reader\r\nPASSWORD=fixture last words\nNext line',
+    'Driver: Password= [redacted];UID=reader\r\nPASSWORD= [redacted]\nNext line'],
+  ['Driver: Password={fixture part;other part}}tail};UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture part;escaped \\" quote and tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
   [`Файлы «${win32.join('C:\\', 'Users', 'Example Name', 'input.csv')}» и “${win32.join('D:\\', 'Users', 'Second Name', 'output.csv')}” недоступны`,
     'Файлы «[путь скрыт]» и “[путь скрыт]” недоступны'],
 ]) test(`v1 metadata sanitizes native diagnostics: ${expected}`, () => {
