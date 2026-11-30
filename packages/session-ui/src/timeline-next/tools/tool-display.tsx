@@ -1,3 +1,5 @@
+import { ToolGroupRow } from "../../components/tool-group-row"
+import { toolGroupSummary } from "../../message/tool-group"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { createMemo, Match, Show, Switch, type Component } from "solid-js"
 import { Dynamic } from "solid-js/web"
@@ -58,7 +60,7 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
 
   const renderer = useToolDisplayRenderer(
-    () => props.tool,
+    props,
     (title) => (
       <ErrorCard
         tool={props.tool}
@@ -76,6 +78,9 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
     <Show when={!hideQuestion()}>
       <div data-component="tool-part-wrapper" data-timeline-part-id={props.id}>
         <Switch>
+          <Match when={toolGroupSummary(props.metadata)}>
+            {(summary) => <ToolGroupRow summary={summary()} detail={error() ?? props.output} />}
+          </Match>
           <Match when={stopped()}>
             {(stopped) => <Dynamic component={renderer.render()} {...props} output={stopped().output} />}
           </Match>
@@ -87,7 +92,7 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
               metadata={props.tool === "shell" ? { ...props.metadata, interrupted: true } : props.metadata}
             />
           </Match>
-          <Match when={!renderer.handlesFailure() && error()}>
+          <Match when={renderer.standardError(props.metadata, error())}>
             {(error) => {
               if (props.tool === "question" && error().replace("Error: ", "").includes("dismissed this question")) {
                 return (

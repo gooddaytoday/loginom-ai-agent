@@ -8,7 +8,7 @@ import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } fro
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
 import { NodeOutputPort } from "./node-output-view"
-import { decodeFacts, decodeProgress, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
 
 const modes = ["compact", "detailed"] as const
 
@@ -17,8 +17,9 @@ type OutputSelection = {
   toggle(turn: string, port: string): void
 }
 
-export const registerTimeline: Plugin.Setup<typeof definition> = (ctx) => {
+const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const timeline = builtinContext(ctx).timeline
+
   const [openPorts, setOpenPorts] = createSignal(new Map<string, string>())
   createKeyed(
     () => ctx.sessions.current()?.visit,
@@ -64,10 +65,13 @@ export const registerTimeline: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(ToolRenderer, {
     tool: "loginom_*",
     get title() {
-      return ctx.t("step.done")
+      return ctx.t("step.label")
     },
     separate: true,
-    handlesFailure: true,
+    matches: (status, metadata) =>
+      Option.isSome(decodeFacts(metadata.loginom)) ||
+      ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),
+    handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
     render: (props) => <Step {...props} selection={selection} />,
   })
 }
@@ -77,6 +81,7 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
+
   const output = createMemo(() => decodeNodeOutput(props.metadata.loginom))
   const ports = createMemo(() => output()?.ports.filter((port) => port.details) ?? [])
 
@@ -90,7 +95,9 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
         (port) => port.guid === read.portGuid && port.index === read.port && port.rowCount === read.rowCount,
       )
 
-      return port?.details ? [] : [{ rowCount: read.rowCount, rowsRead: read.rowsRead, columns: port?.columnCount }]
+      return port?.details
+        ? []
+        : [{ guid: read.portGuid, rowCount: read.rowCount, rowsRead: read.rowsRead, columns: port?.columnCount }]
     })
   })
 
@@ -133,7 +140,10 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const title = () => {
     if (failed()) return failureTitle(ctx, facts())
 
-    if (!running()) return loginomStepPhrase(ctx, outcome(), { pending: props.metadata.loginomPending === true })
+    if (!running())
+      return loginomStepPhrase(ctx, outcome(), {
+        pending: props.metadata.loginomPending === true,
+      })
     const step = progress()
 
     if (!step) return ctx.t("step.running")
@@ -143,8 +153,10 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
     return ctx.t(`phase.${step.phase}`)
   }
 
+  const shownPorts = createMemo(() => new Set([...ports(), ...counters()].map((port) => port.guid)))
+
   const details = createMemo(() => {
-    const values = stepDetails(ctx, facts(), { outputCounts: ports().length === 0 && counters().length === 0 })
+    const values = stepDetails(ctx, facts(), shownPorts())
     const substep = progress()?.substep
 
     return substep ? [...values, ctx.t("phase.fields", substep)] : values
@@ -235,3 +247,5 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
     </div>
   )
 }
+
+export default setup

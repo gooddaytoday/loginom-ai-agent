@@ -1,3 +1,5 @@
+import { ToolGroupRow } from "../components/tool-group-row"
+import { toolGroupSummary } from "../message/tool-group"
 // Current Session tool presentation grouped by visual family.
 import {
   Component,
@@ -451,7 +453,8 @@ export function CurrentContextToolGroup(props: {
 
           return [
             part.type === "tool"
-              ? (toolRenderers?.find(part.name)?.title ?? toolTitle(part, i18n))
+              ? (toolRenderers?.find(part.name, part.state.status, currentToolMetadata(part))?.title ??
+                toolTitle(part, i18n))
               : i18n.t("ui.tool.shell"),
           ]
         }),
@@ -1190,15 +1193,15 @@ export const ToolRegistry = {
 }
 
 export function useToolDisplayRenderer(
-  name: () => string,
+  props: Pick<ToolProps, "tool" | "status" | "metadata">,
   fallback: (title: string) => JSX.Element,
   native?: (name: string) => ToolComponent | undefined,
 ) {
   const renderers = useData().toolRenderers
-  const item = createMemo(() => renderers?.find(name()))
+  const item = createMemo(() => renderers?.find(props.tool, props.status, props.metadata))
 
   const render = createMemo(() => {
-    const tool = name()
+    const tool = props.tool
     const contribution = item()
 
     return (
@@ -1210,7 +1213,12 @@ export function useToolDisplayRenderer(
     )
   })
 
-  return { render, title: () => item()?.title, handlesFailure: () => item()?.handlesFailure === true }
+  return {
+    render,
+    title: () => item()?.title,
+    standardError: (metadata: ToolProps["metadata"], error: string | undefined) =>
+      error && item()?.handlesFailure?.(metadata ?? {}) !== true ? error : undefined,
+  }
 }
 
 export function FileTool(props: ToolProps & { title: string; count: number; children?: JSX.Element }) {
@@ -1400,7 +1408,7 @@ export function ToolDisplay(
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
 
   const renderer = useToolDisplayRenderer(
-    () => props.tool,
+    props,
     (title) => (
       <ToolErrorCard
         tool={props.tool}
@@ -1417,6 +1425,9 @@ export function ToolDisplay(
     <Show when={!hideQuestion()}>
       <div data-component="tool-part-wrapper" data-timeline-part-id={props.id}>
         <Switch>
+          <Match when={toolGroupSummary(props.metadata)}>
+            {(summary) => <ToolGroupRow summary={summary()} detail={error() ?? props.output} />}
+          </Match>
           <Match when={stopped()}>
             {(stopped) => (
               <>
@@ -1425,7 +1436,7 @@ export function ToolDisplay(
               </>
             )}
           </Match>
-          <Match when={!renderer.handlesFailure() && error()}>
+          <Match when={renderer.standardError(props.metadata, error())}>
             {(error) => {
               const cleaned = error().replace("Error: ", "")
 

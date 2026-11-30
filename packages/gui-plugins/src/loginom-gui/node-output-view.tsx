@@ -33,7 +33,7 @@ export function NodeOutputPort(props: {
       (read) => read.portGuid === props.port.guid && read.port === props.port.index && read.rowCount === rowCount(),
     )?.rowsRead
 
-  const delivered = () => deliveredRows(props.port, rowsRead())
+  const delivered = () => deliveredRows(props.port)
   const seen = () => delivered()?.length ?? rowsRead()
 
   const title = () =>

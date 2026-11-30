@@ -1,4 +1,10 @@
 import { Option, Schema } from "effect"
+import type { LoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
+import { decodeTableRead } from "./step-phrase"
+
+type BasePort = NonNullable<LoginomMetadata["ports"]>[number]
+
+type ReceiptIdentity = Pick<LoginomMetadata, "v" | "operationId" | "state" | "status" | "node">
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
@@ -44,22 +50,16 @@ const port = Schema.Struct({
       columns: Schema.optionalKey(columns),
     }),
   ),
-})
-
-const tableRead = Schema.Struct({
-  kind: Schema.Literal("tableRead"),
-  port: count,
-  portGuid: Schema.NonEmptyString,
-  rowsRead: count,
-  rowCount: count,
-}).check(Schema.makeFilter((fact) => fact.rowsRead <= fact.rowCount))
+}) satisfies Schema.Decoder<BasePort>
 
 const receipt = Schema.Struct({
   v: Schema.Literal(1),
   operationId: Schema.NonEmptyString,
   state: Schema.Literal("settled"),
   status: Schema.Literal("SUCCEEDED"),
-  node: Schema.optionalKey(Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String, type: Schema.String })),
+  node: Schema.optionalKey(
+    Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String, type: Schema.NonEmptyString }),
+  ),
   ports: Schema.optionalKey(Schema.Array(Schema.Json)),
   evidence: Schema.optionalKey(Schema.Array(Schema.Json)),
   outputConfiguration: Schema.optionalKey(
@@ -71,13 +71,11 @@ const receipt = Schema.Struct({
       }),
     ]),
   ),
-})
+}) satisfies Schema.Decoder<ReceiptIdentity>
 
 const decodeReceipt = Schema.decodeUnknownOption(receipt)
 
 const decodePort = Schema.decodeUnknownOption(port)
-
-const decodeTableRead = Schema.decodeUnknownOption(tableRead)
 
 export function decodeNodeOutput(value: Parameters<typeof decodeReceipt>[0]) {
   const output = Option.getOrUndefined(decodeReceipt(value))
@@ -92,17 +90,13 @@ export function decodeNodeOutput(value: Parameters<typeof decodeReceipt>[0]) {
   }
 }
 
-export function deliveredRows(port: OutputPort, rowsRead: number | undefined) {
+export function deliveredRows(port: OutputPort) {
   const detail = port.details?.delivered
-  const preview = port.preview
 
   if (detail?.kind === "rows") return detail.rows
 
-  if (detail?.kind !== "preview" || !preview) return
-
-  // The common producer can reduce preview after C3.11 marks it as the delivered rows.
-  if (preview.sample.length === rowsRead || (preview.sampleComplete && preview.sample.length === port.rowCount))
-    return preview.sample
+  // C3.11 changes delivered to unavailable if the shared builder shortens this preview.
+  if (detail?.kind === "preview") return port.preview?.sample
 }
 
 const outputSample = Schema.Union([

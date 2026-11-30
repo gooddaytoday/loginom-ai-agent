@@ -1,7 +1,9 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
+import type { FormAnswer, FormInfo } from "@opencode/client/promise"
 import type { Schema } from "effect"
+import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
 import type { Desktop, Layout, Locale, StorageScope, StoreOptions } from "./host-apis.js"
@@ -9,16 +11,71 @@ import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
 
+/** Host capabilities for a built-in form in the provider dialog. */
+export interface ProviderSetupProps {
+  /** Client for the server whose provider profile the form edits. */
+  readonly client: OpenCodeClient
+  /** Location where the dialog was opened, or the server's default Location. */
+  readonly location: RpcCallOptions["location"]
+  /** Refreshes the catalog and selects a model after the form saves a provider. */
+  readonly onConnected: (
+    providerID: string,
+    models: readonly string[],
+    selected: string,
+    signal: AbortSignal,
+  ) => Promise<void>
+}
+
+/** A form that connects a provider not yet present in the integration catalog. */
+export interface ProviderSetup {
+  /** Stable identifier for the setup action. */
+  readonly id: string
+  /** Localized label for the action and dialog. */
+  readonly title: string
+  /** Reports whether to list this action first, initially and on changes until the dialog aborts the signal. */
+  readonly preferFirst?: (
+    client: () => OpenCodeClient,
+    directory: string | undefined,
+    signal: AbortSignal,
+    report: (first: boolean) => void,
+    listen: (handler: (event: OpenCodeEvent) => void) => VoidFunction,
+  ) => Promise<void>
+  /** Identifies configured providers to place alongside the action in Settings. */
+  readonly matchesProvider?: (id: string) => boolean
+  /** Removal action for providers that own a profile entry rather than just a credential. */
+  readonly removal?: {
+    /** Localized label for the removal button. */
+    readonly title: string
+    /** Runs confirmation and removal, returning true only when the server confirmed it. */
+    readonly run: (
+      client: OpenCodeClient,
+      provider: {
+        /** ID sent to the server. */
+        readonly id: string
+        /** Name shown in confirmation. */
+        readonly name: string
+      },
+      directory: string | undefined,
+      signal: AbortSignal,
+    ) => Promise<boolean>
+  }
+  /** Renders the form inside the host's provider dialog. */
+  readonly render: (props: ProviderSetupProps) => JSX.Element
+}
+
+/** Setup actions contributed by the app's built-in plugins. */
+export const BuiltinProviderSetup = Registry.define<ProviderSetup>("builtin-provider-setup")
+
 type BuiltinDeepLink = { readonly channel: string; readonly data: typeof Schema.Json.Type }
 
 type DeepLinkListener = (data: BuiltinDeepLink["data"]) => void
 
 const deepLinkListeners = new Map<string, DeepLinkListener>()
 
-const pendingDeepLinks = new Map<string, BuiltinDeepLink["data"][]>()
+const pendingDeepLinks = new Map<string, BuiltinDeepLink["data"]>()
 
 /**
- * Delivers opaque data in this Desktop renderer, buffering it until the built-in subscribes.
+ * Delivers opaque data in this Desktop renderer, retaining only the latest payload on an unsubscribed channel.
  * @param link - The destination channel and its JSON payload.
  */
 export function deliverBuiltinDeepLink(link: BuiltinDeepLink) {
@@ -26,11 +83,11 @@ export function deliverBuiltinDeepLink(link: BuiltinDeepLink) {
 
   if (listener) return listener(link.data)
 
-  pendingDeepLinks.set(link.channel, [...(pendingDeepLinks.get(link.channel) ?? []), link.data])
+  pendingDeepLinks.set(link.channel, link.data)
 }
 
 /**
- * Consumes a built-in channel's buffered and live deep links.
+ * Consumes a built-in channel's latest buffered link, then every live link.
  * @param channel - The channel the built-in owns.
  * @param listener - Decodes and handles each payload.
  * @returns Stops listening; later arrivals are buffered again.
@@ -40,7 +97,8 @@ export function subscribeBuiltinDeepLinks(channel: string, listener: DeepLinkLis
   const pending = pendingDeepLinks.get(channel)
 
   pendingDeepLinks.delete(channel)
-  pending?.forEach(listener)
+
+  if (pending !== undefined) listener(pending)
 
   return () => {
     if (deepLinkListeners.get(channel) === listener) deepLinkListeners.delete(channel)
@@ -109,15 +167,24 @@ export interface ToolRendererProps {
 export interface ToolRenderer {
   /**
    * The exact tool name, or a namespace prefix ending in `*`. Native names are reserved.
-   * The timeline picks an exact renderer first, then the longest matching prefix.
+   * The timeline picks an eligible exact renderer first, then the longest eligible matching prefix.
    */
   readonly tool: string
   /** A display title. Use a getter for a localized title. */
   readonly title: string
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
-  /** Draw failed calls as well. Defaults to the timeline's standard tool error card. */
-  readonly handlesFailure?: boolean
+  /**
+   * Restricts this renderer to calls with matching data. Other calls use the usual renderer and grouping.
+   * @param status - The call's current status.
+   * @param metadata - The call's current metadata.
+   */
+  matches?(status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]): boolean
+  /**
+   * Return true when the call metadata can explain a failure. The timeline otherwise uses its standard error card.
+   * @param metadata - The metadata recorded on the failed tool call.
+   */
+  handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
   /**
    * Draws a call under the plugin context. The host shows its tool error card if this throws.
    * @param props - Live call data and the timeline's display options.
@@ -133,6 +200,43 @@ export interface ToolRenderer {
  * ```
  */
 export const ToolRenderer = Registry.define<ToolRenderer>("tool.renderer")
+
+/** Live question data and the host's draft and reply controls. */
+export interface QuestionRendererProps {
+  /** The open question and its server metadata. */
+  readonly request: FormInfo
+  /** Whether the host is settling a submitted reply. */
+  readonly busy: boolean
+  /** Text saved for this question while it remains open, including across dock remounts. */
+  readonly draft: string
+  /**
+   * Updates the saved text.
+   * @param text - The current text in the renderer's input.
+   */
+  setDraft(text: string): void
+  /**
+   * Submits the answer through the host's form controller.
+   * @param answer - The answer keyed by form field.
+   */
+  reply(answer: FormAnswer): void
+}
+
+/** A built-in plugin's renderer for questions it recognizes. */
+export interface QuestionRenderer {
+  /**
+   * Selects questions this plugin renders.
+   * @param request - The open question as published by the server.
+   */
+  matches(request: FormInfo): boolean
+  /**
+   * Draws the question in the composer dock.
+   * @param props - Live question data and the host's draft and reply controls.
+   */
+  render(props: QuestionRendererProps): JSX.Element
+}
+
+/** The registry of question renderers supplied by built-in plugins. */
+export const QuestionRenderer = Registry.define<QuestionRenderer>("question.renderer")
 
 /** A `Command` with the fields only built-ins set. */
 export interface BuiltinCommand extends Command {
@@ -220,6 +324,48 @@ export interface Page {
  * ```
  */
 export const Page = Registry.define<Page>("page")
+
+/** The current composer and navigation available to an attachment menu entry. */
+export interface ComposerAddInput {
+  /** Opaque identity of this composer draft, stable across editor remounts and suitable as a WeakMap key. */
+  readonly draft: object
+  /**
+   * Opens a registered page of the same plugin.
+   *
+   * @param id - ID of the contributed page.
+   */
+  openPage(id: string): void
+}
+
+/** An entry supplied by a built-in plugin to the composer attachment menu. */
+export interface ComposerAddItem {
+  /** Label shown in the menu. */
+  readonly title: string
+  /** Optional icon shown beside the label. */
+  readonly icon?: IconName
+  /**
+   * Runs when the user picks the entry.
+   *
+   * @param input - The draft and its page navigation.
+   */
+  run(input: ComposerAddInput): void
+  /**
+   * Renders draft-specific content above the composer.
+   *
+   * @param input - The same draft and navigation passed to the menu action.
+   */
+  renderSelection?(input: ComposerAddInput): JSX.Element
+}
+
+/**
+ * The registry of additional composer attachment menu entries for built-in plugins.
+ *
+ * @example
+ * ```ts
+ * ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
+ * ```
+ */
+export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
@@ -489,7 +635,7 @@ export interface BuiltinContext extends Context {
  * The members only built-ins use, on a window context from setup or `usePlugin()`.
  *
  * @param ctx - The plugin's context.
- * @returns The same object with the built-in members. Call only from a built-in plugin.
+ * @returns The same object, typed with the built-in members.
  *
  * @example
  * ```ts
@@ -498,7 +644,7 @@ export interface BuiltinContext extends Context {
  * ```
  */
 export function builtinContext(ctx: Context): BuiltinContext {
-  // SAFETY: the app window host provides the built-in APIs to every built-in plugin.
+  // SAFETY: the app's window host attaches the built-in APIs to the built-in plugins that call this helper.
   return ctx as BuiltinContext
 }
 
@@ -597,7 +743,7 @@ export interface BuiltinMainContext extends MainContext {
  * The members only built-ins use, on a main context.
  *
  * @param ctx - The plugin's main context.
- * @returns The same object with the built-in members. Call only from a built-in plugin.
+ * @returns The same object, typed with the built-in members.
  *
  * @example
  * ```ts

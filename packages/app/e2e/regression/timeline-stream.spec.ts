@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
+import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
@@ -933,7 +934,8 @@ test.describe("Working", () => {
 
     await timeline.send(status("retry"))
     const retry = page.locator('[data-timeline-row="Retry"]')
-    await expect(retry).toContainText("Rate limited")
+    // C3.4 (#1465) replaces the raw provider text with the product retry line.
+    await expect(retry).toContainText("Model busy — retrying")
     await expect(working).toHaveCount(0)
     await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(0)
 
@@ -1509,6 +1511,8 @@ test.describe("background work", () => {
 
 test.describe("compaction", () => {
   test("renders compaction progress, summary, and outcome in order", async ({ page }) => {
+    await page.setViewportSize({ width: 480, height: 900 })
+
     const timeline = await setupTimeline(page, {
       settings: { timelineDetail: { ...detailed, notices: { placement: "separate" } } },
       sessionMessages: [user, completed],
@@ -1524,7 +1528,6 @@ test.describe("compaction", () => {
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible()
     await expect(page.locator('[data-component="session-working"]')).toHaveCount(0)
 
-    await page.setViewportSize({ width: 480, height: 900 })
     await expect(compaction.getByText("Session compaction started", { exact: true })).toBeInViewport()
 
     await timeline.send(compactionDelta({ sessionID, text: "## Checkpoint\n\nStreamed implementation details." }))
@@ -1552,7 +1555,7 @@ test.describe("compaction", () => {
     )
     await expect(compaction).toContainText("Final implementation details.")
     await expect(compaction).not.toContainText("Streamed implementation details.")
-    await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
+    await expect(compaction.getByText("Session compaction started", { exact: true })).toHaveCount(0)
     await expect(compaction.getByText("Session compacted", { exact: true })).toBeVisible()
     await expect
       .poll(async () => {
@@ -3408,7 +3411,7 @@ for (const width of [1280, 390]) {
   test(`Loginom shows live, completed and failed steps in both detail modes at ${width}px`, async ({
     page,
   }, testInfo) => {
-    const now = 1700000012000
+    const now = receipts.waiting.startedAt + 12000
     await page.clock.setFixedTime(now)
 
     await setupTimeline(page, {
@@ -3421,71 +3424,56 @@ for (const width of [1280, 390]) {
           [
             toolPart(
               "prt_loginom_import",
-              "loginom_dock_node_apply",
+              "loginom_dock_node_wait",
               "completed",
               {},
               {
                 title: "MODEL_GENERATED_TITLE",
                 output: "MODEL_GENERATED_RESULT",
                 metadata: {
-                  loginom: {
-                    v: 1,
-                    operationId: "import",
-                    state: "settled",
-                    status: "SUCCEEDED",
-                    kind: "import",
-                    sourceName: "sales-demo.csv",
-                    ports: [{ index: 0, guid: "table", rowCount: 2400, columnCount: 6 }],
-                  },
+                  loginom: receipts.output,
                 },
               },
             ),
             toolPart(
+              "prt_loginom_save",
+              "loginom_dock_action_run",
+              "completed",
+              {},
+              {
+                metadata: { loginom: receipts.save },
+              },
+            ),
+            toolPart(
               "prt_loginom_failure",
-              "loginom_dock_node_resume",
+              "loginom_dock_node_wait",
               "error",
               {},
               {
                 error: "RAW_TOOL_FAILURE",
                 metadata: {
-                  loginom: {
-                    v: 1,
-                    operationId: "build",
-                    state: "settled",
-                    status: "FAILED",
-                    kind: "build",
-                    attempt: 1,
-                    maxAttempts: 2,
-                    error: { message: "RAW_TIMEOUT", timeoutMs: 30000 },
-                  },
-                  loginomStep: {
-                    version: 1,
-                    phase: "reading",
-                    startedAt: now - 12000,
-                    lastReplyAt: null,
-                    stalledSince: null,
-                    substep: { kind: "fields", index: 7, total: 8 },
-                  },
+                  loginom: receipts.failure,
+                  loginomStep: receipts.reading,
                 },
               },
             ),
+            toolPart(
+              "prt_loginom_legacy_failure",
+              "loginom_dock_node_wait",
+              "error",
+              {},
+              {
+                error: "Loginom connection closed",
+              },
+            ),
+            toolPart("prt_loginom_profile", "loginom_file_profile", "completed", { path: "sales.csv" }),
             toolPart(
               "prt_loginom_live",
               "loginom_dock_node_apply",
               "running",
               {},
               {
-                metadata: {
-                  loginomStep: {
-                    version: 1,
-                    phase: "waiting",
-                    nodeType: "transform.group_data",
-                    startedAt: now - 12000,
-                    lastReplyAt: null,
-                    stalledSince: null,
-                    substep: null,
-                  },
-                },
+                metadata: { loginomStep: receipts.waiting },
               },
             ),
           ],
@@ -3499,20 +3487,59 @@ for (const width of [1280, 390]) {
     const imported = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_import")}"]`)
     const running = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_live")}"]`)
     const failure = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_failure")}"]`)
-    const details = imported.getByText("Выход 1: 2400 строк, 6 столбцов", { exact: true })
+    const saved = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_save")}"]`)
+    const legacyFailure = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_legacy_failure")}"]`)
+    const profile = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_profile")}"]`)
+
+    const activity = page
+      .locator('[data-component="context-tool-group-trigger"]')
+      .and(page.getByLabel(/loginom_file_profile/))
+
+    const profileTitle = profile.locator('[data-slot="basic-tool-tool-title"]')
+
+    const details = imported.getByText("Выход 1 · строк: 2400, столбцов: 1", { exact: true })
+    const tableRead = imported.getByText("Выход 1 · прочитано 1 из 2400 строк", { exact: true })
     const more = imported.getByLabel("Показать детали шага", { exact: true })
 
+    const legacyReason = legacyFailure.getByText("Loginom connection closed")
+
     await expect(brief).toHaveAttribute("aria-pressed", "true")
-    await expect(imported.getByText("Прочитал таблицу «sales-demo.csv»", { exact: true })).toBeVisible()
+    await expect(imported.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(activity).toBeVisible()
+    await activity.click()
+    await expect(profileTitle).toBeVisible()
+    await expect(profileTitle).toContainText("Вызван `loginom_file_profile`")
+    await expect(legacyFailure.getByText("loginom_dock_node_wait", { exact: true })).toBeVisible()
+
+    if (width === 1280) {
+      const disclosure = legacyFailure.locator('[data-slot="collapsible-trigger"]')
+      await disclosure.click()
+      await expect(legacyReason).toBeVisible()
+      await disclosure.click()
+    } else {
+      await expect(legacyReason).toBeVisible()
+    }
+
+    await activity.click()
     await expect(running.getByText("Жду Loginom 12 с", { exact: true })).toBeVisible()
     await expect(running.locator('[data-component="spinner"]')).toBeVisible()
-    await expect(failure).toHaveText(
-      "Не удалось собрать сценарий в Loginom · Loginom не ответил за 30 с · попытка 1 из 2",
-    )
+    await expect(
+      failure.getByText(
+        "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+        {
+          exact: true,
+        },
+      ),
+    ).toBeVisible()
     await expect(failure.locator('[data-component="spinner"]')).toHaveCount(0)
     await expect(more).toHaveText("…")
     await expect(details).toBeHidden()
-    await page.screenshot({ path: testInfo.outputPath(`loginom-${width}-compact.png`), animations: "disabled" })
+    await expect(tableRead).toBeHidden()
+    await page.screenshot({
+      path: testInfo.outputPath(`loginom-${width}-compact.png`),
+      animations: "disabled",
+    })
 
     await more.click()
     await expect(details).toBeVisible()
@@ -3522,13 +3549,19 @@ for (const width of [1280, 390]) {
     await full.click()
     await expect(full).toHaveAttribute("aria-pressed", "true")
     await expect(details).toBeVisible()
+    await expect(saved.getByText("В перечитанном сценарии · узлов: 2", { exact: true })).toBeVisible()
+
+    await expect(tableRead).toBeVisible()
     await expect(more).toHaveCount(0)
     await expect(failure.getByText("Поле 7 из 8")).toHaveCount(0)
-    await expect(page.getByText(/MODEL_GENERATED|RAW_TOOL_FAILURE|RAW_TIMEOUT/)).toHaveCount(0)
+    await expect(page.getByText(/MODEL_GENERATED|RAW_TOOL_FAILURE/)).toHaveCount(0)
     await expect
       .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("settings.v3") ?? "{}").general?.timelineDetail))
       .toEqual(timelinePresets[1].value)
-    await page.screenshot({ path: testInfo.outputPath(`loginom-${width}-detailed.png`), animations: "disabled" })
+    await page.screenshot({
+      path: testInfo.outputPath(`loginom-${width}-detailed.png`),
+      animations: "disabled",
+    })
   })
 }
 
@@ -3541,42 +3574,26 @@ test("Loginom updates the current step when live progress arrives", async ({ pag
   await expect(page.getByRole("button", { name: "Остановить", exact: true })).toBeVisible()
 
   const id = "prt_loginom_progress"
-  const name = "loginom_dock_node_apply"
+  const name = "loginom_dock_node_wait"
   const progress = page.locator(`[data-timeline-part-id="${id}"]`)
 
   await timeline.send(partUpdated(toolPart(id, name, "streaming", {})))
-  await expect(progress.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
+  await expect(page.getByLabel(/loginom_dock_node_wait/)).toBeVisible()
 
   await timeline.send(
-    partUpdated(
-      toolPart(
-        id,
-        name,
-        "running",
-        {},
-        {
-          metadata: {
-            loginomStep: {
-              version: 1,
-              phase: "configuring",
-              nodeType: "transform.group_data",
-              startedAt: Date.now(),
-              lastReplyAt: null,
-              stalledSince: null,
-              substep: { kind: "fields", index: 2, total: 3 },
-            },
-          },
-        },
-      ),
-    ),
+    partUpdated(toolPart(id, name, "running", {}, { metadata: { loginomStep: receipts.configuring } })),
   )
   await expect(progress.getByText("Собираю сценарий в Loginom…", { exact: true })).toBeVisible()
+
+  await timeline.send(partUpdated(toolPart(id, name, "completed", {}, { metadata: { loginom: receipts.node } })))
+  await expect(progress.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
+  await expect(progress.locator('[data-component="spinner"]')).toHaveCount(0)
 })
 
 for (const width of [1280, 390]) {
   test(`Loginom node output shows receipt rows and a bounded sample at ${width}px`, async ({ page }, testInfo) => {
-    // Captured with loginomFeedMetadata from d4c352d4fe (#1504) and e92119e1c7 (#1484)
-    // and sampleFromReceipt from d4c352d4fe, using synthetic Loginom rows.
+    // Captured through loginomFeedMetadata and withLoginomMetadata at 389bfd7b52 (#1504)
+    // and 0dd4c06fd5 (#1484), with sampleFromReceipt from #1504 and synthetic Loginom rows.
     const rpc = "**/api/rpc/loginom.node-output/sample*"
     await setupTimeline(page, {
       locale: "ru",
