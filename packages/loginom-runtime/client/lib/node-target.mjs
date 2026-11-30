@@ -710,11 +710,17 @@ function canKeepCreatedTarget(request,state,checkpoint,graph) {
 }
 
 // Read-only reconciliation: inspect must never continue the remaining gestures.
-export async function inspectNodeTarget({request,operation,adapter,record,deadline,signal,graphConflict=false}) {
+export async function inspectNodeTarget({request,operation,adapter,record,deadline,signal,graphConflict=false,checkedGraph}) {
   const state=structuredClone(operation.targetPhase);
   if(!state)throw new Error('Node target has no checkpoint');
   const graph=await adapter.observe(request,deadline,signal);
   signal?.throwIfAborted();
+  if(checkedGraph){
+    // Add-only additionally tracks native link GUIDs in its private receipts.
+    const publicGraph={...graph};
+    for(const key of connectionKeys)if(graph[key])publicGraph[key]=graph[key].map(({native_link_guid,...link})=>link);
+    if(!sameDomainGraph(checkedGraph,publicGraph))throw Error('Graph changed since step state observation');
+  }
   if(state.pending){
     const effect=state.pending;
     const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline,signal);
@@ -744,8 +750,8 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
       signal?.throwIfAborted();
       if(!sameDomainGraph(graph,confirmed))throw Error('Graph changed during target reconciliation');
       state.last_graph=structuredClone(confirmed);
-      state.graph_conflict_reconciled=true;
     }
+    if(graphConflict&&!state.completed)state.graph_conflict_reconciled=true;
   }
   if(state.completed && !same(state.final_graph,graph))throw new Error('Completed node target changed');
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:structuredClone(state)};

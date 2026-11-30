@@ -2733,7 +2733,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return true;
     }finally{running=false;}
   };
-  const inspectApply=async(operation,signal,{graphConflict=false}={})=>{
+  const inspectApply=async(operation,signal,{graphConflict=false,checkedGraph}={})=>{
     // An inspection never calls configuration, execution or generic action
     // reconciliation. Unknown phases keep the gate until a phase-specific
     // verifier is available. A durable node checkpoint is safe to redeliver.
@@ -2793,7 +2793,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const state=operation.nodeApply;
         const {graph}=validateNodeApplyRequest(state.request,nodeApplyHandlers);
         const result=await inspectNodeTarget({request:graph,operation,adapter:operation.nodeTargetAdapter,
-          record:nodeTargetRecord,deadline:now()+15000,signal,graphConflict});
+          record:nodeTargetRecord,deadline:now()+15000,signal,graphConflict,checkedGraph});
         if(result.status==='FAILED'&&result.cleanup_complete===true&&operation.targetPhase.move_mismatch&&!operation.targetPhase.pending){
           const outcome={...operation.outcome.output,status:'FAILED',pending_phase:null,cleanup_complete:true,
             error:{code:'NODE_APPLY_STOPPED',message:result.error}};
@@ -5065,20 +5065,22 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
     stepReceipt:id=>operations.get(id)?.outcome,
-    async checkStepContinuation(id,signal){
+    async checkStepContinuation(id,signal,checkedGraph){
       const operation=pending;
       if(operation?.id!==id||running||nodeJobs.busy)return;
       const state=operation.nodeApply,phase=state?.pending?.phase;
       const graphConflict=phase==='target'&&operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT';
       const mapping=state?.request.target.type==='transform.calculator'
         &&(phase==='input_mapping'?'inputMappingRecovery':phase==='output_mapping'?'outputMappingRecovery':null);
-      if(graphConflict||mapping)await inspectApply(operation,signal,{graphConflict});
-      else if(state?.target_reconciled&&!phase&&!state.node&&operation.targetPhase?.graph_conflict_reconciled){
+      if(graphConflict||mapping)await inspectApply(operation,signal,{graphConflict,checkedGraph});
+      else if(state?.target_reconciled&&!phase&&!state.node&&operation.targetPhase){
         running=true;
         try{
           const {graph}=validateNodeApplyRequest(state.request,nodeApplyHandlers);
-          await inspectNodeTarget({request:graph,operation,adapter:operation.nodeTargetAdapter,
-            record:nodeTargetRecord,deadline:now()+8000,signal,graphConflict:true});
+          const result=await inspectNodeTarget({request:graph,operation,adapter:operation.nodeTargetAdapter,
+            record:nodeTargetRecord,deadline:now()+8000,signal,
+            graphConflict:operation.targetPhase.graph_conflict_reconciled===true,checkedGraph});
+          if(result.resume_available!==true&&result.status!=='SUCCEEDED')return;
         }finally{running=false;}
       }
       signal?.throwIfAborted();

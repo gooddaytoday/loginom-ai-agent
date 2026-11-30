@@ -86,12 +86,13 @@ for(const variant of ['neighbour','new','during_gesture','changed_again'])test('
  assert.equal(f.calls.filter(name=>name==='create').length,1);
 });
 
-for(const variant of ['independent','add_only','upstream','verified'])test('step check after confirmed creation and manual link removal: '+variant,async()=>{
+for(const variant of ['independent','add_only','upstream','verified','reverted_then_changed','changed_during_check'])test('step check after confirmed creation and manual link removal: '+variant,async()=>{
  const addOnly=variant==='add_only';
- const removed=addOnly?'independent':variant;
+ const removed=['upstream','verified'].includes(variant)?variant:'independent';
  const ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
  const edge=(source,target)=>({source,output:0,target,input:0});
  const independent=edge('other-source','other-target');
+ const secondIndependent={...independent,input:1};
  const upstream=edge('ancestor','parent');
  const verified=edge('source','new');
  const deleted={independent,upstream,verified}[removed];
@@ -109,6 +110,7 @@ for(const variant of ['independent','add_only','upstream','verified'])test('step
  }
  const retained=[upstream,edge('parent','source')];
  f.graph.links.push(independent,...retained);
+ if(variant==='changed_during_check')f.graph.links.push(secondIndependent);
  const mutate=f.adapter.mutate;
  f.adapter.mutate=async effect=>{
   const reply=await mutate(effect);
@@ -134,7 +136,7 @@ for(const variant of ['independent','add_only','upstream','verified'])test('step
   workspace:()=>scope,
   observe:async()=>({status:'READY',...scope,graph:structuredClone(f.graph),package_ref:{path:null},modified:true}),
   busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
-  receipt:id=>f.runtime.stepReceipt(id),checkContinuation:(id,signal)=>f.runtime.checkStepContinuation(id,signal),
+  receipt:id=>f.runtime.stepReceipt(id),checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
   settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label,
  });
  const admitted=step.admit(apply,r);
@@ -142,6 +144,16 @@ for(const variant of ['independent','add_only','upstream','verified'])test('step
  assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
  await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
  assert.deepEqual(f.calls,expectedStart);
+ if(variant==='reverted_then_changed')f.graph.links.unshift(independent);
+ if(variant==='changed_during_check'){
+  const observe=f.adapter.observe;
+  f.adapter.observe=async (...args)=>{
+   f.graph.links=f.graph.links.filter(link=>link!==secondIndependent);
+   return observe(...args);
+  };
+  assert.deepEqual(await step.check(r.operation_id,signal),{state:'unavailable',retryAvailable:false});
+  assert.ok(step.admit(resume,args).blocked);
+ }
  const checked=await step.check(r.operation_id,signal);
  assert.equal(checked.state,'observed');
  assert.equal(checked.retryAvailable,false);
@@ -152,6 +164,16 @@ for(const variant of ['independent','add_only','upstream','verified'])test('step
   return;
  }
  assert.equal(checked.resumeAvailable,true);
+ assert.equal(checked.window.linkCount,f.graph.links.length);
+ if(variant==='reverted_then_changed'){
+  f.graph.nodes.find(node=>node.ref.node_id==='new').label='Manual target rename';
+  const afterRename=await step.check(r.operation_id,signal);
+  assert.equal(afterRename.state,'observed');
+  assert.equal(afterRename.resumeAvailable,undefined);
+  assert.ok(step.admit(resume,args).blocked);
+  assert.deepEqual(f.calls,expectedStart);
+  return;
+ }
  assert.equal(step.admit(resume,args),undefined);
  const result=await f.runtime.runNodeApply(r,{resume:true});
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));

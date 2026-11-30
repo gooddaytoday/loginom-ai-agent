@@ -60,7 +60,7 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
     return {step};
   }
 
-  async function finish(name,args,reply,admitted,signal) {
+  async function finish(name,args,reply,admitted,signal,checkedWindow) {
     const value=reply?.structuredContent;
     // Status and wait carry the original ID even when their own request was refused.
     const id=admitted?.id??((stepWriteTool(name,args)||['dock_node_status','dock_node_wait','dock_operation_inspect','dock_operation_recover'].includes(name))
@@ -91,7 +91,7 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
       if(!completed||step.sequence>completed.sequence){
         completed=step;
         if(sameScope(step.scope,scope)&&!busy()){
-          const state=await observe(scope,signal).catch(()=>null);
+          const state=checkedWindow??await observe(scope,signal).catch(()=>null);
           if(quiet(state))step.graph=state.graph;
         }
       }
@@ -121,24 +121,24 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
     delete step.resumeReceipt;
     if(busy())return {state:'busy',retryAvailable:false};
     const first=await observe(scope,signal).catch(()=>null);
-    if(!quiet(first))return unavailable;
-    const second=await observe(scope,signal).catch(()=>null);
-    if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
+    if(!quiet(first)||!sameScope(scope,first)||signal.aborted)return unavailable;
+    let completedReceipt,clean,confirmed;
     if(step.outcome==='check_required'){
       const current=receipt(id);
-      if(step.save?confirmedSave(id):current?.status==='SUCCEEDED'&&current.cleanup_complete===true){
-        await finish('dock_operation_inspect',{operation_id:id},null,undefined,signal);
-      }else if(blocked===step){
-        const clean=!saveMismatch(current)&&(!unsettled()&&(step.unapplied||noEffect(current))
-          ||await settleUnapplied(id,second.graph,signal).catch(()=>false));
-        if(clean)step.outcome='not_applied';
-        else {
-          const confirmed=await checkContinuation(id,signal).catch(()=>null);
-          if(confirmed&&confirmed===receipt(id)&&sameScope(scope,workspace())&&!signal.aborted)
-            step.resumeReceipt=confirmed;
-        }
+      completedReceipt=step.save?confirmedSave(id):current?.status==='SUCCEEDED'&&current.cleanup_complete===true;
+      if(!completedReceipt&&blocked===step){
+        clean=!saveMismatch(current)&&(!unsettled()&&(step.unapplied||noEffect(current))
+          ||await settleUnapplied(id,first.graph,signal).catch(()=>false));
+        if(!clean)confirmed=await checkContinuation(id,signal,first.graph).catch(()=>null);
       }
     }
+    // A user can edit in the native window during receipt reconciliation.
+    // Grant permission only while the whole observed window still agrees.
+    const second=await observe(scope,signal).catch(()=>null);
+    if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
+    if(completedReceipt)await finish('dock_operation_inspect',{operation_id:id},null,undefined,signal,second);
+    else if(clean)step.outcome='not_applied';
+    else if(confirmed&&confirmed===receipt(id))step.resumeReceipt=confirmed;
     if(blocked===step&&step.outcome!=='check_required')blocked=undefined;
     const last=sameScope(scope,completed?.scope)?completed:null;
     return {state:'observed',retryAvailable:!blocked&&!unsettled()&&step.outcome==='not_applied',
