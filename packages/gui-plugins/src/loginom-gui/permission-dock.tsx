@@ -106,11 +106,14 @@ export default function PermissionPrompt(props: PermissionDockInput) {
     }
 
     const attempt = new AbortController()
-    const signal = AbortSignal.any([lifetimeSignal, attempt.signal])
+    // SSE can replace the dock before the conversation RPC reports a failed grant write.
+    const responseLifetime = decision === "conversation" ? ctx.signal : lifetimeSignal
+    const signal = AbortSignal.any([responseLifetime, attempt.signal])
 
     const timer = setTimeout(() => {
       abort(attempt)
-      setState((current) => permissionTransition(current, "failed"))
+
+      if (!lifetimeSignal.aborted) setState((current) => permissionTransition(current, "failed"))
     }, replyTimeoutMs)
 
     const clearDeadline = () => clearTimeout(timer)
@@ -131,7 +134,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
           ctx.toast.show({ variant: "error", title: ctx.t("permissionConversationNotSaved") })
       } else await props.client.permission.reply({ ...target, decision, message }, options)
     } catch (error) {
-      if (signal.aborted) return
+      if (signal.aborted || lifetimeSignal.aborted) return
 
       if (isClosedRequest(error)) {
         ctx.toast.show({ variant: "error", title: ctx.t("permissionRequestClosed") })
@@ -152,7 +155,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       signal.removeEventListener("abort", clearDeadline)
     }
 
-    if (!signal.aborted) props.confirm()
+    if (!signal.aborted && !lifetimeSignal.aborted) props.confirm()
   }
 
   const availableScope = () => (state().locked ? undefined : scope)

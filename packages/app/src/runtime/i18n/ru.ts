@@ -1052,7 +1052,7 @@ export const dict = {
   "settings.workspaces.delete.blocked.linked":
     "Связанные разговоры останутся, но их рабочую папку восстановить будет нельзя.",
   "settings.permissions.autoAccept.default.description":
-    "Разрешать действия без запроса. В настройках проекта можно изменить это правило.",
+    "Разрешать действия без запроса. В настройках проекта можно изменить это правило. Для каждой команды терминала нужно подтверждение.",
   "settings.workspaces.default.title": "Среда по умолчанию",
   "settings.workspaces.default.description": "Выберите, где начинаются новые разговоры",
   "settings.workspaces.default.lastUsed": "Последнее использование в проекте",
@@ -1260,7 +1260,7 @@ export const dict = {
   "settings.about.tagline": "AI не сможет создать отличное программное обеспечение без вас",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Редактировать проект",
-  "project.settings.autoAccept.description": "Разрешать действия в этом проекте без запроса",
+  "project.settings.autoAccept.description": "Разрешать действия в этом проекте без запроса. Для каждой команды терминала нужно подтверждение.",
   "project.settings.autoAccept.default.on": "По умолчанию (включено)",
   "project.settings.autoAccept.default.off": "По умолчанию (выключено)",
   "project.settings.autoAccept.on": "Вкл.",

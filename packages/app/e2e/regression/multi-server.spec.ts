@@ -34,7 +34,7 @@ type Reply = { origin: string; sessionID: string; permissionID: string; body: un
 test.use({ serviceWorkers: "block" })
 
 function pending(id: string, sessionID: string) {
-  return { id, sessionID, action: "shell", resources: ["git status"], metadata: {}, save: [] }
+  return { id, sessionID, action: "read", resources: ["notes.md"], metadata: {}, save: [] }
 }
 
 async function setup(
@@ -362,7 +362,7 @@ test("a project's auto-accept choice overrides the default in both directions", 
 
   await page.goto(sessionHref(web.id))
   await expectSessionTitle(page, web.title)
-  await expect(dock.getByText("git status")).toBeVisible()
+  await expect(dock.getByText("notes.md")).toBeVisible()
 
   // On for api while the default is off; off for web before the default turns on.
   await page.keyboard.press("Control+,")
@@ -376,7 +376,7 @@ test("a project's auto-accept choice overrides the default in both directions", 
   await settings.getByRole("button", { name: "Back to app" }).click()
 
   await expectSessionTitle(page, web.title)
-  await expect(dock.getByText("git status")).toBeVisible()
+  await expect(dock.getByText("notes.md")).toBeVisible()
   expect(replies).toEqual(["permission-api"])
 
   // Back on the default, web follows it.

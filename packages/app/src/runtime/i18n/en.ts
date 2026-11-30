@@ -1072,7 +1072,7 @@ export const dict = {
   "settings.extensions.console.connect": "Connect {{name}} in Console",
   "settings.extensions.console.manage": "Manage {{name}} in Console",
   "project.settings.title": "Edit project",
-  "project.settings.autoAccept.description": "Approve this project's permission requests without asking",
+  "project.settings.autoAccept.description": "Approve this project's permission requests without asking. Terminal commands always require confirmation.",
   "project.settings.autoAccept.default.on": "Use default (On)",
   "project.settings.autoAccept.default.off": "Use default (Off)",
   "project.settings.autoAccept.on": "On",
@@ -1390,7 +1390,7 @@ export const dict = {
   "settings.workspaces.delete.blocked.linked":
     "Linked sessions will remain, but their working directory will no longer exist.",
   "settings.permissions.autoAccept.default.description":
-    "Approve permission requests without asking. Projects can override this in their settings.",
+    "Approve permission requests without asking. Projects can override this in their settings. Terminal commands always require confirmation.",
   "settings.workspaces.default.title": "Default environment",
   "settings.workspaces.default.description": "Choose where new sessions start",
   "settings.workspaces.default.lastUsed": "Last used per project",

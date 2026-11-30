@@ -4,7 +4,7 @@ import type { SessionInfo } from "@opencode/client/promise"
 import { useGlobal, useServerCtx, type ServerCtx } from "@/runtime/server/runtime"
 import { sessionPermissionRequest, sessionFormRequest } from "@/session/requests/session-request-tree"
 import { stopReason } from "@/session/timeline/model-stop"
-import { needsUser } from "@/session/requests/auto-approve-machine"
+import { canAutoApprove, needsUser } from "@/session/requests/auto-approve-machine"
 import { ServerConnection } from "@/runtime/server/registry"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 
@@ -96,7 +96,7 @@ export function sessionRequests(ctx: ServerCtx, sessionId: string, root: boolean
 
   return {
     permission: sessionPermissionRequest(sessions, data.session.permission.list, sessionId, (item) =>
-      needsUser(ctx.autoApprove.state(item.id), autoApprove),
+      needsUser(ctx.autoApprove.state(item.id), autoApprove && canAutoApprove(item.action)),
     ),
     form: sessionFormRequest(sessions, data.session.form.list, sessionId),
   }

@@ -336,6 +336,53 @@ test("sends one permission reply and closes the dock when it lands, before permi
   expect(replies).toEqual([{ decision: "once", notice: "You allowed once: Run shell commands" }])
 })
 
+test("asks for every terminal permission with auto-accept enabled", async ({ page }) => {
+  const initialShell = { id: "per_manual_shell", sessionID, action: "shell", resources: ["git status"] }
+  const nextShell = { id: "per_next_shell", sessionID, action: "shell", resources: ["git diff"] }
+  const edit = { id: "per_auto_edit", sessionID, action: "edit", resources: ["notes.md"] }
+  const replies: { permissionID: string; body: unknown }[] = []
+
+  const { push } = await mockWorkspace(page, {
+    name: "RequestDocks",
+    directory,
+    sessions: [{ id: sessionID, title }],
+    seed: { settings: { permissions: { autoApprove: true } } },
+    sessionPermissions: { [sessionID]: [initialShell, edit] },
+    onPermissionReply: ({ permissionID, body }) => replies.push({ permissionID, body }),
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const allow = dock.getByRole("button", { name: "Allow once", exact: true })
+  await expect.poll(() => replies).toEqual([{ permissionID: edit.id, body: { decision: "once" } }])
+  await expect(dock.getByText("git status", { exact: true })).toBeVisible()
+  await allow.click()
+  await expect(dock).toHaveCount(0)
+
+  await push([
+    {
+      id: "evt_next_shell",
+      created: 1700000001000,
+      type: "permission.asked",
+      location: { directory },
+      data: nextShell,
+    },
+  ])
+  await expect(dock.getByText("git diff", { exact: true })).toBeVisible()
+  expect(replies).toEqual([
+    { permissionID: edit.id, body: { decision: "once" } },
+    { permissionID: initialShell.id, body: { decision: "once", notice: "You allowed once: Run shell commands" } },
+  ])
+  await dock.getByRole("button", { name: "Decline", exact: true }).click()
+  await expect(dock).toHaveCount(0)
+  expect(replies.at(-1)).toEqual({
+    permissionID: nextShell.id,
+    body: { decision: "reject", notice: "You declined: Run shell commands" },
+  })
+})
+
 test("shows an auto-accepted permission in the dock once its replies stop answering", async ({ page }) => {
   const permissionID = "permission-hung"
   const attempts = { count: 0 }
@@ -346,7 +393,7 @@ test("shows an auto-accepted permission in the dock once its replies stop answer
     sessions: [{ id: sessionID, title }],
     sessionPermissions: {
       [sessionID]: [
-        { id: permissionID, sessionID, action: "shell", resources: ["git status"], metadata: {}, save: [] },
+        { id: permissionID, sessionID, action: "read", resources: ["notes.md"], metadata: {}, save: [] },
       ],
     },
     seed: { settings: { permissions: { autoApprove: true } } },
@@ -372,7 +419,7 @@ test("shows an auto-accepted permission in the dock once its replies stop answer
   await expect(permission).toHaveCount(0)
 
   await page.clock.fastForward(15_000)
-  await expect(permission.getByText("git status")).toBeVisible()
+  await expect(permission.getByText("notes.md")).toBeVisible()
   expect(attempts.count).toBe(3)
 })
 
@@ -711,6 +758,7 @@ for (const decision of [
     }
 
     const grants: unknown[] = []
+    const releaseFailedGrant = Promise.withResolvers<void>()
     await page.route("**/api/rpc/loginom.permission/conversation**", async (route) => {
       const body = route.request().postDataJSON()
       grants.push(body)
@@ -745,6 +793,20 @@ for (const decision of [
       }
 
       record(failed ? body.input.onceNotice : body.input.notice)
+
+      if (failed) {
+        await push([
+          {
+            id: "evt_followup_permission",
+            created: created + 1,
+            type: "permission.asked",
+            location: { directory },
+            data: { id: "per_followup_shell", sessionID, action: "shell", resources: ["git status --short"] },
+          },
+        ])
+        await releaseFailedGrant.promise
+      }
+
       await route.fulfill({ json: { output: failed ? { kind: "save", saved: false } : { kind: "save" } } })
     })
     await page.goto(sessionHref(sessionID))
@@ -813,11 +875,21 @@ for (const decision of [
       await allowConversation.click()
 
       if (decision === "conversation-save-failed") {
-        await expect(page.getByText(/^Вы разрешили один раз:/)).toBeVisible()
-        await expect(page.getByText(/^Вы разрешили в этом разговоре:/)).toHaveCount(0)
-        await expect(
-          page.getByText("Разрешение на разговор не сохранилось. Действие разрешено один раз."),
-        ).toBeVisible()
+        const nextPermission = dock.getByText("git status --short", { exact: true })
+        const toast = page.getByText("Разрешение на разговор не сохранилось. Действие разрешено один раз.")
+
+        try {
+          await expect(nextPermission).toBeVisible()
+          await expect(dock.getByText(`${action}?`, { exact: true })).toHaveCount(0)
+          await expect(page.getByText(/^Вы разрешили один раз:/)).toBeVisible()
+          await expect(page.getByText(/^Вы разрешили в этом разговоре:/)).toHaveCount(0)
+          await expect(toast).toHaveCount(0)
+        } finally {
+          releaseFailedGrant.resolve()
+        }
+
+        await expect(toast).toBeVisible()
+        await expect(nextPermission).toBeVisible()
       } else if (decision === "conversation-closed") {
         await expect(page.getByText("Запрос разрешения уже закрыт. Ваш ответ не применён.")).toBeVisible()
         await expect(page.getByText(/Вы разрешили|Действие разрешено один раз/)).toHaveCount(0)
@@ -864,7 +936,7 @@ for (const decision of [
       expect(replies).toEqual([{ decision: "reject", notice: `Вы отклонили: ${action}` }])
     }
 
-    await expect(dock).toHaveCount(0)
+    if (decision !== "conversation-save-failed") await expect(dock).toHaveCount(0)
 
     if (decision === "once") {
       history.push({ id: "msg_later", type: "user", text: "After permission", time: { created: created + 1 } })
