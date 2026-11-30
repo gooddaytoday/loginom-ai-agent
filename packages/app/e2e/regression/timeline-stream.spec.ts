@@ -2,8 +2,6 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
-import { Schema } from "effect"
-import { hostErrorText } from "../../../loginom-host/src/errors"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
@@ -36,7 +34,6 @@ import {
 } from "../utils/timeline"
 
 const detailed = timelinePresets[2].value
-const loginomSaveReceipt = Schema.decodeUnknownSync(Schema.MutableJson)(receipts.save)
 
 const user = { id: "msg_user", type: "user", text: "Run it", time: { created: 1 } } satisfies SessionMessageInfo
 
@@ -1514,6 +1511,7 @@ test.describe("background work", () => {
 test.describe("compaction", () => {
   test("renders compaction progress, summary, and outcome in order", async ({ page }) => {
     await page.setViewportSize({ width: 480, height: 900 })
+
     const timeline = await setupTimeline(page, {
       settings: { timelineDetail: { ...detailed, notices: { placement: "separate" } } },
       sessionMessages: [user, completed],
@@ -3432,7 +3430,7 @@ for (const width of [1280, 390]) {
                 title: "MODEL_GENERATED_TITLE",
                 output: "MODEL_GENERATED_RESULT",
                 metadata: {
-                  loginom: width === 1280 ? receipts.output : receipts.node,
+                  loginom: receipts.output,
                 },
               },
             ),
@@ -3442,7 +3440,7 @@ for (const width of [1280, 390]) {
               "completed",
               {},
               {
-                metadata: { loginom: loginomSaveReceipt },
+                metadata: { loginom: receipts.save },
               },
             ),
             toolPart(
@@ -3467,6 +3465,7 @@ for (const width of [1280, 390]) {
                 error: "Loginom connection closed",
               },
             ),
+            toolPart("prt_loginom_profile", "loginom_file_profile", "completed", { path: "sales.csv" }),
             toolPart(
               "prt_loginom_live",
               "loginom_dock_node_apply",
@@ -3489,8 +3488,16 @@ for (const width of [1280, 390]) {
     const failure = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_failure")}"]`)
     const saved = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_save")}"]`)
     const legacyFailure = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_legacy_failure")}"]`)
+    const profile = page.locator(`[data-timeline-part-id="${renderedPartID("prt_loginom_profile")}"]`)
+
+    const activity = page
+      .locator('[data-component="context-tool-group-trigger"]')
+      .and(page.getByLabel(/loginom_file_profile/))
+
+    const profileTitle = profile.locator('[data-slot="basic-tool-tool-title"]')
 
     const details = imported.getByText("Выход 1 · строк: 2400, столбцов: 1", { exact: true })
+    const tableRead = imported.getByText("Выход 1 · прочитано 1 из 2400 строк", { exact: true })
     const more = imported.getByLabel("Показать детали шага", { exact: true })
 
     const legacyReason = legacyFailure.getByText("Loginom connection closed")
@@ -3498,7 +3505,11 @@ for (const width of [1280, 390]) {
     await expect(brief).toHaveAttribute("aria-pressed", "true")
     await expect(imported.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
     await expect(saved.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
-    await expect(legacyFailure.getByText("Шаг Loginom", { exact: true })).toBeVisible()
+    await expect(activity).toBeVisible()
+    await activity.click()
+    await expect(profileTitle).toBeVisible()
+    await expect(profileTitle).toContainText("Вызван `loginom_file_profile`")
+    await expect(legacyFailure.getByText("loginom_dock_node_wait", { exact: true })).toBeVisible()
 
     if (width === 1280) {
       const disclosure = legacyFailure.locator('[data-slot="collapsible-trigger"]')
@@ -3509,6 +3520,7 @@ for (const width of [1280, 390]) {
       await expect(legacyReason).toBeVisible()
     }
 
+    await activity.click()
     await expect(running.getByText("Жду Loginom 12 с", { exact: true })).toBeVisible()
     await expect(running.locator('[data-component="spinner"]')).toBeVisible()
     await expect(
@@ -3522,6 +3534,7 @@ for (const width of [1280, 390]) {
     await expect(failure.locator('[data-component="spinner"]')).toHaveCount(0)
     await expect(more).toHaveText("…")
     await expect(details).toBeHidden()
+    await expect(tableRead).toBeHidden()
     await page.screenshot({
       path: testInfo.outputPath(`loginom-${width}-compact.png`),
       animations: "disabled",
@@ -3535,6 +3548,9 @@ for (const width of [1280, 390]) {
     await full.click()
     await expect(full).toHaveAttribute("aria-pressed", "true")
     await expect(details).toBeVisible()
+    await expect(saved.getByText("В перечитанном сценарии · узлов: 2", { exact: true })).toBeVisible()
+
+    await expect(tableRead).toBeVisible()
     await expect(more).toHaveCount(0)
     await expect(failure.getByText("Поле 7 из 8")).toHaveCount(0)
     await expect(page.getByText(/MODEL_GENERATED|RAW_TOOL_FAILURE/)).toHaveCount(0)
@@ -3549,8 +3565,6 @@ for (const width of [1280, 390]) {
 }
 
 test("Loginom updates the current step when live progress arrives", async ({ page }) => {
-  await page.clock.setFixedTime(receipts.configuring.startedAt + 12000)
-
   const timeline = await setupTimeline(page, {
     locale: "ru",
     messages: [userMessage(), assistantMessage([], { completed: false })],
@@ -3559,71 +3573,83 @@ test("Loginom updates the current step when live progress arrives", async ({ pag
   await expect(page.getByRole("button", { name: "Остановить", exact: true })).toBeVisible()
 
   const id = "prt_loginom_progress"
-  const name = "loginom_dock_node_apply"
+  const name = "loginom_dock_node_wait"
   const progress = page.locator(`[data-timeline-part-id="${id}"]`)
 
   await timeline.send(partUpdated(toolPart(id, name, "streaming", {})))
-  await expect(progress.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
+  await expect(page.getByLabel(/loginom_dock_node_wait/)).toBeVisible()
 
   await timeline.send(
     partUpdated(toolPart(id, name, "running", {}, { metadata: { loginomStep: receipts.configuring } })),
   )
-  await expect(progress.getByText("Собираю сценарий в Loginom… · Идёт 12 с", { exact: true })).toBeVisible()
+  await expect(progress.getByText("Собираю сценарий в Loginom…", { exact: true })).toBeVisible()
+
+  await timeline.send(partUpdated(toolPart(id, name, "completed", {}, { metadata: { loginom: receipts.node } })))
+  await expect(progress.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
+  await expect(progress.locator('[data-component="spinner"]')).toHaveCount(0)
 })
 
 for (const width of [1280, 390]) {
-  test(`Loginom shows protection, delay and failure details at ${width}px`, async ({ page }, testInfo) => {
-    const now = 1700000200000
-    const tool = "loginom_dock_node_wait"
+  test(`Loginom keeps a protected operation visible after pending at ${width}px`, async ({ page }, testInfo) => {
+    const now = receipts.waitingRecently.lastReplyAt + 10_000
+    const tool = "loginom_dock_node_apply"
+    const callID = "prt_protected_step"
+    let busy: typeof receipts.busyStart | null = null
+    let unavailable = false
+    const reads: { body: unknown; directory: string | null; unavailable: boolean }[] = []
     await page.clock.setFixedTime(now)
 
     const timeline = await setupTimeline(page, {
       locale: "ru",
       viewport: { width, height: 900 },
       settings: { newTimeline: width === 1280 },
+      onRpc(request) {
+        if (request.rpcID !== "loginom.work" || request.method !== "busy") return
+
+        reads.push({ body: request.body, directory: request.directory, unavailable })
+        return unavailable ? { unavailable: true } : { output: { busy } }
+      },
       messages: [
         userMessage([userText("Проверь и запусти сценарий продаж.")]),
-        assistantMessage(
-          [
-            toolPart("prt_node_failure", tool, "error", {}, {
-              metadata: { loginom: receipts.nativeNodeFailure },
-            }),
-            toolPart("prt_launch_message", tool, "error", {}, {
-              metadata: { loginom: receipts.nativeLaunchMessage },
-            }),
-            toolPart("prt_host_failure", tool, "error", {}, {
-              error: hostErrorText(new Error("LOGINOM_CALL_BUSY")),
-            }),
-            toolPart("prt_unbound_failure", tool, "error", {}, {
-              metadata: { loginom: receipts.nativeFailureWithoutNode },
-            }),
-          ],
-          { completed: false },
-        ),
+        assistantMessage([], { completed: false }),
       ],
     })
 
     const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
     const delay = page.getByText("Loginom отвечает дольше обычного", { exact: true })
-    await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
-    await expect(page.getByText("Loginom сообщил после запуска: Нет доступа к источнику")).toBeVisible()
-    await expect(page.getByText("Хост Loginom уже выполняет другой запрос", { exact: true })).toBeVisible()
-    await expect(page.getByText("Узел не выполнился: Поле «Выручка» не найдено")).toBeVisible()
-    await expect(page.getByText("Показать на схеме", { exact: true })).toHaveCount(0)
-    await expect(page.getByText("LOGINOM_CALL_BUSY")).toHaveCount(0)
+    const elapsed = page.getByText("Шаг идёт 2 мин 2 с", { exact: true })
 
-    const id = "prt_protected_step"
+    await expect.poll(() => reads[0]).toEqual({ body: { input: { sessionID } }, directory, unavailable: false })
+    await expect(warning).toHaveCount(0)
 
+    busy = receipts.busyStart
     await timeline.send(
-      partUpdated(toolPart(id, tool, "running", {}, { metadata: { loginom: { busy: receipts.busyStart } } })),
+      partUpdated(toolPart(callID, tool, "running", {}, { metadata: { loginom: { busy: receipts.busyStart } } })),
     )
     await expect(warning).toBeVisible()
+    await expect(page.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
+
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          callID,
+          tool,
+          "running",
+          {},
+          {
+            metadata: { loginom: { busy: receipts.busyStart }, loginomStep: receipts.waitingRecently },
+          },
+        ),
+      ),
+    )
+    await expect(page.getByText("Жду Loginom 10 с", { exact: true })).toBeVisible()
+    await expect(elapsed).toBeVisible()
     await expect(delay).toHaveCount(0)
 
     await timeline.send(
       partUpdated(
         toolPart(
-          id,
+          callID,
           tool,
           "running",
           {},
@@ -3633,55 +3659,82 @@ for (const width of [1280, 390]) {
         ),
       ),
     )
-    await expect(page.getByText("Выполняю шаг в Loginom… · Идёт 2 мин 2 с")).toBeVisible()
+    await expect(page.getByText("Жду Loginom 1 мин 40 с", { exact: true })).toBeVisible()
+    await expect(elapsed).toBeVisible()
     await expect(delay).toBeVisible()
-    await page.clock.setFixedTime(now + 2000)
-    await expect(page.getByText("Выполняю шаг в Loginom… · Идёт 2 мин 4 с")).toBeVisible()
-    await page.screenshot({ path: testInfo.outputPath(`loginom-protection-${width}.png`), animations: "disabled" })
 
     await timeline.send(
       partUpdated(
         toolPart(
-          id,
+          callID,
           tool,
           "running",
           {},
           {
-            metadata: {
-              loginom: { busy: receipts.busyEnd },
-              loginomStep: receipts.resumed,
-            },
+            metadata: { loginom: { busy: receipts.busyStart }, loginomStep: receipts.resumed },
           },
         ),
       ),
     )
-    await expect(warning).toHaveCount(0)
+    await expect(page.getByText("Выполняю шаг в Loginom…", { exact: true })).toBeVisible()
     await expect(delay).toHaveCount(0)
-    await expect(page.getByText("Выполняю шаг в Loginom… · Идёт 2 мин 4 с")).toBeVisible()
+    await expect(elapsed).toBeVisible()
 
-    await timeline.send(
-      partUpdated(
-        toolPart(
-          id,
-          tool,
-          "error",
-          {},
-          {
-            metadata: {
-              loginom: receipts.graphConflict,
-              loginomStep: receipts.stalled,
-            },
-          },
-        ),
-      ),
-    )
-    await expect(
-      page.getByText(/Не удалось сверить состояние схемы Loginom/),
-    ).toBeVisible()
-    await expect(page.getByText(/Вы изменили схему/)).toHaveCount(0)
+    const readCount = reads.length
+    await timeline.send(partUpdated(toolPart(callID, tool, "completed", {}, { metadata: receipts.pending })))
+    await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+    await expect.poll(() => reads.length).toBeGreaterThan(readCount)
+    await expect(elapsed).toHaveCount(0)
+    await expect(warning).toBeVisible()
+
+    unavailable = true
+    await expect.poll(() => reads.some((read) => read.unavailable)).toBe(true)
+    await expect(warning).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-pending-${width}.png`), animations: "disabled" })
+
+    unavailable = false
+    await page.reload()
+    await expect(warning).toBeVisible()
+
+    busy = receipts.busyEnd
     await expect(warning).toHaveCount(0)
-    await expect(delay).toHaveCount(0)
-    await expect(page.getByText(/Выполняю шаг в Loginom… · Идёт/)).toHaveCount(0)
+  })
+
+  test(`Loginom renders native, host and graph failures safely at ${width}px`, async ({ page }, testInfo) => {
+    const tool = "loginom_dock_node_wait"
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage([userText("Проверь и запусти сценарий продаж.")]),
+        assistantMessage([
+          toolPart("prt_node_failure", tool, "error", {}, { metadata: { loginom: receipts.nativeNodeFailure } }),
+          toolPart("prt_launch_message", tool, "error", {}, { metadata: { loginom: receipts.nativeLaunchMessage } }),
+          toolPart("prt_host_failure", tool, "error", {}, receipts.hostFailure),
+          toolPart(
+            "prt_unbound_failure",
+            tool,
+            "error",
+            {},
+            { metadata: { loginom: receipts.nativeFailureWithoutNode } },
+          ),
+          toolPart("prt_graph_conflict", tool, "error", {}, { metadata: { loginom: receipts.graphConflict } }),
+          toolPart("prt_old_pending", tool, "completed", {}, { metadata: receipts.pending }),
+        ]),
+      ],
+    })
+
+    await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
+    await expect(page.getByText("Loginom сообщил после запуска: Нет доступа к источнику")).toBeVisible()
+    await expect(page.getByText("Хост Loginom уже выполняет другой запрос", { exact: true })).toBeVisible()
+    await expect(page.getByText("Узел не выполнился: Поле «Выручка» не найдено")).toBeVisible()
+    await expect(page.getByText(/Не удалось сверить состояние схемы Loginom/)).toBeVisible()
+    await expect(page.getByText(/Вы изменили схему/)).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
+    await expect(page.getByText("LOGINOM_CALL_BUSY")).toHaveCount(0)
+    await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+    await expect(page.getByText(/Агент работает в окне Loginom/)).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-failures-${width}.png`), animations: "disabled" })
   })
 }

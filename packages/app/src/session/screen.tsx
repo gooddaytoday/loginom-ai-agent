@@ -382,6 +382,16 @@ function SessionScreenContent(props: {
           </div>
         </div>
       </Show>
+      <Show when={conversationVisible()}>
+        <PluginSlot
+          at="session.timeline.notice"
+          input={{
+            get session() {
+              return props.view()
+            },
+          }}
+        />
+      </Show>
       {/* Surface query errors without suspending session metadata while messages load. */}
       <Show when={timeline.resource.error}>
         {(error) => {

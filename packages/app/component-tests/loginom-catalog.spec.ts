@@ -10,7 +10,8 @@ story("a community skill requires fresh consent each time its dialog opens", asy
   await page.evaluate(async (fixtures) => {
     const { mountPlugins } = await import(fixtures.host)
     const { communitySkillPlugin } = await import(fixtures.plugin)
-    mountPlugins({ definitions: [communitySkillPlugin] })
+    // The plugin inherits Loginom GUI's global stores, which load from storage before its setup.
+    mountPlugins({ definitions: [communitySkillPlugin] }).release()
   }, fixtures)
 
   const open = page.getByRole("button", { name: "Open skill details" })

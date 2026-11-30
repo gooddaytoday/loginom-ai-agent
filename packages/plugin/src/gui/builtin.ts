@@ -146,8 +146,6 @@ export interface ToolRendererProps {
   readonly status?: string
   /** The output text, once available. */
   readonly output?: string
-  /** The recorded tool error text, when the call failed. */
-  readonly error?: string
   /** Whether disclosure starts open. */
   readonly defaultOpen?: boolean
   /** The current disclosure state, if controlled by the timeline. */
@@ -160,7 +158,7 @@ export interface ToolRendererProps {
 export interface ToolRenderer {
   /**
    * The exact tool name, or a namespace prefix ending in `*`. Native names are reserved.
-   * The timeline picks an exact renderer first, then the longest matching prefix.
+   * The timeline picks an eligible exact renderer first, then the longest eligible matching prefix.
    */
   readonly tool: string
   /** A display title. Use a getter for a localized title. */
@@ -168,11 +166,16 @@ export interface ToolRenderer {
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
   /**
-   * Return true when the renderer can safely explain a failure. The timeline otherwise uses its standard error card.
-   * @param metadata - The metadata recorded on the failed tool call.
-   * @param error - The recorded tool error text.
+   * Restricts this renderer to calls with matching data. Other calls use the usual renderer and grouping.
+   * @param status - The call's current status.
+   * @param metadata - The call's current metadata.
    */
-  handlesFailure?(metadata: ToolRendererProps["metadata"], error: string): boolean
+  matches?(status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]): boolean
+  /**
+   * Return true when the call metadata can explain a failure. The timeline otherwise uses its standard error card.
+   * @param metadata - The metadata recorded on the failed tool call.
+   */
+  handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
   /**
    * Draws a call under the plugin context. The host shows its tool error card if this throws.
    * @param props - Live call data and the timeline's display options.
@@ -313,10 +316,54 @@ export interface Page {
  */
 export const Page = Registry.define<Page>("page")
 
+/** The current composer and navigation available to an attachment menu entry. */
+export interface ComposerAddInput {
+  /** Opaque identity of this composer draft, stable across editor remounts and suitable as a WeakMap key. */
+  readonly draft: object
+  /**
+   * Opens a registered page of the same plugin.
+   *
+   * @param id - ID of the contributed page.
+   */
+  openPage(id: string): void
+}
+
+/** An entry supplied by a built-in plugin to the composer attachment menu. */
+export interface ComposerAddItem {
+  /** Label shown in the menu. */
+  readonly title: string
+  /** Optional icon shown beside the label. */
+  readonly icon?: IconName
+  /**
+   * Runs when the user picks the entry.
+   *
+   * @param input - The draft and its page navigation.
+   */
+  run(input: ComposerAddInput): void
+  /**
+   * Renders draft-specific content above the composer.
+   *
+   * @param input - The same draft and navigation passed to the menu action.
+   */
+  renderSelection?(input: ComposerAddInput): JSX.Element
+}
+
+/**
+ * The registry of additional composer attachment menu entries for built-in plugins.
+ *
+ * @example
+ * ```ts
+ * ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
+ * ```
+ */
+export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
+
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
   /** Actions beside the session location on narrow screens, while the conversation is visible. */
   readonly "session.header.mobile": Pick<SlotMap["session.header"], "session" | "screen">
+  /** A conversation-wide status above the timeline, including between turns. */
+  readonly "session.timeline.notice": Pick<SlotMap["session.header"], "session">
   /** Items after Copy branch name in the branch submenu. Only rendered for a named branch with an owning screen. */
   readonly "session.location.branch.menu": SlotMap["session.location.menu"]
   /** Items after the host's copy and reveal actions in the session directory's path submenu. Requires an owning screen. */

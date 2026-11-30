@@ -26,6 +26,7 @@ import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry }
 import {
   BuiltinProviderSetup,
   BuiltinSlot,
+  ComposerAddItem,
   Page,
   QuestionRenderer,
   ToolRenderer,
@@ -834,7 +835,10 @@ function createHost(input: HostInput) {
 
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
 
-        if (registry.id === QuestionRenderer.id && !builtin)
+        if (registry.id === ComposerAddItem.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add composer menu items")
+
+        if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add question renderers")
 
         if (registry.id === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
@@ -852,8 +856,12 @@ function createHost(input: HostInput) {
         }
 
         const validate = (value: T | undefined) => {
-          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
-            throw new Error("Only built-in plugins can add narrow session header slots")
+          if (
+            restrictSlot &&
+            Predicate.hasProperty(value, "at") &&
+            (value.at === "session.header.mobile" || value.at === "session.timeline.notice")
+          )
+            throw new Error("Only built-in plugins can add session header or timeline notice slots")
 
           if (!active) return value
 

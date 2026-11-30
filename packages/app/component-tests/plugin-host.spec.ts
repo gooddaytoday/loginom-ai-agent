@@ -18,6 +18,30 @@ import { expect, sourceURL, story } from "../../stories/playwright/story"
 
 const fixture = sourceURL(new URL("./plugin-host.fixture.tsx", import.meta.url))
 
+story("only built-ins may register composer attachment menu items", async ({ page }) => {
+  const result = await page.evaluate(async (source) => {
+    const { ComposerAddItem, mountPluginHost, until } = await import(source)
+    const counts = []
+
+    for (const builtin of [false, true]) {
+      const host = mountPluginHost({ builtins: new Set(builtin ? ["fixture"] : []) })
+
+      try {
+        await until(() => host.count() > 0)
+        host.load((ctx: Context) => { ctx.add(ComposerAddItem, { title: "Open assets", run: () => undefined }) })
+        await until(() => host.status() === (builtin ? "active" : "failed"))
+        counts.push(host.entries(ComposerAddItem.id))
+      } finally {
+        host.unmount()
+      }
+    }
+
+    return counts
+  }, fixture)
+
+  expect(result).toEqual([0, 1])
+})
+
 /** What the code block cases drive from the page. */
 type CodeBlocksHost = ReturnType<typeof mountCodeBlocks>
 
@@ -221,45 +245,50 @@ for (const registry of ["page", "question.renderer"]) {
   })
 }
 
-story("the narrow session header and timeline preferences are restricted to built-in plugins", async ({ page }) => {
-  const results = await page.evaluate(async (fixture) => {
-    const { mountPluginHost, Registry, until } = await import(fixture)
-    const result = []
+for (const slot of ["session.header.mobile", "session.timeline.notice"]) {
+  story(`${slot} and timeline preferences are restricted to built-in plugins`, async ({ page }) => {
+    const results = await page.evaluate(
+      async ({ fixture, slot }) => {
+        const { mountPluginHost, Registry, until } = await import(fixture)
+        const result = []
 
-    for (const builtin of [false, true]) {
-      const host = mountPluginHost({
-        builtins: new Set(builtin ? ["fixture"] : []),
-      })
+        for (const builtin of [false, true]) {
+          const host = mountPluginHost({
+            builtins: new Set(builtin ? ["fixture"] : []),
+          })
 
-      let hasTimeline = false
+          let hasTimeline = false
 
-      try {
-        host.load((ctx: Context) => {
-          hasTimeline = "timeline" in ctx
-          ctx.add(Registry.define("slot"), () => ({
-            at: "session.header.mobile",
-            render: () => "Header action",
-          }))
-        })
-        await until(() => host.status() === "failed" || host.status() === "active")
-        result.push({
-          status: host.status(),
-          slots: host.entries("slot"),
-          hasTimeline,
-        })
-      } finally {
-        host.unmount()
-      }
-    }
+          try {
+            host.load((ctx: Context) => {
+              hasTimeline = "timeline" in ctx
+              ctx.add(Registry.define("slot"), () => ({
+                at: slot,
+                render: () => "Header action",
+              }))
+            })
+            await until(() => host.status() === "failed" || host.status() === "active")
+            result.push({
+              status: host.status(),
+              slots: host.entries("slot"),
+              hasTimeline,
+            })
+          } finally {
+            host.unmount()
+          }
+        }
 
-    return result
-  }, fixture)
+        return result
+      },
+      { fixture, slot },
+    )
 
-  expect(results).toEqual([
-    { status: "failed", slots: 0, hasTimeline: false },
-    { status: "active", slots: 1, hasTimeline: true },
-  ])
-})
+    expect(results).toEqual([
+      { status: "failed", slots: 0, hasTimeline: false },
+      { status: "active", slots: 1, hasTimeline: true },
+    ])
+  })
+}
 
 story("a plugin that finishes loading after the host unmounts is never set up", async ({ page }) => {
   const setups = await page.evaluate(async (fixture) => {

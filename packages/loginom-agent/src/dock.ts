@@ -18,15 +18,19 @@ import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import type { Model } from "@opencode/schema/model"
+import type { SessionID } from "@opencode/schema/session-id"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
 import { exactScanReceipt } from "./file-profile-core"
+import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
+import { manualEditNotice } from "./manual-edits"
+import { visiblePackageAccess } from "./package-access"
 
 type Lease = ServiceHost.Lease
 type Files = Awaited<ReturnType<typeof localFiles>>
@@ -68,7 +72,7 @@ export async function dockTools(input: {
     tool: Pick<Plugin.Context["tool"], "transform" | "reload">
     location: Pick<Plugin.Context["location"], "directory">
     model: Pick<Plugin.Context["model"], "list">
-    session: Pick<Plugin.Context["session"], "context">
+    session: Pick<Plugin.Context["session"], "context" | "get">
   }
   files: Pick<Files, "ask" | "snapshot">
   profiles: string
@@ -232,7 +236,7 @@ export async function dockTools(input: {
   async function execute(name: string, args: Record<string, unknown>, call: ToolContext): Promise<Tool.Result> {
     const key = `loginom_${name}`
     const lease = await input.lease(call.sessionID)
-    if (!lease) throw Error(hostErrorText("LOGINOM_HOST_NOT_READY"))
+    if (!lease) throw dockHostFailure("LOGINOM_HOST_NOT_READY", call.id)
     const directory = plugin.location.directory
     const localPackage = name === "dock_prepare" && Object.hasOwn(args, "local_package_path")
     if (localPackage) {
@@ -273,6 +277,7 @@ export async function dockTools(input: {
     const task = bound.get(lease)?.task ?? (await input.task(call.sessionID))
     const signal = call.signal
     let publishing = Promise.resolve()
+    let progressMetadata = {}
     const result = await lease
       .call(
         name,
@@ -284,9 +289,11 @@ export async function dockTools(input: {
         packageInput,
         scanReceipt,
         (update) => {
+          const metadata = { ...progressMetadata, ...update }
+          progressMetadata = metadata
           publishing = publishing
             .then(async () => {
-              if (!signal.aborted) await call.progress({ loginomStep: update })
+              if (!signal.aborted) await call.progress(metadata)
             })
             .catch(() => undefined)
         },
@@ -295,17 +302,12 @@ export async function dockTools(input: {
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
-        const message = hostErrorText(error)
-        const { details } = hostFailure(error)
-        if (details && "operationId" in details && details.operationId) throw new Tool.Error({
-          message, metadata: { generation: lease.generation, isError: true, loginom: decodeLoginomMetadata(uncertainStep(details.operationId)) },
-        })
-        throw Error(message)
+        throw dockHostFailure(error, call.id, lease.generation)
       })
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
-      host: result._meta?.loginomFields,
-    })
+      hasSession: (sessionID) => plugin.session.get({ sessionID }),
+    }, forwarded.operation_id)
   }
 
   // Inline attachments of the session's user messages reach a Dock call as eager admissions, as 0.4 admitted `data:`
@@ -327,14 +329,41 @@ export async function dockTools(input: {
   }
 }
 
+type DockMetadataInput = LoginomMetadataInput & {
+  hasSession?: (id: SessionID) => Promise<unknown>
+}
+
 export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
+}
+
+export function dockHostFailure(cause: unknown, callId: string, generation?: Lease["generation"]) {
+  const message = hostErrorText(cause)
+  const { error: code, details } = hostFailure(cause)
+  const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
+
+  if (details && "operationId" in details && details.operationId) {
+    const loginom = decodeLoginomMetadata(uncertainStep(details.operationId))
+
+    return new Tool.Error({ message, metadata: { ...metadata, loginom } })
+  }
+
+  const receipt = {
+    operationId: callId,
+    state: "settled" as const,
+    status: "FAILED",
+    error: { code, message: "", source: "host" },
+  }
+  const loginom = decodeLoginomMetadata(withLoginomMetadata({}, { receipt })._meta?.loginom)
+
+  return new Tool.Error({ message, metadata: { ...metadata, loginom } })
 }
 
 export async function dockToolResult(
   result: typeof Reply.Type,
   generation: Lease["generation"],
-  feed?: LoginomMetadataInput,
+  feed?: DockMetadataInput,
+  requestedOperationId?: unknown,
 ): Promise<Tool.Result> {
   const text = result.content
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
@@ -344,11 +373,38 @@ export async function dockToolResult(
     ? loginomResultSummary(result as Parameters<typeof loginomResultSummary>[0])
     : undefined
   const outputPath = summary ? await retain(text) : undefined
-  const content =
+  const body =
     summary && outputPath
       ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
       : text
-  const loginom = decodeLoginomMetadata(result._meta?.loginom, feed, Option.getOrUndefined(decodeStep(result._meta?.loginomStep)))
+  const fields = feed?.host ?? result._meta?.loginomFields
+  const host =
+    typeof fields === "object" && fields !== null && "packageAccess" in fields
+      ? {
+          ...fields,
+          packageAccess: (await visiblePackageAccess(fields.packageAccess, feed?.hasSession)) ?? fields.packageAccess,
+        }
+      : fields
+  const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
+  const content = notice ? [notice, body].filter(Boolean).join("\n\n") : body
+  const receipt = result.structuredContent
+  const receiptId = receipt && typeof receipt === "object" && "operation_id" in receipt ? receipt.operation_id : undefined
+  const operationId = notice
+    ? [receiptId, requestedOperationId].find((id) => typeof id === "string" && stepOperationIdPattern.test(id))
+    : undefined
+  const loginom = decodeLoginomMetadata(
+    result._meta?.loginom,
+    feed && {
+      toolCallId: feed.toolCallId,
+      agent: feed.agent,
+      host,
+      operation:
+        typeof operationId === "string"
+          ? { operationId, state: state === "pending" ? "running" : "settled" }
+          : feed.operation,
+    },
+    Option.getOrUndefined(decodeStep(result._meta?.loginomStep)),
+  )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })

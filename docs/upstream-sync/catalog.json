@@ -72,6 +72,29 @@
     },
     { "id": "CAT-05", "title": "Session, tools, attachments, permissions, server", "paths": [], "pending": "B2.5, B2.6, B2.9" },
     {
+      "id": "CAT-19",
+      "title": "Initial profile instruction entries",
+      "paths": [
+        "packages/core/src/session.ts", "packages/core/src/session/projector.ts", "packages/schema/src/session-event.ts",
+        "packages/core/src/plugin/product.ts", "packages/core/src/plugin/host.ts", "packages/core/src/plugin/storage.ts",
+        "packages/protocol/openapi.json", "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/server/test/loginom-instructions.test.ts"
+      ]
+    },
+    {
+      "id": "CAT-20",
+      "title": "Profile permission settings",
+      "paths": [
+        "packages/core/src/config.ts", "packages/core/src/plugin/plan.ts", "packages/core/test/plugin/plan.test.ts", "packages/schema/src/config.ts",
+        "packages/core/src/util/wildcard.ts", "packages/util/src/wildcard.ts", "packages/core/test/config/config.test.ts",
+        "packages/server/src/handlers/config.ts", "packages/server/test/config.test.ts",
+        "packages/protocol/openapi.json",
+        "packages/plugin/src/gui/registries.ts", "packages/app/src/settings/shell.tsx",
+        "packages/app/src/runtime/plugin/settings-page-view.tsx", "packages/app/e2e/regression/settings.spec.ts",
+        "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts"
+      ]
+    },
+    {
       "id": "CAT-06",
       "title": "Skills and commands",
       "paths": [
@@ -86,6 +109,7 @@
       "paths": [
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-host-lease.test.ts",
         "packages/cli/src/server-process.ts", "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
@@ -100,7 +124,7 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
-        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that model discovery and direct saves omit identifiers containing an echoed server secret."
+        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change."
       }
     },
     { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": [], "pending": "B2.7" },
@@ -142,6 +166,7 @@
         "packages/desktop/src/main/service/sidecar-probe.ts", "packages/desktop/src/main/service/background-service.ts",
         "packages/desktop/src/main/lifecycle/desktop-initialization.ts",
         "packages/desktop/src/main/native/logging.ts", "packages/core/src/config/discovery.ts",
+        "packages/util/src/observability.ts", "packages/util/src/observability/logging.ts",
         "packages/process-daemon/src/daemon.rs", "packages/process-daemon/src/daemon/unix.rs", "packages/process-daemon/src/client.rs",
         "packages/server/src/process.ts", "packages/client/src/service-timing.ts", "packages/client/src/promise/service.ts",
         "packages/client/src/effect/service.ts", "packages/client/src/service-registration-lock.ts",
@@ -158,7 +183,7 @@
     },
     {
       "id": "CAT-14",
-      "title": "Built-in GUI tool renderers, timeline controls (C3.0, C3.18, C3.18б) and provider setup (C2.6)",
+      "title": "Built-in GUI tool renderers and timeline controls (C3.0, C3.18, C3.18b) and provider setup (C2.6)",
       "paths": [
         "packages/app/component-tests/plugin-host.fixture.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
@@ -169,7 +194,6 @@
         "packages/app/src/shell/routes/session-ui-provider.tsx",
         "packages/gui-plugins/AGENTS.md",
         "packages/gui-plugins/README.md",
-        "packages/gui-plugins/package.json",
         "packages/plugin/src/gui/builtin.ts",
         "packages/session-ui/src/context/data.tsx",
         "packages/session-ui/src/timeline-next/projection.ts",
@@ -183,14 +207,17 @@
         "packages/app/src/session/timeline/tool-renderers.tsx",
         "packages/app/component-tests/tool-renderer.fixture.tsx",
         "packages/app/component-tests/plugin-host.spec.ts",
+        "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",
+        "packages/app/e2e/utils/timeline.ts",
         "packages/app/e2e/regression/timeline-stream.spec.ts",
         "packages/app/test-browser/builtin-plugins.test.ts",
         "packages/gui-plugins/src/main.ts",
         "packages/gui-plugins/src/renderer.ts"
       ],
       "notes": {
-        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream."
+        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream.",
+        "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
     },
     {
@@ -227,8 +254,11 @@
     },
     {
       "id": "CAT-17",
-      "title": "Built-in plugin host APIs for dashboard links and timeline preferences",
-      "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"]
+      "title": "Built-in plugin page navigation for dashboard links",
+      "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
+      "notes": {
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host."
+      }
     },
     {
       "id": "CAT-22",

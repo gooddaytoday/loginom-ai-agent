@@ -100,11 +100,15 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
   return withWindow(page, 'layout-unavailable', async (send, windowId, bounds) => {
     const requested = {left:rect.x, top:rect.y, width:rect.width, height:rect.height};
     const expected = {...requested, windowState:'normal'};
-    const previous = confirmed ?? (restoring === 'requested' ? baseline : restoring ?? baseline);
+    const restoredBounds = typeof restoring === 'object' ? restoring : undefined;
+    const previous = confirmed ?? restoredBounds ?? baseline;
     if (!baseline) onBaseline?.(bounds);
     const recovered = !confirmed && attempted && matches(bounds, attempted);
-    const restored = restoring === 'requested' && bounds.windowState === 'normal';
-    if (!recovered && !restored && previous && !matches(bounds, previous, 0)) return 'moved';
+    const restored = restoring === 'acknowledged' && bounds.windowState === 'normal';
+    if (!recovered && !restored) {
+      if (restoring === 'requested' && bounds.windowState === 'normal') return 'moved';
+      if (previous && !matches(bounds, previous, 0)) return 'moved';
+    }
     if (restored) onRestore?.(bounds);
     if (mayPlace && !mayPlace()) return 'unchanged';
     if (matches(bounds, expected)) return bounds;
@@ -119,10 +123,16 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     if (bounds.windowState !== 'normal') {
       signal.throwIfAborted();
       onRestore?.('requested');
-      await send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}});
-      const normal = await waitForBounds(bounds => bounds.windowState === 'normal');
-      if (!normal) return 'layout-unavailable';
-      onRestore?.(normal);
+      // Read back while the restore reply is outstanding so a lost reply can still leave observed bounds.
+      const [reply, readback] = await Promise.allSettled([
+        send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}),
+        waitForBounds(bounds => bounds.windowState === 'normal'),
+      ]);
+      if (readback.status === 'fulfilled' && readback.value) onRestore?.(readback.value);
+      else if (reply.status === 'fulfilled') onRestore?.('acknowledged');
+      if (reply.status === 'rejected') throw reply.reason;
+      if (readback.status === 'rejected') throw readback.reason;
+      if (!readback.value) return 'layout-unavailable';
     }
     signal.throwIfAborted();
     onAttempt?.(expected);

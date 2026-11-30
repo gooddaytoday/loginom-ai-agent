@@ -6,13 +6,13 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
+import { StepBusy } from "./step-busy"
 import {
-  decodeBusy,
+  busySnapshot,
   decodeFacts,
   decodeProgress,
   failureReason,
   failureTitle,
-  hostFailureTitle,
   loginomStepPhrase,
   nativeFailure,
   stepDetails,
@@ -47,6 +47,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(Slot, { at: "session.header", order: 5, render: renderDetail })
   ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderDetail })
+  ctx.add(BuiltinSlot, { at: "session.timeline.notice", render: (input) => <StepBusy session={input.session} /> })
 
   ctx.add(ToolRenderer, {
     tool: "loginom_*",
@@ -54,10 +55,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("step.label")
     },
     separate: true,
-    handlesFailure: (metadata, error) => {
-      const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
-      return Boolean(nativeFailure(facts) ?? failureReason(ctx, facts) ?? hostFailureTitle(ctx, error))
-    },
+    matches: (status, metadata) =>
+      Option.isSome(decodeFacts(metadata.loginom)) ||
+      ((status === "running" || status === "streaming") &&
+        (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
+    handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
     render: (props) => <Step {...props} />,
   })
 }
@@ -79,12 +81,8 @@ function Step(props: ToolRendererProps) {
     running() ? Option.getOrUndefined(decodeProgress(props.metadata.loginomStep)) : undefined,
   )
 
-  const busy = createMemo(
-    () => running() && Option.getOrUndefined(decodeBusy(props.metadata.loginom))?.busy?.active === true,
-  )
-
   const [showSpinner, setShowSpinner] = createSignal(false)
-  const [seconds, setSeconds] = createSignal(0)
+  const [now, setNow] = createSignal(Date.now())
   createKeyed(running, () => {
     const timer = setTimeout(() => setShowSpinner(true), 1000)
     onCleanup(() => clearTimeout(timer))
@@ -92,19 +90,28 @@ function Step(props: ToolRendererProps) {
 
   createKeyed(
     () => progress()?.startedAt,
-    (since) => {
-      const tick = () => setSeconds(Math.max(0, Math.floor((Date.now() - since) / 1000)))
+    () => {
+      const tick = () => setNow(Date.now())
+
       tick()
       const timer = setInterval(tick, 1000)
       onCleanup(() => clearInterval(timer))
     },
   )
 
+  const duration = (since: number) => {
+    const seconds = Math.max(0, Math.floor((now() - since) / 1000))
+
+    return seconds < 60
+      ? ctx.t("duration.seconds", { seconds })
+      : ctx.t("duration.minutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
+  }
+
   const title = () => {
     if (failed()) {
       const native = nativeFailure(facts())
-      if (native) return ctx.t(`failure.${native.kind}`, { message: native.message })
-      return hostFailureTitle(ctx, props.error) ?? failureTitle(ctx, facts())
+
+      return native ? ctx.t(`failure.${native.kind}`, { message: native.message }) : failureTitle(ctx, facts())
     }
 
     if (!running())
@@ -115,15 +122,13 @@ function Step(props: ToolRendererProps) {
 
     if (!step) return ctx.t("step.running")
 
-    const elapsed = seconds()
-    const duration =
-      elapsed < 60
-        ? ctx.t("duration.seconds", { seconds: elapsed })
-        : ctx.t("duration.minutes", { minutes: Math.floor(elapsed / 60), seconds: elapsed % 60 })
+    if (step.phase === "waiting" || step.stalledSince !== null) {
+      const since = step.stalledSince ?? Math.max(step.startedAt, step.lastReplyAt ?? 0)
 
-    if (step.phase === "waiting") return ctx.t("phase.waiting", { duration })
+      return ctx.t("phase.waiting", { duration: duration(since) })
+    }
 
-    return ctx.t("phase.elapsed", { phase: ctx.t(`phase.${step.phase}`), duration })
+    return ctx.t(`phase.${step.phase}`)
   }
 
   const details = createMemo(() => {
@@ -159,6 +164,11 @@ function Step(props: ToolRendererProps) {
         >
           {title()}
         </span>
+        <Show when={progress()}>
+          {(step) => (
+            <span class="shrink-0 leading-5">{ctx.t("phase.elapsed", { duration: duration(step().startedAt) })}</span>
+          )}
+        </Show>
         <Show when={!detailed() && details().length > 0}>
           <button
             type="button"
@@ -176,20 +186,6 @@ function Step(props: ToolRendererProps) {
           </button>
         </Show>
       </div>
-      <Show when={busy()}>
-        <p
-          role="status"
-          class="mt-1 flex items-start gap-2 rounded-md bg-v2-state-bg-warning px-2 py-1 font-medium text-v2-text-text-base"
-        >
-          <Icon
-            name="outline-hexagonal-warning"
-            size="small"
-            class="mt-0.5 shrink-0 text-v2-state-fg-warning"
-            aria-hidden="true"
-          />
-          {ctx.t("phase.protected")}
-        </p>
-      </Show>
       <Show when={(progress()?.stalledSince ?? null) !== null}>
         <p role="status" class="ps-7 font-medium text-v2-text-text-base">
           {ctx.t("phase.stalled")}

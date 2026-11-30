@@ -2,8 +2,16 @@
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { join } from "node:path"
+import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
-import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
+import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
+import {
+  ConnectionSettingsRpc,
+  InstructionsDefinition,
+  instructionsBytes,
+  instructionsMaxBytes,
+} from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
@@ -25,12 +33,15 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
+import { packageAccessRpc, visiblePackageAccess } from "./package-access"
+import { packageStateRpc } from "./package-state-contract"
+import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import {
   classify,
+  conversationGrantable,
   declinedText,
   deniedKinds,
   deniedKindsText,
-  grantable,
   isDecline,
   kinds,
   ownRead,
@@ -44,6 +55,7 @@ import {
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
+import { LoginomWorkRpc } from "./work-contract"
 
 export { Dashboard }
 export { registerWindowRpc } from "./browser-window"
@@ -51,6 +63,12 @@ export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
+
+export const instructionsKey = "profile-instructions"
+
+export function profileInstructions(text: unknown) {
+  return typeof text === "string" && text.trim() && instructionsBytes(text) <= instructionsMaxBytes ? text : undefined
+}
 
 // The wizard's RPC: grant a profile to one prompt and admit it. The UI is stage C.
 const runner = {
@@ -141,9 +159,15 @@ const permission = {
   events: {},
 } as const
 
-export default Plugin.define({
-  id: "loginom.product",
+export const pluginID = "loginom.product"
+
+export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+  id: pluginID,
   setup: async (ctx) => {
+    const readInstructions = async () => {
+      const text = await ctx.storage.get(instructionsKey)
+      return { text: typeof text === "string" ? text : "" }
+    }
     const pending = new Map<string, { sessionID: string; profile: Grant }>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
@@ -232,15 +256,15 @@ export default Plugin.define({
       const lease = dashboard()
         ? Promise.resolve(undefined)
         : ServiceHost.acquire(sessionID).then(
-          (lease) => {
-            refused.delete(sessionID)
-            return lease
-          },
-          (error) => {
-            refused.set(sessionID, "acquire: " + hostErrorText(error))
-            return undefined
-          },
-        )
+            (lease) => {
+              refused.delete(sessionID)
+              return lease
+            },
+            (error) => {
+              refused.set(sessionID, "acquire: " + hostErrorText(error))
+              return undefined
+            },
+          )
       runs.set(sessionID, { lease, endTurn })
       return lease
     }
@@ -304,6 +328,7 @@ export default Plugin.define({
     const offered = new Map<string, Set<string>>()
     // The product's defaults and settings: the rules of the default agent `build`, which has none of its own (B2.6b2).
     const settings: Permission.Rule[] = []
+    const eligible = (entry: ReturnType<typeof classify>) => conversationGrantable(entry, settings)
     await ctx.agent.transform((editor) => {
       subagents.clear()
       editor.list().forEach((agent) => {
@@ -368,6 +393,7 @@ export default Plugin.define({
         event.agent !== undefined && subagents.has(event.agent),
         conversation.get(event.sessionID) ?? new Set(),
         ownRead(tool, event, own),
+        eligible,
       )
       event.effect = settled.effect
       if (settled.message) event.message = settled.message
@@ -562,10 +588,33 @@ export default Plugin.define({
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    await ctx.rpc.register(InstructionsDefinition, {
+      read: readInstructions,
+      save: async ({ text }) => {
+        await ctx.storage.set(instructionsKey, text)
+        return { text }
+      },
+    })
     await ctx.rpc.register(preflight, {
       check: async (value) => {
         const code = await ServiceHost.preflight((value as { automation: boolean }).automation)
         return code ? { code } : {}
+      },
+    })
+    await ctx.rpc.register(LoginomWorkRpc, {
+      busy: async ({ sessionID }, call) => {
+        const { location } = await ctx.session.get({ sessionID })
+        if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
+        call.signal.throwIfAborted()
+        return { busy: await LoginomHost.busy(sessionID) }
+      },
+    })
+    await ctx.rpc.register(packageAccessRpc, {
+      recheck: async (input) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")
+        const value = await ServiceHost.recheckPackage(input).catch(() => undefined)
+        return (await visiblePackageAccess(value, (sessionID) => ctx.session.get({ sessionID })))
+          ?? { packagePath: input.packagePath, kind: "unavailable" as const }
       },
     })
     // A dashboard's folder before its chat (B2.9h): Desktop and the CLI ask on the Location of their own working directory.
@@ -579,6 +628,36 @@ export default Plugin.define({
       },
     })
     await ctx.rpc.register(Packages, packageListHandlers())
+    await ctx.rpc.register(packageVariablesRpc, {
+      variables: packageVariablesHandler({
+        directory: ctx.location.directory,
+        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
+          (session) => session.location.directory,
+          () => undefined,
+        ),
+        canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
+      }),
+    })
+    await ctx.rpc.register(UploadRpc, {
+      async upload(input, call) {
+        try {
+          const result = await ServiceHost.uploadPackage(input, call.signal)
+          if (Schema.is(Package)(result)) return result
+        } catch (error) {
+          call.signal.throwIfAborted()
+          if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
+            return call.error("connection_changed", "Loginom connection changed")
+          if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+            return call.error("name_taken", "Package name is already in use")
+          if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
+            return call.error("session_limit", "All Loginom sessions are in use")
+          if (error instanceof Error && [
+            "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
+          ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
+        }
+        return call.error("unavailable", "Package upload not confirmed")
+      },
+    })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
         await bound(input.sessionID)
@@ -587,12 +666,21 @@ export default Plugin.define({
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    await ctx.rpc.register(packageStateRpc, {
+      snapshot: async (value, call) => {
+        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
+          return call.error("invalid_session", "A conversation ID is required", {})
+        if (!(await ownsSession(value.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return ServiceHost.packageState(value.sessionID)
+      },
+    })
     await ctx.rpc.register(permission, {
       conversation: async (value, call) => {
         const input = value as { sessionID: string; requestID: string }
         const request = await ctx.permission.get(input)
         const entry = classify(request.action, request.resources)
-        if (!entry || !grantable(entry))
+        if (!entry || !eligible(entry))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -616,7 +704,7 @@ export default Plugin.define({
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return item.id === request.id || (grantable(other) && other?.kind === entry.kind)
+              return item.id === request.id || (eligible(other) && other?.kind === entry.kind)
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )

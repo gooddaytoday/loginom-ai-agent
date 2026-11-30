@@ -1,4 +1,4 @@
-import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
+import { LoginomEvidence, LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { Effect, Option, Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "./index"
@@ -13,8 +13,7 @@ const positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 const displayField = <S extends Schema.Constraint>(schema: S) =>
   Schema.catchDecoding<S>(() => Effect.succeed(Option.none()))(schema)
 
-const { v, operationId, state, status, kind, node, attempt, error, ports, files, evidence, busy } =
-  LoginomMetadata.fields
+const { v, operationId, state, status, kind, node, attempt, error, ports, files, busy } = LoginomMetadata.fields
 
 // C3.12 adds a reference within a verified native error, separately from the receipt's display node.
 const nodeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
@@ -40,7 +39,7 @@ const Receipt = Schema.Struct({
   error: displayField(Schema.optional(displayError)),
   ports: displayField(ports),
   files: displayField(files),
-  evidence: displayField(evidence),
+  evidence: displayField(Schema.optional(Schema.Array(Schema.Unknown))),
 })
 
 const Progress = Schema.Struct({
@@ -59,7 +58,11 @@ const Progress = Schema.Struct({
 })
 
 // The live progress producer also sends the busy field before a terminal receipt exists.
-export const decodeBusy = Schema.decodeUnknownOption(Schema.Struct({ busy }))
+const decodeBusySnapshot = Schema.decodeUnknownOption(Schema.Struct({ busy }))
+
+export function busySnapshot(metadata: unknown) {
+  return Option.getOrUndefined(decodeBusySnapshot(metadata))?.busy
+}
 
 export const decodeFacts = Schema.decodeUnknownOption(Receipt)
 
@@ -67,8 +70,14 @@ export const decodeProgress = Schema.decodeUnknownOption(Progress)
 
 type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
 
+const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
+
 function savedPath(facts?: Facts) {
-  return facts?.evidence?.find((item) => item.kind === "saved")?.path
+  for (const item of facts?.evidence ?? []) {
+    const fact = Option.getOrUndefined(decodeEvidence(item))
+
+    if (fact?.kind === "saved") return fact.path
+  }
 }
 
 export function nativeFailure(facts?: Facts) {
@@ -153,7 +162,7 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   return copy.t("step.done")
 }
 
-export function hostFailureTitle(copy: Copy, error?: string) {
+function hostFailureTitle(copy: Copy, error: string) {
   switch (error) {
     case "LOGINOM_CALL_BUSY":
       return copy.t("failure.host.busy")
@@ -171,7 +180,7 @@ export function failureReason(copy: Copy, facts?: Facts) {
   const error = facts?.error
 
   if (error?.code === "NODE_GRAPH_CONFLICT") return copy.t("failure.graphConflict")
-  if (error?.source === "host") return hostFailureTitle(copy, error.code) ?? copy.t("failure.host.request")
+  if (error?.source === "host") return hostFailureTitle(copy, error.code)
 
   const message = error?.message.trim().split(/\r?\n/, 1)[0]?.trim()
 
@@ -184,6 +193,8 @@ export function failureReason(copy: Copy, facts?: Facts) {
 }
 
 export function failureTitle(copy: Copy, facts?: Facts) {
+  if (facts?.error?.source === "host") return failureReason(copy, facts) ?? copy.t("failure.generic")
+
   const action = (() => {
     const kind = operation(facts)
 
@@ -217,6 +228,19 @@ export function stepDetails(copy: Copy, facts?: Facts) {
 
   const path = savedPath(facts)
 
+  const evidence = (facts.evidence ?? []).flatMap((item) => {
+    const fact = Option.getOrUndefined(decodeEvidence(item))
+
+    switch (fact?.kind) {
+      case "tableRead":
+        return [copy.t("field.tableRead", { port: fact.port + 1, read: fact.rowsRead, total: fact.rowCount })]
+      case "reopenedGraphRead":
+        return [copy.t(`field.reopenedGraphRead.${fact.scope}`, { count: fact.nodeCount })]
+      default:
+        return []
+    }
+  })
+
   return [
     ...(facts.node?.label ? [copy.t("field.node", { name: facts.node.label })] : []),
     ...(path ? [copy.t("field.package", { path })] : []),
@@ -227,6 +251,7 @@ export function stepDetails(copy: Copy, facts?: Facts) {
         columns: columnCount,
       }),
     ),
+    ...evidence,
     ...(facts.files ?? []).map((file) => copy.t("field.file", file)),
   ]
 }

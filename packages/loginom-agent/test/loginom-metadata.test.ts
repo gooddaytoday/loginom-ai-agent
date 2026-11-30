@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { dockToolResult, prepareOperationId } from "../src/dock"
+import { dockHostFailure, dockToolResult, prepareOperationId } from "../src/dock"
 import type { LoginomMetadataFields } from "../src/loginom-metadata"
 
 const receipt = { operation_id: "operation", state: "settled", status: "SUCCEEDED" }
@@ -53,6 +53,23 @@ test("Dock keeps the native error and the original model error text", async () =
   await expect(dockToolResult(reply(failure, loginom), 4)).rejects.toMatchObject({
     message: JSON.stringify(failure),
     metadata: { generation: 4, loginom, isError: true },
+  })
+})
+
+test("Dock attaches a safe host code when the host refuses a call before producing a receipt", () => {
+  const error = dockHostFailure(new Error("LOGINOM_CALL_BUSY"), "busy-call", 4)
+
+  expect(error.message).toBe("LOGINOM_CALL_BUSY")
+  expect(error.metadata).toEqual({
+    generation: 4,
+    isError: true,
+    loginom: {
+      v: 1,
+      operationId: "busy-call",
+      state: "settled",
+      status: "FAILED",
+      error: { code: "LOGINOM_CALL_BUSY", message: "", source: "host" },
+    },
   })
 })
 
@@ -121,7 +138,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
         file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
       },
     ],
-    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "unknown" },
+    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
     packageVariables: {
       source: "saved",
       definitionsCoverage: "complete",
@@ -134,13 +151,13 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
   } as const
   const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
   const updates = [
-    { busy },
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
     { kind: "save", evidence: runtimeEvidence, receiptWindow },
   ]
-  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), reply(receipt, feed))
+  const initial = { ...reply(receipt, feed), _meta: { loginom: feed, loginomFields: host } }
+  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), initial)
   const loginom = {
     ...feed,
     busy,
@@ -155,7 +172,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     agentCopy,
   }
   expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThanOrEqual(16 * 1024)
-  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host, agent: { agentCopy } })).toEqual({
+  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host: { ...host, busy }, agent: { agentCopy } })).toEqual({
     content: JSON.stringify(receipt),
     metadata: { generation: 4, loginom },
   })
@@ -164,8 +181,11 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
 test("Dock uses the explicit tool call ID for package metadata without a runtime receipt", async () => {
   const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
   const host = { packageAccess: { kind: "writable", packagePath: "/copy.lgp" } }
-  const input = { toolCallId: "call_prepare", host, agent }
-  const result = await dockToolResult({ content: [{ type: "text", text: "prepared" }] }, 4, input)
+  const result = await dockToolResult(
+    { content: [{ type: "text", text: "prepared" }], _meta: { loginomFields: host } },
+    4,
+    { toolCallId: "call_prepare", agent },
+  )
   expect(result).toEqual({
     content: "prepared",
     metadata: { generation: 4, loginom: { v: 1, operationId: "call_prepare", state: "settled", ...host, ...agent } },
