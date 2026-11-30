@@ -542,6 +542,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       }) }] };
       }
       let localPackageUpload=null;
+      let copyOpened = false;
       try {
         if (request.params.name === 'dock_prepare') {
           let args = request.params.arguments ?? {};
@@ -596,6 +597,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if (args.copy_for_edit === true) {
                   actionRuntime.assertPreparationAllowed();
                   const edit = await copies.execute('begin', {originalPath:preparationRequest.package_path}, extra.signal);
+                  copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
                 } else {
                   const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
@@ -949,7 +951,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                     observationId:args.observation_id,operationId:args.operation_id,signal:extra.signal})
                   : request.params.name === 'dock_ui_action' ? await actionRuntime.uiAct(args.action,
                     { observationId: args.observation_id, operationId: args.operation_id, recoveryOperationId: args.recovery_operation_id, signal: extra.signal })
-                    : await actionRuntime.run(args.action_key, args.parameters, { signal: extra.signal, operationId });
+                    : await actionRuntime.run(args.action_key, args.parameters, { signal: extra.signal, operationId,
+                      ...(copyAction && args.action_key === 'package.save_as' && {sharedPackageDestination:args.parameters.path}),
+                    });
             // Validation throws, earlier reconciliation and proven no-effect
             // refusals do not admit this Save. Bind only its returned receipt;
             // an ambiguous admitted result can still be confirmed by inspection.
@@ -1113,6 +1117,11 @@ export async function createBridge(config, session, { browserTransport: managedB
         });
       } catch (error) {
         const message = config.apiKey ? String(error.message).replaceAll(config.apiKey, '[redacted]') : String(error.message);
+        if (!copyOpened && request.params.name === 'dock_prepare' && request.params.arguments?.copy_for_edit === true
+            && error instanceof PackageCopyError && error.code !== 'state_check_required')
+          return {isError:true,content:[{type:'text',text:JSON.stringify({
+            status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,error:{code:error.code},
+          })}]};
         if(localPackageUpload)return boundedUserToolReply({isError:true,content:[{type:'text',text:JSON.stringify({
           code:'LOCAL_PACKAGE_OPEN_UNCONFIRMED',message,prepared:false,local_package_upload:localPackageUpload,
           workspace:session.metadata.workspacePreparation?.state??null,

@@ -75,7 +75,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
       error:{code:'REQUEST_REJECTED',message:error.message},trace:[]}),
-    run:async(key,parameters,{operationId})=>{
+    run:async(key,parameters,{operationId,sharedPackageDestination})=>{
       if(f.copy){
         const destination=parameters.path;
         if (key === 'package.save_checkpoint') {
@@ -85,6 +85,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
             output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:false}};
         }
         assert.equal(key,'package.save_as');
+        if (destination.startsWith('/common/')) assert.equal(sharedPackageDestination,destination);
         const previous=f.copy.files.get(destination);
         f.copy.files.set(destination.slice(0,-4)+'.~lgp',previous);
         f.copy.files.set(destination,f.copy.files.get(f.copy.active));
@@ -273,5 +274,10 @@ test('the bridge restores the backup in the same window after confirmed replacem
     }});
     assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
     assert.equal(files.get(shared),'shared original');
+    files.set(ownPath,'shared edited');
+    const changed=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:ownPath},signal);
+    assert.equal(changed.path,shared);
+    assert.equal(files.get(changed.backupPath),'shared original');
+    assert.equal(files.get(shared),'shared edited');
   }finally{await client.close();await bridge.close();}
 });
