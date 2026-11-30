@@ -154,7 +154,8 @@ function createQueueMock(seed: string[], messages: SessionMessageInfo[] = []) {
         metadata: edit.metadata,
         agents: edit.agents?.map((agent) => ({ name: agent.name, mention: agent.mention })),
       }
-      emit("session.inbox.edited", { sessionID, inboxID, payload: row.payload })
+      row.delivery = edit.delivery ?? "queue"
+      emit("session.inbox.edited", { sessionID, inboxID, payload: row.payload, delivery: edit.delivery })
     },
     onInboxChange: (input: { sessionID: string; inboxID: string; action: "cancel" | "steer" | "queue" }) => {
       changes.push({ inboxID: input.inboxID, action: input.action })
@@ -1048,6 +1049,19 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
     const mock = createQueueMock([reference, "Next queued prompt"])
 
     mock.rows[0].payload.metadata = { displayText: "", comments: [comment] }
+    const delivered: InboxRow[] = []
+
+    if (delivery === "steer") {
+      const save = mock.onInboxEdit
+      mock.onInboxEdit = (input) => {
+        if (save(input) === false) return false
+        // The runner can consume the edited row before the browser receives the HTTP response.
+        const [row] = mock.rows.splice(0, 1)
+        delivered.push(row)
+        mock.emit("session.inbox.delivered", { sessionID: input.sessionID, inboxID: row.id })
+      }
+    }
+
     let path = "/Other.lgp"
     let checks = 0
 
@@ -1103,14 +1117,22 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
       metadata: { displayText: edit, comments: delivery === "remove chip" ? [] : [comment] },
     }
 
-    await expect.poll(() => mock.rows).toMatchObject([
-      { id: "inb_seed_1", delivery: delivery === "steer" ? "steer" : "queue", payload: replacement },
-      { id: "inb_seed_2", delivery: "queue", payload: { text: "Next queued prompt" } },
-    ])
+    const next = { id: "inb_seed_2", delivery: "queue", payload: { text: "Next queued prompt" } }
+
+    if (delivery === "steer") {
+      await expect.poll(() => mock.rows).toMatchObject([next])
+      expect(delivered).toMatchObject([{ id: "inb_seed_1", delivery: "steer", payload: replacement }])
+      await expect(page.getByText("This message has already been sent or removed from the queue")).toHaveCount(0)
+    } else {
+      await expect
+        .poll(() => mock.rows)
+        .toMatchObject([{ id: "inb_seed_1", delivery: "queue", payload: replacement }, next])
+    }
+
     expect(checks).toBe(delivery === "remove chip" ? 0 : 2)
     expect(mock.prompts).toEqual([])
-    expect(mock.edits).toMatchObject([replacement])
-    expect(mock.changes).toEqual(delivery === "steer" ? [{ inboxID: "inb_seed_1", action: "steer" }] : [])
+    expect(mock.edits).toMatchObject([{ ...replacement, delivery: delivery === "steer" ? "steer" : "queue" }])
+    expect(mock.changes).toEqual([])
   })
 }
 

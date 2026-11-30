@@ -5,7 +5,15 @@ import type { FormAnswer, FormInfo } from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
-import { Registry, type Catalog, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
+import {
+  Contract,
+  Registry,
+  type Catalog,
+  type Messages,
+  type Persisted,
+  type StoreDeclaration,
+  type StoreFrom,
+} from "./core.js"
 import type {
   ComposerNote,
   Desktop,
@@ -20,6 +28,20 @@ import type {
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
+
+/** Contracts shared only by the app's built-in plugins. */
+export const BuiltinContract = {
+  /**
+   * Reserves a contract ID for built-in providers and consumers.
+   * @param id - An ID in the owning plugin's `<plugin>.builtin.<name>` namespace.
+   */
+  define: <T, const Id extends `${string}.builtin.${string}`>(id: Id) => Contract.define<T, Id>(id),
+  /**
+   * Detects reserved IDs regardless of how the token was created.
+   * @param id - The requested contract ID.
+   */
+  isReserved: (id: string) => id.includes(".builtin."),
+}
 
 /** Host capabilities for a built-in form in the provider dialog. */
 export interface ProviderSetupProps {

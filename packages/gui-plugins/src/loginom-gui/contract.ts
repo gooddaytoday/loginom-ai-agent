@@ -1,4 +1,5 @@
 import { Contract, Ipc } from "@opencode/plugin/gui"
+import { BuiltinContract } from "@opencode/plugin/gui/builtin"
 import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
 import type { NodeContext } from "./node-context"
@@ -32,9 +33,10 @@ export const PackagePicker = Contract.define<
 >("loginom-gui.package-picker")
 
 /** Node actions supply the originating conversation and a node from a verified package snapshot. */
-export const LoginomNodeDraft = Contract.define<{ attach(context: NodeContext): void }, "loginom-gui.node-draft">(
-  "loginom-gui.node-draft",
-)
+export const LoginomNodeDraft = BuiltinContract.define<
+  { attach(context: NodeContext): void },
+  "loginom-gui.builtin.node-draft"
+>("loginom-gui.builtin.node-draft")
 
 const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 

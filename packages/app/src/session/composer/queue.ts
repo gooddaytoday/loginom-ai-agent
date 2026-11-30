@@ -364,13 +364,10 @@ export function createSessionQueue(input: {
 
     signal.throwIfAborted()
     const target = { sessionID: input.sessionID, inboxID: operation.original }
-    await server.api.session.inbox.edit({ ...replacement, ...target }, { signal })
+    await server.api.session.inbox.edit({ ...replacement, ...target, delivery: operation.delivery }, { signal })
     dispatch({ type: "mutation.admitted", attempt: operation.attempt })
 
-    if (operation.delivery === "steer") {
-      await server.api.session.inbox.update({ ...target, delivery: "steer" }, { signal })
-      void input.background()?.move()
-    }
+    if (operation.delivery === "steer") void input.background()?.move()
   }
 
   const rewrite = async (attempt: number, progress: MutationProgress, inboxIDs: string[]) => {

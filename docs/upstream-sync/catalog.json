@@ -355,13 +355,21 @@
         "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/cursor.ts",
         "packages/core/src/plugin/product.ts", "packages/core/src/session/inbox.ts",
         "packages/core/src/session/runner/llm.ts", "packages/core/test/session-runner.test.ts",
-        "packages/server/test/loginom-package-state.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/src/handlers/rpc.ts",
+        "packages/server/src/handlers/persistent-pty.ts", "packages/protocol/src/groups/experimental.ts",
         "packages/schema/src/session-event.ts", "packages/protocol/openapi.json",
         "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
         "packages/gui-plugins/README.md", "packages/gui-plugins/AGENTS.md",
         "packages/app/component-tests/plugin-host.spec.ts", "packages/app/component-tests/plugin-host.fixture.tsx",
         "packages/app/e2e/regression/composer.spec.ts", "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/windows-menu.fixture.tsx"
-      ]
+      ],
+      "notes": {
+        "packages/protocol/src/groups/session.ts": "Adds optional delivery on inbox.edit (CAT-25).",
+        "packages/server/src/handlers/session.ts": "Dispatches experimental.session.rpc.call through the existing session Location middleware (CAT-07).",
+        "packages/core/src/session/session.ts": "Commits edited contents and optional steer together, then wakes on steer (CAT-25).",
+        "packages/core/src/session/projector.ts": "Projects edited contents and delivery together (CAT-25).",
+        "packages/client/src/solid/data.ts": "Applies the edit and its delivery mode together (CAT-25)."
+      }
     },
     {
       "id": "CAT-10",

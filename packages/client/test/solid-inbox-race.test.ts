@@ -101,6 +101,23 @@ test("inbox hydration applies an edit and a delivery change to a row it has not 
   }
 })
 
+test("inbox hydration applies the replacement and steer from a single edit event", async () => {
+  const response = Promise.withResolvers<Response>()
+  const setup = fixture(() => response.promise)
+  try {
+    const reading = setup.data.session.pending.sync(item.sessionID)
+    setup.emit({ ...edited, data: { ...edited.data, delivery: "steer" } })
+    response.resolve(Response.json({ data: [queued, later] }))
+    await reading
+
+    expect(setup.data.session.pending.list(item.sessionID)).toEqual([{ ...item, payload: edited.data.payload }, later])
+    expect(setup.data.session.message.get(item.sessionID, item.id)).toMatchObject({ text: edited.data.payload.text })
+  } finally {
+    response.resolve(Response.json({ data: [] }))
+    setup.dispose()
+  }
+})
+
 test.each(["delivered", "cancelled"] as const)(
   "a delayed inbox snapshot cannot resurrect a %s prompt",
   async (action) => {

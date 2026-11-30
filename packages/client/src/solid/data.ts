@@ -953,9 +953,11 @@ export function createData(config: CreateDataInput) {
         compacting.get(event.data.sessionID)?.observed.add(event.data.inboxID)
         return
       }
-      case "session.inbox.edited":
-        updatePending(event.data.sessionID, event.data.inboxID, { payload: event.data.payload })
+      case "session.inbox.edited": {
+        const { sessionID, inboxID, ...patch } = event.data
+        updatePending(sessionID, inboxID, patch)
         return
+      }
       case "session.inbox.delivery.changed":
         updatePending(event.data.sessionID, event.data.inboxID, { delivery: event.data.delivery })
         return

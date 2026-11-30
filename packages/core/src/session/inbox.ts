@@ -259,13 +259,14 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     ),
   )
 
-  const edit = Effect.fn("SessionInbox.edit")((input: PendingRef & { readonly payload: UserPayload }) =>
+  const edit = Effect.fn("SessionInbox.edit")((input: PendingRef & InboxEdit) =>
     publishMutation(
       input,
       bus.publish(SessionEvent.InboxEdited, {
         sessionID: input.sessionID,
         inboxID: input.id,
         payload: input.payload,
+        delivery: input.delivery,
       }),
     ),
   )
@@ -407,14 +408,16 @@ export const projectCancelled = Effect.fn("SessionInbox.projectCancelled")(funct
   yield* SessionBlob.releaseMessage(db, input.sessionID, input.id)
 })
 
+type InboxEdit = { readonly payload: UserPayload; readonly delivery?: Delivery }
+
 export const projectEdited = Effect.fn("SessionInbox.projectEdited")(function* (
   db: DatabaseService,
-  input: PendingRef & { readonly payload: UserPayload },
+  input: PendingRef & InboxEdit,
 ) {
   const payload = encodeStoredUser(yield* SessionBlob.externalizePayload(db, input.payload))
   const updated = yield* db
     .update(SessionInboxTable)
-    .set({ payload })
+    .set({ payload, delivery: input.delivery ?? "queue" })
     .where(
       and(
         eq(SessionInboxTable.id, input.id),

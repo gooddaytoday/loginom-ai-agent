@@ -273,6 +273,8 @@ import type {
   ExperimentalArtifactsViewOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
+  ExperimentalRpcSessionCallInput,
+  ExperimentalRpcSessionCallOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -920,6 +922,7 @@ export function make(options: ClientOptions) {
                 agents: input["agents"],
                 skills: input["skills"],
                 metadata: input["metadata"],
+                delivery: input["delivery"],
               },
               successStatus: 204,
               declaredStatuses: [400, 401, 404, 409],
@@ -1722,6 +1725,22 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+      },
+      rpc: {
+        session: {
+          call: (input: ExperimentalRpcSessionCallInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalRpcSessionCallOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/rpc/session/${encodeURIComponent(input.sessionID)}/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}`,
+                body: { input: input["input"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 500],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
       },
       migration: {
         v1: {

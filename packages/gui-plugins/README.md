@@ -177,6 +177,9 @@ The handler renders the draft chip and checks its data against the receiving ses
 unavailable handler blocks sending and leaves the draft in the composer, including when confirming a queued edit.
 The model receives `subject`. The handler's data stays in the draft and message metadata.
 
+Use `BuiltinContract` for actions that access these built-in capabilities across plugin boundaries. The host
+reserves `<plugin>.builtin.<name>` IDs for built-in providers and consumers, including when requested with `Contract`.
+
 When a note action starts outside the conversation, `builtinContext(ctx).tabs.open` can focus the existing session
 and reveal an optional `messageID`. Wait for the matching mounted session before writing to its composer.
 With focus, `onUnavailable` reports a terminal route failure or an open that timed out. Match that result to the

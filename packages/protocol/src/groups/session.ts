@@ -572,14 +572,19 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
     .add(
       HttpApiEndpoint.put("session.inbox.edit", "/api/session/:sessionID/inbox/:inboxID", {
         params: { sessionID: Session.ID, inboxID: SessionMessage.ID },
-        payload: Schema.Struct({ ...PromptInput.Prompt.fields, metadata: SessionInbox.UserPayload.fields.metadata }),
+        payload: Schema.Struct({
+          ...PromptInput.Prompt.fields,
+          metadata: SessionInbox.UserPayload.fields.metadata,
+          delivery: SessionInbox.Delivery.pipe(Schema.optional),
+        }),
         success: HttpApiSchema.NoContent,
         error: [ConflictError, InvalidRequestError, SessionNotFoundError, LocationNotFoundError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.inbox.edit",
           summary: "Edit queued prompt",
-          description: "Replace a still-queued user prompt's contents in its existing FIFO position.",
+          description:
+            "Replace a still-queued user prompt's contents in its existing FIFO position. Pass delivery=steer to promote the edit atomically and wake session execution.",
         }),
       ),
     )

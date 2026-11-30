@@ -1,7 +1,9 @@
+import { isRpcError } from "@opencode/client/promise"
 import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, ComposerNoteHandler, type BuiltinComposerNote } from "@opencode/plugin/gui/builtin"
 import { Icon } from "@opencode/ui/icon"
 import { Option, Schema } from "effect"
+import { retry } from "@opencode/util/retry"
 import { uuid } from "@opencode/util/uuid"
 import { createSignal, Show, untrack } from "solid-js"
 import { LoginomNodeDraft } from "./contract"
@@ -130,18 +132,27 @@ export const registerNodeContext: Plugin.Setup<typeof definition> = (ctx) => {
       if (!context || context.source.sessionID !== session?.id || context.source.serverID !== session.server.id)
         return ctx.t("node.differentConversation")
 
-      // Package state is scoped to the conversation and its Location on the receiving server.
-      const response = await session.server.client.rpc
-        .call(
-          {
-            rpcID: "loginom.package-state",
-            method: "snapshot",
-            input: { sessionID: session.id },
-            location: { directory: session.directory },
-          },
-          { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) },
-        )
-        .catch(() => undefined)
+      // The server resolves the conversation's full Location, including its private workspace ID.
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8000)])
+
+      const response = await retry(
+        () =>
+          session.server.client.experimental.rpc.session.call(
+            {
+              sessionID: session.id,
+              rpcID: "loginom.package-state",
+              method: "snapshot",
+              input: { sessionID: session.id },
+            },
+            { signal: requestSignal },
+          ),
+        {
+          attempts: 10,
+          delay: 100,
+          maxDelay: 1000,
+          retryIf: (error) => !requestSignal.aborted && isRpcError(error) && error.type === "rpc.unavailable",
+        },
+      ).catch(() => undefined)
 
       const binding = Option.getOrUndefined(readBinding(response?.output))
 

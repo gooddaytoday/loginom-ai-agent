@@ -320,6 +320,7 @@ export type SessionInboxEditInput = {
   readonly agents?: ReadonlyArray<AgentAttachment> | undefined
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
   readonly metadata?: { readonly [x: string]: unknown } | undefined
+  readonly delivery?: SessionInbox.Delivery | undefined
 }
 export type SessionInboxEditOutput = void
 export type SessionInboxEditOperation<E = never> = (
@@ -854,6 +855,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly inboxID: SessionMessage.ID
             readonly payload: SessionInbox.UserPayload
+            readonly delivery?: SessionInbox.Delivery | undefined
           }
         }
       | {
@@ -2564,6 +2566,17 @@ export type ExperimentalJobListOperation<E = never> = (
   input?: ExperimentalJobListInput,
 ) => Effect.Effect<ExperimentalJobListOutput, E>
 
+export type ExperimentalRpcSessionCallInput = {
+  readonly sessionID: Session.ID
+  readonly rpcID: string
+  readonly method: string
+  readonly input?: unknown | undefined
+}
+export type ExperimentalRpcSessionCallOutput = { readonly output?: unknown }
+export type ExperimentalRpcSessionCallOperation<E = never> = (
+  input: ExperimentalRpcSessionCallInput,
+) => Effect.Effect<ExperimentalRpcSessionCallOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2594,6 +2607,7 @@ export interface ExperimentalApi<E = never> {
     readonly delete: ExperimentalArtifactsDeleteOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E> }
+  readonly rpc: { readonly session: { readonly call: ExperimentalRpcSessionCallOperation<E> } }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

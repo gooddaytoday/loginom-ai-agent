@@ -97,6 +97,12 @@ export class MockServiceUnavailable extends Schema.TaggedError<MockServiceUnavai
   service: Schema.optional(Schema.String),
 }) {}
 
+export class MockRpcUnavailable extends Schema.TaggedError<MockRpcUnavailable>()(
+  "RpcError",
+  { type: Schema.Literal("rpc.unavailable"), message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
 // The server's error for a feature the connected opencode-pty daemon lacks, such as `rename`.
 export class MockPtyFeatureUnsupported extends Schema.TaggedError<MockPtyFeatureUnsupported>()(
   "PtyFeatureUnsupportedError",
@@ -388,7 +394,15 @@ const Group = HttpApiGroup.make("mock")
       params: { rpcID: Schema.String, method: Schema.String },
       payload: JsonPayload,
       success: Json,
-      error: [Unsupported, MockServiceUnavailable.pipe(HttpApiSchema.status(503))],
+      error: [Unsupported, MockServiceUnavailable.pipe(HttpApiSchema.status(503)), MockRpcUnavailable],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("sessionRpcCall", "/api/experimental/rpc/session/:sessionID/:rpcID/:method", {
+      params: { ...SessionParams, rpcID: Schema.String, method: Schema.String },
+      payload: JsonPayload,
+      success: Json,
+      error: [Unsupported, MockServiceUnavailable.pipe(HttpApiSchema.status(503)), MockRpcUnavailable],
     }),
   )
   .add(

@@ -25,7 +25,7 @@ for (const width of [1280, 390]) {
     const source = nodeFixture.source
     const other = { id: "ses_node_other", title: "Другой разговор" }
     const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0][] = []
-    const bindings: { body: unknown; directory: string | null }[] = []
+    const bindings: { body: unknown; sessionID?: string }[] = []
     let creates = 0
 
     let binding: MockLoginomPackageBinding = {
@@ -51,7 +51,11 @@ for (const width of [1280, 390]) {
       seed: { locale: "ru", storage: { "opencode.e2e.loginom-node": "1" } },
       onRpc(request) {
         if (request.rpcID !== "loginom.package-state" || request.method !== "snapshot") return
-        bindings.push({ body: request.body, directory: request.directory })
+        bindings.push({ body: request.body, sessionID: request.sessionID })
+
+        if (request.sessionID !== source.sessionID) return { unavailable: true }
+
+        if (width === 1280 && bindings.length === 1) return { starting: true }
 
         return { output: binding }
       },
@@ -151,10 +155,10 @@ for (const width of [1280, 390]) {
       text +
         '\nThe user referenced Loginom node {"package":"Продажи.lgp","path":"/Команда/Продажи.lgp","guid":"{e9bd5bda-1245-43b0-acbe-d81c405077b1}","name":"Расчёт выручки","intent":"edit"}.',
     )
-    expect(bindings).toHaveLength(5)
+    expect(bindings).toHaveLength(width === 1280 ? 6 : 5)
 
     for (const request of bindings)
-      expect(request).toEqual({ body: { input: { sessionID: source.sessionID } }, directory: view.directory })
+      expect(request).toEqual({ body: { input: { sessionID: source.sessionID } }, sessionID: source.sessionID })
     expect(creates).toBe(0)
     await expect(chip).toHaveCount(0)
 

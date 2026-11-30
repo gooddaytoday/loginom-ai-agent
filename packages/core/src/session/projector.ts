@@ -1061,6 +1061,7 @@ const layer = Layer.effectDiscard(
         id: event.data.inboxID,
         sessionID: event.data.sessionID,
         payload: event.data.payload,
+        delivery: event.data.delivery,
       }),
     )
     yield* bus.project(SessionEvent.InboxDeliveryChanged, (event) =>

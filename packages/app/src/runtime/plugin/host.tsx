@@ -24,6 +24,7 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BuiltinContract,
   ComposerNoteHandler,
   BuiltinProviderSetup,
   BuiltinSlot,
@@ -699,6 +700,8 @@ function createHost(input: HostInput) {
     const lives = new Map<string, Accessor<Live<unknown>>>()
 
     const liveOf = (token: Token) => {
+      if (token.kind === "contract" && !builtin && BuiltinContract.isReserved(token.id)) return () => inactive.disabled
+
       const existing = lives.get(token.id)
 
       if (existing) return existing
@@ -937,6 +940,9 @@ function createHost(input: HostInput) {
       list,
       provide<T>(token: Contract<T> | Ipc, impl: T) {
         if (token.kind === "ipc") throw new Error("Ipcs are provided by a plugin's main entry")
+
+        if (!builtin && BuiltinContract.isReserved(token.id))
+          throw new Error("Only built-in plugins can provide built-in contracts")
 
         if (!owns(plugin, token.id)) throw new Error(`${plugin} provides only its own contracts, not "${token.id}"`)
 

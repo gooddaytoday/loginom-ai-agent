@@ -18,6 +18,7 @@ import {
   MockNotFound,
   MockPtyFeatureUnsupported,
   MockPtyNotFound,
+  MockRpcUnavailable,
   MockServiceUnavailable,
   MockSessionNotFound,
   MockShellNotFound,
@@ -112,8 +113,9 @@ export interface MockServerConfig {
     rpcID: string
     method: string
     directory: string | null
+    sessionID?: string
     body: unknown
-  }) => { output: unknown } | { unavailable: true } | undefined
+  }) => { output: unknown } | { unavailable: true } | { starting: true } | undefined
   events?: () => OpenCodeEvent[]
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
@@ -689,6 +691,35 @@ function mockHandlers(
       new MockUnsupported({ message: `The mock server does not ${operation}; configure ${handler} for this scenario` }),
     )
 
+  const rpcCall = (ctx: {
+    params: { rpcID: string; method: string; sessionID?: string }
+    request: { url: string }
+    payload: unknown
+  }) => {
+    const url = new URL(ctx.request.url, config.server ?? SERVER)
+
+    const response = config.onRpc?.({
+      ...ctx.params,
+      directory: url.searchParams.get("location[directory]"),
+      body: ctx.payload,
+    })
+
+    if (response && "unavailable" in response)
+      return Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
+
+    if (response && "starting" in response)
+      return Effect.fail(new MockRpcUnavailable({ type: "rpc.unavailable", message: "RPC unavailable" }))
+
+    if (response) return Effect.succeed(response)
+
+    // The goal plugin's pill reads each routed session's goal; no scenario sets one.
+    if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return Effect.succeed({ output: null })
+
+    return Effect.fail(
+      new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
+    )
+  }
+
   return HttpApiBuilder.group(MockApi, "mock", (handlers) =>
     handlers
       .handleRaw("event", () => {
@@ -1255,28 +1286,8 @@ function mockHandlers(
             cursor: { next: offset + limit < ordered.length ? String(offset + limit) : undefined },
           })
         },
-        // The goal plugin's pill reads each routed session's goal; no scenario sets one.
-        rpcCall: (ctx) => {
-          const url = new URL(ctx.request.url, config.server ?? SERVER)
-
-          const response = config.onRpc?.({
-            ...ctx.params,
-            directory: url.searchParams.get("location[directory]"),
-            body: ctx.payload,
-          })
-
-          if (response && "unavailable" in response)
-            return Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
-
-          if (response) return Effect.succeed(response)
-
-          if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get")
-            return Effect.succeed({ output: null })
-
-          return Effect.fail(
-            new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
-          )
-        },
+        rpcCall,
+        sessionRpcCall: rpcCall,
         sessionActive: () => {
           const status = resolve(config.sessionStatus ?? {})
 
