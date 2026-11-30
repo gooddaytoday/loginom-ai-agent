@@ -1376,8 +1376,11 @@ test('REST reference Save normalizes once after reopen: '+action+' '+modified,as
  validateActionParameters(actions.get(action).output_schema,outcome.output);
 });
 
-for(const [redraw,changed] of [['masked',false],['masked',true],['unmasked',false],['unmasked',true],['stalled',false]])
-test('REST normalization waits for '+redraw+' redraw and then '+(changed||redraw==='stalled'?'refuses the graph':'rebinds an unchanged graph'),async()=>{
+for(const [redraw,changed,action='package.save_checkpoint'] of [
+ ['masked',false],['masked',true],['unmasked',false],['unmasked',true],['stalled',false],
+ ['partial',false],['partial',false,'package.save_as'],['partial-port',false],['partial-stalled',false],['partial-foreign',false],
+])
+test(action+' REST normalization observes '+redraw+' redraw'+(changed?' with a new link':''),async()=>{
  const page=await restSavePage([true,false]);
  const session=page.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session;
  const readModified=session.IsPackageModified;
@@ -1386,7 +1389,13 @@ test('REST normalization waits for '+redraw+' redraw and then '+(changed||redraw
   const modified=await readModified();
   if(!modified){
    const graph=page.model.FDiagram.FmxGraph.container,children=graph.children;
-   graph.children=[];
+   const source=page.prefix+';Graph;Источник';
+   graph.children=redraw.startsWith('partial')
+    ? children.filter(child=>child.tid===source||child.tid.startsWith(source+';'))
+    : [];
+   if(redraw==='partial-port')graph.children=children.filter(child=>child.tid!==source+';Output_Data-0');
+   if(redraw==='partial-foreign')
+    graph.children=graph.children.map(child=>({...child,tid:child.tid.replace('Источник','Посторонний')}));
    finishRedraw=()=>{
     graph.children=children;
     if(changed)addLinkToActiveGraph(page);
@@ -1396,10 +1405,10 @@ test('REST normalization waits for '+redraw+' redraw and then '+(changed||redraw
  };
  const match=page.match.bind(page),wait=page.waitForTimeout.bind(page);
  if(redraw==='masked')page.match=(query,candidates)=>query==='.bg-mask-message'&&finishRedraw?[page.element('normalization-mask')]:match(query,candidates);
- if(redraw!=='stalled')page.waitForTimeout=async ms=>{await wait(ms);finishRedraw?.();finishRedraw=undefined;};
+ if(!redraw.endsWith('stalled'))page.waitForTimeout=async ms=>{await wait(ms);finishRedraw?.();finishRedraw=undefined;};
  const deadline=page.clock+1500;
- const outcome=await run(page,'package.save_checkpoint',{path:'/user/data/packages/rest-redraw.lgp',conflict_policy:'fail'},{deadline_at:deadline});
- const refused=changed||redraw==='stalled';
+ const outcome=await run(page,action,{path:'/user/data/packages/rest-redraw.lgp',conflict_policy:'fail'},{deadline_at:deadline});
+ const refused=changed||redraw.endsWith('stalled')||redraw==='partial-foreign';
  assert.equal(outcome.status,refused?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(outcome));
  assert.equal(outcome.trace.find(e=>e.event==='rest_package_normalization').modified_after,false);
  assert.equal(page.events.filter(e=>e==='native_save').length,1);
@@ -1407,11 +1416,14 @@ test('REST normalization waits for '+redraw+' redraw and then '+(changed||redraw
  assert.ok(page.clock<=deadline);
  if(refused){
   const mismatch=outcome.trace.find(e=>e.event==='saved_graph_mismatch');
-  assert.deepEqual(mismatch?.actual_graph,changed
+  assert.ok(mismatch);
+  if(redraw.startsWith('partial')){
+   assert.deepEqual(mismatch.actual_graph.nodes,[redraw==='partial-foreign'?'Посторонний':'Источник']);
+  }else assert.deepEqual(mismatch.actual_graph,changed
    ? {...mismatch.expected_graph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']}
    : {nodes:[],ports:[],links:[]});
   assert.equal(outcome.trace.some(e=>e.event==='save_continuations_observed'),false);
- }else assert.equal(outcome.output.workflow_continuations[0]?.workflow_ref.workflow_id,'workflow');
+ }else assert.equal(outcome.trace.find(e=>e.event==='save_continuations_observed')?.continuations[0]?.workflow_ref.workflow_id,'workflow');
 });
 
 for(const budget of [60000,7000,1000])
@@ -1916,16 +1928,23 @@ test('keep-open Save does not publish breadcrumbs if the destination changes dur
  assert.deepEqual(receipt.crumbs,originalCrumbs);
 });
 
-test('keep-open Save records both graphs if a link appears on return from navigation refresh',async()=>{
+for(const change of ['link','namespace and link','namespace'])
+test('keep-open Save records both graphs on navigation return with changed '+change,async()=>{
  const {page}=await continuationPage(),receipt=page.context.__loginomDockPreparationV1.receipts.get('prepared');
  const originalCrumbs=page.elements().filter(e=>['save_crumb','save_nav_parent'].includes(e.kind))
    .map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent}));
  receipt.crumbs=structuredClone(originalCrumbs);
  const returnToWorkflow=page.afterDoubleClick;
- page.afterDoubleClick=async()=>{await returnToWorkflow();addLinkToActiveGraph(page);};
+ page.afterDoubleClick=async()=>{
+  await returnToWorkflow();
+  if(change.includes('namespace'))page.graphPrefix='MF;TF-9';
+  if(change.includes('link'))addLinkToActiveGraph(page);
+ };
  const path='/user/data/packages/return-graph-race.lgp';
  const result=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'});
  assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.error.message,change.includes('namespace')
+  ? 'Native graph binding changed after preflight' : 'Saved graph changed while refreshing navigation');
  assert.equal(result.effect_possible,true);
  assert.deepEqual(page.storage.get(path).edges,[]);
  assert.deepEqual(receipt.crumbs,originalCrumbs);
@@ -1933,7 +1952,10 @@ test('keep-open Save records both graphs if a link appears on return from naviga
  assert.ok(mismatch);
  assert.equal(mismatch.stage,'navigation_refresh');
  assert.deepEqual(mismatch.expected_graph.links,[]);
- assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']});
+ assert.equal(mismatch.expected_native_prefix,'MF;TF-1;Graph;');
+ assert.equal(mismatch.actual_native_prefix,(page.graphPrefix??page.prefix)+';Graph;');
+ assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,
+  links:change.includes('link')?['Источник|Output_Data[0]|Приёмник|Input_Data[0]']:[]});
 });
 
 test('keep-open Save does not publish breadcrumbs if the graph changes at publication',async()=>{

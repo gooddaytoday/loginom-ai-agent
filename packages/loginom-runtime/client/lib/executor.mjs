@@ -1189,7 +1189,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     for(const record of records)record.crumbs=crumbs;
     return continuations.map((value,index)=>({...value,previous_workflow_ref:previous[index].workflow_ref}));
   };
-  const ownedGraph = async (prefix, saveSnapshot = false) => {
+  const captureOwnedGraph = async (prefix, saveSnapshot = false) => {
     if(await activePrefix()!==prefix)throw new Error('Graph workflow changed');
     const containerTid=prefix+';ModelForm;cmpDiagram',container=tid('',containerTid);
     if(await container.count()!==1 || !(await container.isVisible()))throw new Error('Unique visible owned graph container is required');
@@ -1197,10 +1197,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if(!box || box.x+box.width<=0 || box.y+box.height<=0 || viewport && (box.x>=viewport.width || box.y>=viewport.height))throw new Error('Graph container is outside the visible viewport');
     const data=await container.evaluate(inspectCapabilityGraph,{ownerPrefix:prefix,saveSnapshot});
     const binding={container_tid:containerTid,native_prefix:data.native_prefix};
-    if(graphBinding && (graphBinding.container_tid!==containerTid || graphBinding.native_prefix!==null && graphBinding.native_prefix!==binding.native_prefix))
-      throw new Error('Native graph binding changed after preflight');
-    graphBinding=binding;
     return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot};
+  };
+  const matchesGraphBinding = binding => !graphBinding || (graphBinding.container_tid===binding.container_tid
+    && (graphBinding.native_prefix===null || graphBinding.native_prefix===binding.native_prefix));
+  const ownedGraph = async (prefix, saveSnapshot = false) => {
+    const graph=await captureOwnedGraph(prefix,saveSnapshot);
+    if(!matchesGraphBinding(graph.binding))throw Error('Native graph binding changed after preflight');
+    graphBinding=graph.binding;
+    return graph;
   };
   const graphPrefixFor=async prefix=>{const native=(await ownedGraph(prefix)).binding.native_prefix;if(!native)throw new Error('No observed native graph namespace');return native;};
   const resolve = async (symbol, bindings = {}, options = {}) => {
@@ -1669,12 +1674,23 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     value = value.replaceAll('\\', '/').replace(/\/+/g, '/');
     return value.startsWith('/') ? value : '/' + value;
   };
+  const partialSavedGraph = ({
+    expected_graph:expected,actual_graph:actual,expected_native_prefix:expectedPrefix,actual_native_prefix:actualPrefix,
+  }) => {
+    if(actualPrefix===null)return expected.nodes.length>0;
+    if(actualPrefix!==expectedPrefix)return false;
+    const expectedPorts=new Map(expected.ports.map(port=>[port.node_label,port.tids]));
+    const expectedLinks=new Set(expected.links);
+    return actual.ports.every(port=>{
+      const tids=expectedPorts.get(port.node_label);
+      return tids&&port.tids.every(tid=>tids.includes(tid));
+    })&&actual.links.every(link=>expectedLinks.has(link));
+  };
   const inspectSavedContinuations = async (target, redrawDeadline = 0) => {
     let observed=await page.evaluate(inspectCapabilityGraph,target);
-    // Loginom can clear the rendered diagram after Save even though its native
-    // owner and nodes still match. Every probe rechecks those identities.
-    while(observed?.graph_mismatch?.actual_native_prefix===null&&observed.graph_mismatch.expected_graph.nodes.length>0
-      &&Date.now()+100<redrawDeadline){
+    // Loginom can render only part of the diagram while its native owner and
+    // nodes still match. Each new probe rechecks those identities.
+    while(Date.now()+100<redrawDeadline&&observed?.graph_mismatch&&partialSavedGraph(observed.graph_mismatch)){
       await wait(100);
       ensureDeadline();
       observed=await page.evaluate(inspectCapabilityGraph,target);
@@ -1691,12 +1707,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     graph:before.graph,nativePrefix:graphBinding?.native_prefix??null}},redrawDeadline);
 
   const verifyRefreshedSavedGraph = async expectedGraph => {
-    const expectedNativePrefix=graphBinding?.native_prefix??null;
-    const actualGraph=await graphSnapshot(workflow.prefix);
-    if(same(actualGraph,expectedGraph))return;
+    const {binding,snapshot:actualGraph}=await captureOwnedGraph(workflow.prefix,true);
+    const bindingMatches=matchesGraphBinding(binding);
+    if(bindingMatches&&same(actualGraph,expectedGraph)){
+      graphBinding=binding;
+      return;
+    }
     record('saved_graph_mismatch',{stage:'navigation_refresh',expected_graph:expectedGraph,actual_graph:actualGraph,
-      expected_native_prefix:expectedNativePrefix,actual_native_prefix:graphBinding.native_prefix});
-    throw Error('Saved graph changed while refreshing navigation');
+      expected_native_prefix:graphBinding?.native_prefix??null,actual_native_prefix:binding.native_prefix});
+    throw Error(bindingMatches?'Saved graph changed while refreshing navigation':'Native graph binding changed after preflight');
   };
   const refreshSavedNavigation = async current => {
     const crumbs=current.workflow_ref.navigation_path, binding=current.workflow_ref;
