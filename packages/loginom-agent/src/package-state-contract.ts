@@ -54,7 +54,7 @@ export const PackageSnapshot = Schema.Struct({
   modifiedDetectedAt: Schema.NullOr(Schema.Int),
   lastSave: Schema.NullOr(SaveReceipt),
   staleForSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  targetId: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))),
+  targetId: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)))),
 })
 
 export const PackageActionReply = Schema.Struct({
@@ -97,7 +97,7 @@ export const packageStateRpc = {
             additionalProperties: false,
           },
         },
-        required: ["open", "path", "modified", "modifiedDetectedAt", "lastSave", "staleForSeconds", "targetId"],
+        required: ["open", "path", "modified", "modifiedDetectedAt", "lastSave", "staleForSeconds"],
         additionalProperties: false,
       },
     },

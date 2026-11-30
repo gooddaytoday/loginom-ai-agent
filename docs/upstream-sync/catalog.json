@@ -343,6 +343,8 @@
       "paths": [
         "packages/app/e2e/regression/loginom-close-conversation.spec.ts",
         "packages/app/src/home/sessions/controller.tsx",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/runtime/i18n/ru.ts",
         "packages/app/src/runtime/plugin/session-close.ts",
         "packages/app/src/runtime/server/runtime.tsx",
         "packages/app/src/session/delete-guard.ts",
@@ -360,6 +362,7 @@
         "packages/gui-plugins/README.md",
         "packages/gui-plugins/src/main.ts",
         "packages/gui-plugins/src/renderer.ts",
+        "packages/server/test/session-update.test.ts",
         "packages/ui/src/context/dialog-machine.test.ts",
         "packages/ui/src/context/dialog-machine.ts",
         "packages/ui/src/overlays/dialog/dialog.tsx"

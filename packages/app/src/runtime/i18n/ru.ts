@@ -923,6 +923,7 @@ export const dict = {
     "Обнаружение повторяющихся вызовов инструментов с одинаковыми входными данными",
 
   "session.delete.failed.title": "Не удалось удалить разговор",
+  "session.delete.treeChanged": "Список дочерних разговоров изменился. Повторите удаление.",
   "session.delete.title": "Удалить разговор",
   "session.delete.confirm": "Удалить разговор «{{name}}»?",
   "session.delete.button": "Удалить разговор",

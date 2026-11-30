@@ -3,6 +3,7 @@ import { usePluginHost } from "./host"
 
 export type SessionCloseOptions = {
   signal?: AbortSignal
+  validate?: (signal: AbortSignal) => Promise<boolean>
   beginCommit?: () => boolean
 }
 
@@ -30,6 +31,10 @@ export function useBeforeSessionClose() {
           return false
         }
       }
+
+      if (signal.aborted) return false
+
+      if (actions.length && options?.validate && !(await options.validate(signal))) return false
 
       if (signal.aborted || options?.beginCommit?.() === false) return false
 

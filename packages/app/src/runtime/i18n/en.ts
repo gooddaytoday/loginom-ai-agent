@@ -1343,6 +1343,7 @@ export const dict = {
   "session.markUnread": "Mark as unread",
 
   "session.delete.failed.title": "Failed to delete session",
+  "session.delete.treeChanged": "This conversation’s replies have changed. Try deleting again.",
   "session.delete.title": "Delete session",
   "session.delete.confirm": 'Delete session "{{name}}"?',
   "session.delete.button": "Delete session",

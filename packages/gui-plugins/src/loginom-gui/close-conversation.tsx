@@ -68,7 +68,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (state.staleForSeconds === null && state.open === false) return
 
-      if (state.staleForSeconds !== null || state.open !== true || state.modified === null || state.targetId === null)
+      if (state.staleForSeconds !== null || state.open !== true || state.modified === null || !state.targetId)
         return failure(ctx)
 
       const { path, targetId, modified } = state

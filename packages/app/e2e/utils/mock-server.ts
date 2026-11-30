@@ -1218,6 +1218,7 @@ function mockHandlers(
             })
             .filter(
               (session) =>
+                ctx.query.archived === undefined ||
                 !!currentSession(session, config.directory).time.archived === (ctx.query.archived === "true"),
             )
             .filter((session) => {

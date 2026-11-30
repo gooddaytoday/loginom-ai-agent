@@ -1,6 +1,5 @@
 import { createSimpleContext } from "@opencode/ui/context"
 import { useBeforeSessionClose, type SessionCloseOptions } from "@/runtime/plugin/session-close"
-import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import {
   Accessor,
   batch,
@@ -27,6 +26,7 @@ import {
 import { pathKey } from "@/workspaces/path-key"
 import { useServerHealth } from "@/runtime/server/health"
 import { selectServerHostname } from "@/runtime/server/health-machine"
+import type { ServerApi } from "./api"
 import { createServerSdkContext } from "./client"
 import { createServerSyncContext } from "./sync"
 import { createData, createSessionRetention } from "@opencode/client/solid"
@@ -203,6 +203,27 @@ function createGlobalModels() {
       })
     },
   }
+}
+
+async function listDeleteTree(list: ServerApi["session"]["list"], root: string, signal?: AbortSignal) {
+  const ids = new Set([root])
+  const limit = 100
+
+  // Session.remove follows every direct child, including archived conversations and other locations.
+  for (const parentID of ids) {
+    let cursor: string | undefined
+
+    do {
+      signal?.throwIfAborted()
+      const page = await list({ parentID, cursor, limit }, { signal })
+
+      for (const child of page.data) ids.add(child.id)
+
+      cursor = page.data.length === limit ? (page.cursor.next ?? undefined) : undefined
+    } while (cursor)
+  }
+
+  return ids
 }
 
 function createServerController(
@@ -424,11 +445,44 @@ function createServerController(
   }
 
   return {
-    beforeSessionRemove: (sessionID: string, options?: SessionCloseOptions) =>
-      beforeSessionClose(
-        sessionTreeIDs(data.session.list(), sessionID).map((id) => ({ server: connKey, sessionID: id })),
-        options,
-      ),
+    async beforeSessionRemove(sessionID: string, options?: SessionCloseOptions) {
+      const api = sdk.api
+
+      try {
+        const ids = await listDeleteTree(api.session.list, sessionID, options?.signal)
+
+        if (options?.signal?.aborted || sdk.api !== api) return false
+
+        return await beforeSessionClose(Array.from(ids, (id) => ({ server: connKey, sessionID: id })), {
+          ...options,
+          async validate(signal) {
+            const current = await listDeleteTree(api.session.list, sessionID, signal)
+
+            if (signal.aborted || sdk.api !== api) return false
+
+            if (current.size === ids.size && [...ids].every((id) => current.has(id))) return true
+
+            showToast({
+              variant: "error",
+              title: language.t("session.delete.failed.title"),
+              description: language.t("session.delete.treeChanged"),
+            })
+
+            return false
+          },
+          beginCommit: () => sdk.api === api && options?.beginCommit?.() !== false,
+        })
+      } catch (error) {
+        if (!options?.signal?.aborted && sdk.api === api)
+          showToast({
+            variant: "error",
+            title: language.t("session.delete.failed.title"),
+            description: formatServerError(error, language.t),
+          })
+
+        return false
+      }
+    },
     data,
     freeModelLimits,
     sdk,

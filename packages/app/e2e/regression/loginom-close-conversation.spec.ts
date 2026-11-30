@@ -23,7 +23,7 @@ async function openConversation(
   state: State,
   saveResult: "saved" | "blocked" | "no-receipt" = "saved",
   holdDiscard = false,
-  options: { batch?: "tabs" | "tree"; holdSnapshot?: boolean } = {},
+  options: { batch?: "tabs" | "tree"; holdSnapshot?: boolean; legacy?: boolean } = {},
 ) {
   const records = options.batch
     ? [conversation, other, options.batch === "tree" ? { ...child, parentID: conversation.id } : child]
@@ -97,7 +97,7 @@ async function openConversation(
               modifiedDetectedAt: state === "dirty" ? 100 : null,
               lastSave: null,
               staleForSeconds: null,
-              targetId: state === "absent" ? null : target(record.id),
+              targetId: options.legacy ? undefined : state === "absent" ? null : target(record.id),
             },
           },
         })
@@ -141,6 +141,7 @@ async function openConversation(
   await expectSessionTitle(page, conversation.title)
 
   return {
+    sessions,
     snapshots,
     decisions,
     closedSessions,
@@ -300,6 +301,30 @@ for (const action of ["close", "delete"] as const) {
   })
 }
 
+for (const action of ["close", "delete"] as const) {
+  test(`legacy snapshot can ${action} a conversation with no package and no target ID`, async ({ page }) => {
+    const fixture = await openConversation(page, "absent", "saved", false, { legacy: true })
+
+    if (action === "close") await closeByShortcut(page)
+    else await confirmDelete(page)
+
+    await expect(tab(page)).toHaveCount(0, { timeout: 5000 })
+    await expect(dialog(page)).toHaveCount(0)
+    expect(fixture.snapshots).toEqual([conversation.id])
+    expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
+    expect(fixture.removeRequests).toHaveLength(action === "delete" ? 1 : 0)
+  })
+}
+
+test("legacy snapshot blocks closing an open package with no target ID", async ({ page }) => {
+  const fixture = await openConversation(page, "clean", "saved", false, { legacy: true })
+  await closeByShortcut(page)
+
+  await expect(page.getByText("Не удалось проверить состояние пакета в Loginom.")).toBeVisible()
+  await expect(tab(page)).toBeVisible()
+  expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
+})
+
 test("a failed Loginom plugin registration keeps the conversation open", async ({ page }) => {
   const fixture = await openConversation(page, "unavailable")
   await closeByShortcut(page)
@@ -351,6 +376,78 @@ test("cancelling the second package prompt leaves the conversation tree and its 
   await expect(tab(page)).toBeVisible()
   await expect(tab(page, child.id)).toBeVisible()
   expect(fixture.snapshots).toEqual([conversation.id, child.id])
+  expect(fixture.closedSessions).toEqual([])
+  expect(fixture.removeRequests).toEqual([])
+})
+
+for (const entry of ["timeline", "Home"] as const) {
+  test(`cascade from ${entry} checks packages of archived descendants missing from the client`, async ({ page }) => {
+    const fixture = await openConversation(page, "dirty")
+    const root = fixture.sessions.find((item) => item.id === conversation.id)
+
+    if (!root) throw new Error("Missing fixture conversation")
+    const grandchild = { id: "ses_loginom_grandchild", title: "Проверка строк" }
+    const home = page.locator('[data-component="home-session-row"]').filter({ hasText: conversation.title })
+
+    if (entry === "Home") {
+      await page.goto("/")
+      await expect(home).toBeVisible()
+    }
+
+    // Another client adds this branch after the app loaded its session list.
+    fixture.sessions.push(
+      { ...root, ...child, parentID: root.id, time: { ...root.time, archived: 101 } },
+      { ...root, ...grandchild, parentID: child.id },
+    )
+    await expect(tab(page, child.id)).toHaveCount(0)
+    await expect(tab(page, grandchild.id)).toHaveCount(0)
+
+    if (entry === "Home") {
+      await home.click({ button: "right" })
+      await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
+      await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
+    } else await confirmDelete(page)
+
+    for (const session of [conversation, child, grandchild]) {
+      await expect(dialog(page)).toContainText(session.title, { timeout: 5000 })
+      expect(fixture.closedSessions).toEqual([])
+      expect(fixture.removeRequests).toEqual([])
+
+      if (session.id === grandchild.id && entry === "Home") await cancel(page).click()
+      else await discard(page).click()
+    }
+
+    expect(fixture.snapshots).toEqual([conversation.id, child.id, grandchild.id])
+
+    if (entry === "Home") {
+      await expect(dialog(page)).toBeHidden()
+      await expect(deleteDialog(page)).toBeVisible()
+      await expect(home).toBeVisible()
+      expect(fixture.closedSessions).toEqual([])
+      expect(fixture.removeRequests).toEqual([])
+    } else {
+      await expect(tab(page)).toHaveCount(0)
+      expect(fixture.closedSessions).toEqual([conversation.id, child.id, grandchild.id])
+      expect(fixture.removeRequests).toEqual([`/api/session/${conversation.id}`])
+    }
+  })
+}
+
+test("a new descendant during package confirmation stops the cascade before changes", async ({ page }) => {
+  const fixture = await openConversation(page, "dirty")
+  const root = fixture.sessions.find((item) => item.id === conversation.id)
+
+  if (!root) throw new Error("Missing fixture conversation")
+
+  await confirmDelete(page)
+  await expect(dialog(page)).toContainText(conversation.title)
+  fixture.sessions.push({ ...root, ...child, parentID: root.id, time: { ...root.time, archived: 101 } })
+  await discard(page).click()
+
+  await expect(page.getByText("Список дочерних разговоров изменился. Повторите удаление.")).toBeVisible()
+  await expect(deleteDialog(page)).toBeVisible()
+  await expect(tab(page)).toBeVisible()
+  expect(fixture.snapshots).toEqual([conversation.id])
   expect(fixture.closedSessions).toEqual([])
   expect(fixture.removeRequests).toEqual([])
 })
