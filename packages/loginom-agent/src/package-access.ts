@@ -19,5 +19,5 @@ export async function visiblePackageAccess(value: unknown, hasSession?: (id: Ses
   const access = Option.getOrUndefined(decode(value))
   if (access?.kind !== "other_conversation") return access
   if (await hasSession?.(access.sessionId).catch(() => undefined)) return access
-  return { packagePath: access.packagePath, kind: "read_only", lockMarker: "unknown" } as const
+  return { packagePath: access.packagePath, kind: "read_only", lockMarker: "unknown", ownWindowsChecked: false } as const
 }
