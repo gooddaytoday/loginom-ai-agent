@@ -17,7 +17,7 @@ function fixture() {
     workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async()=>structuredClone(window),receipt:id=>receipts.get(id),
     checkContinuation:async id=>{
       const result=receipts.get(id);
-      if(doneVerified||result?.error?.code==='NODE_PHASE_RECOVERED'&&result.cleanup_complete)return result;
+      if(doneVerified||result?.error?.code==='NODE_PHASE_RECOVERED'&&result.cleanup_complete)return {receipt:result,expiresAt:Infinity};
     },
     unsettled:()=>[...receipts.values()].some(item=>item.status==='AMBIGUOUS'),
     busy:()=>false,confirmedSave:id=>saves.get(id),label:(_name,args)=>args.operation_id,

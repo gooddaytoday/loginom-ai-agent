@@ -293,6 +293,42 @@ test("Dock preserves the verified-write step and independent metadata for the sa
   })
 })
 
+test.each(["operation", "next-operation"])("Dock attributes manual edits to their own operation (%s)", async (operationId) => {
+  const step = {
+    outcome: "check_required",
+    retryAvailable: false,
+    reason: "unknown_write",
+    persistence: "unknown",
+    save: null,
+  }
+  const manualEdits = { edits: [{ kind: "node_renamed", guid: node.guid, from: node.label, to: "Продажи" }], omitted: 0 }
+  const value = operationId === feed.operationId
+    ? reply({ ...receipt, status: "FAILED" })
+    : { isError: true, content: [{ type: "text", text: "Check the original Loginom operation." }] }
+  const loginomFields = { operationId: feed.operationId, state: "settled", step, manualEdits, verificationStale: true }
+  const result = await dockToolResult(
+    { ...value, _meta: { loginomFields } },
+    4,
+    { toolCallId: "call" },
+    operationId,
+  ).catch((error: unknown) => error)
+  expect(result).toHaveProperty(
+    "message",
+    `Учёл ваши правки в Loginom: переименовали «Фильтр» → «Продажи».\n\n${value.content[0].text}`,
+  )
+  expect(result).toHaveProperty("metadata", {
+    generation: 4,
+    isError: true,
+    loginom: {
+      v: 1,
+      operationId: feed.operationId,
+      state: "settled",
+      step,
+      ...(operationId === feed.operationId && { manualEdits, verificationStale: true }),
+    },
+  })
+})
+
 test("Dock keeps valid evidence and producer omissions and reports unknown metadata", async () => {
   const saved = { kind: "saved", path: "/package.lgp" }
   const executed = { kind: "executed", scope: "activeWorkflow", executionId: "exec" }

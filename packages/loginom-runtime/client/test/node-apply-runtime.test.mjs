@@ -73,12 +73,12 @@ for(const variant of ['neighbour','new','during_gesture','changed_again'])test('
   return;
  }
  const checked=await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000));
- assert.equal(checked.error.code,'NODE_PHASE_RECOVERED');
+ assert.equal(checked.receipt.error.code,'NODE_PHASE_RECOVERED');
  assert.deepEqual(f.calls,['source','create']);
  const caption=variant==='changed_again'?'Second manual caption':'Manual caption';
  if(variant==='changed_again'){
   f.graph.nodes.find(node=>node.ref.node_id==='neighbour').label=caption;
-  assert.equal((await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000))).error.code,'NODE_PHASE_RECOVERED');
+  assert.equal((await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000))).receipt.error.code,'NODE_PHASE_RECOVERED');
  }
  const result=await f.runtime.runNodeApply(r,{resume:true});
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
@@ -182,6 +182,57 @@ for(const variant of ['independent','add_only','upstream','verified','reverted_t
  assert.equal(f.calls.filter(call=>call==='create').length,1);
 });
 
+for(const variant of ['before_create','expired_before_check','expires_during_check','expires_before_resume'])test('step check after a reverted edit before creation: '+variant,async()=>{
+ let time=1000,edited=false,reads=0;
+ const ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
+ const f=fixture({now:()=>time,record:async event=>{
+  if(!edited&&event.phase==='node_target_checkpoint'&&event.target_state.baseline){
+   edited=true;
+   f.graph.nodes[0].label='Manual change';
+  }
+  return event;
+ }});
+ f.graph.nodes.push({ref:ref('neighbour'),type:'imports.text',label:'Neighbour',position:{x:80,y:80},inputs:[],outputs:[0],locked:false});
+ const verifiedWorkflow={status:'SUCCEEDED',verified:true,cleanup_complete:true,document_id:'doc',workflow_ref:workflow};
+ f.adapter.activateWorkflow=async()=>({...verifiedWorkflow,effect_possible:true});
+ f.adapter.verifyWorkflow=async()=>({...verifiedWorkflow,effect_possible:false});
+ const r=request(),signal=AbortSignal.timeout(2000),scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ const deadline=time+r.budgets.configure_ms;
+ const step=createStepRetry({
+  workspace:()=>scope,now:()=>time,
+  observe:async()=>{
+   if(++reads===2&&variant==='expires_during_check')time=deadline;
+   return {status:'READY',...scope,graph:structuredClone(f.graph),package_ref:{path:null},modified:true};
+  },
+  busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:id=>f.runtime.stepReceipt(id),checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+  settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label,
+ });
+ const apply='dock_node_apply',resume='dock_node_resume',args={operation_id:r.operation_id};
+ const admitted=step.admit(apply,r);
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
+ assert.ok(stopped.output.phases.some(phase=>phase.phase==='workflow'));
+ await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ f.graph.nodes[0].label='Neighbour';
+ if(variant==='expired_before_check')time=deadline;
+ const checked=await step.check(r.operation_id,signal);
+ assert.equal(checked.state,'observed');
+ assert.equal(checked.retryAvailable,false);
+ assert.equal(checked.resumeAvailable,time<deadline?true:undefined);
+ assert.ok(!f.calls.includes('create'));
+ if(variant==='expires_before_resume')time=deadline;
+ if(time>=deadline){
+  assert.ok(step.admit(resume,args).blocked);
+  return;
+ }
+ assert.equal(step.admit(resume,args),undefined);
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(result.output.node,ref('new'));
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+});
+
 for(const phase of ['input_mapping','output_mapping'])test('step check accepts only a verified Calculator Done for '+phase,async()=>{
  let mapped=0,doneVerified=false,probes=0;
  const direction=phase==='input_mapping'?'Input':'Output';
@@ -205,8 +256,8 @@ for(const phase of ['input_mapping','output_mapping'])test('step check accepts o
  assert.equal(await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000)),undefined);
  doneVerified=true;
  const checked=await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000));
- assert.equal(checked.operation_id,'apply');
- assert.equal(checked.output.pending_phase,phase);
+ assert.equal(checked.receipt.operation_id,'apply');
+ assert.equal(checked.receipt.output.pending_phase,phase);
  assert.equal(probes,0);
  const result=await f.runtime.runNodeApply(r,{resume:true});
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));

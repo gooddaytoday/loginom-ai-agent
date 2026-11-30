@@ -417,8 +417,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
   }
   try {
     let graph = await observe();
-    if(state.graph_conflict_reconciled&&!state.pending&&!state.completed&&!sameDomainGraph(state.last_graph,graph))
-      throw graphRefusal(state.last_graph,graph,'Graph changed again after the checked target checkpoint');
+    const checkpoint=state.last_graph??state.baseline;
+    if(state.graph_conflict_reconciled&&!state.pending&&!state.completed&&!sameDomainGraph(checkpoint,graph))
+      throw graphRefusal(checkpoint,graph,'Graph changed again after the checked target checkpoint');
     if(state.move_mismatch)return structuredClone(state.result);
     if (state.pending) {
       // Adapter reads the receipt; it is never allowed to reissue the gesture.

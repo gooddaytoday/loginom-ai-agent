@@ -27,7 +27,7 @@ const saveMismatch=receipt=>receipt?.error?.code==='SAVE_RESULT_MISMATCH';
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
 
-export function createStepRetry({workspace,observe,receipt,checkContinuation,settleUnapplied,busy,unsettled,confirmedSave,label}) {
+export function createStepRetry({workspace,observe,receipt,checkContinuation,settleUnapplied,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -46,11 +46,12 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
   function admit(name,args) {
     if(!stepWriteTool(name,args))return;
     if(blocked){
-      if(name!=='dock_node_resume'||args?.operation_id!==blocked.id||!blocked.resumeReceipt
-        ||receipt(blocked.id)!==blocked.resumeReceipt||!sameScope(blocked.scope,workspace()))
+      const proof=blocked.continuation;
+      if(name!=='dock_node_resume'||args?.operation_id!==blocked.id||!proof||now()>=proof.expiresAt
+        ||receipt(blocked.id)!==proof.receipt||!sameScope(blocked.scope,workspace()))
         return {blocked:facts(blocked)};
       // A verified receipt authorizes one continuation of its original operation.
-      delete blocked.resumeReceipt;
+      delete blocked.continuation;
     }
     const id=args?.operation_id;
     if(typeof id!=='string'||!idPattern.test(id)||steps.has(id)||receipt(id))return;
@@ -118,7 +119,7 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
     const step=steps.get(id),scope=workspace();
     const unavailable={state:'unavailable',retryAvailable:false};
     if(!step||!sameScope(step.scope,scope))return unavailable;
-    delete step.resumeReceipt;
+    delete step.continuation;
     if(busy())return {state:'busy',retryAvailable:false};
     const first=await observe(scope,signal).catch(()=>null);
     if(!quiet(first)||!sameScope(scope,first)||signal.aborted)return unavailable;
@@ -138,11 +139,11 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
     if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
     if(completedReceipt)await finish('dock_operation_inspect',{operation_id:id},null,undefined,signal,second);
     else if(clean)step.outcome='not_applied';
-    else if(confirmed&&confirmed===receipt(id))step.resumeReceipt=confirmed;
+    else if(confirmed&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))step.continuation=confirmed;
     if(blocked===step&&step.outcome!=='check_required')blocked=undefined;
     const last=sameScope(scope,completed?.scope)?completed:null;
     return {state:'observed',retryAvailable:!blocked&&!unsettled()&&step.outcome==='not_applied',
-      ...(step.resumeReceipt?{resumeAvailable:true}:{}),
+      ...(step.continuation?{resumeAvailable:true}:{}),
       window:{path:second.package_ref.path,modified:second.modified,nodeCount:second.graph.nodes.length,
         linkCount:second.graph.links.length+(second.graph.variable_links?.length??0)+second.graph.foreign_links.length},
       lastConfirmedStep:last?{operationId:last.id,label:last.label}:null,
