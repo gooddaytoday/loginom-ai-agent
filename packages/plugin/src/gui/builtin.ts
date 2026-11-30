@@ -165,7 +165,10 @@ export interface ToolRenderer {
   readonly title: string
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
-  /** Calls with the same presentation key share the first timeline row in the session. */
+  /**
+   * Calls with the same presentation key share the first timeline row in the session.
+   * @param metadata - The metadata recorded on the settled tool call.
+   */
   repeatKey?(metadata: ToolRendererProps["metadata"]): string | undefined
   /**
    * Restricts this renderer to calls with matching data. Other calls use the usual renderer and grouping.
