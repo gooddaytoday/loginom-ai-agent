@@ -384,6 +384,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           loginom: {
             operationId: "test-operation",
             node: { label: "test node" },
+            evidence: [{ kind: "tableRead", port: 0, portGuid: "port-guid", rowsRead: 3, rowCount: 3 }],
             verificationStale: true,
             ports: [
               {
