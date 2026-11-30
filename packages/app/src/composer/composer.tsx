@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js"
 import { useNavigate } from "@solidjs/router"
 import { ComposerAddItem } from "@opencode/plugin/gui/builtin"
-import { Contribution } from "@/runtime/plugin/render"
+import { Contribution, PluginSlot } from "@/runtime/plugin/render"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Button } from "@opencode/ui/button"
@@ -135,17 +135,22 @@ export function Composer(props: {
         placeholder={props.placeholder}
         toolbar={props.toolbar}
         modelControl={
-          <ComposerModelControl
-            loading={props.model.model.loading}
-            preview={!!props.model.model.preview}
-            paid={props.model.model.paid}
-            title={language.t("command.model.choose")}
-            keybind={command.keybindParts("model.choose")}
-            model={props.model.model.selection}
-            label={modelLabel()}
-            onClose={props.model.restoreFocus}
-            onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
-          />
+          <>
+            <ComposerModelControl
+              loading={props.model.model.loading}
+              preview={!!props.model.model.preview}
+              paid={props.model.model.paid}
+              title={language.t("command.model.choose")}
+              keybind={command.keybindParts("model.choose")}
+              model={props.model.model.selection}
+              label={modelLabel()}
+              onClose={props.model.restoreFocus}
+              onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
+            />
+            <Show when={host}>
+              <PluginSlot at="composer.model.after" input={{}} />
+            </Show>
+          </>
         }
       />
     </div>

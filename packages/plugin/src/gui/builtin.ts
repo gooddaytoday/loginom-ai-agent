@@ -364,6 +364,8 @@ export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-it
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** Controls immediately after the model selector in the conversation and draft composer. */
+  readonly "composer.model.after": Record<string, never>
   /** Actions beside the session location on narrow screens, while the conversation is visible. */
   readonly "session.header.mobile": Pick<SlotMap["session.header"], "session" | "screen">
   /** Items after Copy branch name in the branch submenu. Only rendered for a named branch with an owning screen. */

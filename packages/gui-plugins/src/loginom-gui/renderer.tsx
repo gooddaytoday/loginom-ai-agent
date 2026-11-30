@@ -1,11 +1,14 @@
+import { Popover } from "@kobalte/core/popover"
 import { connectionRequiredTool, type Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, ComposerPill, createKeyed, SettingsPage, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { isConflictError } from "@opencode/client/promise"
+import { bindPlugin, createKeyed, SettingsPage, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
+  BuiltinSlot,
   ComposerAddItem,
   Page as PluginPage,
   QuestionRenderer,
@@ -15,7 +18,7 @@ import {
   type ProviderSetupProps,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, lazy, onCleanup, onMount, Show, Suspense, type Accessor, type Setter } from "solid-js"
+import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type Accessor, type Setter } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
@@ -363,7 +366,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const refresh = () => {
     if (confirmingRecovery || document.hidden || !client()) return
 
-    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && matches(current())))
+    const session = current()
+
+    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && (!session || matches(session))))
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
@@ -422,14 +427,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
         if (latest) {
           if (latest.id === turn.turnID && target === client() && !signal.aborted)
-            await target.session.synthetic({ sessionID, text: ctx.t("continueTask"), resume: true }, { signal })
+            await target.session.synthetic(
+              { sessionID, text: ctx.t("continueTask"), resume: true, ifLastInput: turn.turnID },
+              { signal },
+            )
 
           return
         }
 
         cursor = messages.cursor.next ?? undefined
       } while (cursor && !signal.aborted)
-    } catch {
+    } catch (error) {
+      if (isConflictError(error) && error.resource === turn.turnID) return
+
       if (!ctx.signal.aborted) ctx.toast.show({ title: ctx.t("resumeFailed"), variant: "error" })
     }
   }
@@ -612,43 +622,69 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
-  ctx.add(ComposerPill, {
-    id: "loginom",
-    show: ({ session }) => {
-      if (!matches(session)) return
+  function ConnectionChip() {
+    const [open, setOpen] = createSignal(false)
+    const direct = () => !page().connected && (publicStand() || savedServer())
 
-      return {
-        label: ctx.t("title"),
-        icon: "status-dot",
-        title: ctx.t("title"),
-        tone: page().connected ? "success" : "warning",
-      }
-    },
-    menu: (input) => {
-      onMount(refresh)
-      const direct = () => !page().connected && (publicStand() || savedServer())
+    return (
+      <Popover
+        open={open()}
+        placement="top-start"
+        gutter={8}
+        onOpenChange={(value) => {
+          setOpen(value)
 
-      return (
-        <div class="flex flex-col items-start gap-2 p-2">
-          <Show when={page().status?.url}>{(url) => <span class="max-w-full truncate">{url()}</span>}</Show>
-          <Show when={page().status?.username}>{(name) => <span>{name()}</span>}</Show>
-          <Show when={!page().connected}><span>{ctx.t("disconnected")}</span></Show>
-          <ctx.ui.Button
-            disabled={page().busy || (!!direct() && page().awaitingActivation && !page().status?.recoveryPending)}
-            onClick={() => {
-              input.close()
-
-              if (page().status?.recoveryToken) void recover()
-              else if (page().status?.recoveryPending) dispatch({ type: "refresh", now: Date.now() })
-              else if (direct()) connect()
-              else openSettings()
-            }}
+          if (value) refresh()
+        }}
+      >
+        <Popover.Trigger
+          type="button"
+          aria-label={ctx.t("title")}
+          aria-description={page().connected ? undefined : ctx.t("disconnected")}
+          class="flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs text-text-base hover:bg-surface-raised-base-hover"
+        >
+          <span aria-hidden="true" class={page().connected ? "text-v2-state-fg-success" : "text-v2-state-fg-warning"}>
+            <ctx.ui.Icon name="status-dot" />
+          </span>
+          <span class="flex flex-col items-start leading-3 sm:flex-row sm:items-center sm:gap-1">
+            <span>{ctx.t("title")}</span>
+            <Show when={!page().connected}><span>{ctx.t("disconnected")}</span></Show>
+          </span>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            aria-label={ctx.t("title")}
+            class="z-50 flex max-w-[calc(100vw-2rem)] flex-col items-start gap-2 rounded-lg border border-border-base bg-background-stronger p-3 text-sm shadow-lg"
           >
-            {ctx.t(page().status?.recoveryToken ? "finishRecovery" : page().status?.recoveryPending ? "checkStatus" : direct() ? "connect" : "connectionSettings")}
-          </ctx.ui.Button>
-        </div>
-      )
-    },
+            <Show when={page().status?.url}>{(url) => <span class="max-w-full truncate">{url()}</span>}</Show>
+            <Show when={page().status?.username}>{(name) => <span>{name()}</span>}</Show>
+            <Show when={page().status?.folder}>{(folder) => <span class="max-w-full truncate">{folder()}</span>}</Show>
+            <ctx.ui.Button
+              disabled={page().busy || (!!direct() && page().awaitingActivation && !page().status?.recoveryPending)}
+              onClick={() => {
+                setOpen(false)
+
+                if (page().status?.recoveryToken) void recover()
+                else if (page().status?.recoveryPending) dispatch({ type: "refresh", now: Date.now() })
+                else if (direct()) connect()
+                else openSettings()
+              }}
+            >
+              {ctx.t(page().status?.recoveryToken ? "finishRecovery" : page().status?.recoveryPending ? "checkStatus" : direct() ? "connect" : "connectionSettings")}
+            </ctx.ui.Button>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover>
+    )
+  }
+
+  ctx.add(BuiltinSlot, {
+    at: "composer.model.after",
+    render: () => (
+      <Show when={client() && (!current() || matches(current()))}>
+        <ConnectionChip />
+      </Show>
+    ),
   })
 
   ctx.add(SettingsPage, {

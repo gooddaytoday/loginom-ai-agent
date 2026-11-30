@@ -796,6 +796,7 @@ export function make(options: ClientOptions) {
               metadata: input["metadata"],
               delivery: input["delivery"],
               resume: input["resume"],
+              ifLastInput: input["ifLastInput"],
             },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 409],

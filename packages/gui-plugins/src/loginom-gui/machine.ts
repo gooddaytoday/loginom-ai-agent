@@ -368,7 +368,7 @@ export function transition(state: State, event: Event): Transition {
       return {
         state: {
           type: "editing", attempt, status, draft, issue,
-          submitted: status.recoveryPending || (confirmed && status.failed) ? submitted : undefined,
+          submitted: status.recoveryPending ? submitted : undefined,
         },
         effects: activated ? [{ type: "activated", status }] : [],
       }

@@ -2550,6 +2550,16 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "ifLastInput": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ID_1"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["text"],
@@ -24011,6 +24021,11 @@
       "Session.Message.ID": {
         "type": "string",
         "pattern": "^msg_"
+      },
+      "Session.Message.ID_1": {
+        "type": "string",
+        "pattern": "^msg_",
+        "description": "Admit only while this is the latest delivered input and no other input is pending."
       },
       "Session.Message.Idle": {
         "type": "object",

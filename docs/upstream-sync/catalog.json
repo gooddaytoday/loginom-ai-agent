@@ -247,13 +247,18 @@
     },
     {
       "id": "CAT-27",
-      "title": "Composer status dot and Loginom connection card browser acceptance",
+      "title": "Loginom connection card, composer status, and guarded session continuation",
       "paths": [
         "packages/ui/src/icons/catalog.ts", "packages/plugin/src/gui/icon-name.ts", "packages/app/e2e/regression/tabs.spec.ts",
         "packages/app/e2e/regression/settings.spec.ts", "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/loginom-settings.ts",
-        "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
+        "packages/app/src/composer/composer.tsx", "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/core/src/session/error.ts", "packages/core/src/session/inbox.ts", "packages/core/src/session/session.ts",
         "packages/plugin/src/gui/builtin.ts", "packages/session-ui/src/tools/tool-renderer.tsx",
+        "packages/protocol/openapi.json", "packages/protocol/src/groups/session.ts",
+        "packages/server/src/handlers/session.ts", "packages/server/test/session-admit-location.test.ts",
         "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/loginom-host-lease.test.ts"
       ]
     },

@@ -69,6 +69,7 @@ export class SyntheticConflictError extends Schema.TaggedError<SyntheticConflict
   {
     sessionID: SessionSchema.ID,
     inputID: SessionMessage.ID,
+    staleInput: Schema.optionalKey(SessionMessage.ID),
   },
 ) {}
 
