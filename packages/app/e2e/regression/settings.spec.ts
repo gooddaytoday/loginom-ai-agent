@@ -572,7 +572,7 @@ test("a settings page survives refresh", async ({ page }) => {
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
-test("settings group GUI plugin pages in order on desktop and in the narrow menu", async ({ page }) => {
+test("settings group GUI plugin pages in order on desktop and in the narrow menu", async ({ page }, testInfo) => {
   await mockWorkspace(page, {
     name: "Settings demo",
     directory,
@@ -590,8 +590,9 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
   await expect(settings.getByText("Работа", { exact: true })).toBeVisible()
   await expect(settings.getByText("Приложение", { exact: true })).toBeVisible()
   await expect(tabs).toHaveText([...work, ...application])
+  await page.screenshot({ path: testInfo.outputPath("settings-1440x900.png") })
   await settings.getByRole("tab", { name: "Инструкции", exact: true }).click()
-  await expect(settings.getByRole("heading", { name: "Инструкции", exact: true })).toBeVisible()
+  await expect(settings.getByRole("heading", { name: "Инструкции для агента", exact: true })).toBeVisible()
 
   await page.setViewportSize({ width: 390, height: 844 })
   const picker = settings.getByRole("button", { name: "Инструкции", exact: true })
@@ -601,6 +602,7 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
   await expect(menu.getByRole("group", { name: "Приложение", exact: true }).getByRole("menuitemradio")).toHaveText(
     application,
   )
+  await page.screenshot({ path: testInfo.outputPath("settings-390x844.png") })
   await menu.getByRole("menuitemradio", { name: "Диагностика", exact: true }).click()
   await expect(menu).toBeHidden()
   await expect(settings.getByRole("button", { name: "Диагностика", exact: true })).toBeVisible()
@@ -616,6 +618,69 @@ test("hidden settings are unavailable from a direct link", async ({ page }) => {
   await expect(settings.locator('[data-action="settings-auto-accept-permissions"]')).toHaveCount(0)
   await expect(settings.getByRole("tab", { name: "Extensions", exact: true })).toHaveCount(0)
 })
+
+test("project settings hide the auto-accept control", async ({ page }) => {
+  const { settings } = await open(page)
+  await openProject(page)
+  await expect(settings.getByRole("textbox", { name: "Project name", exact: true })).toBeVisible()
+  await expect(settings.locator('[data-action="settings-project-auto-accept-permissions"]')).toHaveCount(0)
+})
+
+for (const previouslyEnabled of [false, true]) {
+  test(`terminal requests require confirmation ${previouslyEnabled ? "with saved auto-accept enabled" : "after the former auto-accept shortcut"}`, async ({
+    page,
+  }) => {
+    const sessionID = "ses_terminal_permission"
+    const pending: PermissionRequest[] = []
+    const replies: unknown[] = []
+    const workspace = await openSession(page, {
+      name: "Terminal permission",
+      sessions: [{ id: sessionID }],
+      sessionPermissions: { [sessionID]: pending },
+      permissions: () => pending,
+      onPermissionReply: ({ body }) => replies.push(body),
+      seed: { settings: { permissions: { autoApprove: previouslyEnabled } } },
+    })
+
+    if (!previouslyEnabled) {
+      await page.keyboard.press("ControlOrMeta+Shift+P")
+      const dialog = page.getByRole("dialog")
+      const search = dialog.getByRole("combobox")
+      await search.fill("search commands")
+      await dialog.getByRole("option", { name: /^Search commands/ }).click()
+      await expect(search).toHaveAttribute("placeholder", "Search commands")
+      await search.fill("auto-accept permissions")
+      await expect(dialog.getByText("No results found", { exact: true })).toBeVisible()
+      await search.press("Escape")
+      await expect(dialog).toBeHidden()
+      await workspace.editor.focus()
+      await page.keyboard.press("ControlOrMeta+Shift+A")
+    }
+
+    const request: PermissionRequest = {
+      id: "per_terminal",
+      sessionID: workspace.session.id,
+      action: "shell",
+      resources: ["git status"],
+    }
+    pending.push(request)
+    await workspace.push([
+      {
+        id: "evt_terminal_permission",
+        created: 1700000001000,
+        location: { directory: workspace.directory },
+        type: "permission.asked",
+        data: request,
+      },
+    ])
+
+    const allow = page.getByRole("button", { name: "Allow once", exact: true })
+    await expect(allow).toBeVisible()
+    expect(replies).toEqual([])
+    await allow.click()
+    await expect.poll(() => replies).toEqual([{ decision: "once" }])
+  })
+}
 
 // The Arabic dictionary chunks: built (`_assets/ar-<hash>.js`) and dev (`.../i18n/ar.ts`), for the app and the UI.
 const arabic = /\/(?:_assets\/ar-[\w-]+\.js|i18n\/ar\.ts)(?:\?|$)/
@@ -1660,12 +1725,14 @@ test("Enter removes a custom project icon, and a failed save stays marked until 
   await expect(icon).not.toHaveAttribute("aria-invalid")
 })
 
-test("shortcuts list Search sessions once and unbind a shortcut while recording it", async ({ page }) => {
-  // Opening Settings from Home registers Home's Find, which must not add a second Search sessions.
+test("shortcuts list conversation search once and unbind a shortcut while recording it", async ({ page }) => {
+  // Opening Settings from Home also registers its Find command.
   const { settings } = await open(page)
   await settings.getByRole("tab", { name: "Shortcuts", exact: true }).click()
-  await expect(settings.locator('[data-keybind-id="sessions.search"]')).toBeVisible()
-  await expect(settings.getByText("Search sessions", { exact: true })).toHaveCount(1)
+  const search = settings.locator('[data-keybind-id="sessions.search"]')
+  await expect(search).toHaveCount(1)
+  await expect(search).toBeVisible()
+  await expect(settings.locator('[data-keybind-id="permissions.autoaccept"]')).toHaveCount(0)
 
   const binding = settings.locator('[data-keybind-id="settings.open"]')
   const unbind = settings.getByRole("button", { name: "Unbind", exact: true })

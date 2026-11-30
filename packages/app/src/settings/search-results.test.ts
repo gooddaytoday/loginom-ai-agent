@@ -99,7 +99,8 @@ describe("settings search ranking", () => {
       expect(rankSettings(query, items)).toEqual([])
     }
     expect(items.filter((item) => item.topLevel).map((item) => item.title)).not.toContain("Projects")
-    expect(items.some((item) => item.view.target === "settings-auto-accept-permissions")).toBe(false)
+    expect(rankSettings("auto-accept permissions", items)).toEqual([])
+    expect(rankSettings("opencode auto-accept permissions", items)).toEqual([])
     expect(rankSettings("work", index({ servers: [servers[0]] })).map((item) => item.title)).toEqual([
       "Default environment",
     ])

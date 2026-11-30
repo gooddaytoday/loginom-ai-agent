@@ -36,7 +36,7 @@ export const pageLabels = {
   about: "settings.tab.about",
 } as const satisfies Record<SettingsRootTab, Label>
 
-export const showDefaultPermissionSetting = false
+export const permissionAutoApproveEnabled = false
 
 export function settingsPageGroups(input: {
   translate: ReturnType<typeof useLanguage>["t"]

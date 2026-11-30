@@ -316,8 +316,16 @@
         "packages/app/src/settings/navigation.tsx", "packages/app/src/settings/general/general.tsx",
         "packages/app/src/settings/search-index.ts", "packages/app/src/settings/search-results.test.ts",
         "packages/app/src/settings/search-machine.test.ts",
+        "packages/app/src/settings/model.tsx", "packages/app/src/settings/workspaces/project.tsx",
+        "packages/app/src/session/commands/use-session-commands.tsx",
         "packages/app/src/runtime/plugin/settings-pages.ts", "packages/plugin/src/gui/registries.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/e2e/regression/settings.spec.ts": "Checks settings visibility, grouped navigation, and manual permission replies after the old shortcut or with saved auto-approval.",
+        "packages/app/e2e/regression/multi-server.spec.ts": "Auto-approval scenarios require the product flag.",
+        "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag.",
+        "packages/app/e2e/regression/tabs.spec.ts": "Attention scenarios that exercise automatic retries require the product flag."
+      }
     },
     {
       "id": "CAT-10",

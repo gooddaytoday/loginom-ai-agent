@@ -3,7 +3,7 @@ import type { useLanguage } from "@/runtime/i18n/language"
 import type { LocalProject } from "@/shell/state/layout"
 import { displayName } from "@opencode/ui/project-avatar"
 import { clientSettings, projectSettings, serverSettings } from "./search-catalog"
-import { pageIcons, pageLabels, showDefaultPermissionSetting } from "./pages"
+import { pageIcons, pageLabels, permissionAutoApproveEnabled } from "./pages"
 import { isReservedSettingsTab, isVisibleSettingsTab } from "./route"
 import type { SettingsSearchResult } from "./search-results"
 import type { SettingsPluginTab, SettingsHostView, SettingsServerTab, SettingsView } from "./surface"
@@ -40,7 +40,11 @@ export function settingsSearchIndex(input: {
     projectName?: string,
   ) => {
     if (!isVisibleSettingsTab(view.tab)) return
-    if (!showDefaultPermissionSetting && view.target === "settings-auto-accept-permissions") return
+    if (
+      !permissionAutoApproveEnabled &&
+      (view.target === "settings-auto-accept-permissions" || view.target === "settings-project-auto-accept-permissions")
+    )
+      return
 
     const page =
       !server && view.tab === "general" && view.target

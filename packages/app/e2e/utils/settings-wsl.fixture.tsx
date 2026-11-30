@@ -20,16 +20,14 @@ const settingsGui = `
 const { Plugin, SettingsPage } = require("@opencode/plugin/gui")
 exports.default = Plugin.define({
   setup(ctx) {
-    for (const [id, group, order, title] of [
-      ["fixture-instructions", "work", 40, "Инструкции"],
-      ["fixture-diagnostics", "application", 40, "Диагностика"],
-    ]) {
-      ctx.add(SettingsPage, { id, group, order, title, render() {
+    ctx.add(SettingsPage, {
+      id: "fixture-diagnostics", group: "application", order: 40, title: "Диагностика",
+      render() {
         const heading = document.createElement("h2")
-        heading.textContent = title
+        heading.textContent = "Диагностика"
         return heading
-      } })
-    }
+      },
+    })
   },
 })
 `

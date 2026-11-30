@@ -16,7 +16,7 @@ import {
 import { formatKeybind } from "@/shell/commands/command"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
-import { showDefaultPermissionSetting } from "../pages"
+import { permissionAutoApproveEnabled } from "../pages"
 import { createShellOptions } from "./behavior"
 import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
 import { InterfaceModeSetting } from "./interface-mode"
@@ -256,7 +256,7 @@ export const SettingsGeneral: Component = () => {
         <LanguageSetting />
 
         <WorkspaceDestinationSetting />
-        <Show when={showDefaultPermissionSetting}>
+        <Show when={permissionAutoApproveEnabled}>
           <AutoApprovePermissionsSetting />
         </Show>
 

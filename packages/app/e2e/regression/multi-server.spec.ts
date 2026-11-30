@@ -1,3 +1,4 @@
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { expect, test, type Page } from "@playwright/test"
 import {
   REMOTE_SERVER,
@@ -257,6 +258,7 @@ test("an open session stays visible while its server stops answering", async ({ 
 })
 
 test("auto-accept responds for an unfocused server session and its child", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const view = await setup(page, {
     autoApprove: true,
     tabs: [sessionA.id, { session: sessionB.id, server: REMOTE_SERVER }],
@@ -285,6 +287,7 @@ test("auto-accept responds for an unfocused server session and its child", async
 })
 
 test("auto-accept sweeps again after a reconnect and resyncs active sessions", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const queued: ReturnType<typeof pending>[] = []
   const failures = { next: 0 }
 
@@ -315,6 +318,7 @@ test("auto-accept sweeps again after a reconnect and resyncs active sessions", a
 })
 
 test("auto-accept approves a request discovered by opening a session", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   // Served only by the per-session permission list, never by a location sweep or an event.
   const view = await setup(page, {
     autoApprove: true,
@@ -328,7 +332,7 @@ test("auto-accept approves a request discovered by opening a session", async ({ 
 })
 
 test("a project's auto-accept choice overrides the default in both directions", async ({ page }) => {
-  test.skip(true, "C1.2 hides the default auto-accept control")
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const api = session({ id: "ses_project_api", directory: "/work/api", title: "API session", projectID: "proj_api" })
   const web = session({ id: "ses_project_web", directory: "/work/web", title: "Web session", projectID: "proj_web" })
   const requests = { [api.id]: [pending("permission-api", api.id)], [web.id]: [pending("permission-web", web.id)] }
