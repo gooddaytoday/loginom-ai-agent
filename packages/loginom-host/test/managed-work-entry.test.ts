@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink } from "node:fs/promises"
 import { MessageChannel } from "node:worker_threads"
 import { Schema } from "effect"
@@ -301,6 +302,25 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       await Bun.write(work, JSON.stringify(state))
       expect(await runtime.request("work")).toEqual({ ...state, dispatching: false, busy: null })
     }
+    const sourcePath = join(directory, "sales_2025.csv")
+    const csv = "amount\n42\n"
+    await Bun.write(sourcePath, csv)
+    const admitted = await runtime.request("admit", {
+      userMessage: "msg_upload",
+      files: [{
+        sourcePath, name: "sales_2025.csv", originalName: "sales#2025.csv", bytes: Buffer.byteLength(csv),
+        sha256: createHash("sha256").update(csv).digest("hex"),
+        upload: { directory: "/user", overwrite: "reject" },
+      }],
+    }) as { artifact_id: string; upload: { grant_id: string } }[]
+    const [{ artifact_id: artifactId, upload: { grant_id: grantId } }] = admitted
+    await expect(runtime.request("artifactUploadTarget", { artifactId, grantId })).resolves.toEqual({
+      name: "sales#2025.csv", destination: "/user/sales_2025.csv",
+    })
+    await expect(runtime.request("artifactUploadTarget", { artifactId, grantId: `typo-${grantId}` })).rejects.toMatchObject({
+      message: "LOGINOM_UPLOAD_GRANT_NOT_FOUND",
+      details: { reason: expect.stringContaining("dock_action_describe") },
+    })
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
     expect(await runtime.request("call", {

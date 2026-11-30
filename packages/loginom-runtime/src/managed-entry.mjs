@@ -522,8 +522,8 @@ async function handle(message) {
       try {
         send({ id: message.id, result: state.session.artifactStore.getUploadTarget(artifactId, grantId) })
       } catch (error) {
-        if (error.code !== "ARTIFACT_GRANT_NOT_FOUND") throw error
-        throw Error("LOGINOM_INPUT_INVALID")
+        if (error?.code !== "ARTIFACT_GRANT_NOT_FOUND") throw error
+        throw Error("LOGINOM_UPLOAD_GRANT_NOT_FOUND")
       }
       return
     }

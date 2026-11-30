@@ -7,6 +7,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createLoginomHost } from "../src/host"
+import { hostErrorText } from "../src/errors"
 import { loginomHostPort } from "../src/host-port"
 import { transport } from "../src/transport"
 import { connectionStore } from "../src/connection/connection-store"
@@ -66,7 +67,7 @@ async function fixture(configured = false, admissionResult?: unknown) {
       if (message.operation === 'artifactUploadTarget') {
         if (message.input.artifactId === 'sales' && message.input.grantId === 'sales-grant')
           send({ name: 'sales.csv', destination: '/user/sales.csv' });
-        else process.send({ id: message.id, error: 'LOGINOM_INPUT_INVALID' });
+        else process.send({ id: message.id, error: 'LOGINOM_UPLOAD_GRANT_NOT_FOUND' });
       }
       if (message.operation === 'call') {
         appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ operation: 'call', ...message.input }) + '\\n');
@@ -319,9 +320,10 @@ test("upload permission can inspect a grant only in a prepared automation run", 
     await expect(f.client.request("artifactUploadTarget", preview)).resolves.toEqual({
       name: "sales.csv", destination: "/user/sales.csv",
     })
-    await expect(f.client.request("artifactUploadTarget", { ...preview, grantId: "other" })).rejects.toThrow(
-      "LOGINOM_INPUT_INVALID",
-    )
+    const denial = await f.client.request("artifactUploadTarget", { ...preview, grantId: "other" }).catch(hostErrorText)
+    expect(denial).toEqual(expect.stringContaining("LOGINOM_UPLOAD_GRANT_NOT_FOUND"))
+    expect(denial).toEqual(expect.stringContaining("dock_action_describe"))
+    expect(denial).toEqual(expect.stringContaining("input_artifacts"))
     expect((await readFile(f.marker, "utf8")).trim().split("\n").map((entry) => JSON.parse(entry).operation)).toEqual([
       "start", "call",
     ])
