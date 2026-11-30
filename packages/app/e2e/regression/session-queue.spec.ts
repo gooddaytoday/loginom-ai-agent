@@ -239,6 +239,73 @@ function userRow(page: Page, messageID: string) {
   )
 }
 
+test("an unidentified model limit parks queued prompts until it clears", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  const now = new Date("2026-11-27T02:00:00Z")
+  const retryAfterMs = 60_000
+  await page.clock.install({ time: now })
+  const mock = createQueueMock(["Send this after the limit"])
+  const otherSession = "ses_queue_limit_background"
+  const model = { id: "queue-model", providerID: "opencode" }
+
+  const view = await openSession(page, {
+    name: "Queue model limit",
+    sessions: [
+      { id: sessionID, title: "Queued follow-up", model },
+      { id: otherSession, title: "Background conversation", model },
+    ],
+    provider: provider({ id: model.id, name: "Queue Model" }),
+    sessionStatus: () => ({ [sessionID]: { type: "idle" } }),
+    inbox: () => mock.rows,
+    onInboxChange: mock.onInboxChange,
+    events: mock.events,
+  })
+
+  const send = page
+    .getByRole("button", { name: "Send", exact: true })
+    .and(page.locator('[data-action="session-queue-steer"]'))
+
+  const main = page.locator('[data-action="composer-submit"]')
+  await view.editor.fill("Draft to send later")
+  await expect(main).toBeEnabled()
+  await expect(send).toBeEnabled()
+
+  await view.push([
+    {
+      id: "evt_queue_unknown_limit",
+      type: "session.step.failed",
+      created: now.getTime(),
+      location: { directory: view.directory },
+      durable: { aggregateID: otherSession, seq: 1, version: 1 },
+      data: {
+        sessionID: otherSession,
+        assistantMessageID: "msg_queue_unknown_limit",
+        error: { type: "provider.free-limit", message: "Daily limit reached", status: 429, retryAfterMs },
+      },
+    },
+  ])
+  const warning = page.getByRole("status").filter({ hasText: "Model unknown, checking this connection" })
+  await expect(warning).toBeVisible()
+  await expect(main).toBeDisabled()
+  await expect(send).toBeDisabled()
+  await send.hover()
+  await expect(page.getByRole("tooltip")).toHaveText(await warning.innerText())
+  await page.screenshot({ path: testInfo.outputPath("queue-limit-desktop.png") })
+  await send.click({ force: true })
+  await expect(send).toBeVisible()
+  expect(mock.changes).toEqual([])
+
+  await page.mouse.move(0, 0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(send).toBeDisabled()
+  await page.screenshot({ path: testInfo.outputPath("queue-limit-390.png") })
+  await page.clock.fastForward(retryAfterMs)
+  await expect(warning).toHaveCount(0)
+  await expect(send).toBeEnabled()
+  await send.click()
+  await expect.poll(() => mock.changes).toEqual([{ inboxID: "inb_seed_1", action: "steer" }])
+})
+
 for (const width of [1280, 390]) {
   test(`after-turn queue shows FIFO history and parks on Stop at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 })
