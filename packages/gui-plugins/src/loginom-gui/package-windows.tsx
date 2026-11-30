@@ -1,3 +1,6 @@
+import { packageAccessRpc } from "@loginom-ai-agent/loginom-agent/package-access"
+import { PackageSnapshot, packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-contract"
+import { PackageAccess, PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
 import { createKeyed, createLatest, Slot, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
@@ -9,20 +12,13 @@ import { batch, createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import type definition from "./index"
 import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
-import {
-  BusySnapshot,
-  PackageSnapshot,
-  PackageState,
-  WindowList,
-  Windows,
-  Work,
-  type ListedWindow,
-} from "./package-window-rpc"
+import { BusySnapshot, WindowList, Windows, Work, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
 
 const decodeSnapshot = Schema.decodeUnknownSync(PackageSnapshot)
 const decodeBusy = Schema.decodeUnknownSync(BusySnapshot)
+const decodeAccess = Schema.decodeUnknownSync(PackageAccess)
 const decodeWindows = Schema.decodeUnknownSync(WindowList)
 const pollDelay = 2_000
 
@@ -38,6 +34,21 @@ function observe(session: MountedSession) {
   const [state, setState] = createSignal(initial)
   const [busy, setBusy] = createSignal(false)
   const target = { sessionID: session.id }
+  const request = (signal: AbortSignal) => ({
+    location: session.location,
+    headers: { "x-opencode-session": session.id },
+    signal: AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(8_000)]),
+  })
+
+  const freshPath = () => {
+    const current = state()
+    if (current.type === "fresh" && current.snapshot.open) return current.snapshot.path
+  }
+  const access = createLatest(freshPath, async (packagePath, signal) => {
+    const input = { ...target, packagePath }
+    if (!session.location || !Schema.is(PackageRecheck)(input)) return
+    return session.server.client.rpc(packageAccessRpc).recheck(input, request(signal)).then(decodeAccess)
+  })
 
   function list(signal: AbortSignal) {
     return session.server.client
@@ -86,20 +97,16 @@ function observe(session: MountedSession) {
     }
     const client = session.server.client
 
-    const request = {
-      location,
-      headers: { "x-opencode-session": session.id },
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)]),
-    }
+    const options = request(lifetime.signal)
     const [snapshot, work] = await Promise.all([
       client
-        .rpc(PackageState)
-        .snapshot(target, request)
+        .rpc(packageStateRpc)
+        .snapshot(target, options)
         .then(decodeSnapshot)
         .catch(() => undefined),
       client
         .rpc(Work)
-        .busy(target, request)
+        .busy(target, options)
         .then(decodeBusy)
         .catch(() => undefined),
     ])
@@ -122,6 +129,15 @@ function observe(session: MountedSession) {
     visit: session.visit,
     state,
     busy,
+    readOnly() {
+      const current = access.latest
+      if (access.loading || access.error || !current || current.packagePath !== freshPath()) return false
+      return (
+        current.kind === "read_only" ||
+        current.kind === "other_conversation" ||
+        current.kind === "other_loginom_session"
+      )
+    },
     windows: () => listed.latest,
     async targetFor(window: ListedWindow) {
       const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)])
@@ -226,6 +242,9 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
               <span>{ctx.t("package.none")}</span>
             </Show>
             <Show when={snapshot()?.open && snapshot()}>{(value) => <span>{ctx.t(savedState(value()))}</span>}</Show>
+            <Show when={current()?.readOnly()}>
+              <span>{ctx.t("package.readOnly")}</span>
+            </Show>
             <Show when={snapshot()?.modifiedDetectedAt ?? undefined}>
               {(at) => <span>{ctx.t("package.modifiedAt", { time: time(at()) })}</span>}
             </Show>
@@ -320,6 +339,10 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                                     {ctx.t(value())}
                                   </>
                                 )}
+                              </Show>
+                              <Show when={window.sessionID === input.session.id && status() && current()?.readOnly()}>
+                                {" · "}
+                                {ctx.t("package.readOnly")}
                               </Show>
                               <Show when={window.sessionID === input.session.id && current()?.busy()}>
                                 {" · "}

@@ -1,25 +1,11 @@
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { Rpc } from "@opencode/schema/rpc"
+import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
 
 const standard = Schema.toStandardSchemaV1
-const session = Schema.Struct({ sessionID: Schema.NonEmptyString })
 const empty = standard(Schema.Struct({}))
 const positive = Schema.Int.check(Schema.isGreaterThan(0))
-
-export const PackageSnapshot = Schema.Struct({
-  open: Schema.NullOr(Schema.Boolean),
-  path: Schema.NullOr(Schema.String),
-  modified: Schema.NullOr(Schema.Boolean),
-  modifiedDetectedAt: Schema.NullOr(Schema.Int),
-  lastSave: Schema.NullOr(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
-  staleForSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-})
-
-export const PackageState = Rpc.define({
-  id: "loginom.package-state",
-  methods: { snapshot: { input: standard(session), output: standard(PackageSnapshot) } },
-  events: {},
-})
 
 export const WindowList = Schema.Array(
   Schema.Struct({
@@ -38,19 +24,10 @@ export const Windows = Rpc.define({
   events: { changed: { schema: empty } },
 })
 
-export const BusySnapshot = Schema.Struct({
-  busy: Schema.NullOr(
-    Schema.Struct({
-      version: Schema.Literal(1),
-      windowId: Schema.String,
-      operationId: Schema.String,
-      active: Schema.Boolean,
-    }),
-  ),
-})
+export const BusySnapshot = Schema.Struct({ busy: Schema.NullOr(Busy) })
 
 export const Work = Rpc.define({
   id: "loginom.work",
-  methods: { busy: { input: standard(session), output: standard(BusySnapshot) } },
+  methods: { busy: { input: standard(Schema.Struct({ sessionID: SessionID })), output: standard(BusySnapshot) } },
   events: {},
 })

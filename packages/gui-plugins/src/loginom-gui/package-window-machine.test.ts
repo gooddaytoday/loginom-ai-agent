@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
-import type { PackageSnapshot } from "./package-window-rpc"
+import type { PackageSnapshot } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 
 const dirty: typeof PackageSnapshot.Type = {
   open: true,

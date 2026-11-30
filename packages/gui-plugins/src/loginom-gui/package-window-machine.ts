@@ -1,4 +1,4 @@
-import type { PackageSnapshot } from "./package-window-rpc"
+import type { PackageSnapshot } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 
 type Snapshot = typeof PackageSnapshot.Type
 

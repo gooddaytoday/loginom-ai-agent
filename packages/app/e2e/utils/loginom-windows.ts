@@ -57,7 +57,16 @@ export async function openLoginomWindowFixture(page: Page, messageCount = 1) {
       if (rpcID === "loginom.package-state" && method === "snapshot") {
         snapshotRequests.push({ directory, body })
         return unavailable
-          ? { unavailable: true }
+          ? {
+              output: {
+                open: null,
+                path: null,
+                modified: null,
+                modifiedDetectedAt: null,
+                lastSave: null,
+                staleForSeconds: null,
+              },
+            }
           : {
               output: { open, path: open ? path : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
             }
@@ -70,6 +79,8 @@ export async function openLoginomWindowFixture(page: Page, messageCount = 1) {
               : null,
           },
         }
+      if (rpcID === "loginom.package-access" && method === "recheck")
+        return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
       if (rpcID === "loginom.windows" && method === "list") return { output: windows }
     },
   })

@@ -63,6 +63,7 @@ export default {
   "package.none": "Нет открытого пакета",
   "package.unsaved": "не сохранено",
   "package.saved": "сохранено",
+  "package.readOnly": "только чтение",
   "package.unknown": "состояние сохранения неизвестно",
   "package.busy": "Агент работает в окне",
   "package.loading": "Загрузка состояния пакета…",
