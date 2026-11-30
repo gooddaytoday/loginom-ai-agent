@@ -453,7 +453,8 @@ export function CurrentContextToolGroup(props: {
 
           return [
             part.type === "tool"
-              ? (toolRenderers?.find(part.name)?.title ?? toolTitle(part, i18n))
+              ? (toolRenderers?.find(part.name, part.state.status, currentToolMetadata(part))?.title ??
+                toolTitle(part, i18n))
               : i18n.t("ui.tool.shell"),
           ]
         }),
@@ -1150,6 +1151,7 @@ export interface ToolProps {
   sessionID?: string
   output?: string
   status?: string
+  stopped?: boolean
   hideDetails?: boolean
   defaultOpen?: boolean
   open?: boolean
@@ -1191,15 +1193,15 @@ export const ToolRegistry = {
 }
 
 export function useToolDisplayRenderer(
-  name: () => string,
+  props: Pick<ToolProps, "tool" | "status" | "metadata" | "stopped">,
   fallback: (title: string) => JSX.Element,
   native?: (name: string) => ToolComponent | undefined,
 ) {
   const renderers = useData().toolRenderers
-  const item = createMemo(() => renderers?.find(name()))
+  const item = createMemo(() => renderers?.find(props.tool, props.status, props.metadata, props.stopped))
 
   const render = createMemo(() => {
-    const tool = name()
+    const tool = props.tool
     const contribution = item()
 
     return (
@@ -1406,7 +1408,7 @@ export function ToolDisplay(
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
 
   const renderer = useToolDisplayRenderer(
-    () => props.tool,
+    props,
     (title) => (
       <ToolErrorCard
         tool={props.tool}

@@ -37,6 +37,7 @@ export function createSessionQueue(input: {
   draft: ComposerStateTarget
   working: Accessor<boolean>
   behavior: Accessor<ComposerDelivery>
+  modelLimited: Accessor<boolean>
   restoreFocus: (cursor: number) => void
   background: NonNullable<ComposerSession["background"]>
 }) {
@@ -62,6 +63,8 @@ export function createSessionQueue(input: {
   // Effects read and write the composer, so neither the transition nor its effects subscribe the caller.
   const dispatch = (event: QueueEvent) =>
     untrack(() => {
+      if ((event.type === "steer.requested" || event.type === "steer-first.requested") && input.modelLimited()) return
+
       const next = transitionQueue(state(), event)
       setState(next.state)
       next.effects.forEach(perform)
@@ -209,6 +212,11 @@ export function createSessionQueue(input: {
     const attempt = operation.attempt
 
     if (operation.type === "steer") {
+      // A steer can wait behind another queue operation while the model's limit starts. Its row returns, and the
+      // composer's limit warning says why.
+      if (input.modelLimited())
+        return Promise.resolve().then(() => dispatch({ type: "mutation.failed", attempt, hidden: [], quiet: true }))
+
       const background = input.background()
 
       return server.api.session.inbox

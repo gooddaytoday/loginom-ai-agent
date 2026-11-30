@@ -962,9 +962,9 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   return `async (page) => ${implementation}(page, ${JSON.stringify(options)})`;
 }
 
-export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,snapshotOnly=false,snapshotDetails=false}) {
+export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,includeNativeLinks=false,snapshotOnly=false,snapshotDetails=false}) {
   const url=new URL(loginomUrl);
-  const options={origin:url.origin,pathname:url.pathname,expectedBuild:build,sessionId,workflowRef,inspectState};
+  const options={origin:url.origin,pathname:url.pathname,expectedBuild:build,sessionId,workflowRef,inspectState,includeNativeLinks};
   const icons=Object.values(types).map(({type,icon_class})=>({type,icon_class}));
   return `async page=>{
     const options=${JSON.stringify(options)};
@@ -972,7 +972,7 @@ export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,re
     const snapshotOnly=${snapshotOnly},snapshotDetails=${snapshotDetails};
     if(state.status==='READY'&&(snapshotOnly||state.refresh_ports||options.inspectState)){
       const graph=await (${readGraph.toString()})(page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
-        types:${JSON.stringify(icons)},origin:options.origin,build:options.expectedBuild,step_rebaseline:!snapshotOnly,read_only:options.inspectState,snapshot_only:snapshotOnly,
+        types:${JSON.stringify(icons)},origin:options.origin,build:options.expectedBuild,step_rebaseline:!snapshotOnly,read_only:options.inspectState,include_native_links:options.includeNativeLinks,snapshot_only:snapshotOnly,
         snapshot_details:snapshotDetails,
         window_blocker_selector:snapshotOnly?'.x-window,.bg-dialog,.x-message-box,[data-tid$=";WizrdMCF;btnClose"]':undefined});
       // The native path starts with server, package list and package.

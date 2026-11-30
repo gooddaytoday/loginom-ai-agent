@@ -3,7 +3,7 @@ import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { createResource, createSignal, lazy, onCleanup, Show, Suspense, untrack } from "solid-js"
 import { PackageSchema, readFinding } from "./contract"
-import { copyText, isInvalidSession, readPackageCopy, samePackage } from "./copy"
+import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
 import { transition, type Event, type Request, type State } from "./schema-machine"
 import type definition from "./index"
 import styles from "./schema.css?inline"
@@ -127,11 +127,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         const fresh = await refetch()
         const latest = state()
 
-        if (latest.status === "closed" || latest.request !== current.request || !fresh || fresh === "workspaceUnavailable")
-          return
+        if (latest.status === "closed" || latest.request !== current.request) return
 
-        if (samePackage(fresh, workflow)) await copyText(ctx, fresh.path)
-        else if (latest.status === "empty") mutate(null)
+        if (fresh && fresh !== "workspaceUnavailable" && samePackage(fresh, workflow)) {
+          await copyText(ctx, fresh.path)
+
+          return
+        }
+
+        if (latest.status === "empty" && fresh && fresh !== "workspaceUnavailable") mutate(null)
+        reportUnavailableCopy(ctx, fresh)
       }
 
       return (

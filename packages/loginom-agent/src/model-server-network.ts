@@ -1,10 +1,9 @@
 import { modelServerSecretMinLength } from "@loginom-ai-agent/loginom-host/model-server-key"
 import { Buffer } from "node:buffer"
 import { lookup } from "node:dns/promises"
-import { request as httpRequest } from "node:http"
+import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
 import { BlockList, isIP } from "node:net"
-import { Readable } from "node:stream"
 import { HttpsProxyAgent } from "https-proxy-agent"
 
 const blocked = new BlockList()
@@ -18,6 +17,20 @@ const canTryNextAddress = (error: unknown) =>
   error instanceof Error &&
   "code" in error &&
   (error.code === "ECONNREFUSED" || error.code === "ENETUNREACH" || error.code === "EHOSTUNREACH")
+
+function responseBody(incoming: IncomingMessage) {
+  const chunks: AsyncIterator<Uint8Array> = incoming[Symbol.asyncIterator]()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const chunk = await chunks.next()
+      if (chunk.done) controller.close()
+      else controller.enqueue(chunk.value)
+    },
+    cancel() {
+      incoming.destroy()
+    },
+  })
+}
 
 function proxyFor(url: URL) {
   const env = (name: string) => process.env[name.toLowerCase()] || process.env[name]
@@ -93,13 +106,7 @@ export async function resolveModelServer(input: string, signal: AbortSignal) {
               }
               const noBody = request.method === "HEAD" || status === 204 || status === 205
               if (noBody) incoming.resume()
-              const stream = noBody ? null : Readable.toWeb(incoming)
-              if (stream !== null && !(stream instanceof ReadableStream)) {
-                incoming.destroy()
-                reject(new Error("Model server response stream is unavailable"))
-                return
-              }
-              resolve(new Response(stream, { status, headers }))
+              resolve(new Response(noBody ? null : responseBody(incoming), { status, headers }))
             },
           )
           outgoing.on("error", reject)

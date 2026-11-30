@@ -1,6 +1,7 @@
 import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
-import { Step, StepOperationId, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
-import { SessionID } from "@opencode/schema/session-id"
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
+import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
+import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -11,14 +12,6 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
-const busy = Schema.Struct({
-  version: Schema.Literal(1),
-  windowId: Schema.String.check(Schema.isUUID()),
-  operationId: StepOperationId,
-  active: Schema.Boolean,
-})
-
-const manualEdits = Schema.Struct({ edits: ManualEdits, omitted: count })
 const stepNodeID = Schema.NonEmptyString.check(Schema.isMaxLength(256))
 const stepNode = Schema.Struct({
   document_id: stepNodeID,
@@ -98,33 +91,32 @@ export const LoginomEvidence = Schema.Union([
     }),
   }),
 ])
-const receiptWindow = Schema.Struct({
+const receiptStart = {
   runtimeId: Schema.String.check(Schema.isUUID()),
   documentId: id,
   startSequence: Schema.Int.check(Schema.isGreaterThan(0)),
+}
+const receiptWindow = Schema.Struct({
+  ...receiptStart,
   confirmedSequence: count,
 }).check(Schema.makeFilter((window) => window.startSequence < window.confirmedSequence))
+const verificationRequest = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("save"), original: Schema.Boolean, ...receiptStart }),
+  Schema.Struct({ kind: Schema.Literal("node"), execute: Schema.Boolean, tableRead: Schema.Boolean }),
+])
 
 const packagePath = Schema.String.check(
   Schema.isMaxLength(1024),
   Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i),
   Schema.makeFilter((path) => !path.split("/").some((part) => part === "." || part === "..")),
 )
-const packageAccess = Schema.Union([
-  Schema.Struct({ packagePath, kind: Schema.Literals(["unavailable", "writable", "other_loginom_session"]) }),
-  Schema.Struct({ packagePath, kind: Schema.Literal("other_conversation"), sessionId: SessionID }),
-  Schema.Struct({
-    packagePath,
-    kind: Schema.Literal("read_only"),
-    lockMarker: Schema.Literals(["not_observed", "unknown"]),
-  }),
-])
 const coverage = Schema.Literals(["complete", "partial", "unavailable"])
-const packageVariables = Schema.Struct({
+export const LoginomPackageVariables = Schema.Struct({
   source: Schema.Literal("saved"),
   definitionsCoverage: coverage,
   defaultsCoverage: coverage,
   usagesCoverage: Schema.Literal("partial"),
+  truncated: Schema.optional(Schema.Boolean),
   definitions: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String }))),
   defaults: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String }))),
   usages: Schema.Array(
@@ -149,16 +141,17 @@ const identity = Schema.Struct({
 })
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save"]),
-  busy,
+  busy: Busy,
   step: Step,
-  manualEdits,
+  manualEdits: ManualEdits,
   stepNode,
   verificationStale: Schema.Boolean,
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
-  packageAccess,
-  packageVariables,
+  verificationRequest,
+  packageAccess: PackageAccess,
+  packageVariables: LoginomPackageVariables,
   agentCopy,
 }
 const fields = {
@@ -234,6 +227,7 @@ type Extension = keyof typeof extensionFields
 export type LoginomMetadataFields = Partial<Pick<LoginomMetadata, Extension | "omitted">>
 export type LoginomMetadataInput = {
   toolCallId: string
+  operation?: Pick<LoginomMetadata, "operationId" | "state">
   host?: unknown
   agent?: LoginomMetadataFields
 }
@@ -313,9 +307,13 @@ export function decodeLoginomMetadata(
   for (const source of [input?.host, input?.agent]) {
     if (typeof source !== "object" || source === null) continue
     const { accepted, dropped, omitted } = readFields(source as Record<string, unknown>, true)
+    if (!base && !writeStep && !input?.operation && "manualEdits" in source) {
+      delete accepted.manualEdits
+      delete accepted.verificationStale
+    }
     result = withLoginomMetadata(result, {
       ...accepted,
-      ...(base || writeStep ? {} : { operationId: input?.toolCallId, state: "settled" }),
+      ...(base || writeStep ? {} : (input?.operation ?? { operationId: input?.toolCallId, state: "settled" })),
       dropped,
       omitted,
     })

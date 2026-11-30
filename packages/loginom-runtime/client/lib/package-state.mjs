@@ -8,14 +8,13 @@ export async function readPackageState({ origin, build, documentId, operationId,
     const connection = map?.FServerConnection;
     const preparation = globalThis.__loginomDockPreparationV1;
     const receipt = preparation?.receipts?.get(operationId);
-    const boundConnection = receipt?.stepSession?.connection ?? receipt?.openConnection;
-    const boundSession = receipt?.stepSession?.nativeSession ?? receipt?.openServerSession;
     if (location.origin !== origin || app?.Version !== build || form?.FReconnecting === true
       || preparation?.document !== document || preparation?.id !== documentId
       || !['verified', 'superseded'].includes(receipt?.phase)
       || JSON.parse(receipt.request).session !== sessionId
       || connection?.Connected !== true || connection.UserName !== account
-      || !connection.Session || boundConnection !== connection || boundSession !== connection.Session
+      || !connection.Session || receipt.stepSession?.connection !== connection
+      || receipt.stepSession.nativeSession !== connection.Session
       || !receipt.packageNode || !Number.isSafeInteger(map.PackageNodes?.Count) || map.PackageNodes.Count < 0) return null;
     const node = receipt.packageNode;
     // The first issued workflow ID for this native package is stable across branches.
@@ -29,18 +28,24 @@ export async function readPackageState({ origin, build, documentId, operationId,
     const path = open && typeof node.PackageFileName === 'string' && node.PackageFileName
       ? '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '')
       : null;
-    return { receipt, connection, session: connection.Session, proxy: open ? node.Package : null, open, path, workflowIds };
+    return { preparation, receipt, node, connection, session: connection.Session, proxy: open ? node.Package : null, open, path, workflowIds };
   };
 
   const before = snapshot();
   if (!before) return null;
   if (!before.open) return { open: false, path: null, modified: null, workflowIds: before.workflowIds };
+  const { preparation } = before;
   let modified = null;
-  if (before.proxy) {
+  // The RPC deadline only bounds the wait. Keep the native read registered
+  // until Loginom settles it, even when a new preparation receipt is active.
+  if (before.proxy && !preparation.packageStateRead) {
     let timer;
     try {
+      const pending = Promise.resolve(before.session.IsPackageModified(before.proxy))
+        .finally(() => { delete preparation.packageStateRead; });
+      preparation.packageStateRead = pending;
       const value = await Promise.race([
-        before.session.IsPackageModified(before.proxy),
+        pending,
         new Promise(resolve => { timer = setTimeout(resolve, 3000); }),
       ]);
       if (typeof value === 'boolean') modified = value;
@@ -53,21 +58,34 @@ export async function readPackageState({ origin, build, documentId, operationId,
   const after = snapshot();
   if (!after || Object.keys(before).some(key => key !== 'workflowIds' && before[key] !== after[key])
     || before.workflowIds.join() !== after.workflowIds.join()) return null;
-  return { open: true, path: before.path, modified, workflowIds: before.workflowIds };
+  // A pathless draft and a replacement node can have identical paths.
+  if (preparation.packageStateIdentity?.node !== before.node) {
+    preparation.packageStateIdentity = { node: before.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
+  }
+  return { open: true, path: before.path, modified, packageId: preparation.packageStateIdentity.id, workflowIds: before.workflowIds };
 }
 
-export function createPackageStateReader(metadata, loginomUrl, now = Date.now) {
+export function createPackageStateReader(metadata, loginomUrl, { now = Date.now, isPreparationBound = () => true } = {}) {
   const origin = loginomUrl && new URL(loginomUrl).origin;
+  const browserPending = Symbol('browser read pending');
   let evaluation;
   let dirty;
+  let lastConfirmed;
   const confirmedPaths = new Map();
-  let confirmedOwner;
-  return async (context, lastSavedPackage, busy, openedPackage) => {
+  return async (context, lastConfirmedSave, busy, { save, openedPackage } = {}) => {
+    const lastSave = lastConfirmedSave ? { path: lastConfirmedSave.path, confirmedAt: lastConfirmedSave.confirmedAt } : null;
     const preparation = metadata.workspacePreparation;
     const prepared = preparation?.state;
-    let observation = null;
+    const stillPrepared = () => !!prepared && metadata.workspaceReady === true
+      && metadata.workspacePreparation === preparation && isPreparationBound(preparation);
+    const cachedSnapshot = () => ({
+      ...lastConfirmed.snapshot,
+      lastSave,
+      staleForSeconds: Math.floor(Math.max(0, now() - lastConfirmed.at) / 1000),
+    });
+    let observation = evaluation ? browserPending : null;
     if (!preparation && !busy) observation = { open: false, path: null, modified: null };
-    if (prepared && metadata.workspaceReady === true && origin && !busy && !evaluation) {
+    if (stillPrepared() && origin && !busy && !evaluation) {
       const pages = context.pages().filter(page => URL.canParse(page.url()) && new URL(page.url()).origin === origin);
       if (pages.length === 1) {
         let timer;
@@ -82,8 +100,8 @@ export function createPackageStateReader(metadata, loginomUrl, now = Date.now) {
           }).finally(() => { evaluation = undefined; });
           observation = await Promise.race([
             evaluation,
-            // Include time before page code can run and keep at most one stalled evaluation.
-            new Promise(resolve => { timer = setTimeout(resolve, 4000, null); }),
+            // Bound the browser round trip, including time before page code can run.
+            new Promise(resolve => { timer = setTimeout(resolve, 4000, browserPending); }),
           ]);
         } catch {
           observation = null;
@@ -91,53 +109,61 @@ export function createPackageStateReader(metadata, loginomUrl, now = Date.now) {
           clearTimeout(timer);
         }
       }
-      if (metadata.workspacePreparation !== preparation || metadata.workspaceReady !== true) observation = null;
+      if (!stillPrepared()) observation = null;
     }
 
-    const current = metadata.workspacePreparation === preparation && metadata.workspaceReady === true
-      && prepared?.status === 'READY';
-    const workflowId = prepared?.workflow_ref?.workflow_id;
-    if (current && observation?.workflowIds?.includes(workflowId)) {
-      confirmedOwner = { preparation, workflowIds: Array.from(observation.workflowIds) };
+    if (stillPrepared() && lastConfirmed?.preparation === preparation) {
+      if (busy || observation === browserPending) return cachedSnapshot();
+      // Without a valid binding, future requests need a fresh observation.
+      if (observation === null) lastConfirmed = undefined;
     }
-    const workflowIds = confirmedOwner && confirmedOwner.preparation === preparation ? confirmedOwner.workflowIds : undefined;
-    const packageId = workflowIds?.[0];
-    const identity = JSON.stringify([prepared?.document_id, packageId ?? workflowId, observation?.path]);
+    if (observation === browserPending) observation = null;
+
+    const identity = JSON.stringify([prepared?.document_id, prepared?.loginom_account, observation?.packageId, observation?.path]);
+    if (observation?.open && observation.modified === null && lastConfirmed?.identity === identity
+      && typeof lastConfirmed.snapshot.modified === 'boolean') {
+      // The browser verified the same package under this preparation.
+      lastConfirmed.preparation = preparation;
+      return cachedSnapshot();
+    }
     if (observation?.open === false || observation?.modified === false) dirty = undefined;
-    if (observation?.modified === true && dirty?.identity !== identity) dirty = { identity, at: now() };
-
-    const ownsPath = (documentId, sourceWorkflow) => documentId === prepared?.document_id
-      && (sourceWorkflow === workflowId || workflowIds?.includes(sourceWorkflow));
-    const save = lastSavedPackage && ownsPath(lastSavedPackage.document_id, lastSavedPackage.workflow_id)
-      ? lastSavedPackage : undefined;
-    const openedPath = openedPackage && ownsPath(openedPackage.documentID, openedPackage.workflowID)
-      ? openedPackage.path : undefined;
-    const knownPath = save?.path ?? openedPath;
-    const isPackagePath = path => typeof path === 'string' && /^\/[^\r\n]+\.lgp$/i.test(path);
-    const preparedPath = prepared?.package_ref;
-    // A prepared draft has no filename until Loginom assigns a saved path.
-    const observedPath = current && packageId && isPackagePath(observation?.path)
-      && (isPackagePath(knownPath) || preparedPath?.path === null || preparedPath?.persisted === true)
-      ? observation.path : undefined;
-    if (observedPath) confirmedPaths.set(packageId, { path: observedPath, at: now() });
-    const confirmed = confirmedPaths.get(packageId);
-    const path = observedPath ?? (confirmed && confirmed.at >= (save?.confirmedAt ?? 0) ? confirmed.path : knownPath);
-    const copy = current && isPackagePath(path)
-      ? {
-          document_id: prepared.document_id,
-          workflow_id: workflowId,
-          ...(workflowIds ? { workflow_ids: workflowIds } : {}),
-          path,
-          lastSave: observation?.path !== path || observation?.modified !== false,
-        }
-      : null;
-    return {
+    const at = now();
+    const savedAt = lastSave?.path === observation?.path ? lastSave?.confirmedAt : undefined;
+    if (observation?.modified === true
+      && (dirty?.identity !== identity || (savedAt !== undefined && dirty.savedAt !== savedAt))) {
+      dirty = { identity, at, savedAt };
+    }
+    const snapshot = {
       open: observation?.open ?? null,
       path: observation?.path ?? null,
       modified: observation?.modified ?? null,
       modifiedDetectedAt: observation?.modified === true ? dirty.at : null,
-      lastSave: save ? { path: save.path, confirmedAt: save.confirmedAt } : null,
-      ...(copy ? { copy } : {}),
+      lastSave,
+      staleForSeconds: null,
     };
+    if (observation) lastConfirmed = { snapshot, at, identity, preparation };
+    // A cached state can inform the UI, but cannot authorize a clipboard write.
+    const workflowId = prepared?.workflow_ref?.workflow_id;
+    const workflowIds = observation?.workflowIds;
+    if (!stillPrepared() || !workflowId || !workflowIds?.includes(workflowId)) return snapshot;
+
+    const documentId = prepared.document_id;
+    const packageKey = JSON.stringify([documentId, prepared.loginom_account, workflowIds[0]]);
+    const ownsPath = (document, workflow) => document === documentId && workflowIds.includes(workflow);
+    const ownedSave = save && ownsPath(save.document_id, save.workflow_id) ? save : undefined;
+    const opened = openedPackage && ownsPath(openedPackage.documentID, openedPackage.workflowID) ? openedPackage.path : undefined;
+    const knownPath = ownedSave?.path ?? opened;
+    const isPackagePath = (path) => typeof path === 'string' && /^\/[^\r\n]+\.lgp$/i.test(path);
+    const observedPath = isPackagePath(observation.path)
+      && (isPackagePath(knownPath) || prepared.package_ref?.path === null || prepared.package_ref?.persisted === true)
+      ? observation.path : undefined;
+    if (observedPath) confirmedPaths.set(packageKey, { path: observedPath, at });
+    const confirmed = confirmedPaths.get(packageKey);
+    const path = observation.open ? observedPath
+      : confirmed && confirmed.at >= (ownedSave?.confirmedAt ?? 0) ? confirmed.path : knownPath;
+    return isPackagePath(path) ? { ...snapshot, copy: {
+      document_id: documentId, workflow_id: workflowId, workflow_ids: workflowIds, path,
+      lastSave: observation.modified !== false,
+    } } : snapshot;
   };
 }

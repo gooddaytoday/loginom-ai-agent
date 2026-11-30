@@ -1085,7 +1085,7 @@ function contentGroupType(
   toolSeparate?: ToolSeparation,
 ) {
   if (content.type === "tool") {
-    if (toolSeparate?.has(content.name)) return undefined
+    if (toolSeparate?.has(content.name, content.state.status, currentToolMetadata(content))) return undefined
 
     return toolGroupType(content, shellExpanded, editExpanded, hasContextGroup, detail)
   }

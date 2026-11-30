@@ -31,9 +31,13 @@ async function inSavedFileTab(page, options) {
     const ownsWorkflow = receipt => ['verified', 'superseded'].includes(receipt?.phase) && owns(receipt)
       && (receipt.stepSession?.connection ?? receipt.openConnection) === connection
       && (receipt.stepSession?.nativeSession ?? receipt.openServerSession) === session;
+    const activeTab = options.target && [...(prep?.receipts?.values() ?? [])]
+      .find(receipt => ownsWorkflow(receipt) && receipt.tab?.classList.contains('x-tab-active'))?.tab;
+    const tabTid = options.target ? activeTab?.getAttribute('data-tid') : options.tabTid;
     const targetOwns = () => {
-      const active = prep.receipts.get(options.target.preparationId);
-      return ownsWorkflow(active) && active.tab?.getAttribute('data-tid') === options.tabTid
+      const current = prep.receipts.get(options.target.preparationId);
+      return ownsWorkflow(current) && !!tabTid
+        && [...prep.receipts.values()].some(receipt => receipt.tab === activeTab && ownsWorkflow(receipt))
         && [...prep.receipts.values()].some(receipt => receipt.workflowId === options.target.workflowId && ownsWorkflow(receipt));
     };
     const verify = () => {
@@ -64,11 +68,11 @@ async function inSavedFileTab(page, options) {
       }
     };
     verify();
-    return {verify, readModified, workspace, card, path: options.path, limit: options.limit};
+    return {verify, readModified, workspace, card, activeTab, tabTid, path: options.path, limit: options.limit};
   }, options);
-  const tab = page.locator('[data-tid='+JSON.stringify(options.tabTid)+']');
-  let files, entered = false;
+  let tab, files, entered = false;
   try {
+    tab = page.locator('[data-tid='+JSON.stringify(await owner.evaluate(owner => owner.tabTid))+']');
     if (options.target) {
       const modified = await owner.evaluate(owner => owner.readModified());
       if (modified === true) return {saveRequired:true};
@@ -78,7 +82,8 @@ async function inSavedFileTab(page, options) {
       throw Error('Saved package window is blocked');
     if (await tab.count() !== 1 || !await tab.evaluate((element, owner) => {
       owner.verify();
-      return owner.workspace.getActiveTab() === owner.card && element.classList.contains('x-tab-active');
+      return owner.workspace.getActiveTab() === owner.card && element.classList.contains('x-tab-active')
+        && (!owner.activeTab || element === owner.activeTab);
     }, owner))
       throw Error('Save workflow tab is not active');
     await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({timeout: 1500});
@@ -126,9 +131,11 @@ async function inSavedFileTab(page, options) {
     }, {owner, files, target: !!options.target});
   } finally {
     try {
-      if (entered && await owner.evaluate((owner, files) => files
-        ? owner.workspace.getActiveTab() === files
-        : owner.workspace.getActiveTab()?.Controller?.FController?.constructor?.name === 'FileStorageForm', files)) {
+      if (entered && await tab.count() === 1 && await tab.evaluate((element, {owner, files}) => {
+        if (owner.activeTab && element !== owner.activeTab) return false;
+        const current = owner.workspace.getActiveTab();
+        return files ? current === files : current?.Controller?.FController?.constructor?.name === 'FileStorageForm';
+      }, {owner, files})) {
         await tab.click({timeout: 1500});
         await page.waitForFunction(owner => owner.workspace.getActiveTab() === owner.card, owner, {timeout: 1500});
       }

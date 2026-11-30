@@ -4,29 +4,33 @@ export * as PluginProduct from "./product.js"
 // guarded against config removals and reserved against packages that claim it.
 import createLoginomAgent, {
   Dashboard,
-  pluginID,
+  instructionsKey,
   isModelServerID,
   modelServerFetch,
   modelServerHandlers,
+  pluginID,
   ModelServerRpc,
+  profileInstructions,
   registerWindowRpc,
 } from "@loginom-ai-agent/loginom-agent"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Schema, Semaphore, Stream } from "effect"
+import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
+import type { KV } from "../kv.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { ModelResolver } from "../model-resolver.js"
 import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
+import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
+import { storageNamespace } from "./storage.js"
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
-const modelServerWrites = Semaphore.makeUnsafe(1)
 
 ModelResolver.registerTransportFetch((model) => {
   if (
@@ -34,6 +38,20 @@ ModelResolver.registerTransportFetch((model) => {
     Provider.packageName(model.package) === "@opencode/ai/providers/openai-compatible"
   )
     return modelServerFetch
+})
+
+const profileEntry = InstructionEntry.Key.make("loginom-profile")
+
+export const initialInstructions = Effect.fn("PluginProduct.initialInstructions")(function* (
+  kv: KV.Interface,
+  parent?: InstructionEntry.Snapshot,
+): Effect.fn.Return<InstructionEntry.Snapshot | undefined> {
+  if (parent) {
+    const entry = parent.find((item) => item.key === profileEntry && !item.removed)
+    return entry ? [entry] : undefined
+  }
+  const text = profileInstructions(yield* kv.get(storageNamespace(pluginID) + instructionsKey))
+  if (text) return [{ key: profileEntry, value: text, removed: false }]
 })
 
 // No formatter runs in a dashboard's work folder, whatever the config says (B2.9d, guarantee G1): a formatter loads
@@ -63,7 +81,6 @@ export const plugins: readonly InternalPlugin[] = [
             ),
           ),
         )
-
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service
@@ -77,8 +94,10 @@ export const plugins: readonly InternalPlugin[] = [
                   ManagedPolicy.decision(ManagedPolicy.statements(entries), "integration.connect", id) !== "deny",
               ),
             )
-        const mutate = <A, E>(effect: Effect.Effect<A, E>) =>
-          modelServerWrites.withPermit(Effect.uninterruptible(effect))
+        const mutate = <A, E>(edit: (profile: Config.ProfileEditor) => Effect.Effect<A, E>) =>
+          config.withProfileUpdate
+            ? config.withProfileUpdate((profile) => Effect.uninterruptible(edit(profile)))
+            : Effect.fail("Config updates are unavailable")
         const modelServer = yield* ctx.rpc
           .register(
             ModelServerRpc,
@@ -86,10 +105,9 @@ export const plugins: readonly InternalPlugin[] = [
               catalogAvailable: models.remoteAvailable ?? Effect.succeed(false),
               allowed,
               save: (id, provider, key) =>
-                mutate(
+                mutate((editor) =>
                   Effect.gen(function* () {
-                    if (!config.update || !config.profile) return yield* Effect.fail("Config updates are unavailable")
-                    const profile = yield* config.profile()
+                    const profile = yield* editor.read()
                     const providerID =
                       Object.entries(profile?.providers ?? {}).find(
                         ([existing, value]) =>
@@ -107,7 +125,7 @@ export const plugins: readonly InternalPlugin[] = [
                             value,
                           })
                         : undefined
-                    yield* config
+                    yield* editor
                       .update({ providers: { [providerID]: provider } })
                       .pipe(Effect.onError(() => (stored ? credential.remove(stored.id) : Effect.void)))
                     if (active && value) {
@@ -122,14 +140,13 @@ export const plugins: readonly InternalPlugin[] = [
                   }),
                 ),
               remove: (id) =>
-                mutate(
+                mutate((editor) =>
                   Effect.gen(function* () {
-                    if (!config.update || !config.profile) return yield* Effect.fail("Config updates are unavailable")
-                    const profile = yield* config.profile()
+                    const profile = yield* editor.read()
                     const stored = yield* credential.list(Integration.ID.make(id))
                     yield* Effect.forEach(stored, (entry) => credential.remove(entry.id))
                     if (!profile?.providers?.[id]) return
-                    return yield* config.update({ providers: { [id]: undefined } }).pipe(
+                    return yield* editor.update({ providers: { [id]: undefined } }).pipe(
                       Effect.as(undefined),
                       Effect.catch((error) =>
                         stored.length

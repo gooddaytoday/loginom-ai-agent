@@ -212,3 +212,23 @@ test("does not copy a path when another package owns it at click time", async ({
   await expect(copy).toBeDisabled()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("без изменений")
 })
+
+test("refuses a stale path after Save As while the runtime is busy", async ({ page }) => {
+  const conversation = await openLoginomNodeConversation(page, { packageState: "saved" })
+  const actions = page.getByRole("button", { name: "Действия шага" })
+  const copy = page.getByRole("menuitem", { name: "Скопировать путь", exact: true })
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+  await page.evaluate(() => navigator.clipboard.writeText("без изменений"))
+
+  await actions.click()
+  await expect(copy).toBeEnabled()
+  conversation.resave(true)
+  await copy.click()
+  await expect(page.getByText("Путь пакета недоступен", { exact: true })).toBeVisible()
+  expect(await clipboard()).toBe("без изменений")
+
+  conversation.settleRuntime()
+  await actions.click()
+  await copy.click()
+  await expect.poll(clipboard).toBe("/analyst/Пакеты/Продажи — версия 2.lgp")
+})

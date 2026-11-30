@@ -180,6 +180,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
   const target = { document_id: "doc", workflow_id: "submodel", node_id: node.guid }
   let packageState = options.packageState
   let copyFromOtherPackage = options.copyFromOtherPackage
+  let staleForSeconds: number | null = null
   const packageName = () => (packageState === "resaved" ? "Продажи — версия 2.lgp" : "Продажи.lgp")
   const branch = ["Сценарий продаж", "Контроль качества"]
   const stepNode = { ...target, label: ["Продажи.lgp", ...branch, node.label].join(" › ") }
@@ -268,7 +269,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
       if (current && rpcID === "loginom.package-state" && method === "snapshot") {
         const dirty = packageState === "dirty"
         const draft = packageState === "draft"
-        const path = draft ? null : `/analyst/Пакеты/${packageName()}`
+        const path = draft ? null : `/analyst/Пакеты/${staleForSeconds === null ? packageName() : "Продажи.lgp"}`
         const workflowID = copyFromOtherPackage ? "other-package" : snapshot.workflow.workflow_id
 
         return {
@@ -277,6 +278,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
             path,
             modified: dirty || draft,
             modifiedDetectedAt: dirty || draft ? T0 : null,
+            staleForSeconds,
             lastSave: path ? { path: "/analyst/Пакеты/Продажи.lgp", confirmedAt: T0 - 10_000 } : null,
             copy: path
               ? {
@@ -295,8 +297,12 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
 
   return {
     ...conversation,
-    resave() {
+    resave(busy = false) {
       packageState = "resaved"
+      staleForSeconds = busy ? 0 : null
+    },
+    settleRuntime() {
+      staleForSeconds = null
     },
     switchCopyPackage() {
       copyFromOtherPackage = true

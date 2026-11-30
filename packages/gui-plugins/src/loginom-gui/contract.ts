@@ -1,7 +1,8 @@
-import { Ipc } from "@opencode/plugin/gui"
+import { Contract, Ipc } from "@opencode/plugin/gui"
 import { Location } from "@opencode/schema/location"
 import { Rpc } from "@opencode/schema/rpc"
 import { Option, Schema } from "effect"
+import type { Package } from "./package-model"
 
 const port = Schema.Struct({
   guid: Schema.NullOr(Schema.String),
@@ -170,6 +171,33 @@ export function readFinding(code: string): Finding | undefined {
 
   return { text, nodeGuids: [...new Set(nodeGuids)], packageGuid }
 }
+
+export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
+
+export type PackageInput = { kind: "loginom"; package: Package } | { kind: "file"; file: File }
+
+export type RemotePackageSelection = Extract<PackageInput, { kind: "loginom" }> & {
+  connection: PackageConnectionIdentity
+}
+
+export type PackageSelection = Extract<PackageInput, { kind: "file" }> | RemotePackageSelection
+
+export type PackageAction = {
+  readonly id: string
+  readonly title: string
+  readonly description?: string
+  readonly acceptsFile?: boolean
+  run(input: PackageInput): void
+}
+
+export const PackagePicker = Contract.define<
+  {
+    open(action: PackageAction): void
+    pick(select: (input: PackageInput) => void, showPage: () => void): void
+    register(action: PackageAction): () => void
+  },
+  "loginom-gui.package-picker"
+>("loginom-gui.package-picker")
 
 const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 

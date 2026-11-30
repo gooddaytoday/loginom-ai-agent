@@ -99,10 +99,12 @@ test('reads a saved package for a step in another module and restores the active
     IsStreamReleased() { return this.IsDisposed; }
   }
   const pack = new PackageTreeNode();
+  const moduleA = { Controller: { Node: { data: { node: { ParentNode: pack } } } } };
   const moduleB = { Controller: { Node: { data: { node: { ParentNode: pack } } } } };
   const files = { Controller: { FController: new FileStorageForm() } };
   let active = moduleB;
   const tab = { getAttribute: () => tabTid, classList: { contains: () => active === moduleB } };
+  const tabA = { getAttribute: () => 'module-a-tab', classList: { contains: () => active === moduleA } };
   const nativeSession = { IsPackageModified: async () => modified };
   const connection = { Connected: true, UserName: 'analyst', Session: nativeSession };
   const form = { Items: { Workspace: { getActiveTab: () => active } }, FMapTree: {
@@ -110,7 +112,7 @@ test('reads a saved package for a step in another module and restores the active
   }};
   const owner = { packageNode: pack, request: JSON.stringify({session:'chat'}), tab };
   const departed = { ...owner, phase: 'superseded', workflowId: 'module-a',
-    tab: { getAttribute: () => 'module-a-tab' }, openConnection: connection, openServerSession: nativeSession };
+    tab: tabA, openConnection: connection, openServerSession: nativeSession };
   const receipts = new Map([
     ['older', departed],
     ['current', { ...owner, phase: 'verified', workflowId: 'module-b', stepSession: { connection, nativeSession } }],
@@ -125,8 +127,10 @@ test('reads a saved package for a step in another module and restores the active
     evaluateHandle: (fn, input) => handle(evaluate(fn, input)),
     locator: selector => ({
       count: async () => Number(selector.includes('data-tid')),
-      evaluate: (fn, owner) => evaluate(fn, tab, owner.value),
-      click: async () => { active = selector.includes('btnFilestorage') ? files : moduleB; },
+      evaluate: (fn, input) => evaluate(fn, selector.includes('module-a-tab') ? tabA : tab,
+        input.owner ? {owner: input.owner.value, files: input.files?.value} : input.value),
+      click: async () => { active = selector.includes('btnFilestorage') ? files
+        : selector.includes('module-a-tab') ? moduleA : moduleB; },
     }),
     waitForFunction: (fn, owner) => handle(evaluate(fn, owner.value)),
     evaluate: (fn, {owner, files, target}) => evaluate(fn, {owner:owner.value, files:files.value,target}),
@@ -151,9 +155,12 @@ test('reads a saved package for a step in another module and restores the active
   });
   assert.equal(active, moduleB);
 
-  receipts.get('current').tab = departed.tab;
-  await assert.rejects(read(page), /Saved package owner changed/);
-  receipts.get('current').tab = tab;
+  editWhileReading = false;
+  modified = false;
+  active = moduleA;
+  assert.equal((await read(page)).base64, bytes.toString('base64'));
+  assert.equal(active, moduleA);
+  active = moduleB;
 
   departed.openServerSession = {};
   await assert.rejects(read(page), /Saved package owner changed/);
@@ -161,5 +168,5 @@ test('reads a saved package for a step in another module and restores the active
 
   departed.packageNode = new PackageTreeNode();
   await assert.rejects(read(page), /Saved package owner changed/);
-  assert.equal(downloads, 2);
+  assert.equal(downloads, 3);
 });

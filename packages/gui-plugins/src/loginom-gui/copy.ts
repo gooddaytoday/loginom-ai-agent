@@ -30,7 +30,10 @@ const PackageState = Rpc.define({
     snapshot: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.NonEmptyString })),
       errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
-      output: Schema.toStandardSchemaV1(Schema.Struct({ copy: Schema.optionalKey(Schema.NullOr(CopyPath)) })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({
+        copy: Schema.optionalKey(Schema.NullOr(CopyPath)),
+        staleForSeconds: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      })),
     },
   },
   events: {},
@@ -50,10 +53,19 @@ export async function readPackageCopy(
       .rpc(PackageState)
       .snapshot({ sessionID: request.sessionID }, { location: { directory: request.directory }, signal })
 
-    return signal.aborted ? null : (state.copy ?? null)
+    return signal.aborted || state.staleForSeconds != null ? null : (state.copy ?? null)
   } catch (error) {
     return !signal.aborted && isInvalidSession(error) ? "workspaceUnavailable" : null
   }
+}
+
+export function reportUnavailableCopy(ctx: Context, result: PackageCopy | undefined) {
+  if (ctx.signal.aborted) return
+
+  ctx.toast.show({
+    variant: "error",
+    title: ctx.t(result === "workspaceUnavailable" ? "target.workspaceUnavailable" : "copy.pathUnavailable"),
+  })
 }
 
 export async function copyText(ctx: Context, text: string) {

@@ -69,11 +69,18 @@ export type ToolRenderContribution = {
   render(props: ToolProps, fallback: () => JSX.Element): JSX.Element
 }
 
-export type ToolSeparation = Pick<ReadonlySet<string>, "has">
+export type ToolSeparation = {
+  has(tool: string, status: ToolProps["status"], metadata: ToolProps["metadata"], stopped?: boolean): boolean
+}
 
 /** Lookups scoped to the host that owns the session's contributed tools. */
 export type ToolRenderers = {
-  find(tool: string): ToolRenderContribution | undefined
+  find(
+    tool: string,
+    status: ToolProps["status"],
+    metadata: ToolProps["metadata"],
+    stopped?: boolean,
+  ): ToolRenderContribution | undefined
   separate(): ToolSeparation | undefined
 }
 

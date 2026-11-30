@@ -37,6 +37,7 @@ import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
 
 export type ComposerModel = ComposerEditorModel & {
+  readonly draft: object
   readonly model: ComposerControls["model"]
   readonly modelStatus?: { text: string; changeModel?: true; retry?: () => void }
 }
@@ -47,7 +48,10 @@ const sendFailedTitle = {
   prompt: "prompt.toast.promptSendFailed.title",
 } as const
 
-export function createComposerModel(adapter: ComposerAdapter, options?: { queue?: ComposerQueue }): ComposerModel {
+export function createComposerModel(
+  adapter: ComposerAdapter,
+  options?: { queue?: ComposerQueue },
+): ComposerModel & { readonly modelLimited: () => boolean } {
   const sdk = useWorkspaceLocation()
   const data = useData()
   const server = useServer()
@@ -584,7 +588,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     },
   })
 
-  Object.defineProperties(controller, {
+  const model = Object.assign(controller, { draft: prompt.identity })
+  Object.defineProperties(model, {
     model: { get: () => adapter.controls().model },
     modelStatus: {
       get: () => {
@@ -654,7 +659,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   ])
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
-  return controller as ComposerModel
+  return Object.assign(model as ComposerModel, { modelLimited })
 }
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {
