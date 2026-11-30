@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {createActionRuntime,parseCapabilityResult,withBrowserReceipt} from '../lib/executor.mjs';
+import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {createStorageBinding,withStorageIdentity} from '../lib/storage-policy.mjs';
@@ -384,7 +385,7 @@ test('browser recovery refuses a graph that changes after manual cleanup',async(
 const request=()=>({operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'execute',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-function fixture({release:releaseDriver,type='imports.text',browserRecovery=false,execute=async()=>{throw Error('Unexpected public transport');}}={}) {
+function fixture({release:releaseDriver,type='imports.text',browserRecovery=false,protectOperation,execute=async()=>{throw Error('Unexpected public transport');}}={}) {
  const calls=[],events=[],graph={complete:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),
   reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async e=>{calls.push(e.kind);if(e.kind==='create')graph.nodes.push({ref:node,
@@ -398,11 +399,34 @@ function fixture({release:releaseDriver,type='imports.text',browserRecovery=fals
   ...(releaseDriver?{releasePending:async state=>{calls.push('release:'+state.pending.phase);return releaseDriver(state);}}:{})};
  const handler={revision:'1',modes:['delimited'],validate:()=>{},configure:ok('configure')};
  let context;
- const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,execute,browserRecovery,
+ const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,execute,browserRecovery,protectOperation,
   nodeTargetAdapterFactory:()=>adapter,nodeApplyHandlers:new Map([[type,handler]]),nodeApplyDriverFactory:value=>{context=value;return drivers;},
   onRecord:async e=>{events.push(e);return e;}});
- return {runtime,calls,events,drivers,handler,context:()=>context};
+ return {runtime,calls,events,drivers,handler,adapter,context:()=>context};
 }
+for(const nativeStatus of ['NOT_APPLIED','AMBIGUOUS'])test('check releases a lost first graph gesture only with a no-write receipt: '+nativeStatus,async()=>{
+ const protection=createProtectedOperation(undefined,'http://example.test');
+ const f=fixture({protectOperation:protection.begin});
+ const graph={...graphOf(),nodes:[],interaction_ready:true};
+ const adapter=f.adapter;
+ Object.assign(adapter,{
+  observe:async()=>structuredClone(graph),
+  mutate:async()=>{f.calls.push('dispatch');throw Error('Reply lost');},
+  reconcile:async()=>({completed:true,cleanup_complete:true,receipt:{status:nativeStatus,effect_possible:nativeStatus!=='NOT_APPLIED'}}),
+ });
+ f.runtime.startNodeApply(request());
+ const job=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
+ assert.equal(job.outcome.status,'AMBIGUOUS');
+ assert.equal(f.runtime.hasUnsettledWork(),true);
+ assert.equal(protection.snapshot().active,true);
+ const released=await f.runtime.settleUnappliedStep('apply',graph,{deadline:Date.now()+1000});
+ assert.equal(released,nativeStatus==='NOT_APPLIED');
+ assert.equal(f.runtime.hasUnsettledWork(),!released);
+ assert.equal(protection.snapshot().active,!released);
+ assert.equal(f.calls.filter(call=>call==='dispatch').length,1);
+ assert.deepEqual(graph.nodes,[]);
+ if(released)assert.equal(f.runtime.nodeApplyStatus('apply').outcome.status,'NOT_APPLIED');
+});
 const proved=({wizard_closed=false,read_view_restored=false}={})=>()=>({verified:true,cleanup_complete:true,effect_possible:wizard_closed||read_view_restored,
  node_context:{...node,verified:true,surface:'graph',locked:false},graph:graphOf(),cleanup:{wizard_closed,read_view_restored,views_returned:false}});
 
