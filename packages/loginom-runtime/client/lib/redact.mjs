@@ -68,7 +68,7 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
       for (const item of [value.text, value.value]) if (typeof item === 'string' && item.length >= 4) known.add(item);
     }
     for (const [key, item] of Object.entries(value)) {
-      if ((secretField(key) || oauthField(value, key) || usageCounters.has(key)) && typeof item === 'string' && item.length >= 4) known.add(item);
+      if ((secretField(key) || (logQueries && oauthField(value, key)) || usageCounters.has(key)) && typeof item === 'string' && item.length >= 4) known.add(item);
       else if (!forbiddenKey.test(key)) collect(item, depth + 1);
     }
   }
@@ -106,7 +106,7 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
           const count = scalar(item);
           result[key] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
         }
-        else if (secretField(key) || oauthField(value, key)) result[key] = marker;
+        else if (secretField(key) || (logQueries && oauthField(value, key))) result[key] = marker;
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
         else result[key] = clean(item, seen, depth + 1, preserveJsonText);

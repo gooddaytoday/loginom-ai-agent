@@ -186,3 +186,10 @@ test('source delivery preserves operators and non-secret query text byte for byt
  assert.equal(redactor.text('?q=a%20b&x=1,2'),'?q=a%20b&x=1,2');
  assert.equal(prepareJavascriptSourceDelivery({source,owner,redactor}).chunks.join(''),source);
 });
+
+test('Dock replies keep access and refresh fields; only service logs mask OAuth pairs',()=>{
+ const reply=[{node:'Import',access:'Full',refresh:'Manual'},'Full table import, Manual mode'];
+ assert.equal(JSON.stringify(createRedactor().redact(reply)),JSON.stringify(reply));
+ const logs=createRedactor([],{logQueries:true});
+ assert.equal(JSON.stringify(logs.redact({access:'fixture-access',refresh:'fixture-refresh'})),'{"access":"[redacted]","refresh":"[redacted]"}');
+});
