@@ -30,7 +30,7 @@ function fixture({portIndex=0}={}){
  const context=vm.createContext({document,location:{origin:'http://loginom.test'},bg:{app},__loginomDockPreparationV1:preparation,getComputedStyle:()=>({visibility:'visible'}),setTimeout,clearTimeout,requestAnimationFrame:callback=>{if(pausedPaint)return;onPaint();callback(0);}});
  const page={evaluate:(fn,arg)=>vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context)};
  const adapter=createNodeTargetBrowserAdapter({origin:'http://loginom.test',build:'7.4.2',pinned:{},execute:code=>vm.runInNewContext('('+code+')',{...context})(page)});
- const restLink=(tree=false,mixed=false)=>{
+ const restLink=(tree=false,mixed=false,table=false)=>{
   const add=(id,icon,suffix)=>{
    const tid='MF;TF-1;Graph;'+id,n={FGuid:id,FIconCls:icon,FCell:{geometry:{x:1,y:1}},FPorts:[]};
    n.FLabel={parent:n,FCell:{parent:n.FCell,visible:false},FRawValue:'Arbitrary label'};
@@ -38,11 +38,17 @@ function fixture({portIndex=0}={}){
    n.FPorts=[{FCollection:[p]}];model.FDiagram.FNodes.FCollection.push(n);inside.push(dom,pd);
    extraStates.set(n.FCell,{shape:{node:dom}});extraStates.set(p.FCell,{shape:{node:pd}});return {node:n,port:p,dom:pd};
   };
-  const sourceSuffix=tree?'Output_DataTree-0':'Output_Connection-0',targetSuffix=tree?(mixed?'Input_Data-0':'Input_DataTree-0'):'Input_Connection-0';
+  const sourceSuffix=table?'Output_Data-0':tree?'Output_DataTree-0':'Output_Connection-0',targetSuffix=table?'Input_Data-0':tree?(mixed?'Input_Data-0':'Input_DataTree-0'):'Input_Connection-0';
   const source=add('connection','bg-vendor-icon-restclientconnection',sourceSuffix),target=add('rest','bg-vendor-icon-restclient',targetSuffix);
   if(tree)for(const [index,p] of [source.port,target.port].entries())Object.assign(p,{FGuid:'tree-port-'+index,data:{},FType:index===0?1:0});
   const tid='MF;TF-1;Graph;connection|'+sourceSuffix+'|rest|'+targetSuffix,dom=element(tid),edge={source:source.port.FCell,target:target.port.FCell};
   const native={FSourcePort:source.port,FTargetPort:target.port};
+  if(table){
+   Object.assign(source.port,{FGuid:'source-port',FType:1,FSubType:1,data:{}});
+   Object.assign(target.port,{FGuid:'target-port',FType:0,FSubType:1,data:{}});
+   Object.assign(native,{FGuid:'edge-guid',FCell:edge});
+   target.port.FCell.edges=[edge];
+  }
   nativeLinks.push(native);
   source.port.FCell.edges=[edge];inside.push(dom);extraStates.set(edge,{shape:{node:dom}});return {source,target,edge,tid,dom,native,detach:()=>nativeLinks.splice(nativeLinks.indexOf(native),1)};
  };
@@ -102,6 +108,19 @@ for(const [name,change] of [
 });
 
 const stepRead=f=>readGraph(f.page,{request:f.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',step_rebaseline:true});
+
+test('historical input snapshot proves the exact rendered native edge and both port GUIDs',async()=>{
+ const state=fixture(),link=state.restLink(false,false,true);
+ const observed=await state.read();
+ const snapshot=()=>readGraph(state.page,{request:state.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',
+  capture_input_for:'rest',read_only:true});
+ const {input_link,...graph}=structuredClone(await snapshot());
+ assert.deepEqual(graph,structuredClone(observed));
+ assert.deepEqual(input_link,{nodeId:'connection',portGuid:'source-port',inputPortGuid:'target-port',linkGuid:'edge-guid'});
+ assert.equal(observed.input_link,undefined);
+ link.native.FCell={...link.edge};
+ assert.equal((await snapshot()).input_link,undefined);
+});
 
 test('the shared read-only graph has native endpoint GUIDs and does not rebind a manually renamed port',async()=>{
  const f=fixture(),link=f.restLink(true);

@@ -16,7 +16,7 @@ export async function readGraph(page, task) {
     .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
   return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
-    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, reopened }) => {
+    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, capture_input_for, reopened }) => {
     const fail = message => { throw new Error(message); };
     const preparation = globalThis.__loginomDockPreparationV1;
     if (location.origin !== origin || globalThis.bg?.app?.Version !== build || preparation?.document !== document
@@ -199,7 +199,7 @@ export async function readGraph(page, task) {
         if (/^(Input|Output)_Connection-0$/.test(suffix) && p.parent===n && p.FCell.parent===n.FCell
           && [...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)
           connectionPorts.set(ptid,{node:n,port:p});
-        if (m) { (m[1] === 'Input' ? inputs : outputs).push(Number(m[3])); byTid.set(ptid, {node:n.FGuid,index:Number(m[3]),direction:m[1],kind:m[2]?'tree':'data'}); }
+        if (m) { (m[1] === 'Input' ? inputs : outputs).push(Number(m[3])); byTid.set(ptid, {node:n.FGuid,index:Number(m[3]),direction:m[1],kind:m[2]?'tree':'data',port:p}); }
       }
       inputs.sort((a,b)=>a-b);outputs.sort((a,b)=>a-b);
       for(const ports of [variableInputs,variableOutputs])for(const kind of ['variables','control']){
@@ -225,6 +225,9 @@ export async function readGraph(page, task) {
     const links=[],variable_links=[],foreign_links=[],rest_connection_links=[];
     const linkGuids=new Map();
     const nativeLinks=diagram.FLinks?.FCollection;
+    const nativeInputs=capture_input_for&&Array.isArray(nativeLinks)&&nativeLinks.length<=400
+      ?nativeLinks.filter(link=>link.FTargetPort?.parent?.FGuid===capture_input_for&&link.FTargetPort.FType===0&&link.FTargetPort.FSubType===1):[];
+    let inputLink;
     if(track_link_guids&&Array.isArray(nativeLinks)&&nativeLinks.length<=400){
       for(const link of nativeLinks){
         const shape=link.FCell&&graph.view.getState(link.FCell)?.shape?.node;
@@ -246,7 +249,20 @@ export async function readGraph(page, task) {
         if(edges?.length!==1)fail('Variable link native reciprocity changed');
         variable_links.push({source:vs.node,output:vs.descriptor.port,target:vt.node,input:vt.descriptor.port,kind:vt.kind,
           source_port_guid:vs.port.FGuid,target_port_guid:vt.port.FGuid,...nativeIdentity});
-      }else if(s&&t){if(s.kind!==t.kind)fail('Incompatible tree/table link');links.push({source:s.node,output:s.index,target:t.node,input:t.index,...nativeIdentity});}else {
+      }else if(s&&t){
+        if(s.kind!==t.kind)fail('Incompatible tree/table link');
+        links.push({source:s.node,output:s.index,target:t.node,input:t.index,...nativeIdentity});
+        if(t.node===capture_input_for&&s.kind==='data'&&nativeInputs.length===1){
+          const [link]=nativeInputs,output=s.port,input=t.port,edge=link.FCell;
+          if(link.FSourcePort===output&&link.FTargetPort===input&&output.FType===1&&output.FSubType===1
+            &&output.parent?.FGuid===s.node&&output.FCell?.parent===output.parent.FCell
+            &&input.parent?.FGuid===t.node&&input.FCell?.parent===input.parent.FCell
+            &&edge?.source===output.FCell&&edge.target===input.FCell&&graph.view.getState(edge)?.shape?.node===e
+            &&output.FCell.edges?.includes(edge)&&input.FCell.edges?.includes(edge)
+            &&[link.FGuid,output.FGuid,input.FGuid].every(guid=>typeof guid==='string'&&guid))
+            inputLink={nodeId:s.node,portGuid:output.FGuid,inputPortGuid:input.FGuid,linkGuid:link.FGuid};
+        }
+      }else {
         foreign_links.push(tid);
         const source=connectionPorts.get(prefix+endpoints[0]+';'+endpoints[1]),target=connectionPorts.get(prefix+endpoints[2]+';'+endpoints[3]);
         if(endpoints[1]==='Output_Connection-0' && endpoints[3]==='Input_Connection-0'
@@ -269,6 +285,7 @@ export async function readGraph(page, task) {
     for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
     return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
       ...(nativeEndpoints?.every(Boolean)?{native_links:nativeEndpoints}:{}),
+      ...(inputLink&&links.filter(link=>link.target===capture_input_for).length===1?{input_link:inputLink}:{}),
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
   },{...task,finishes});
 }
@@ -1000,6 +1017,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       }
     },
     observe:observeGraph,
+    observeInputLink:(value,nodeId,deadline)=>call(readCode(task({request:value,read_only:true,capture_input_for:nodeId})),deadline),
     async choosePosition(value,graph,deadline,signal,reserved){
       // Only new REST auto-placement and its private implicit encoder (the
       // reserved argument) use the larger footprint; other nodes keep policy.

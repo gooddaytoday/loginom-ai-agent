@@ -140,7 +140,8 @@ function deliveredUpload(result,outcome) {
     +`not the delivery operation_id "${result.operation_id}".`};
 }
 
-export function linkedInputReceipt(port,source,node) {
+export function linkedInputReceipt(port,source,node,expected) {
+  if(!expected||!['nodeId','portGuid','inputPortGuid','linkGuid'].every(key=>port[key]===expected[key]))return;
   const outcome=source?.outcome,receipt=outcome?.output;
   if(outcome?.status!=='SUCCEEDED'||outcome.cleanup_complete!==true||receipt?.execution?.status!=='completed'
     ||receipt.execution.execution_id!==port.executionId||receipt.node?.node_id!==port.nodeId
@@ -206,6 +207,22 @@ export function compactKnowledgeBundle(description) {
 
 const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest} = {}) {
+  if (verificationRequest && outcome.status === 'AMBIGUOUS')
+    return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
+  const path = outcome.output?.package_ref?.path;
+  if (outcome.status !== 'SUCCEEDED' || !['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key)
+      || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
+  const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
+    && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
+  const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets).text(path).toWellFormed()].slice(0, 1000).join('')}];
+  if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
+    evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
+  return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
+    ...(verificationRequest && {verificationRequest}),
+    ...(receiptWindow?.documentId && {receiptWindow})};
+}
+
 export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, inputReceipt}) {
   const receipt = reply.structuredContent;
   if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
@@ -216,7 +233,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const text = (value, max = 1000) => typeof value === 'string'
     ? [...redactor.text(value).toWellFormed()].slice(0, max).join('') : undefined;
   const reference = receipt.node ?? receipt.progress?.node;
-  const matchingFacts = facts && ['document_id','workflow_id','node_id']
+  const matchingFacts = facts?.node && ['document_id','workflow_id','node_id']
     .every(key => facts.node.ref[key] === (reference?.ref ?? reference)?.[key]) ? facts : undefined;
   const node = matchingFacts?.node ?? reference;
   const guid = node?.ref?.node_id ?? node?.node_id;
@@ -227,6 +244,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
   const result = {
     v: 1, operationId: receipt.operation_id, state,
+    ...(facts?.verificationRequest && {verificationRequest:facts.verificationRequest}),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,
@@ -281,6 +299,22 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   });
   if (tables.length) result.ports = tables.map(({table}) => table);
 
+  const evidence = [];
+  if (state === 'settled' && execution?.status === 'completed' && result.executionId
+      && matchingFacts?.launchedExecutionId === result.executionId) {
+    evidence.push({kind:'executed', executionId:result.executionId, scope:'activeWorkflow'});
+  }
+  for (const {port} of tables) {
+    const rowsRead = port.sample?.length;
+    if (!safeCount(rowsRead) || rowsRead > port.row_count) continue;
+    evidence.push({kind:'tableRead', port:port.port, portGuid:port.port_guid, rowsRead, rowCount:port.row_count,
+      executionId:result.executionId});
+  }
+  const receiptWindow = evidence.some(fact => fact.kind === 'executed')
+    && safeCount(matchingFacts?.executionWindow?.confirmedSequence) ? matchingFacts.executionWindow : undefined;
+  const withEvidence = () => evidence.length ? {...result, evidence, ...(receiptWindow && {receiptWindow})} : result;
+  const projectionBytes = () => loginomMetadataBytes(withEvidence());
+
   // Reserve space for the receipt and table summaries before adding rows.
   let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   while (blockRemaining < 0 && result.limitations?.length) {
@@ -296,15 +330,15 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
   if (blockRemaining < 0) return;
-  if (!result.ports) return result;
+  if (!result.ports) return withEvidence();
 
   let previewRemaining = FEED_PREVIEW_MAX_BYTES;
   const previewKeyBytes = ',"preview":'.length;
   const columns = port => port.schema.map(column => ({index: column.index, name: text(column.name), label: text(column.label),
     type: text(column.type, 128), data_kind: text(column.data_kind, 128)}));
-  const fits = () => loginomMetadataBytes(result) <= LOGINOM_METADATA_MAX_BYTES;
+  const fits = () => projectionBytes() <= LOGINOM_METADATA_MAX_BYTES;
   const makePreview = ({table, port}) => {
-    const remaining = Math.min(previewRemaining, LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result) - previewKeyBytes);
+    const remaining = Math.min(previewRemaining, LOGINOM_METADATA_MAX_BYTES - projectionBytes() - previewKeyBytes);
     if (remaining <= 0) return;
     const rows = port.sample ?? [];
     if (!rows.length && (table.rowCount !== 0 || !port.sample_complete)) return;
@@ -417,5 +451,5 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
       }
     }
   }
-  return result;
+  return withEvidence();
 }

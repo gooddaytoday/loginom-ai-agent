@@ -88,20 +88,26 @@ test('detail stores one copy of all delivered rows when they fit without the ten
  assert.ok(loginomMetadataBytes(metadata)<=LOGINOM_METADATA_MAX_BYTES);
 });
 
-test('all 30 delivered rows fit beside both port summaries before optional previews',()=>{
+test('all 30 delivered rows fit beside both port summaries and the application verification receipt',()=>{
  const first=makeReceipt({values:Array.from({length:30},(_,index)=>'a'+index+'я'.repeat(165))});
  const second=makeReceipt({portGuid:'second',values:Array.from({length:30},(_,index)=>'b'+index+'я'.repeat(165))});
  first.outcome.output.output.ports.push({...readPort(second),port:1});
  const reply=nodeResultReply(first,options);
  const [delivered]=JSON.parse(reply.content[0].text).output.ports;
  assert.equal(delivered.sample.length,30);
- const metadata=withLoginomMetadata(reply,{receipt:project(first)})._meta.loginom;
+ const node=first.outcome.output.node,executionId=readPort(first).execution_id;
+ const executionWindow={runtimeId:'runtime',documentId:node.document_id,startSequence:1,confirmedSequence:2};
+ const metadata=withLoginomMetadata(reply,{receipt:project(first,{facts:{
+  node:{ref:node},launchedExecutionId:executionId,executionWindow,
+ }})})._meta.loginom;
  const [main,other]=metadata.ports;
  assert.deepEqual(main.details.delivered,{kind:'rows',rows:delivered.sample});
  assert.equal(main.preview,undefined);
  assert.equal(other.guid,'second');
  assert.equal(other.rowCount,30);
  assert.deepEqual(other.details.delivered,{kind:'unavailable',reason:'projection_limit'});
+ assert.deepEqual(metadata.receiptWindow,executionWindow);
+ assert.deepEqual(metadata.evidence.map(fact=>fact.kind),['executed','tableRead','tableRead']);
  assert.ok(loginomMetadataBytes(metadata)<=LOGINOM_METADATA_MAX_BYTES);
 });
 
@@ -122,7 +128,7 @@ test('the shared budget never presents a shortened or dropped table as the origi
 });
 
 test('expanded rows and the stored preview share credential masking without changing NULL',()=>{
- for(const name of ['password','cookie','accessKey','API.Key','Ключ']){
+ for(const name of ['password','cookie','accessKey','API.Key','Ключ','Секретный ключ','REFRESHTOKEN']){
   const receipt=makeReceipt({values:['opaque value',null]});
   const port=readPort(receipt);
   port.schema[0].name=name;
@@ -151,13 +157,18 @@ test('before and after uses the confirmed linked input, not a neighbouring recei
  const source=makeReceipt({values:[],rowCount:12,nodeId:'linked',executionId:'doc:root:1',portGuid:'input-source-port'});
  const unrelated=makeReceipt({values:[],rowCount:90,nodeId:'neighbour',executionId:'doc:root:2',portGuid:'neighbour-port'});
  const input={nodeId:'linked',portGuid:'input-source-port',inputPortGuid:'input-port',linkGuid:'link',executionId:'doc:root:1'};
- const resolve=receipts=>()=>receipts.map(receipt=>linkedInputReceipt(input,receipt,target.outcome.output.node)).find(Boolean);
+ const resolve=(receipts,observed=input)=>()=>receipts.map(receipt=>linkedInputReceipt(observed,receipt,target.outcome.output.node,input)).find(Boolean);
  const getSignal=receipts=>project(target,{inputReceipt:resolve(receipts)}).ports[0].details.input;
  assert.deepEqual(getSignal([unrelated,source]),{operationId:'linked',executionId:input.executionId,portGuid:input.portGuid});
  assert.equal(project(source).ports[0].rowCount,12);
  assert.equal(project(target).ports[0].rowCount,3);
  readPort(source).port_guid='changed-port';
  assert.equal(getSignal([unrelated,source]),undefined);
+ for(const change of [{portGuid:'changed-port'},{inputPortGuid:'different-input'},{linkGuid:'replacement-link'}]){
+  const observed={...input,...change};
+  readPort(source).port_guid=observed.portGuid;
+  assert.equal(project(target,{inputReceipt:resolve([source],observed)}).ports[0].details.input,undefined);
+ }
 });
 
 test('expanded read uses only the same execution, port, schema and confirmed cleanup',()=>{

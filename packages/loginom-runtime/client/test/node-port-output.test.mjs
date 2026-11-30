@@ -98,6 +98,23 @@ test('a failed sample source acquisition without a returned proxy is not cleanup
  assert.deepEqual(disposed,['output']);
 });
 
+test('a failed preliminary page observation is a clean sample refusal, before opening a native source',async()=>{
+ for(const failAt of [1,2]){
+  const {page,port,run,disposed}=fixture();
+  const request={port:0,execution,sampleRows:1,requireExactNumbers:false,expectedPortGuid:portGuid};
+  const evaluate=page.evaluate,open=port.data.get_Output;
+  let observed=0,opened=0;
+  page.evaluate=(...args)=>++observed===failAt?Promise.reject(Error('page temporarily unavailable')):evaluate(...args);
+  port.data.get_Output=async()=>{opened++;return open();};
+  const refused=await run(request,{cancelId:1});
+  assert.deepEqual(structuredClone(refused),{verified:false,cleanup_complete:true,reason:failAt===1?'node_context':'output_context'});
+  assert.equal(opened,0);
+  assert.deepEqual(disposed,[]);
+  assert.equal((await run(request,{cancelId:2})).verified,true);
+  assert.equal(opened,1);
+ }
+});
+
 test('context drift does not expose a sample or invalidate confirmed proxy disposal',async()=>{
  const {dataSource,diagram,run,disposed}=fixture();
  const dispose=dataSource.dispose;

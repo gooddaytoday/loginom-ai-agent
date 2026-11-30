@@ -2246,7 +2246,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, protectOperation, nodeOutputRedactor, nodeOutputPages }) {
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
   let nextNodeOutputRead=0;
@@ -3905,10 +3905,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const operation=operations.get(operationId);
       const witness=operation?.nodeOutputWitnesses?.get(port.port_guid);
       if(!witness?.input||witness.request.execution.execution_id!==port.execution_id)return;
-      const incoming=operation.targetPhase?.final_graph?.links.filter(link=>link.target===witness.binding.node.node_id);
-      if(incoming?.length!==1||incoming[0].source!==witness.input.nodeId)return;
+      if(!operation.nodeInputLink)return;
       for(const source of operations.values()){
-        const receipt=linkedInputReceipt(witness.input,source,witness.binding.node);
+        const receipt=linkedInputReceipt(witness.input,source,witness.binding.node,operation.nodeInputLink);
         if(receipt)return receipt;
       }
     },
@@ -4880,6 +4879,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                   await sourcePreflight();
                   if(preflight?.target_inputs)throw Error('Checkpointed source preflight cannot replace target inputs');
                 }}:{})});
+              const checkpoint=operation.targetPhase?.final_graph,nodeId=result.node?.ref?.node_id;
+              if(result.status==='SUCCEEDED'&&!result.replayed&&request.finish==='execute'&&operation.nodeOutputWitnesses
+                &&checkpoint?.links.filter(link=>link.target===nodeId).length===1&&ctx.deadline-now()>2000){
+                const observed=await operation.nodeTargetAdapter.observeInputLink?.(targetRequest,nodeId,now()+2000).catch(()=>undefined);
+                if(observed?.input_link){
+                  const {input_link,...observedGraph}=observed;
+                  if(sameDomainGraph(checkpoint,observedGraph))operation.nodeInputLink=input_link;
+                }
+              }
             }finally{operation.deadline=overallDeadline;}
             if(result.status!=='SUCCEEDED'){
               const error=Object.assign(new Error(result.error??'Node target is not verified'),{code:result.error_code});
@@ -4914,7 +4922,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
-          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty});}
+          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
+          nextReceiptSequence:receiptSequence?.next});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
           // A reused ID must never silently acquire a different request.
@@ -5072,16 +5081,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }]));
   return Object.freeze({...exposed,...browserRecoveryApi,
     nodeFeedFacts:id=>{
+      const verificationRequest=nodeJobs.verificationRequest(id);
       const operation=operations.get(id),state=operation?.nodeApply;
       const observed=state?.phases.find(phase=>phase.phase==='target')?.value?.target?.node;
-      if(!observed||observed.ref?.node_id!==state.node?.node_id)return;
+      if(!observed||observed.ref?.node_id!==state.node?.node_id)return {verificationRequest};
       const finish=state.phases.find(phase=>phase.phase==='finish')?.value;
       const label=finish?.node_label??observed.label;
       const request=state.request;
       const kind=request.mode===NODE_READ_MODE?'read':request.mode==='add_only'?'add':request.finish==='execute'
         ?observed.type?.startsWith('exports.')?'export':'execute'
         :request.finish==='done'?'configure':undefined;
-      return {node:{ref:observed.ref,label,type:observed.type},kind,configuration:operation.outcome?.output?.configuration};
+      return {node:{ref:observed.ref,label,type:observed.type},kind,verificationRequest,configuration:operation.outcome?.output?.configuration,
+        launchedExecutionId:finish?.mode==='execute'?finish.execution_id:undefined,
+        executionWindow:receiptSequence&&{runtimeId:receiptSequence.id,documentId:observed.ref.document_id,
+          startSequence:state.execution_started,confirmedSequence:state.execution_confirmed}};
     },
     // Host lifecycle cleanup must bypass the user mutation facade. A retained
     // node/recovery gate still blocks package cleanup; it cannot block draining

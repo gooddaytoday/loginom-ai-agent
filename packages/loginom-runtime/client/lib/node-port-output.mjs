@@ -399,11 +399,16 @@ export function makeNodePortOutputCode(binding,request,options,quality=null) {
 
 // One dispatch retains native identity and owns only the proxies acquired here.
 export async function readNodePortOutput(page,binding,request,options,readNode=readPreparedNodeContext,readOutputs=readOutputContext,decodeCell=decodePortCell,treeReader=readTreePortSource,quality=null,variant=variantCapability) {
- const before=await readNode(page,binding);
- if(before.verified!==true||before.surface!=='graph')return {verified:false,cleanup_complete:options.cancelId!==undefined,reason:'node_context'};
- const inventory=await readOutputs(page,binding,readNode);
+ const sampling=options.cancelId!==undefined;
+ const observe=async probe=>{
+  try{return await probe();}
+  catch(error){if(!sampling)throw error;}
+ };
+ const before=await observe(()=>readNode(page,binding));
+ if(before?.verified!==true||before.surface!=='graph')return {verified:false,cleanup_complete:sampling,reason:'node_context'};
+ const inventory=await observe(()=>readOutputs(page,binding,readNode));
+ if(!inventory?.verified||JSON.stringify(inventory.node_context)!==JSON.stringify(before))return {verified:false,cleanup_complete:sampling,reason:'output_context'};
  const target=inventory.ports?.find(p=>p.index===request.port);
- if(!inventory.verified||JSON.stringify(inventory.node_context)!==JSON.stringify(before))return {verified:false,cleanup_complete:options.cancelId!==undefined,reason:'output_context'};
  if(!target?.active)return {verified:false,cleanup_complete:true,reason:'inactive_output'};
  if(request.expectedPortGuid&&target.port_guid!==request.expectedPortGuid)return {verified:false,cleanup_complete:true,reason:'port_changed'};
  if(options.cancelId!==undefined&&target.kind==='tree')return {verified:false,cleanup_complete:true,reason:'not_a_table_output'};
@@ -671,7 +676,7 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    ...(inputBefore&&JSON.stringify(inputSource())===JSON.stringify(inputBefore)?{input_source:inputBefore}:{})};
  },{binding,request,options,before,target,decoder:decodeCell.toString(),treeReader:treeReader.toString(),quality,variant});
  if(options.cancelId!==undefined&&!result.verified)return result;
- const after=await readNode(page,binding).catch(error=>{if(options.cancelId===undefined)throw error;});
+ const after=await observe(()=>readNode(page,binding));
  if(JSON.stringify(before)!==JSON.stringify(after))return {verified:false,cleanup_complete:options.cancelId!==undefined&&result.cleanup_complete,reason:'node_context_changed'};
  return result.verified?{...result,node_context:after}:result;
 }

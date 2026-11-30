@@ -340,7 +340,7 @@ async function handle(message) {
             const projection = project({ outputFiles, knownSecrets })
             if (projection) {
               const { outputConfiguration, ...receipt } = projection
-              result = withLoginomMetadata(reply, { receipt })
+              result = withLoginomMetadata(reply, { receipt, evidence: receipt.evidence, receiptWindow: receipt.receiptWindow })
               const snapshot = state.protectedOperation.snapshot()
               const busy = snapshot?.operationId === receipt.operationId ? snapshot : undefined
               if (result._meta?.loginom?.operationId === receipt.operationId && (busy || outputConfiguration))
