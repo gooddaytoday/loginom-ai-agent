@@ -6,7 +6,7 @@ export type Outcome =
   | { kind: "discarded" }
 
 export type Action = "save" | "undo" | "replace" | "restore" | "discard"
-type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed"
+type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
 export type State =
   | { kind: "ready"; outcome: Outcome; failure?: Failure }
   | { kind: "working"; outcome: Outcome; action: Action }

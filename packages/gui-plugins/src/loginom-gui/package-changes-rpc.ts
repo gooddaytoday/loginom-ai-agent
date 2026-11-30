@@ -1,54 +1,61 @@
 import { Option, Schema } from "effect"
+import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
+import {
+  CopyEmpty,
+  CopyReplacement,
+  CopyRestore,
+  CopyRevision,
+  CopyVersion,
+} from "@loginom-ai-agent/loginom-host/package-copy"
 
 const target = { sessionID: Schema.NonEmptyString }
-const saved = Schema.Struct({ path: Schema.NonEmptyString, name: Schema.NonEmptyString })
-const replaced = Schema.Struct({ path: Schema.NonEmptyString, backupPath: Schema.NonEmptyString })
-const restored = Schema.Struct({ path: Schema.NonEmptyString })
-const empty = Schema.Struct({})
+const reviewed = { ...target, revision: CopyRevision }
 const json = (schema: Schema.Constraint) =>
   Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
 
 export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
-    "save-version": { input: json(Schema.Struct(target)), output: json(saved) },
-    "undo-save": { input: json(Schema.Struct({ ...target, path: saved.fields.path })), output: json(empty) },
+    "save-version": { input: json(Schema.Struct(reviewed)), output: json(CopyVersion) },
+    open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
+    "undo-save": { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyEmpty) },
     "replace-original": {
-      input: json(Schema.Struct({ ...target, confirmed: Schema.Literal(true) })),
-      output: json(replaced),
+      input: json(Schema.Struct({ ...reviewed, confirmed: Schema.Literal(true) })),
+      output: json(CopyReplacement),
     },
     "restore-previous": {
-      input: json(Schema.Struct({ ...target, backupPath: replaced.fields.backupPath })),
-      output: json(restored),
+      input: json(Schema.Struct({ ...target, backupPath: PackagePath })),
+      output: json(CopyRestore),
     },
-    discard: { input: json(Schema.Struct(target)), output: json(empty) },
+    discard: { input: json(Schema.Struct(reviewed)), output: json(CopyEmpty) },
   },
   events: {},
 }
 
-export const decodeSaved = Schema.decodeUnknownSync(saved)
-export const decodeReplaced = Schema.decodeUnknownSync(replaced)
-export const decodeRestored = Schema.decodeUnknownSync(restored)
-export const decodeEmpty = Schema.decodeUnknownSync(empty, { onExcessProperty: "error" })
+export const decodeSaved = Schema.decodeUnknownSync(CopyVersion)
+export const decodeReplaced = Schema.decodeUnknownSync(CopyReplacement)
+export const decodeRestored = Schema.decodeUnknownSync(CopyRestore)
+export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessProperty: "error" })
 
-const error = Schema.decodeUnknownOption(
-  Schema.Struct({
-    type: Schema.String,
-    data: Schema.optionalKey(Schema.Struct({ code: Schema.String })),
-  }),
-)
+const error = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }))
 
 export function rpcFailure(value: unknown) {
   const failure = Option.getOrUndefined(error(value))
-  switch (failure?.data?.code ?? failure?.type) {
-    case "PACKAGE_BUSY":
+  switch (failure?.type) {
+    case "package_busy":
       return "busy"
-    case "PATH_EXISTS":
+    case "path_exists":
       return "exists"
-    case "FORBIDDEN":
+    case "access_denied":
       return "forbidden"
-    case "COPY_NOT_FOUND":
+    case "copy_missing":
       return "noCopy"
+    case "copy_changed":
+      return "stale"
+    case "not_applied":
+      return "notApplied"
+    case "package_too_large":
+      return "tooLarge"
     default:
       return "unconfirmed"
   }

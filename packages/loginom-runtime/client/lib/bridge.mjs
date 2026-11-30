@@ -1045,6 +1045,16 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
+            if (copies && userProfile && !copyAction && admission &&
+                lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
+                session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path) {
+              try {
+                if (outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
+                  const review = await copies.execute('review', {path:admission.path}, extra.signal);
+                  if (review) (reply._meta ??= {}).packageCopyReview = review;
+                }
+              } catch {}
+            }
             if(userProfile&&presentNodeReply&&saveRequest&&outcome.operation_id===operationId)
               return presentNodeReply(reply,()=>({operationId:outcome.operation_id,state:'settled',status:outcome.status}));
             return reply;
@@ -1124,9 +1134,18 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
           throw notApplied();
         const active = session.metadata.workspacePreparation?.state?.package_ref?.path;
-        const discarding = action === 'discard' && await copies.originalFor(active);
+        const closing = action === 'undo-save' && input.path === active
+          || action === 'discard' && await copies.originalFor(active);
         const result = await copies.execute(action, input, signal);
-        if (discarding) forgetCopyPreparation();
+        if (action === 'open') {
+          if (active && active !== result.path && (await copyStorage.workspace(active))?.modified) throw notApplied();
+          const response = await invokeCopyTool('dock_prepare', {
+            operation_id:'package-copy-view-' + randomUUID(), intent:'open_package', package_path:result.path,
+          }, signal);
+          const proof = JSON.parse(response.content[0].text);
+          if (proof.prepared !== true || proof.workspace?.package_ref?.path !== result.path) throw notApplied();
+        }
+        if (closing) forgetCopyPreparation();
         return result;
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,

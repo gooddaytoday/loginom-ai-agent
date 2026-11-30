@@ -29,6 +29,7 @@ import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { visiblePackageAccess } from "./package-access"
+import { packageChanges } from "./package-changes"
 
 type Lease = ServiceHost.Lease
 type Files = Awaited<ReturnType<typeof localFiles>>
@@ -313,6 +314,7 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
+      packageReview: { sessionID: call.sessionID, turnID: call.messageID },
     })
   }
 
@@ -337,6 +339,7 @@ export async function dockTools(input: {
 
 type DockMetadataInput = LoginomMetadataInput & {
   hasSession?: (id: SessionID) => Promise<unknown>
+  packageReview?: { sessionID: string; turnID: string }
 }
 
 export function prepareOperationId(callId: string) {
@@ -376,6 +379,9 @@ export async function dockToolResult(
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
+  const changes = feed?.packageReview && state !== "pending"
+    ? await packageChanges(result._meta?.packageCopyReview, feed.packageReview.sessionID, feed.packageReview.turnID)
+    : undefined
   const images = result.content.flatMap((block) =>
     block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string"
       ? [{ type: "file" as const, uri: `data:${block.mimeType};base64,${block.data}`, mime: block.mimeType }]
@@ -385,6 +391,7 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
+      ...(changes ? { loginomPackageChanges: changes } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
       // A reply within OpenCode's limits is left to it; a larger one with a control summary was shortened here.
       ...(outputPath ? { truncated: true, outputPath } : {}),

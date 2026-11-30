@@ -19,14 +19,15 @@ export function packageCopyStorage(page, {url, account}) {
     }
     return result;
   }
-  async function digest(path) {
+  async function read(path, captureLimit = 0) {
     if (!await evaluate('exists', path)) return null;
     const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize:MAX_PACKAGE_SIZE});
     try {
       const size = await handle.evaluate(value => value?.size);
       if (!Number.isSafeInteger(size) || size <= 0) throw uncertain();
-      if (size > MAX_PACKAGE_SIZE) throw new PackageCopyError('package_too_large');
+      if (size > (captureLimit || MAX_PACKAGE_SIZE)) throw new PackageCopyError('package_too_large');
       const hash = createHash('sha256');
+      const chunks = captureLimit ? [] : null;
       for (let remaining = size; remaining > 0;) {
         const count = Math.min(1024 * 1024, remaining);
         const bytes = await handle.evaluate(async (value, length) => {
@@ -39,16 +40,19 @@ export function packageCopyStorage(page, {url, account}) {
             binary += String.fromCharCode(...buffer.subarray(offset, offset + 16 * 1024));
           return btoa(binary);
         }, count);
-        hash.update(Buffer.from(bytes, 'base64'));
+        const chunk = Buffer.from(bytes, 'base64');
+        hash.update(chunk);
+        chunks?.push(chunk);
         remaining -= count;
       }
-      return hash.digest('hex');
+      return {hash:hash.digest('hex'), ...(chunks && {data:Buffer.concat(chunks).toString('base64')})};
     } finally {
       try { await handle.evaluate(value => value?.stream && ReleaseObject(value.stream, true)); }
       finally { await handle.dispose(); }
     }
   }
   return {
+    read,
     digest,
     names: path => evaluate('names', path),
     exists: path => evaluate('exists', path),
@@ -123,6 +127,7 @@ export function packageCopyStorage(page, {url, account}) {
       } finally { await handle.dispose(); }
     },
   };
+  async function digest(path) { return (await read(path))?.hash ?? null; }
 }
 
 async function native({origin, pathname, account, mode, path, target, discard, guard, maxSize}) {

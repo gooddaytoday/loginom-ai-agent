@@ -1,6 +1,8 @@
 import { Schema } from "effect"
+import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
+import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
 
-export const packageChangesTool = "loginom_package_changes"
+export const packageChangesTools = ["loginom_dock_action_run", "loginom_dock_operation_inspect"]
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const node = Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String })
@@ -25,6 +27,7 @@ const edit = Schema.Union([
     from: position,
     to: position,
   }),
+  Schema.Struct({ kind: Schema.Literal("node_configured"), guid: node.fields.guid, label: node.fields.label }),
   Schema.Struct({
     kind: Schema.Literals(["link_added", "link_removed"]),
     link,
@@ -47,26 +50,24 @@ const run = Schema.Struct({
 })
 
 const metadata = Schema.Struct({
-  loginom: Schema.Struct({
-    packageChanges: Schema.Struct({
-      v: Schema.Literal(1),
-      sessionID: Schema.NonEmptyString,
-      turnID: Schema.NonEmptyString,
-      packageName: Schema.NonEmptyString,
-      copyPath: Schema.NonEmptyString,
-      copyUrl: Schema.optionalKey(Schema.String),
-      originalUrl: Schema.optionalKey(Schema.String),
-      schemaUrl: Schema.optionalKey(Schema.String),
-      edits: Schema.Array(edit).check(Schema.isMaxLength(1600)),
-      comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
-    }),
+  loginomPackageChanges: Schema.Struct({
+    v: Schema.Literal(1),
+    sessionID: Schema.NonEmptyString,
+    turnID: Schema.NonEmptyString,
+    packageName: Schema.NonEmptyString,
+    copyPath: PackagePath,
+    originalPath: PackagePath,
+    revision: CopyRevision,
+    schemaUrl: Schema.optionalKey(Schema.String),
+    edits: Schema.Array(edit).check(Schema.isMaxLength(1600)),
+    comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
   }),
 })
 
-export type PackageChanges = typeof metadata.Type.loginom.packageChanges
+export type PackageChanges = typeof metadata.Type.loginomPackageChanges
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
 
-type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" }
+type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "configured" }
 type NodeRow = { label: string; kind: "added" | "changed" | "removed"; reasons: Reason[] }
 
 export function nodeRows(edits: PackageChanges["edits"]) {
@@ -93,6 +94,7 @@ export function nodeRows(edits: PackageChanges["edits"]) {
       renamed.reasons.push({ kind: "renamed", from: entry.from })
     }
     if (entry.kind === "node_moved") row(entry.guid, entry.label).reasons.push({ kind: "moved" })
+    if (entry.kind === "node_configured") row(entry.guid, entry.label).reasons.push({ kind: "configured" })
   }
   for (const entry of edits) {
     if (entry.kind !== "link_added" && entry.kind !== "link_removed") continue

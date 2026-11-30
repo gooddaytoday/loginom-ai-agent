@@ -91,7 +91,7 @@ test("keeps rendering when a plugin tool reports progress metadata that is not a
 })
 
 test("shows a package changes result and saves and undoes a version", async ({ page }, testInfo) => {
-  const { card, calls, sessionID, version, copyUrl } = await setupPackageChanges(page)
+  const { card, calls, sessionID, version, copy, revision } = await setupPackageChanges(page)
   await expect(card.getByText("копия агента")).toBeVisible()
   await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
     "+1 добавлено",
@@ -110,30 +110,33 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
   await card.scrollIntoViewIfNeeded()
   await page.screenshot({ path: testInfo.outputPath("package-changes-1280.png"), animations: "disabled" })
-  const opened = page.context().waitForEvent("page")
   await loginom.click()
-  const loginomPage = await opened
-  await loginomPage.waitForURL(copyUrl)
-  await loginomPage.close()
+  await expect.poll(() => calls.slice()).toEqual([{ method: "open", input: { sessionID, path: copy } }])
 
   const save = card.getByRole("button", { name: "Сохранить новой версией" })
   await save.click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
-  await expect(card.getByRole("button", { name: "Открыть", exact: true })).toBeVisible()
+  await card.getByRole("button", { name: "Открыть", exact: true }).click()
+  await expect.poll(() => calls.at(-1)).toEqual({ method: "open", input: { sessionID, path: version } })
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
   await expect(save).toBeEnabled()
   expect(calls).toEqual([
-    { method: "save-version", input: { sessionID } },
+    { method: "open", input: { sessionID, path: copy } },
+    { method: "save-version", input: { sessionID, revision } },
+    { method: "open", input: { sessionID, path: version } },
     { method: "undo-save", input: { sessionID, path: version } },
   ])
   await card.getByRole("button", { name: "Отменить изменения" }).click()
   await expect(card.getByRole("status")).toHaveText("Изменения отменены.")
   await expect(save).toHaveCount(0)
-  expect(calls.at(-1)).toEqual({ method: "discard", input: { sessionID } })
+  expect(calls.at(-1)).toEqual({ method: "discard", input: { sessionID, revision } })
 })
 
 test("confirms replacement on a narrow screen and restores the previous version", async ({ page }, testInfo) => {
-  const { card, calls, sessionID, backup, schemaUrl } = await setupPackageChanges(page, { width: 390, schema: true })
+  const { card, calls, sessionID, backup, schemaUrl, revision } = await setupPackageChanges(page, {
+    width: 390,
+    schema: true,
+  })
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
   await expect(replace).toBeEnabled()
   await card.scrollIntoViewIfNeeded()
@@ -157,13 +160,13 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await card.getByRole("button", { name: "Вернуть прежнюю версию" }).click()
   await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
   expect(calls).toEqual([
-    { method: "replace-original", input: { sessionID, confirmed: true } },
+    { method: "replace-original", input: { sessionID, revision, confirmed: true } },
     { method: "restore-previous", input: { sessionID, backupPath: backup } },
   ])
 })
 
 test("keeps the draft when Loginom says the package is busy", async ({ page }) => {
-  const { card, calls, sessionID } = await setupPackageChanges(page, { busy: true })
+  const { card, calls, sessionID, revision } = await setupPackageChanges(page, { busy: true })
   await card.getByRole("button", { name: "Заменить исходный…" }).click()
   await page
     .getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -172,7 +175,7 @@ test("keeps the draft when Loginom says the package is busy", async ({ page }) =
   await expect(card.getByRole("alert")).toHaveText("Пакет занят. Закройте его в Loginom и попробуйте ещё раз.")
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
   await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
-  expect(calls).toEqual([{ method: "replace-original", input: { sessionID, confirmed: true } }])
+  expect(calls).toEqual([{ method: "replace-original", input: { sessionID, revision, confirmed: true } }])
 })
 
 test("does not send a package mutation from a superseded turn", async ({ page }) => {
@@ -180,10 +183,25 @@ test("does not send a package mutation from a superseded turn", async ({ page })
   const save = card.getByRole("button", { name: "Сохранить новой версией" })
   await save.click()
   await expect(card.getByRole("alert")).toHaveText(
-    "Карточка не относится к последнему завершённому ходу. Пакет не изменён.",
+    "Карточка больше не соответствует текущему пакету. Пакет не изменён.",
   )
   await expect(save).toBeDisabled()
   expect(calls).toEqual([])
+})
+
+test("does not report replacement when the confirmed revision has changed", async ({ page }) => {
+  const { card, calls, sessionID, revision } = await setupPackageChanges(page, { changed: true })
+  const replace = card.getByRole("button", { name: "Заменить исходный…" })
+  await replace.click()
+  await page
+    .getByRole("dialog", { name: "Заменить исходный пакет?" })
+    .getByRole("button", { name: "Заменить", exact: true })
+    .click()
+  await expect(card.getByRole("alert")).toHaveText(
+    "Карточка больше не соответствует текущему пакету. Пакет не изменён.",
+  )
+  await expect(replace).toBeDisabled()
+  expect(calls).toEqual([{ method: "replace-original", input: { sessionID, revision, confirmed: true } }])
 })
 
 function questionInput() {

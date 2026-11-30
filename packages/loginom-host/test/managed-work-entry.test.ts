@@ -324,7 +324,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       activeWork: false,
       writeVerdict: "applied",
     })
-    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true })).toEqual({
+    await expect(runtime.request("packageCopy", { action: "replace-original", confirmed: true }))
+      .rejects.toThrow("LOGINOM_REQUEST_INVALID")
+    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, revision: "a".repeat(64) })).toEqual({
       output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
     })
     const receipt = {
@@ -436,7 +438,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
     const updated = await start(2, "http://example.test/?testable=true")
     try {
-      expect(await updated.request("packageCopy", { action: "save-version" })).toEqual({
+      expect(await updated.request("packageCopy", { action: "save-version", revision: "a".repeat(64) })).toEqual({
         output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
       })
     } finally {

@@ -72,6 +72,16 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     tools:executor.executorTools,describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     run:async(key,parameters,{operationId})=>{
       if(f.copy){
+        if(key==='package.save_checkpoint'){
+          const destination=parameters.path;
+          assert.equal(f.copy.active,destination);
+          return {status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
+            effect_possible:true,cleanup_complete:true,error:null,
+            trace:[{event:'save_flow_completed'},{event:'open_saved_package_observed'},
+              {event:'postcondition_verified',proof:'awaited_save_flow_same_open_workflow'}],
+            output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:false,workflow_preserved:true,
+              save_completed:true,persisted_content_verified:false}};
+        }
         assert.equal(key,'package.save_as');
         const destination=parameters.path;
         const previous=f.copy.files.get(destination);
@@ -185,31 +195,51 @@ test('the bridge restores the backup in the same window after confirmed replacem
   const resources=await createBundledSkillFixture(t);
   f.catalog=await createActionCatalogFixture(target);
   const file=join(directory,'package-copy.json');
-  await writeFile(file,JSON.stringify({copy:{original,path:draft},versions:{},backups:{}}));
+  await writeFile(file,JSON.stringify({copy:{original,path:draft,baseline:'original'},versions:{},backups:{}}));
   const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
     artifactStore:{list:()=>[],async releaseUploads(){}}};
   const storage={
     digest:async candidate=>files.get(candidate)??null,
+    read:async candidate=>({hash:files.get(candidate),data:Buffer.from(files.get(candidate)).toString('base64')}),
     workspace:async candidate=>f.copy.active===candidate?{modified:false}:null,
     busy:async candidate=>f.copy.active===candidate,
     close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
     names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
       .map(candidate=>candidate.slice(directory.length+1)).filter(name=>!name.includes('/')),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},
+    remove:async candidate=>{files.delete(candidate);},
   };
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
     actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
     endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app'},session,{
     browserTransport:new ExternalTransport(),packageCopy:{file,root:'/test-2/packages',storage},
   });
+  const client=new AgentClient({name:'package-copy-review',version:'1'});
   try{
+    const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);
+    await client.connect(clientTransport);
     const signal=new AbortController().signal;
-    const replaced=await bridge.packageCopy('replace-original',{confirmed:true},signal);
+    assert.deepEqual(await bridge.packageCopy('open',{path:draft},signal),{path:draft});
+    assert.equal(f.copy.active,draft);
+    const saved=await client.callTool({name:'dock_action_run',arguments:{
+      action_key:'package.save_checkpoint',parameters:{path:draft,conflict_policy:'replace'},operation_id:'review-save',
+    }});
+    const review=saved._meta?.packageCopyReview;
+    assert.equal(review?.copyPath,draft,JSON.stringify(saved));
+    assert.equal(Buffer.from(review.copy,'base64').toString(),'edited');
+    assert.equal(Buffer.from(review.original,'base64').toString(),'original');
+    const version=await bridge.packageCopy('save-version',{revision:review.revision},signal);
+    assert.deepEqual(await bridge.packageCopy('open',{path:version.path},signal),{path:version.path});
+    assert.equal(f.copy.active,version.path);
+    await bridge.packageCopy('undo-save',{path:version.path},signal);
+    assert.equal(files.has(version.path),false);
+    const replaced=await bridge.packageCopy('replace-original',{confirmed:true,revision:review.revision},signal);
     assert.equal(replaced.path,original);
     assert.equal(files.get(original),'edited');
     assert.equal(files.get(replaced.backupPath),'original');
     assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath},signal),{path:original});
     assert.equal(files.get(original),'original');
-    assert.deepEqual(f.copy.opened,[draft,replaced.backupPath]);
-  }finally{await bridge.close();}
+    assert.deepEqual(f.copy.opened,[draft,version.path,draft,replaced.backupPath]);
+  }finally{await client.close();await bridge.close();}
 });

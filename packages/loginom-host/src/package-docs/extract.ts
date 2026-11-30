@@ -1,5 +1,6 @@
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { DOMParser } from "@xmldom/xmldom"
+import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { basename, extname } from "node:path"
 
@@ -16,6 +17,54 @@ const portNames: Record<string, string> = {
 }
 
 export type PackageStructure = Awaited<ReturnType<typeof extractPackage>>
+
+export function reviewGraph(bytes: Uint8Array) {
+  return withPackageXml(bytes, async (xml, entries) => {
+    const nodes = new Map<string, { guid: string; label: string; x: number; y: number; settings: string }>()
+    const links = new Map<string, ReturnType<typeof linkEndpoints>[number]>()
+
+    function visit(root: Element | undefined, depth: number) {
+      if (!root || depth > 12) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+
+      for (const raw of items(child(root, "Nodes"))) {
+        const engine = child(child(raw, "Component"), "Engine")
+        const { guid, label, engine_type } = nodeIdentity(raw, engine)
+        const position = child(raw, "Position")
+        const x = Number(position?.getAttribute("Left") ?? 0)
+        const y = Number(position?.getAttribute("Top") ?? 0)
+
+        if (!guid || nodes.has(guid) || nodes.size >= 200 || !Number.isFinite(x) || !Number.isFinite(y))
+          throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+        const settings = createHash("sha256")
+          .update(Array.from(engine?.attributes ?? []).map(({ name, value }) => [name, value]).sort().flat().join("\0"))
+          .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
+          .digest("hex")
+        nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings })
+
+        if (engine_type === "TBGModelGenericComponentEngine")
+          visit(child(child(engine, "ModelUnit"), "WorkFlow"), depth + 1)
+      }
+
+      for (const link of linkEndpoints(root)) {
+        const key = JSON.stringify([link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid])
+
+        if (!link.source_node_guid || !link.target_node_guid || !link.source_port_guid || !link.target_port_guid ||
+            links.size >= 400 || links.has(key)) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+        links.set(key, link)
+      }
+    }
+
+    const units = unitPaths(await xml("PackageIndex.xml"), entries)
+
+    if (!units.length || units.length > 50) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+
+    for (const unit of units) visit(child(await xml(unit + "/Unit.xml"), "WorkFlow"), 0)
+
+    if ([...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
+      throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+    return { nodes, links }
+  }, 16 * 1024 * 1024)
+}
 
 export async function extractPackage(path: string) {
   return withPackageXml(await readFile(path), async (xml, entries) => {
@@ -283,21 +332,31 @@ type Workflow = {
   submodels: (Workflow & { label: string; guid: string; depth: number; path: string })[]
 }
 
+function linkEndpoints(root: Element | undefined) {
+  return [...items(child(root, "Links")), ...items(child(root, "ServiceLinks"))].flatMap((item) => {
+    const source = child(item, "SourcePort"), target = child(item, "TargetPort")
+    if (!source && !target) return []
+    return [{
+      source_node_guid: source?.getAttribute("NodeGuid") ?? "",
+      target_node_guid: target?.getAttribute("NodeGuid") ?? "",
+      source_port_guid: source?.getAttribute("PortGuid") ?? "",
+      target_port_guid: target?.getAttribute("PortGuid") ?? "",
+    }]
+  })
+}
+
 function workflow(root: Element | undefined, path: string, depth = 0): Workflow {
   const raw = items(child(root, "Nodes"))
   const workflow_nodes = raw.map((node) => nodeEntry(node, path, depth))
   const nodes = new Map(workflow_nodes.map((node) => [node.guid, node]))
   const portName = (node: ReturnType<typeof nodeEntry> | undefined, guid: string) =>
     node && [...node.input_ports, ...node.output_ports, ...node.service_input_ports, ...node.service_output_ports].find((port) => port.guid.toLowerCase() === guid.toLowerCase())?.display_name || portNames[guid.toLowerCase()] || ""
-  const links = [...items(child(root, "Links")), ...items(child(root, "ServiceLinks"))].flatMap((item) => {
-    const source = child(item, "SourcePort"), target = child(item, "TargetPort")
-    if (!source && !target) return []
-    const source_node_guid = source?.getAttribute("NodeGuid") ?? "", target_node_guid = target?.getAttribute("NodeGuid") ?? ""
-    const source_port_guid = source?.getAttribute("PortGuid") ?? "", target_port_guid = target?.getAttribute("PortGuid") ?? ""
+  const links = linkEndpoints(root).map((link) => {
+    const { source_node_guid, target_node_guid, source_port_guid, target_port_guid } = link
     const from = nodes.get(source_node_guid), to = nodes.get(target_node_guid)
     const source_port_name = portName(from, source_port_guid), target_port_name = portName(to, target_port_guid)
-    return [{ source_node_guid, source_port_guid, target_node_guid, target_port_guid, source_label: from?.label ?? "", target_label: to?.label ?? "",
-      source_port_name, target_port_name, readable: `${from?.label ?? source_node_guid}.${source_port_name || "?"} → ${to?.label ?? target_node_guid}.${target_port_name || "?"}` }]
+    return { ...link, source_label: from?.label ?? "", target_label: to?.label ?? "",
+      source_port_name, target_port_name, readable: `${from?.label ?? source_node_guid}.${source_port_name || "?"} → ${to?.label ?? target_node_guid}.${target_port_name || "?"}` }
   })
   const hierarchy = links.map((link) => ({ Source: nodes.get(link.source_node_guid)?.hierarchy_token ?? null, Target: nodes.get(link.target_node_guid)?.hierarchy_token ?? null }))
   const sources = new Set(hierarchy.map((link) => link.Source).filter(Boolean)), targets = new Set(hierarchy.map((link) => link.Target).filter(Boolean))

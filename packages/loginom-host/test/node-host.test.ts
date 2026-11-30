@@ -402,13 +402,14 @@ test("package recheck finds another conversation and reports incomplete observat
     await setPackages(packagePath, "present")
     await prepare(writer)
     const owned = { packagePath, kind: "other_conversation", sessionId: writer }
+    const revision = "a".repeat(64)
     await host.request("acquire", { run: reader, session: reader })
     try {
-      expect(await host.request("packageCopy", { run: reader, action: "discard" }))
+      expect(await host.request("packageCopy", { run: reader, action: "discard", revision }))
         .toEqual({ failure: { code: "not_applied", data: {} } })
-      expect(await host.request("packageCopy", { run: reader, action: "save-version" }))
+      expect(await host.request("packageCopy", { run: reader, action: "save-version", revision }))
         .toEqual({ failure: { code: "state_check_required", data: {} } })
-      expect(await host.request("packageCopy", {run:reader, action:"replace-original", confirmed:true}))
+      expect(await host.request("packageCopy", {run:reader, action:"replace-original", confirmed:true, revision}))
         .toEqual({failure:{code:"package_busy", data:{packagePath, kind:"other_conversation", sessionID:writer}}})
     } finally {
       await host.request("release", { run: reader })
@@ -427,7 +428,7 @@ test("package recheck finds another conversation and reports incomplete observat
       signal.abort()
       const result = await Promise.race([waiting, Bun.sleep(2_000).then(() => "missing interrupt")])
       expect(result).toEqual({ failure: { code: "state_check_required", data: {} } })
-      expect(await lease.packageCopy({ action: "discard" }, signal.signal))
+      expect(await lease.packageCopy({ action: "discard", revision }, signal.signal))
         .toEqual({ failure: { code: "not_applied", data: {} } })
     } finally {
       await lease.release()

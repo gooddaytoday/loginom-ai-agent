@@ -431,7 +431,10 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+      if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
+        throw Error("LOGINOM_REQUEST_INVALID")
+      if (["save-version", "replace-original", "discard"].includes(action) &&
+          (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)))
         throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller) throw Error("LOGINOM_CALL_BUSY")
       const controller = new AbortController()
@@ -447,14 +450,6 @@ async function handle(message) {
       } finally {
         state.controller = undefined
       }
-      return
-    }
-    if (message.operation === "packageAccess") {
-      const { observePackages } = await import("./package-access.mjs")
-      const page = state.windowPage
-      const binding = { origin: state.owner.origin, pathname: state.owner.pathname, account: state.owner.account }
-      const result = page ? await observePackages(page, binding, message.input?.packagePath) : null
-      send({ id: message.id, result })
       return
     }
     if (message.operation === "write-outcome.prepare") {

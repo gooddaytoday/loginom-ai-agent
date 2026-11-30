@@ -430,6 +430,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         const request = Schema.decodeUnknownSync(CopyRequest)(input)
         if (run.scope?.profile === "loginom-dashboard" || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
         if (run.dispatching || run.browserDispatching) throw Error("LOGINOM_CALL_BUSY")
+        if (request.action !== "open" && service.writes?.pending(run.chat).length) {
+          reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } })
+          return
+        }
         if (service.journal.pending().length) throw Error("LOGINOM_RECOVERY_REQUIRED")
         run.dispatching = true
         run.browserDispatching = true

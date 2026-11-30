@@ -93,6 +93,9 @@ async function fixture(t) {
       };
     },
   };
+  const originalWorkspace = storage.workspace;
+  let openCopy;
+  let modified = false;
   const runtime = () => createPackageCopy({
     file:join(directory, 'receipts.json'), root:'/user', storage,
     record: async event => events.push(event),
@@ -104,9 +107,50 @@ async function fixture(t) {
   assert.equal(copy, '/user/Копии агента/Продажи — правка агента.lgp');
   assert.equal(files.get(copy), files.get(original));
   files.set(copy, edited);
-  return {files, native, events, runtime, server, copy, storage, save};
+  return {files, native, events, runtime, server, copy, storage, save, review(dirty = false) {
+    openCopy = copy;
+    modified = dirty;
+    storage.workspace = path => path === openCopy ? Promise.resolve({modified}) : originalWorkspace(path);
+    return server.execute('review', {path:copy});
+  }};
 }
 
+test('the confirmed revision refuses another client’s save or dirty edit without writing the original', async t => {
+  const {files, copy, server, runtime, events, review} = await fixture(t);
+  const report = await review();
+  assert.equal(Buffer.from(report.copy, 'base64').toString(), edited);
+  assert.equal(Buffer.from(report.original, 'base64').toString(), 'original package');
+  assert.equal(report.copyPath, copy);
+  assert.match(report.revision, /^[a-f0-9]{64}$/);
+  const confirmed = {confirmed:true, revision:report.revision};
+
+  files.set(copy, 'new revision from the other client');
+  await assert.rejects(runtime().execute('replace-original', confirmed), {code:'copy_changed'});
+  await assert.rejects(runtime().execute('save-version', confirmed), {code:'copy_changed'});
+  await assert.rejects(runtime().execute('discard', confirmed), {code:'copy_changed'});
+  files.set(copy, edited);
+  assert.equal(await review(true), null);
+  await assert.rejects(runtime().execute('replace-original', confirmed), {code:'copy_changed'});
+  await review();
+  files.set(original, 'concurrent original');
+  assert.equal(await review(), null);
+  await assert.rejects(runtime().execute('replace-original', confirmed), {code:'copy_changed'});
+  assert.equal(files.get(original), 'concurrent original');
+  assert.equal(files.has(backupPath), false);
+  assert.equal(events.some(event => event.action === 'replace-original'), false);
+});
+
+test('the reviewed revision can save and open only its own packages', async t => {
+  const {server, review, copy, files} = await fixture(t);
+  const {revision} = await review();
+  assert.equal((await server.execute('save-version', {revision})).path, firstVersion);
+  assert.equal(files.get(firstVersion), edited);
+  assert.deepEqual(await server.execute('open', {path:firstVersion}), {path:firstVersion});
+  assert.deepEqual(await server.execute('open', {path:copy}), {path:copy});
+  const foreign = '/user/Another.lgp';
+  files.set(foreign, 'unrelated');
+  await assert.rejects(server.execute('open', {path:foreign}), {code:'copy_missing'});
+});
 test('save-version chooses v3, deduplicates calls and can undo only the owned version', async t => {
   const {files, server, runtime, copy} = await fixture(t);
   files.set('/user/Продажи — v1.lgp', 'v1');

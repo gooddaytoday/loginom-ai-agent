@@ -2,10 +2,12 @@ import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
 import { PackagePath } from "./package-access"
 
+export const CopyRevision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
 export const CopyRequest = Schema.Union([
-  Schema.Struct({ action: Schema.Literals(["save-version", "discard"]) }),
+  Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), revision: CopyRevision }),
+  Schema.Struct({ action: Schema.Literal("open"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("undo-save"), path: PackagePath }),
-  Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true) }),
+  Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), revision: CopyRevision }),
   Schema.Struct({ action: Schema.Literal("restore-previous"), backupPath: PackagePath }),
 ])
 export type CopyRequest = typeof CopyRequest.Type
@@ -25,7 +27,7 @@ export const CopyEmpty = Schema.Struct({})
 const CopyFailures = Schema.Union([
   Schema.Struct({ code: Schema.Literal("package_busy"), data: CopyBusy }),
   Schema.Struct({ code: Schema.Literal("path_exists"), data: CopyExists }),
-  Schema.Struct({ code: Schema.Literals(["access_denied", "copy_missing", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
+  Schema.Struct({ code: Schema.Literals(["access_denied", "copy_missing", "copy_changed", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
 ])
 export const CopyReply = Schema.Union([
   Schema.Struct({ output: Schema.Unknown }),

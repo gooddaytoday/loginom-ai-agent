@@ -1,5 +1,12 @@
 import {
-  CopyBusy, CopyEmpty, CopyExists, CopyReplacement, CopyReply, CopyRestore, CopyVersion,
+  CopyBusy,
+  CopyEmpty,
+  CopyExists,
+  CopyReplacement,
+  CopyReply,
+  CopyRestore,
+  CopyRevision,
+  CopyVersion,
   type CopyRequest,
 } from "@loginom-ai-agent/loginom-host/package-copy"
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
@@ -9,15 +16,19 @@ import { SessionID } from "@opencode/schema/session-id"
 import { Option, Schema } from "effect"
 import { ServiceHost } from "./host"
 import { visiblePackageAccess } from "./package-access"
+import { showWindow } from "./browser-window"
 
 const standard = Schema.toStandardSchemaV1
 const empty = standard(CopyEmpty)
-const session = standard(Schema.Struct({ sessionID: SessionID }))
+const target = { sessionID: SessionID }
+const reviewed = { ...target, revision: CopyRevision }
+const session = standard(Schema.Struct(reviewed))
 const errors = {
   package_busy: standard(CopyBusy),
   path_exists: standard(CopyExists),
   access_denied: empty,
   copy_missing: empty,
+  copy_changed: empty,
   not_applied: empty,
   package_too_large: empty,
   state_check_required: empty,
@@ -26,9 +37,10 @@ const rpc = {
   id: "loginom.package-copy",
   methods: {
     "save-version": { input: session, output: standard(CopyVersion), errors },
+    open: { input: standard(Schema.Struct({ ...target, path: PackagePath })), output: standard(CopyRestore), errors },
     "undo-save": { input: standard(Schema.Struct({ sessionID: SessionID, path: PackagePath })), output: empty, errors },
     "replace-original": {
-      input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true) })),
+      input: standard(Schema.Struct({ ...reviewed, confirmed: Schema.Literal(true) })),
       output: standard(CopyReplacement),
       errors,
     },
@@ -44,28 +56,38 @@ const rpc = {
 
 const unknownState = "Нужно проверить состояние пакета перед повтором операции."
 
-export function registerPackageCopy(
-  ctx: Plugin.Context,
-  permitted: (sessionID: SessionID) => Promise<boolean>,
-) {
+export function registerPackageCopy(ctx: Plugin.Context, permitted: (sessionID: SessionID) => Promise<boolean>) {
   async function execute<S extends typeof CopyVersion | typeof CopyEmpty | typeof CopyReplacement | typeof CopyRestore>(
     sessionID: SessionID,
     request: CopyRequest,
     schema: S,
     call: RpcCallContext<typeof rpc.methods.discard>,
   ) {
-    await ctx.session.get({ sessionID })
-    if (!await permitted(sessionID)) return call.error("access_denied", "Нет прав для изменения пакета.", {})
+    const session = await ctx.session.get({ sessionID })
+    if (
+      session.location.directory !== ctx.location.directory ||
+      session.projectID !== ctx.location.project.id ||
+      (request.action !== "open" && !(await permitted(sessionID)))
+    )
+      return call.error("access_denied", "Нет прав для доступа к пакету.", {})
     if (call.signal.aborted) return call.error("not_applied", "Операция отменена до запуска.", {})
     const lease = await ServiceHost.acquire(sessionID).catch(() => undefined)
     if (!lease) return call.error("not_applied", "Окно Loginom недоступно. Операция не запущена.", {})
-    const result = await lease.packageCopy(request, call.signal).then(Schema.decodeUnknownOption(CopyReply))
+    const result = await lease
+      .packageCopy(request, call.signal)
+      .then(Schema.decodeUnknownOption(CopyReply))
       .catch(() => Option.none())
       .finally(() => ServiceHost.release(lease))
     if (Option.isNone(result)) return call.error("state_check_required", unknownState, {})
     if ("output" in result.value) {
       const output = Schema.decodeUnknownOption(schema)(result.value.output)
-      return Option.isSome(output) ? output.value : call.error("state_check_required", unknownState, {})
+      if (Option.isNone(output)) return call.error("state_check_required", unknownState, {})
+      if (request.action === "open") {
+        const shown = await showWindow(sessionID).catch(() => "no-window")
+        if (shown !== "focused" && shown !== "taskbar")
+          return call.error("not_applied", "Видимое окно Loginom недоступно.", {})
+      }
+      return output.value
     }
     const { code, data } = result.value.failure
     switch (code) {
@@ -75,28 +97,54 @@ export function registerPackageCopy(
           { packagePath: data.packagePath, kind: data.kind, sessionId: data.sessionID },
           (id) => ctx.session.get({ sessionID: id }),
         )
-        const visible = access?.kind === "other_conversation"
-          ? data
-          : { packagePath: data.packagePath, kind: "read_only", lockMarker: "unknown" } as const
+        const visible =
+          access?.kind === "other_conversation"
+            ? data
+            : ({ packagePath: data.packagePath, kind: "read_only", lockMarker: "unknown" } as const)
         return call.error("package_busy", "Пакет занят.", visible)
       }
-      case "path_exists": return call.error(code, "Пакет с таким именем уже существует.", data)
-      case "access_denied": return call.error(code, "Нет прав для изменения пакета.", {})
-      case "copy_missing": return call.error(code, "Копия пакета не найдена.", {})
-      case "not_applied": return call.error(code, "Операция не применена. Проверьте доступность пакета и его текущую версию.", {})
-      case "package_too_large": return call.error(code, "Копирование поддерживает пакеты размером до 32 МиБ.", {})
-      case "state_check_required": return call.error(code, unknownState, {})
+      case "path_exists":
+        return call.error(code, "Пакет с таким именем уже существует.", data)
+      case "access_denied":
+        return call.error(code, "Нет прав для изменения пакета.", {})
+      case "copy_missing":
+        return call.error(code, "Копия пакета не найдена.", {})
+      case "copy_changed":
+        return call.error(code, "Пакет изменился после сверки карточки.", {})
+      case "not_applied":
+        return call.error(code, "Операция не применена. Проверьте доступность пакета и его текущую версию.", {})
+      case "package_too_large":
+        return call.error(code, "Копирование поддерживает пакеты размером до 32 МиБ.", {})
+      case "state_check_required":
+        return call.error(code, unknownState, {})
     }
   }
   return ctx.rpc.register(rpc, {
-    "save-version": ({ sessionID }, call) => execute(sessionID, { action: "save-version" }, CopyVersion, call),
+    "save-version": ({ sessionID, revision }, call) =>
+      execute(sessionID, { action: "save-version", revision }, CopyVersion, call),
+    open: ({ sessionID, path }, call) => execute(sessionID, { action: "open", path }, CopyRestore, call),
     "undo-save": ({ sessionID, path }, call) => execute(sessionID, { action: "undo-save", path }, CopyEmpty, call),
-    "replace-original": ({ sessionID, confirmed }, call) => execute(sessionID, {
-      action: "replace-original", confirmed,
-    }, CopyReplacement, call),
-    "restore-previous": ({ sessionID, backupPath }, call) => execute(sessionID, {
-      action: "restore-previous", backupPath,
-    }, CopyRestore, call),
-    discard: ({ sessionID }, call) => execute(sessionID, { action: "discard" }, CopyEmpty, call),
+    "replace-original": ({ sessionID, confirmed, revision }, call) =>
+      execute(
+        sessionID,
+        {
+          action: "replace-original",
+          confirmed,
+          revision,
+        },
+        CopyReplacement,
+        call,
+      ),
+    "restore-previous": ({ sessionID, backupPath }, call) =>
+      execute(
+        sessionID,
+        {
+          action: "restore-previous",
+          backupPath,
+        },
+        CopyRestore,
+        call,
+      ),
+    discard: ({ sessionID, revision }, call) => execute(sessionID, { action: "discard", revision }, CopyEmpty, call),
   })
 }
