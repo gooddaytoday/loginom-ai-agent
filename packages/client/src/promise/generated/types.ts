@@ -4832,6 +4832,7 @@ export type ExperimentalProjectForgetInput = {
   readonly projectID: string
   readonly includeVisible?: boolean | undefined
   readonly emptyDirectory?: string | undefined
+  readonly expectedCreatedAt?: number | undefined
 }
 
 export type ExperimentalProjectForgetOutput = void

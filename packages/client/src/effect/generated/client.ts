@@ -1757,7 +1757,11 @@ const EndpointExperimentalProjectForget =
     preserveEffect<ExperimentalProjectForgetOutput>()(
       raw["project.experimental.forget"]({
         params: { projectID: input["projectID"] },
-        query: { includeVisible: input["includeVisible"], emptyDirectory: input["emptyDirectory"] },
+        query: {
+          includeVisible: input["includeVisible"],
+          emptyDirectory: input["emptyDirectory"],
+          expectedCreatedAt: input["expectedCreatedAt"],
+        },
       }).pipe(Effect.mapError(mapClientError)),
     )
 

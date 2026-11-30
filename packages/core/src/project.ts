@@ -15,7 +15,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import type { Project as ProjectContract } from "@opencode/schema/project"
-import { ProjectTable, upsertProject } from "./project/sql.js"
+import { forgottenProjectGenerationKey, ProjectTable, upsertProject } from "./project/sql.js"
 import { ProjectIcon } from "./project/icon.js"
 import { SessionTable } from "./session/sql.js"
 import { WorktreeTable } from "./worktree/sql.js"
@@ -96,7 +96,7 @@ export interface ActivateOptions {
   readonly forkIn?: Scope.Scope
 }
 
-type ForgetOptions = { includeVisible?: boolean; emptyDirectory?: AbsolutePath }
+type ForgetOptions = { includeVisible?: boolean; emptyDirectory?: AbsolutePath; expectedCreatedAt?: number }
 
 const directoryLocks = KeyedMutex.makeUnsafe<string>()
 const directoryKey = (directory: AbsolutePath) => process.platform === "win32" ? directory.toLowerCase() : directory
@@ -106,26 +106,42 @@ export function wasRolledBack(directory: AbsolutePath) {
   return KV.Service.use((kv) => kv.get(rollbackKey(directory)).pipe(Effect.map((value) => value === true)))
 }
 
-function canonicalDirectory(fs: FSUtil.Interface, directory: string, remainingLinks = 40): Effect.Effect<string, FSUtil.Error> {
-  const parent = path.dirname(directory)
-  return fs.realPath(directory).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound" && parent !== directory && remainingLinks > 0,
-      () =>
-        fs.readLink(directory).pipe(
-          Effect.matchEffect({
-            onFailure: () => fs.resolve(parent).pipe(Effect.map((resolved) => path.join(resolved, path.basename(directory)))),
-            onSuccess: (target) =>
-              fs.resolve(parent).pipe(
-                Effect.flatMap((resolved) =>
-                  canonicalDirectory(fs, path.resolve(resolved, FSUtil.windowsPath(target)), remainingLinks - 1),
-                ),
-              ),
-          }),
-        ),
-    ),
-  )
-}
+const canonicalDirectory = Effect.fnUntraced(function* (fs: FSUtil.Interface, directory: string) {
+  const separators = process.platform === "win32" ? /[/\\]/ : "/"
+  let resolved = path.parse(directory).root
+  const pending = directory.slice(resolved.length).split(separators)
+
+  if (!pending.includes("..") && (process.versions.bun || process.platform === "win32")) {
+    const existing = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+    if (existing) return existing
+  }
+
+  let links = 0
+
+  while (pending.length) {
+    const segment = pending.shift()
+    if (!segment || segment === ".") continue
+    if (segment === "..") {
+      resolved = path.dirname(resolved)
+      continue
+    }
+
+    const entry = path.join(resolved, segment)
+    const link = yield* fs.readLink(entry).pipe(Effect.orElseSucceed(() => undefined))
+    if (!link) {
+      resolved = entry
+      continue
+    }
+
+    if (++links > 40) return path.normalize(directory)
+    const target = FSUtil.windowsPath(link)
+    const root = path.parse(target).root
+    if (path.isAbsolute(target)) resolved = root
+    pending.unshift(...target.slice(root.length).split(separators))
+  }
+
+  return resolved
+})
 
 export function withDirectory<A, E, R>(
   directory: AbsolutePath,
@@ -133,11 +149,9 @@ export function withDirectory<A, E, R>(
 ) {
   return FSUtil.Service.use((fs) =>
     Effect.gen(function* () {
-      const absolute = AbsolutePath.make(path.resolve(FSUtil.windowsPath(directory)))
-      const canonical = yield* canonicalDirectory(fs, absolute).pipe(
-        Effect.map(AbsolutePath.make),
-        Effect.orElseSucceed(() => absolute),
-      )
+      const input = FSUtil.windowsPath(directory)
+      const absolute = path.isAbsolute(input) ? input : path.resolve(input)
+      const canonical = AbsolutePath.make(yield* canonicalDirectory(fs, absolute))
       return yield* directoryLocks.withLock(directoryKey(canonical))(Effect.suspend(() => use(canonical)))
     }),
   )
@@ -598,25 +612,33 @@ const layer = Layer.effect(
       options?: ForgetOptions,
       removeEmpty?: (directory: AbsolutePath) => Effect.Effect<void, "not removed">,
     ) {
+      const expectedCreatedAt = options?.expectedCreatedAt
       const filter = and(
         eq(ProjectTable.id, id),
         ne(ProjectTable.id, ID.global),
         or(eq(ProjectTable.hidden, true), options?.includeVisible ? isNull(ProjectTable.vcs) : undefined),
+        expectedCreatedAt === undefined ? undefined : eq(ProjectTable.time_created, expectedCreatedAt),
       )
       const unused = notExists(db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.project_id, id)))
       const emptyDirectory = options?.emptyDirectory
       if (emptyDirectory) {
-        if (!removeEmpty) return
+        if (!removeEmpty || expectedCreatedAt === undefined) return
         yield* directoryLocks.withLock(directoryKey(emptyDirectory))(
           db.transaction(
             (tx) =>
               Effect.gen(function* () {
                 const row = yield* tx
                   .delete(ProjectTable)
-                  .where(and(filter, unused, eq(ProjectTable.worktree, emptyDirectory), isNull(ProjectTable.vcs)))
-                  .returning({ directory: ProjectTable.worktree })
+                  .where(and(
+                    filter,
+                    unused,
+                    eq(ProjectTable.worktree, emptyDirectory),
+                    isNull(ProjectTable.vcs),
+                  ))
+                  .returning({ directory: ProjectTable.worktree, generation: ProjectTable.time_created })
                   .get()
                 if (!row) return
+                yield* kv.set(forgottenProjectGenerationKey(id), row.generation)
                 yield* kv.set(rollbackKey(row.directory), true)
                 if (!(yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true)))) return
                 if ((yield* fs.resolve(row.directory)) !== row.directory) return yield* Effect.fail("not removed" as const)
@@ -633,16 +655,23 @@ const layer = Layer.effect(
       }
 
       const row = yield* db
-        .select({ directory: ProjectTable.worktree })
+        .select({ directory: ProjectTable.worktree, generation: ProjectTable.time_created })
         .from(ProjectTable)
         .where(filter)
         .get()
         .pipe(Effect.orDie)
       if (!row || (yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true)))) return
       yield* db
-        .delete(ProjectTable)
-        .where(and(filter, eq(ProjectTable.worktree, row.directory), unused))
-        .run()
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const deleted = yield* tx
+              .delete(ProjectTable)
+              .where(and(filter, eq(ProjectTable.worktree, row.directory), eq(ProjectTable.time_created, row.generation), unused))
+              .returning({ generation: ProjectTable.time_created })
+              .get()
+            if (deleted) yield* kv.set(forgottenProjectGenerationKey(id), deleted.generation)
+          }),
+        )
         .pipe(Effect.orDie)
     })
 

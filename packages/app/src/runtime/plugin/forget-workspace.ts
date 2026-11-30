@@ -21,7 +21,12 @@ export function forgetWorkspace(projects: OpenCodeClient["experimental"]["projec
 
     target = project
     await projects.forget(
-      { projectID: project.id, emptyDirectory: project.canonical, includeVisible: hiddenOnly ? undefined : true },
+      {
+        projectID: project.id,
+        emptyDirectory: project.canonical,
+        expectedCreatedAt: project.time.created,
+        includeVisible: hiddenOnly ? undefined : true,
+      },
       { signal },
     )
 

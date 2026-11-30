@@ -1758,7 +1758,11 @@ export function make(options: ClientOptions) {
             {
               method: "DELETE",
               path: `/api/experimental/project/${encodeURIComponent(input.projectID)}`,
-              query: { includeVisible: input["includeVisible"], emptyDirectory: input["emptyDirectory"] },
+              query: {
+                includeVisible: input["includeVisible"],
+                emptyDirectory: input["emptyDirectory"],
+                expectedCreatedAt: input["expectedCreatedAt"],
+              },
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,

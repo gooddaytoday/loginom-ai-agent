@@ -13771,6 +13771,19 @@
               "$ref": "#/components/schemas/AbsolutePath"
             },
             "required": false
+          },
+          {
+            "name": "expectedCreatedAt",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "The project's time.created in milliseconds. Required with emptyDirectory."
+            },
+            "required": false
           }
         ],
         "security": [],
@@ -13799,7 +13812,7 @@
             }
           }
         },
-        "description": "Forget a hidden project with no directory or sessions. An exact emptyDirectory also permits removing a matching empty directory and its non-VCS project record together. Set includeVisible=true to include non-VCS visible projects. Experimental: may change without compatibility guarantees.",
+        "description": "Forget a hidden project with no directory or sessions. An exact emptyDirectory and matching expectedCreatedAt also permit removing an empty directory and its non-VCS project record together. A stale generation changes nothing. Set includeVisible=true to include non-VCS visible projects. Experimental: may change without compatibility guarantees.",
         "summary": "Forget a project without sessions"
       }
     },

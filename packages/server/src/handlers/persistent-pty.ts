@@ -46,15 +46,15 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           project.register(ctx.payload).pipe(Effect.mapError(({ message }) => new InvalidRequestError({ message }))),
         ),
       )
-      .handle("project.experimental.forget", (ctx) =>
-        Project.Service.use((project) =>
+      .handle("project.experimental.forget", (ctx) => {
+        if (ctx.query.emptyDirectory !== undefined && ctx.query.expectedCreatedAt === undefined)
+          return Effect.fail(new InvalidRequestError({ message: "expectedCreatedAt is required with emptyDirectory" }))
+        return Project.Service.use((project) =>
           project.forget(ctx.params.projectID, ctx.query, (directory) =>
             Effect.tryPromise({ try: () => rmdir(directory), catch: () => "not removed" as const }),
           ),
-        ).pipe(
-          Effect.as(HttpApiSchema.NoContent.make()),
-        ),
-      )
+        ).pipe(Effect.as(HttpApiSchema.NoContent.make()))
+      })
       .handle("artifacts.providers", (ctx) => artifact.providers(ctx.query, ctx.request))
       .handle("artifacts.list", (ctx) => artifact.list(ctx.query, ctx.request))
       .handle("artifacts.create", (ctx) => artifact.create(ctx.query, ctx.payload, ctx.request))

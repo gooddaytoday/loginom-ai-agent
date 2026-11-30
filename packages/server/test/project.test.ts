@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, spyOn } from "bun:test"
 import { ClientError, OpenCode } from "@opencode/client/promise"
 import { Session } from "@opencode/schema/session"
 import assert from "node:assert/strict"
@@ -204,6 +204,59 @@ it.live("cancelled projects retain their directory until an interrupted HTTP rol
   }),
 )
 
+it.live("a delayed rollback cannot remove a new project with the same ID and directory", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-stale-rollback-")))
+    const directory = path.join(tmp.path, "reports")
+    const server = yield* serveRoutes({
+      database: { path: ":memory:" },
+      config: { directory: path.join(tmp.path, "config") },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+
+    yield* Effect.promise(async () => {
+      let delayed: string | undefined
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign(
+          async (input: string | URL | Request, init?: RequestInit) => {
+            const request = new Request(input, init)
+            if (request.method === "DELETE" && !delayed) {
+              delayed = request.url
+              throw new Error("The first request is still in transit")
+            }
+            return server.handler(request)
+          },
+          { preconnect: fetch.preconnect },
+        ),
+      })
+      await mkdir(directory)
+      const original = await client.experimental.project.register({ directory, name: "Reports" })
+      expect(await forgetWorkspace(client.experimental.project, directory, false)).toBe(true)
+      await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
+      assert(delayed)
+
+      await mkdir(directory)
+      const clock = spyOn(Date, "now").mockReturnValue(original.time.created)
+      const replacement = await client.experimental.project
+        .register({ directory, name: "Reports" })
+        .finally(() => clock.mockRestore())
+
+      expect(replacement.id).toBe(original.id)
+      const stale = await server.fetch(delayed, { method: "DELETE" })
+      expect(stale.status).toBe(204)
+      expect(await client.project.list()).toContainEqual(replacement)
+      expect((await stat(directory)).isDirectory()).toBe(true)
+      expect(replacement.time.created).toBeGreaterThan(original.time.created)
+      const unguarded = new URL(delayed)
+      unguarded.searchParams.delete("expectedCreatedAt")
+      expect((await server.fetch(unguarded, { method: "DELETE" })).status).toBe(400)
+      expect((await stat(directory)).isDirectory()).toBe(true)
+    })
+  }),
+)
+
 it.live("a session racing the cancellation either keeps its workspace or is not created", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-cancel-race-")))
@@ -218,22 +271,30 @@ it.live("a session racing the cancellation either keeps its workspace or is not 
     })
 
     yield* Effect.promise(async () => {
-      for (const timing of ["before", "after", "direct-link", "chained-link"] as const) {
+      for (const timing of ["before", "after", "direct-link", "chained-link", "dot-dot-link"] as const) {
+        if (timing === "dot-dot-link" && process.platform === "win32") continue
         const directory = await folders.project(timing)
         const linked = path.join(tmp.path, `alias-${timing}`)
-        const leafLink = timing === "direct-link" || timing === "chained-link"
-        if (leafLink) {
+        const leafLink = timing !== "before" && timing !== "after"
+        if (timing === "dot-dot-link") {
+          const nested = path.join(path.dirname(directory), "nested")
+          await mkdir(nested)
+          await mkdir(path.join(tmp.path, path.basename(directory)))
+          await symlink(nested, path.join(tmp.path, "hop"), "dir")
+          await symlink(`hop/../${path.basename(directory)}`, linked, "dir")
+          expect(await realpath(linked)).toBe(directory)
+        } else if (leafLink) {
           const target = timing === "chained-link" ? `${linked}-intermediate` : directory
           if (target !== directory) await symlink(directory, target, "junction")
           await symlink(process.platform === "win32" ? target : path.relative(tmp.path, target), linked, "junction")
         }
         const location = leafLink ? linked : path.join(alias, path.relative(tmp.path, directory))
         const id = Session.ID.create()
-        const create = () =>
+        const create = (workspace = location) =>
           server.fetch("http://opencode.local/api/session", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id, location: { directory: location } }),
+            body: JSON.stringify({ id, location: { directory: workspace } }),
           })
         let created: Response | undefined
         const client = OpenCode.make({
@@ -266,6 +327,8 @@ it.live("a session racing the cancellation either keeps its workspace or is not 
           expect((await stat(directory)).isDirectory()).toBe(true)
         } else {
           expect(created?.status).toBe(404)
+          if (timing === "dot-dot-link")
+            expect((await create(`${tmp.path}/hop/../${path.basename(directory)}`)).status).toBe(404)
           expect(persisted.status).toBe(404)
           await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
           await mkdir(directory)

@@ -1,8 +1,9 @@
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
-import { isNotNull, isNull, ne, or } from "drizzle-orm"
+import { isNotNull, isNull, ne, or, sql } from "drizzle-orm"
 import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
 import { absoluteArrayColumn, absoluteColumn } from "../database/path.js"
 import { Timestamps } from "../database/schema.sql.js"
+import { KVTable } from "../kv/sql.js"
 import type { AbsolutePath } from "../schema.js"
 import { ProjectSchema } from "./schema.js"
 
@@ -47,15 +48,20 @@ export const ProjectDirectoryTable = sqliteTable(
   (table) => [primaryKey({ columns: [table.project_id, table.directory] })],
 )
 
+export const forgottenProjectGenerationKey = (id: ProjectSchema.ID) => `project:forgotten-generation:${id}`
+
 export function upsertProject(
   db: DatabaseClient | Transaction,
   project: { readonly id: ProjectSchema.ID; readonly canonical: AbsolutePath; readonly vcs?: ProjectSchema.Vcs },
   metadata?: { readonly name?: string; readonly hidden?: boolean },
 ) {
   const vcs = project.vcs?.type
+  const generation = sql<number>`max(${Date.now()}, coalesce((
+    select cast(${KVTable.value} as integer) from ${KVTable} where ${KVTable.key} = ${forgottenProjectGenerationKey(project.id)}
+  ) + 1, 0))`
   return db
     .insert(ProjectTable)
-    .values({ id: project.id, worktree: project.canonical, vcs, sandboxes: [], ...metadata })
+    .values({ id: project.id, worktree: project.canonical, vcs, sandboxes: [], time_created: generation, ...metadata })
     .onConflictDoUpdate({
       target: ProjectTable.id,
       set: { vcs: vcs ?? null, ...metadata },

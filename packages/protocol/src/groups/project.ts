@@ -1,5 +1,5 @@
 import { Project } from "@opencode/schema/project"
-import { AbsolutePath } from "@opencode/schema/schema"
+import { AbsolutePath, NonNegativeInt } from "@opencode/schema/schema"
 import { Schema, SchemaGetter, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { InvalidRequestError, ProjectNotFoundError } from "../errors.js"
@@ -76,14 +76,18 @@ export const ExperimentalProjectEndpoints = [
     query: Schema.Struct({
       includeVisible: BooleanFromString.pipe(Schema.optional),
       emptyDirectory: AbsolutePath.pipe(Schema.optional),
+      expectedCreatedAt: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt), Schema.optional).annotate({
+        description: "The project's time.created in milliseconds. Required with emptyDirectory.",
+      }),
     }),
     success: HttpApiSchema.NoContent,
+    error: InvalidRequestError,
   }).annotateMerge(
     OpenApi.annotations({
       identifier: "experimental.project.forget",
       summary: "Forget a project without sessions",
       description:
-        "Forget a hidden project with no directory or sessions. An exact emptyDirectory also permits removing a matching empty directory and its non-VCS project record together. Set includeVisible=true to include non-VCS visible projects. Experimental: may change without compatibility guarantees.",
+        "Forget a hidden project with no directory or sessions. An exact emptyDirectory and matching expectedCreatedAt also permit removing an empty directory and its non-VCS project record together. A stale generation changes nothing. Set includeVisible=true to include non-VCS visible projects. Experimental: may change without compatibility guarantees.",
     }),
   ),
 ] as const
