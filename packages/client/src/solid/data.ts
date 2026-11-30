@@ -1246,6 +1246,7 @@ export function createData(config: CreateDataInput) {
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "idle",
+          metadata: event.metadata,
           outcome:
             event.type === "session.execution.succeeded"
               ? "succeeded"

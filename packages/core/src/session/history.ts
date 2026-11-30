@@ -384,15 +384,21 @@ export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistan
   return yield* decodeMessageRows(db, rows)
 })
 
-/** Whether the unfinished claim crossed its first input or model boundary before recovery. */
-export const hasExecutionProgress = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+/** Start of the execution claim, retained across resumption. */
+export const executionStartedAt = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
   const claim = yield* db
     .select({ started: SessionTable.time_suspended })
     .from(SessionTable)
     .where(eq(SessionTable.id, sessionID))
     .get()
     .pipe(Effect.orDie)
-  if (claim?.started == null) return false
+  return claim?.started ?? undefined
+})
+
+/** Whether the unfinished claim crossed its first input or model boundary before recovery. */
+export const hasExecutionProgress = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const started = yield* executionStartedAt(db, sessionID)
+  if (started === undefined) return false
 
   const previousIdle = db
     .select({ seq: SessionMessageTable.seq })
@@ -408,7 +414,7 @@ export const hasExecutionProgress = Effect.fnUntraced(function* (db: DatabaseSer
     .where(
       and(
         eq(SessionMessageTable.session_id, sessionID),
-        gte(SessionMessageTable.time_created, claim.started),
+        gte(SessionMessageTable.time_created, started),
         gt(SessionMessageTable.seq, sql<number>`coalesce((${previousIdle}), -1)`),
         or(
           inArray(SessionMessageTable.type, ["user", "assistant"]),

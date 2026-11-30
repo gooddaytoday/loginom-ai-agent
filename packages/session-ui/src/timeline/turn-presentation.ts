@@ -10,15 +10,17 @@ type Presentation = { kind: "plan" } | { kind: "summary"; summarizedPartIDs: Rea
 export function createTurnPresentationProjection(input: {
   base: Projection
   presentation: (id: string) => Presentation | undefined
+  summaryOwner: (id: string) => string
   open: (id: string) => boolean
   setOpen: (id: string, open: boolean) => void
 }) {
   const base = input.base
 
   const hiddenRefs = (row: TimelineRow.AssistantPart) => {
-    const presentation = input.presentation(row.userMessageID)
+    const owner = input.summaryOwner(row.userMessageID)
+    const presentation = input.presentation(owner)
 
-    if (presentation?.kind !== "summary" || input.open(row.userMessageID) || row.group.type === "file") return []
+    if (presentation?.kind !== "summary" || input.open(owner) || row.group.type === "file") return []
 
     const refs = row.group.type === "part" ? [row.group.ref] : row.group.refs
 
@@ -98,7 +100,7 @@ export function createTurnPresentationProjection(input: {
     revealActivity(matches: (ref: PartRef) => boolean) {
       const row = base.rows().find((row) => Predicate.isTagged(row, "AssistantPart") && hiddenRefs(row).some(matches))
 
-      if (row) input.setOpen(row.userMessageID, true)
+      if (row) input.setOpen(input.summaryOwner(row.userMessageID), true)
     },
   }
 }

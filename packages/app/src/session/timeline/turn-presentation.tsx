@@ -1,4 +1,6 @@
+import { Option, Schema } from "effect"
 import { createMemo, For, type Accessor } from "solid-js"
+import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { timelinePreset, type TimelineDetail } from "@opencode/session-ui/timeline/detail"
 import { TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { createTurnPresentationProjection } from "@opencode/session-ui/timeline/turn-presentation"
@@ -9,6 +11,8 @@ import { usePluginHost } from "@/runtime/plugin/host"
 import { sessionTodos } from "../composer/todos"
 import type { TimelineSessionSource } from "./controller"
 import type { createTimelineProjection } from "./projection"
+
+const decodeExecutionStart = Schema.decodeUnknownOption(Schema.Number.check(Schema.isFinite()))
 
 export type TurnDisclosure = {
   open: (id: string) => boolean
@@ -34,73 +38,109 @@ export function createTurnPresentation(
   const descriptions = createMemo(() => {
     const entries = host.items(TurnPresentation)
     const views = new Map<string, TurnPresentationValue>()
+    const summaryOwners = new Map<string, string>()
 
-    if (!entries.length) return views
+    if (!entries.length) return { views, summaryOwners }
 
-    const transcript = [...base.messageByID().values()]
-    const legacy = SessionTurn.legacy(transcript)
-    const phases = base.turnPhaseByID()
-
-    // A delivered steer opens a new display segment inside the same execution. Only the next idle marker can settle
-    // its preceding steps. For legacy histories, use the idle status or the start of the first recorded execution.
-    const completed = new Map<string, number>()
-    const busySince = legacy ? session.info()?.time.busy : undefined
-    let succeeded = legacy && busySince === undefined && session.status().type === "idle"
-
-    for (let index = transcript.length - 1; index >= 0; index--) {
-      const message = transcript[index]
-
-      if (message.type === "idle") succeeded = message.outcome === "succeeded"
-
-      if (message.type !== "assistant" || message.time.completed === undefined) continue
-
-      if (succeeded || (busySince !== undefined && message.time.completed < busySince)) completed.set(message.id, index)
-    }
-
-    for (const [id, messages] of base.assistantMessagesByParent()) {
-      if (base.messageByID().get(id)?.type !== "user") continue
-
-      const phase = phases.get(id)?.status
-      const last = messages.at(-1)
-      const completedIndex = last ? completed.get(last.id) : undefined
-
-      let input: TurnPresentationInput
-
-      if (phase === "working" || phase === "thinking" || phase === "retrying") {
-        input = { phase: "working", messages, todos: sessionTodos(messages) }
-      } else if (phase === "idle" && last && completedIndex !== undefined) {
-        input = {
-          phase: "completed",
-          messages,
-          durationMs: SessionTurn.duration(transcript, last, { legacy, index: completedIndex }),
-        }
-      } else {
-        continue
-      }
-
+    const describe = (id: string, input: TurnPresentationInput) => {
       for (const entry of entries) {
         try {
           const value = entry.value.describe(input)
 
           if (!value) continue
           views.set(id, value)
-          break
+
+          return value
         } catch (error) {
           queueMicrotask(() => host.fail(entry.plugin, error))
         }
       }
     }
 
-    return views
+    const transcript = [...base.messageByID().values()]
+    const firstIdle = transcript.find((message) => message.type === "idle")
+    const recordedStart = Option.getOrUndefined(decodeExecutionStart(firstIdle?.metadata?.executionStartedAt))
+    const busy = session.info()?.time.busy
+
+    // An older server may omit the start from the first idle marker. The session's current start only applies
+    // if it is from that execution, or if the first execution has yet to terminate.
+    const start = recordedStart ?? (firstIdle && busy !== undefined && busy > firstIdle.time.created ? undefined : busy)
+
+    const firstModern = start === undefined ? -1 : transcript.findIndex((message) => message.time.created >= start)
+    const legacyEnd = firstModern >= 0 ? firstModern : firstIdle ? 0 : transcript.length
+    const legacySteps = new Map(transcript.slice(0, legacyEnd).map((message, index) => [message.id, index]))
+    const phases = base.turnPhaseByID()
+
+    for (const [id, messages] of base.assistantMessagesByParent()) {
+      if (base.messageByID().get(id)?.type !== "user") continue
+
+      const phase = phases.get(id)?.status
+
+      if (phase === "working" || phase === "thinking" || phase === "retrying") {
+        describe(id, { phase: "working", messages, todos: sessionTodos(messages) })
+        continue
+      }
+
+      const last = messages.at(-1)
+      const index = last && legacySteps.get(last.id)
+
+      if (phase !== "idle" || last?.time.completed === undefined || index === undefined) continue
+
+      if (start === undefined && session.status().type !== "idle") continue
+
+      describe(id, {
+        phase: "completed",
+        messages,
+        durationMs: SessionTurn.duration(transcript, last, { legacy: true, index }),
+      })
+    }
+
+    // Display segments are still anchored to their own prompts. A successful idle settles all segments since
+    // the execution began, so one summary and its disclosure own the steps before and after a steer.
+    let inputTime: number | undefined
+    let users: string[] = []
+    let messages: SessionMessageAssistant[] = []
+
+    for (const message of transcript.slice(legacyEnd)) {
+      if (message.type === "user" || message.type === "synthetic") inputTime ??= message.time.created
+
+      if (message.type === "user") users.push(message.id)
+
+      if (message.type === "assistant") messages.push(message)
+
+      if (message.type !== "idle") continue
+
+      const owner = users[0]
+      const completed = messages.at(-1)?.time.completed
+
+      if (message.outcome === "succeeded" && owner && inputTime !== undefined && completed !== undefined) {
+        const value = describe(owner, {
+          phase: "completed",
+          messages,
+          durationMs: Math.max(0, completed - inputTime),
+        })
+
+        if (value?.kind === "summary") for (const id of users) summaryOwners.set(id, owner)
+      }
+
+      inputTime = undefined
+      users = []
+      messages = []
+    }
+
+    return { views, summaryOwners }
   })
 
+  const description = (id: string) => descriptions().views.get(id)
+
   return {
-    description: (id: string) => descriptions().get(id),
+    description,
     open,
     forcedOpen,
     projection: createTurnPresentationProjection({
       base,
-      presentation: (id) => descriptions().get(id),
+      presentation: description,
+      summaryOwner: (id) => descriptions().summaryOwners.get(id) ?? id,
       open,
       setOpen: disclosure.setOpen,
     }),

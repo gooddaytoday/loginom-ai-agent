@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
 import stepReceipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
@@ -11,6 +12,7 @@ import {
   messageUpdated,
   partUpdated,
   reasoningPart,
+  session,
   sessionID,
   setupTimeline,
   status,
@@ -110,6 +112,10 @@ test("keeps rendering when a plugin tool reports progress metadata that is not a
 
 function questionInput() {
   return { questions: [{ header: "Stability", question: "Keep it stable?", options: [] }] }
+}
+
+function at<Event extends OpenCodeEvent>(event: Event, created: number) {
+  return { ...event, created }
 }
 
 const loginomPlan = [
@@ -231,9 +237,14 @@ for (const [width, newTimeline] of [
     await expect(correctionMessage).toBeVisible()
     await expect(summary).toHaveCount(0)
 
-    const next = assistantMessage([], { id: "msg_loginom_corrected_step", parentID: correctionID })
+    const next = assistantMessage([], {
+      id: "msg_loginom_corrected_step",
+      parentID: correctionID,
+      created: 1700000036000,
+    })
+
     await timeline.send([
-      inboxDelivered({ sessionID, inboxID: correctionID }),
+      at(inboxDelivered({ sessionID, inboxID: correctionID }), 1700000020000),
       stepStarted(next),
       ...partUpdated({
         ...toolPart("prt_loginom_corrected_plan", "todowrite", "completed", {
@@ -241,7 +252,8 @@ for (const [width, newTimeline] of [
         }),
         messageID: next.id,
       }),
-      messageUpdated(next),
+      ...partUpdated({ ...loginomSave(), messageID: next.id }),
+      at(messageUpdated(next), 1700000037000),
     ])
     const plan = page.getByRole("list", { name: "План", exact: true })
 
@@ -251,12 +263,111 @@ for (const [width, newTimeline] of [
     await expect(read).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`loginom-steer-working-${width}.png`), animations: "disabled" })
 
-    await timeline.send(status("idle"))
-    await expect(summary).toHaveText(/прочитал результат узла «Продажи»/)
+    await timeline.send(at(status("idle"), 1700000037000))
+
+    const save = page.locator('[data-timeline-part-id="prt_loginom_save"]')
+
+    await expect(summary).toHaveText([
+      "Работал 37 с · прочитал результат узла «Продажи», сохранил «ABC-анализ.lgp» в /user",
+    ])
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(read).toHaveCount(0)
+    await expect(save).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-steer-completed-${width}.png`), animations: "disabled" })
+
+    await summary.click()
+    await expect(read).toBeVisible()
+    await expect(save).toBeVisible()
+    await summary.click()
+    await expect(read).toHaveCount(0)
+    await expect(save).toHaveCount(0)
   })
+
+  for (const outcome of ["succeeded", "failed"] as const) {
+    test(`Loginom preserves markerless history after the first ${outcome} execution at ${width}px`, async ({
+      page,
+    }, testInfo) => {
+      const started = 1700000120000
+      const legacyLabel = "Работал 13 с · прочитал результат узла «Продажи»"
+      const newLabel = "Работал 37 с · сохранил «ABC-анализ.lgp» в /user"
+
+      const next = assistantMessage([], { id: "msg_loginom_first_execution_step", created: started + 36000 })
+
+      const history: SessionMessageInfo[] = [
+        userMessage([userText("Прочитай результат предыдущего сценария.")]),
+        assistantMessage([loginomRead()], { created: 1700000012000 }),
+      ]
+
+      const storedSession = session({ time: { ...session().time, busy: started } })
+
+      const timeline = await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 850 },
+        reducedMotion: true,
+        settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+        sessions: [storedSession],
+        sessionMessages: history,
+      })
+
+      const summaries = page.getByRole("button", { name: /^Работал / })
+
+      await expect(summaries).toHaveText([legacyLabel])
+
+      const prompt = { sessionID, inboxID: "msg_loginom_first_execution" }
+
+      await timeline.send([
+        at(status("busy"), started),
+        inboxEnqueued({ ...prompt, item: { type: "user", payload: { text: "Сохрани пакет." }, delivery: "steer" } }),
+        at(inboxDelivered(prompt), started),
+        stepStarted(next),
+        ...partUpdated({ ...loginomSave(), messageID: next.id }),
+        at(messageUpdated(next), started + 37000),
+      ])
+      await expect(page.getByText("Сохрани пакет.", { exact: true })).toBeVisible()
+      await expect(summaries).toHaveText([legacyLabel])
+
+      const succeeded = status("idle")
+
+      if (succeeded.type !== "session.execution.succeeded") throw new Error("Expected a successful execution event")
+
+      const terminal = { ...succeeded, created: started + 37000, metadata: { executionStartedAt: started } }
+
+      await timeline.send(
+        outcome === "succeeded"
+          ? terminal
+          : {
+              ...terminal,
+              type: "session.execution.failed",
+              data: { sessionID, error: { type: "provider.error", message: "Test execution failure" } },
+            },
+      )
+
+      if (outcome === "failed") await expect(page.getByText("Test execution failure", { exact: true })).toBeVisible()
+
+      const labels = outcome === "succeeded" ? [legacyLabel, newLabel] : [legacyLabel]
+      await expect(summaries).toHaveText(labels)
+      await page.screenshot({
+        path: testInfo.outputPath(`loginom-mixed-${outcome}-${width}.png`),
+        animations: "disabled",
+      })
+
+      storedSession.time.busy = started + 60000
+
+      history.push(
+        userMessage([userText("Сохрани пакет.")], { id: prompt.inboxID, created: started }),
+        assistantMessage([loginomSave()], { id: next.id, created: next.time.created }),
+        {
+          id: "msg_loginom_first_execution_idle",
+          type: "idle",
+          outcome,
+          metadata: terminal.metadata,
+          time: { created: terminal.created },
+        },
+      )
+      await page.reload()
+      await expect(summaries).toHaveText(labels)
+    })
+  }
 
   test(`Loginom completed turn at ${width}px`, async ({ page }, testInfo) => {
     const viewport = { width, height: 850 }

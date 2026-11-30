@@ -228,6 +228,7 @@
     {
       "id": "CAT-18",
       "title": "Built-in GUI turn presentation (C3.19)",
+      "note": "C3.19 uses the execution start carried by terminal event metadata and mirrored on idle messages to keep old markerless history separate from later executions with steering.",
       "paths": [
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
         "packages/app/src/session/timeline/message-timeline.tsx",
@@ -235,6 +236,8 @@
         "packages/app/src/session/timeline/virtualizer.tsx",
         "packages/app/component-tests/plugin-host.spec.ts",
         "packages/app/src/runtime/plugin/host.tsx",
+        "packages/core/src/session/history.ts",
+        "packages/core/test/session-execution.test.ts",
         "packages/gui-plugins/AGENTS.md",
         "packages/gui-plugins/README.md",
         "packages/plugin/src/gui/builtin.ts",
