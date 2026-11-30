@@ -1,7 +1,8 @@
 export * as ServiceRegistration from "./service-registration"
 
-import { isServiceProcessAlive, Service, withRegistrationLock, type Info } from "@opencode/client/effect/service"
+import { isRegisteredServiceAlive, Service, serviceProcessStart, withRegistrationLock, type Info } from "@opencode/client/effect/service"
 import { Flock } from "@opencode/util/flock"
+import { createServer, isIP } from "node:net"
 import path from "node:path"
 import { Effect, Exit, FileSystem, Option, Schedule, Schema, Scope } from "effect"
 import { HttpServer } from "effect/http"
@@ -39,10 +40,29 @@ export const requireVacant = Effect.fnUntraced(function* (file: string) {
   )
   if (text === undefined) return
   const info = yield* decodeInfo(text).pipe(Effect.option)
-  if (Option.isNone(info) || !(yield* Effect.promise(() => isServiceProcessAlive(info.value.pid)))) return
+  if (Option.isNone(info)) return
+  const owner = info.value
+  if (!(yield* Effect.promise(() => isRegisteredServiceAlive(owner)))) return
+  // Older registrations have no creation identity. A successful exclusive bind proves the old listener is gone.
+  if (owner.processStart === undefined && (yield* Effect.promise(() => legacyAddressVacant(owner.url)))) return
 
-  return yield* Effect.fail(new Error(`Managed service PID ${info.value.pid} still owns its registration`))
+  return yield* Effect.fail(new Error(`Managed service PID ${owner.pid} still owns its registration`))
 })
+
+function legacyAddressVacant(address: string) {
+  const url = URL.parse(address)
+  if (url?.protocol !== "http:") return Promise.resolve(false)
+  const host = url.hostname.replace(/^\[(.*)\]$/, "$1")
+  if (!isIP(host)) return Promise.resolve(false)
+
+  return new Promise<boolean>((resolve) => {
+    const server = createServer((connection) => connection.destroy())
+    server.once("error", () => resolve(false))
+    server.listen({ host, port: Number(url.port || "80"), exclusive: true }, () =>
+      server.close((error) => resolve(error === undefined)),
+    )
+  })
+}
 
 export const register = Effect.fnUntraced(function* (options: {
   readonly address: NetAddress.SocketAddress
@@ -59,6 +79,7 @@ export const register = Effect.fnUntraced(function* (options: {
     version: LOGINOM_AI_AGENT_VERSION,
     url: HttpServer.formatAddress(options.address),
     pid: process.pid,
+    processStart: yield* Effect.promise(() => serviceProcessStart(process.pid)),
     password: options.password,
   }
   const encoded = yield* encodeInfo(info)
@@ -68,6 +89,7 @@ export const register = Effect.fnUntraced(function* (options: {
     found.version === info.version &&
     found.url === info.url &&
     found.pid === info.pid &&
+    found.processStart === info.processStart &&
     found.password === info.password
   yield* withRegistrationLock(
     options.file,

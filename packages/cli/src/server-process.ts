@@ -83,21 +83,16 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       const port = options.port ?? config.port ?? defaultPort
       const fallbackPort =
         platform === "win32" && options.port === undefined && port !== defaultPort ? defaultPort : undefined
-      const findIncumbent = Effect.fnUntraced(function* (candidate: number | undefined) {
+      const findIncumbent = Effect.fnUntraced(function* () {
         if (!serviceOptions) return undefined
 
         // Saving a port does not move an already running service.
         const registered = yield* Service.incumbent(serviceOptions)
         if (registered) return registered
 
-        if (platform !== "win32" && candidate !== undefined) {
-          const matchingPort = yield* Service.incumbent({ ...serviceOptions, url: serviceURL(hostname, candidate) })
-          if (matchingPort) return matchingPort
-        }
-
         yield* ServiceRegistration.requireVacant(serviceOptions.file)
       })
-      if ((yield* findIncumbent(port)) !== undefined) return
+      if ((yield* findIncumbent()) !== undefined) return
       // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor
       // its Host.
       const profile = CliProfile.current()
@@ -238,7 +233,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             return Effect.gen(function* () {
               const deadline = Date.now() + 15_000
               while (Date.now() < deadline) {
-                const found = yield* findIncumbent(candidate).pipe(Effect.timeoutOption(deadline - Date.now()))
+                const found = yield* findIncumbent().pipe(Effect.timeoutOption(deadline - Date.now()))
                 if (Option.isSome(found) && found.value !== undefined) return
                 yield* Effect.sleep("100 millis")
                 if (Date.now() >= deadline) break
@@ -260,7 +255,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       const server = yield* (fallbackPort !== undefined && port !== undefined
         ? Effect.gen(function* () {
             const fallback = Effect.gen(function* () {
-              if ((yield* findIncumbent(port)) !== undefined) return
+              if ((yield* findIncumbent()) !== undefined) return
               yield* Effect.logWarning(`Saved service port ${port} is unavailable. Using default port ${fallbackPort}.`)
               return yield* launchManaged(fallbackPort, port)
             })
@@ -300,10 +295,6 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
     }).pipe(Effect.annotateLogs({ role: "server" })),
   )
 })
-
-function serviceURL(hostname: string, port: number) {
-  return `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}`
-}
 
 function truthy(value?: string) {
   return value === "1" || value?.toLowerCase() === "true"

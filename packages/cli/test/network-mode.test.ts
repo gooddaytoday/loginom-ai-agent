@@ -147,6 +147,62 @@ test("starting the same managed service after saving a different port keeps the 
   }, env, ["--service"])
 }, 30_000)
 
+test.each(["legacy", "stamped"] as const)("a recycled PID does not keep a %s service registration", async (format) => {
+  const root = await temporary("cli-network-recycled-owner-")
+  const [activePort, nextPort] = await Promise.all([listen(), listen()])
+  const current = boundPort(activePort)
+  const saved = boundPort(nextPort)
+  await Promise.all([close(activePort), close(nextPort)])
+
+  const name = "network-recycled-owner"
+  const file = ServiceConfig.filename("local", { name, port: current })
+  const config = path.join(root, "config", file)
+  const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+  const env = {
+    LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+    LOGINOM_AI_AGENT_SERVICE_PORT: String(current),
+    LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+    LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+    NO_PROXY: "*",
+    no_proxy: "*",
+  }
+  await Bun.write(config, JSON.stringify({ port: current, password }))
+  const original = (await serve(root, async () => Bun.file(registration).json(), env, ["--service"])).value
+  expect(original.processStart).toEqual(expect.any(String))
+  const unrelated = Bun.spawn([process.execPath, "-e", "await Bun.sleep(30000)"], { env: isolatedEnv(root, env) })
+
+  let oldRequests = 0
+  const oldListener = format === "stamped"
+    ? Bun.serve({
+        hostname: "127.0.0.1",
+        port: current,
+        fetch() {
+          oldRequests += 1
+          return new Response(null, { status: 401 })
+        },
+      })
+    : undefined
+
+  try {
+    await Bun.write(config, JSON.stringify({ port: saved, password }))
+    await Bun.write(registration, JSON.stringify({
+      ...original,
+      pid: unrelated.pid,
+      ...(format === "legacy" ? { processStart: undefined } : {}),
+    }))
+    await serve(root, async (_call, _client, pid) => {
+      expect(await waitForServiceInfo(saved, 5_000)).toEqual({ status: 200, pid })
+      expect(await Bun.file(registration).json()).toMatchObject({ pid, url: `http://127.0.0.1:${saved}` })
+      expect(unrelated.exitCode).toBeNull()
+      expect(oldRequests).toBe(0)
+    }, env, ["--service"])
+  } finally {
+    await oldListener?.stop(true)
+    unrelated.kill("SIGTERM")
+    await unrelated.exited
+  }
+}, 30_000)
+
 for (const platform of ["linux", "win32"] as const) {
   test.skipIf(process.platform !== "linux")(
     `a live unresponsive owner prevents service replacement on ${platform}`,
@@ -189,12 +245,37 @@ for (const platform of ["linux", "win32"] as const) {
           const command = windows
             ? [path.join(import.meta.dir, "fixture/network-fallback.ts")]
             : [path.join(cli, "src/index.ts"), "serve", ...managed]
-          const contender = Bun.spawn([process.execPath, ...command], {
+          const launch = () => Bun.spawn([process.execPath, ...command], {
             cwd: cli,
             env: isolatedEnv(root, env),
             stdout: "ignore",
             stderr: "pipe",
           })
+
+          if (platform === "linux") {
+            let requests = 0
+            using unrelated = Bun.serve({
+              hostname: "127.0.0.1",
+              port: saved,
+              fetch() {
+                requests += 1
+                return new Response(null, { status: 401 })
+              },
+            })
+            expect(unrelated.port).toBe(saved)
+            const againstOccupiedPort = launch()
+            const output = new Response(againstOccupiedPort.stderr).text()
+            try {
+              expect(await Promise.race([againstOccupiedPort.exited, Bun.sleep(8_000).then(() => undefined)])).toBe(1)
+              expect(await output).toContain(`Managed service PID ${pid} still owns its registration`)
+              expect(requests).toBe(0)
+            } finally {
+              againstOccupiedPort.kill("SIGTERM")
+              await againstOccupiedPort.exited
+            }
+          }
+
+          const contender = launch()
           const stderr = new Response(contender.stderr).text()
           try {
             expect(await waitForServiceInfo(saved, 5_000)).toBeUndefined()
