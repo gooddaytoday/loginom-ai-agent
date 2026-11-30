@@ -128,6 +128,11 @@ export function selectFailedExecutionChild(execution,snapshot,expected) {
   return structuredClone(child);
 }
 
+export function failedExecutionChildError(execution,child,safeText=nativeErrorText) {
+  const message=safeText(child.error_details);
+  return {code:'NODE_EXECUTION_FAILED',message,native:{source:'native_child_error_details',message,node:structuredClone(execution.node)}};
+}
+
 export function verifyFailedChildExecution(execution,snapshot,expected,owner,safeText=nativeErrorText) {
   requireValue(expected,'Pinned failed child is required');
   const child=selectFailedExecutionChild(execution,snapshot,expected);
@@ -136,10 +141,9 @@ export function verifyFailedChildExecution(execution,snapshot,expected,owner,saf
   requireValue(owner?.verified===true&&owner.node_selected===true&&owner.process_id===child.process_id
     &&owner.record_id===child.record_id&&sameNode(owner.node,execution.node)&&owner.node?.verified===true
     &&owner.node.surface==='graph','Failed child Show Node proof differs');
-  const message=safeText(child.error_details);
   return {...verifyFailedExecution(execution,snapshot,safeText),process_id:child.process_id,process_record_id:child.record_id,
     owner_verified:true,ownership_source:'native_process_model_identity_and_show_node',error_source:'native_child_error_details',
-    error:{code:'NODE_EXECUTION_FAILED',message,native:{source:'native_child_error_details',message,node:structuredClone(execution.node)}}};
+    error:failedExecutionChildError(execution,child,safeText)};
 }
 
 // Upstream dependencies can add sibling processes to this launch. Their captions

@@ -128,19 +128,20 @@ test('the console placeholder confirms failure but cannot prove error-toast owne
  const message='[сообщение слишком длинное]';
  const f=replay(undefined,'train',{message,omitChildDetails:true,settleReportedErrorToast:true});
  await assert.rejects(f.run(),error=>error.nodeExecutionFailure?.code==='NODE_EXECUTION_FAILED'
-  &&error.nodeExecutionFailure.native.source==='native_group_error_details'&&error.nodeExecutionFailure.native.message===message);
+  &&error.nodeExecutionFailure.native.source==='native_child_error_details'&&error.nodeExecutionFailure.native.message===message);
  assert.deepEqual(f.actions.map(action=>action.ref),['ui-launch']);
 });
-test('an oversized open toast leaves a confirmed group failure in v1 without claiming a node or closing the toast',async()=>{
+for(const owner of [true,false])test('an oversized open toast preserves native failure and only links a proved node: '+owner,async()=>{
  const message='[сообщение слишком длинное]';
- const f=replay('owner','execute_graph_node',{message,omitGroupDetails:true,omitChildDetails:true,
+ const f=replay(owner?undefined:'owner','execute_graph_node',{message,omitGroupDetails:true,omitChildDetails:true,
+  nodeId:'fc94c88b-6b37-451b-9d57-a9378122d8a3',
   toastMessage:'Synthetic diagnostic '.repeat(240),loadingRace:true,consoleNotReady:true,autoExpire:true,
   exclusive:true,settleReportedErrorToast:true});
  const result=await applyToast(f);
  assert.equal(result.status,'FAILED');
  assert.equal(result.cleanup_complete,true);
- assert.deepEqual(waitReply(result)._meta.loginom.error,
-  {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message});
+ assert.deepEqual(waitReply(result)._meta.loginom.error,{code:'NODE_EXECUTION_FAILED',source:'loginom',message,
+  ...(owner?{attribution:'verified_node',node:f.node}:{attribution:'after_launch'})});
  assert.deepEqual(f.actions.map(action=>action.ref),['ui-launch']);
 });
 test('oversized details and an open notification do not make a running group a failure',async()=>{

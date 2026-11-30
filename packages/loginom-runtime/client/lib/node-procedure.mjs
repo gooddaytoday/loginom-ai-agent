@@ -57,7 +57,7 @@ import {makeJavascriptSchemaContextCode} from './javascript-schema-context.mjs';
 import {makePreparedOutputPortOpenCode,makePreparedInputPortOpenCode,makePreparedInputPortReconcileCode,makeImportVariableInputReleaseCode} from './node-port-open.mjs';
 import {makeNodeProcessContextCode} from './node-process-context.mjs';
 import {makeNodeOutputContextCode,makeTreeWizardContextCode} from './node-output-context.mjs';
-import {captureExecutionBaseline,identifyNewExecution,selectFailedExecutionChild,verifyFailedExecution} from './node-execution-evidence.mjs';
+import {captureExecutionBaseline,failedExecutionChildError,identifyNewExecution,selectFailedExecutionChild,verifyFailedExecution} from './node-execution-evidence.mjs';
 import {nativeErrorText} from './node-failure.mjs';
 import {makeNodeVariableOutputCode,makeBuiltinVariablesPreviewCode,makeNodePortOutputCode} from './node-port-output.mjs';
 import {makeExcelSourceReadCode} from './imports-excel-procedure.mjs';
@@ -1117,8 +1117,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
             let nativeFailure;
             if(!mayCloseToast&&checks.native_context&&execution&&(child?.error_details_omitted===true
               ||native.processes.some(process=>process.record_id===execution.group_record_id&&process.error_details_omitted===true))) {
-              try {nativeFailure=verifyFailedExecution(execution,native,channel.nativeErrorText).error;}
-              catch(error) {nativeProofError={stage:'verify_failed_execution',condition:String(error.message)};}
+              try {nativeFailure=child?failedExecutionChildError(execution,child,channel.nativeErrorText)
+                :verifyFailedExecution(execution,native,channel.nativeErrorText).error;}
+              catch(error) {nativeProofError={stage:child?'format_failed_execution_child':'verify_failed_execution',condition:String(error.message)};}
             }
             if(settlingErrorToast&&(dialog?.ref!==settlingErrorToast.ref
               ||JSON.stringify(toast)!==JSON.stringify(settlingErrorToast.error_toast)
