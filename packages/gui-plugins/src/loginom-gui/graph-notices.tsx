@@ -1,8 +1,7 @@
-import { createKeyed, type Context } from "@opencode/plugin/gui"
+import { type Context } from "@opencode/plugin/gui"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
 import { createMemo, For, Show } from "solid-js"
-import type { SchemaNavigation } from "./schema-view"
 
 const noticeClass =
   "mb-1.5 min-w-0 rounded border-s-[3px] border-v2-state-border-info bg-v2-state-bg-info px-2.5 py-2 text-v2-text-text-base wrap-anywhere"
@@ -75,19 +74,13 @@ const decodeLegacyEdits = Schema.decodeUnknownOption(editList)
 const readGraphFields = Schema.decodeUnknownOption(
   Schema.Struct({
     v: Schema.optional(Schema.Number),
-    operationId: Schema.optional(Schema.NonEmptyString),
     manualEdits: Schema.optional(Schema.Unknown),
     savedPackageGraph: Schema.optional(Schema.Unknown),
     saved_package_graph: Schema.optional(Schema.Unknown),
   }),
 )
 
-export function GraphNotices(props: {
-  ctx: Context
-  metadata: ToolRendererProps["metadata"]
-  detailed: boolean
-  navigation: SchemaNavigation
-}) {
+export function GraphNotices(props: { ctx: Context; metadata: ToolRendererProps["metadata"]; detailed: boolean }) {
   const t = props.ctx.t
   const fields = createMemo(() => Option.getOrUndefined(readGraphFields(props.metadata.loginom)))
 
@@ -132,19 +125,6 @@ export function GraphNotices(props: {
     })
   })
 
-  createKeyed(
-    () => {
-      if (!props.detailed || !edits().length) return
-
-      const session = props.ctx.sessions.current()
-      const operationId = fields()?.operationId
-
-      if (session && operationId) return { session, operationId }
-    },
-    ({ session, operationId }) => props.navigation.inspect(session, operationId),
-    { equals: (a, b) => a.session === b.session && a.operationId === b.operationId },
-  )
-
   const name = (label: string) => label.trim() || t("graph.node.unnamed")
 
   const summary = () => {
@@ -160,42 +140,18 @@ export function GraphNotices(props: {
     return t("graph.edits.summary", { edits: list })
   }
 
-  function NodeName(node: { guid: string; label: string }) {
-    return (
-      <Show when={props.navigation.nodeAction(node.guid)} fallback={name(node.label)}>
-        {(action) => (
-          <button
-            type="button"
-            class="cursor-pointer text-left text-v2-text-text-accent underline underline-offset-2"
-            onClick={() => action()()}
-          >
-            {name(node.label)}
-          </button>
-        )}
-      </Show>
-    )
-  }
-
-  function EditSubject(props: { edit: typeof Edit.Type }) {
-    const edit = props.edit
-
+  const subject = (edit: typeof Edit.Type) => {
     switch (edit.kind) {
       case "node_added":
-        return <NodeName guid={edit.node.guid} label={edit.node.label} />
       case "node_removed":
         return name(edit.node.label)
       case "node_moved":
-        return <NodeName guid={edit.guid} label={edit.label} />
+        return name(edit.label)
       case "node_renamed":
-        return <NodeName guid={edit.guid} label={edit.to} />
+        return name(edit.to)
       case "link_added":
       case "link_removed":
-        return (
-          <>
-            <NodeName guid={edit.link.source} label={edit.sourceLabel} /> {t("graph.detail.endpoints")}{" "}
-            <NodeName guid={edit.link.target} label={edit.targetLabel} />
-          </>
-        )
+        return name(edit.sourceLabel) + " " + t("graph.detail.endpoints") + " " + name(edit.targetLabel)
     }
   }
 
@@ -209,7 +165,7 @@ export function GraphNotices(props: {
               <For each={edits()}>
                 {(edit) => (
                   <li>
-                    <EditSubject edit={edit} />
+                    {subject(edit)}
                     <div>{editPhrase(t, edit, true)}</div>
                   </li>
                 )}

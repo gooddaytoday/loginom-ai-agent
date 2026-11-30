@@ -8,11 +8,12 @@ import { StepCheckRequest, StepMetadata, StepOperationId } from "./step-state"
 import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
+import { PackageRecheck } from "./package-access"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
-import { graphSteps, manualEditFields } from "./manual-edits"
 import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
+import { graphSteps } from "./manual-edits"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomStep: StepMetadata }) })
@@ -80,6 +81,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     string,
     {
       chat: string
+      sessionID: string
       lease?: NonNullable<ReturnType<typeof service.acquire>>
       calls: number
       dispatching: boolean
@@ -116,7 +118,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     const generation = run.lease?.generation
     if (run.recovery && generation !== undefined && service.hasRuntime(generation, run.chat))
       await service
-        .runtime(generation, run.chat)
+        .runtime(generation, run.chat, run.sessionID)
         .then((runtime) =>
           runtime.request(
             "call",
@@ -201,6 +203,18 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
+    if (data.method === "busy") {
+      try {
+        const { session } = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString }))(input)
+        const chat = createHash("sha256").update(session).digest("hex")
+        const generation = [...runs.values()].find((run) => run.chat === chat)?.lease?.generation
+          ?? service.recoveries.get(chat)?.generation ?? (await service.api.status()).generation
+        reply({ id: data.id, result: await service.busySnapshot(generation, chat) })
+      } catch (error) {
+        reply({ id: data.id, ...hostFailure(error) })
+      }
+      return
+    }
     if (data.method === "checkStepState") {
       try {
         const check = Schema.decodeUnknownSync(StepCheckRequest)(input)
@@ -284,6 +298,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
           runs.set(input.run, {
             chat,
+            sessionID: input.session,
             calls: 0,
             dispatching: false,
             released: false,
@@ -477,7 +492,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             await connectionLease(input.run, run).catch(() => undefined)
           const listed =
             automation && run.lease && service.hasRuntime(run.lease.generation, run.chat)
-              ? await (await service.runtime(run.lease.generation, run.chat)).request("list")
+              ? await (await service.runtime(run.lease.generation, run.chat, run.sessionID)).request("list")
               : undefined
           // The runtime lists recovery tools only under its own capability; the host
           // independently withholds them unless this launch carries it too.
@@ -520,7 +535,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (input.files.some((file) => file.name.toLowerCase().endsWith(".lgp")))
             throw new Error("LOGINOM_SCOPE_DENIED")
           const lease = await connectionLease(input.run, run)
-          const runtime = await service.runtime(lease.generation, run.chat)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           const files = await service.inputs(lease.generation, run.chat, input.userMessage, input.files)
           if (run.admitted.has(input.userMessage)) {
             reply({ id: data.id, result: [] }, lease.generation)
@@ -573,7 +588,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             throw Error("LOGINOM_INPUT_INVALID")
           const reference = await service.references.commit(owner, input.reference as FileReference)
           if (state.closed || run.released) throw Error("LOGINOM_HOST_CLOSED")
-          const runtime = await service.runtime(lease.generation, run.chat)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           const result = await runtime.request("admitReference", { reference })
           reply({ id: data.id, result }, lease.generation)
           return
@@ -594,7 +609,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: true })
             return
           }
-          const runtime = await service.runtime(run.lease.generation, run.chat)
+          const runtime = await service.runtime(run.lease.generation, run.chat, run.sessionID)
           await runtime.request("interrupt")
           reply({ id: data.id, result: true })
           return
@@ -665,7 +680,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             run.admitted.clear()
             run.catalog = new Set([prepareTool.name])
           }
-          const runtime = await service.runtime(lease.generation, run.chat, preparation)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID, preparation)
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
           const packageArtifact = packageAdmission
             ? await runtime.request("admit", packageAdmission).then((value) => {
@@ -726,8 +741,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           const requestID = data.id
           const stepProgress = "stepProgress" in input && input.stepProgress === true
-          const step = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
-          let fields: ReturnType<typeof manualEditFields>
           if (writes && write) {
             await writes.dispatch(write)
             if (state.closed || run.released || run.packagePreparation?.signal.aborted ||
@@ -737,12 +750,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           dispatched = true
+          const graph = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
+          let manualEdits: ReturnType<typeof graph.edits>
           const result = await runtime.request(
             "call",
             {
               name: input.name,
               arguments: remaining === undefined ? callArgs : { ...(callArgs as object), timeout_ms: remaining },
-              ...(step.readBefore ? { graphBefore: true } : {}),
+              ...(graph.readBefore ? { graphBefore: true } : {}),
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
@@ -750,11 +765,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
-            stepProgress || step.readBefore
+            stepProgress || graph.readBefore
               ? (progress) => {
                   if (progress && typeof progress === "object" && "graphBefore" in progress) {
-                    fields = manualEditFields(step.edits(progress.graphBefore))
-                    if (stepProgress && fields) reply({ id: requestID, progress: { loginomFields: fields } })
+                    manualEdits = graph.edits(progress.graphBefore)
+                    if (stepProgress && manualEdits) {
+                      reply({ id: requestID, progress: { loginomFields: { manualEdits, verificationStale: true } } })
+                    }
                     return
                   }
                   if (stepProgress) reply({ id: requestID, progress })
@@ -801,17 +818,35 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
-          step.settle(!result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined)
+          graph.settle(!result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined)
+          const candidate = input.name === prepareTool.name && "packagePath" in result
+            ? { sessionID: run.sessionID, packagePath: result.packagePath }
+            : undefined
+          const packageAccess = Schema.is(PackageRecheck)(candidate)
+            ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
+            : undefined
           const body = result.result
-          const meta = body && typeof body === "object" && "_meta" in body && body._meta &&
-            typeof body._meta === "object" ? body._meta : undefined
-          const existing = meta && "loginomFields" in meta && typeof meta.loginomFields === "object" ? meta.loginomFields : undefined
-          reply({
-            id: data.id,
-            result: fields && body && typeof body === "object"
-              ? { ...body, _meta: { ...meta, loginomFields: { ...existing, ...fields } } }
-              : body,
-          }, lease.generation)
+          if ((packageAccess || manualEdits) && body && typeof body === "object") {
+            const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
+            const fields =
+              "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
+                ? meta.loginomFields
+                : {}
+            const enriched = {
+              ...body,
+              _meta: {
+                ...meta,
+                loginomFields: {
+                  ...fields,
+                  ...(packageAccess ? { packageAccess } : {}),
+                  ...(manualEdits ? { manualEdits, verificationStale: true } : {}),
+                },
+              },
+            }
+            reply({ id: data.id, result: enriched }, lease.generation)
+          } else {
+            reply({ id: data.id, result: body }, lease.generation)
+          }
         } catch (error) {
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)

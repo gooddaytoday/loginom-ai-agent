@@ -158,15 +158,24 @@ export interface ToolRendererProps {
 export interface ToolRenderer {
   /**
    * The exact tool name, or a namespace prefix ending in `*`. Native names are reserved.
-   * The timeline picks an exact renderer first, then the longest matching prefix.
+   * The timeline picks an eligible exact renderer first, then the longest eligible matching prefix.
    */
   readonly tool: string
   /** A display title. Use a getter for a localized title. */
   readonly title: string
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
-  /** Draw failed calls as well. Defaults to the timeline's standard tool error card. */
-  readonly handlesFailure?: boolean
+  /**
+   * Restricts this renderer to calls with matching data. Other calls use the usual renderer and grouping.
+   * @param status - The call's current status.
+   * @param metadata - The call's current metadata.
+   */
+  matches?(status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]): boolean
+  /**
+   * Return true when the call metadata can explain a failure. The timeline otherwise uses its standard error card.
+   * @param metadata - The metadata recorded on the failed tool call.
+   */
+  handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
   /**
    * Draws a call under the plugin context. The host shows its tool error card if this throws.
    * @param props - Live call data and the timeline's display options.
@@ -306,6 +315,48 @@ export interface Page {
  * ```
  */
 export const Page = Registry.define<Page>("page")
+
+/** The current composer and navigation available to an attachment menu entry. */
+export interface ComposerAddInput {
+  /** Opaque identity of this composer draft, stable across editor remounts and suitable as a WeakMap key. */
+  readonly draft: object
+  /**
+   * Opens a registered page of the same plugin.
+   *
+   * @param id - ID of the contributed page.
+   */
+  openPage(id: string): void
+}
+
+/** An entry supplied by a built-in plugin to the composer attachment menu. */
+export interface ComposerAddItem {
+  /** Label shown in the menu. */
+  readonly title: string
+  /** Optional icon shown beside the label. */
+  readonly icon?: IconName
+  /**
+   * Runs when the user picks the entry.
+   *
+   * @param input - The draft and its page navigation.
+   */
+  run(input: ComposerAddInput): void
+  /**
+   * Renders draft-specific content above the composer.
+   *
+   * @param input - The same draft and navigation passed to the menu action.
+   */
+  renderSelection?(input: ComposerAddInput): JSX.Element
+}
+
+/**
+ * The registry of additional composer attachment menu entries for built-in plugins.
+ *
+ * @example
+ * ```ts
+ * ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
+ * ```
+ */
+export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
@@ -541,7 +592,7 @@ export interface BuiltinTimeline {
   setDetail(mode: "compact" | "detailed"): void
 }
 
-/** The window context for built-in plugins, with the members reserved for them. */
+/** The window context as the app's host builds it for every plugin, with the members only built-ins use. */
 export interface BuiltinContext extends Context {
   /** Desktop-only abilities, `forceFocus` included; undefined on the web. */
   readonly desktop: BuiltinDesktop | undefined
@@ -584,8 +635,7 @@ export interface BuiltinContext extends Context {
  * ```
  */
 export function builtinContext(ctx: Context): BuiltinContext {
-  // SAFETY: the app's window host builds every context as a `BuiltinContext` (its HostApi factories are typed by it),
-  // and built-ins run only in that host.
+  // SAFETY: the app's window host attaches the built-in APIs to the built-in plugins that call this helper.
   return ctx as BuiltinContext
 }
 

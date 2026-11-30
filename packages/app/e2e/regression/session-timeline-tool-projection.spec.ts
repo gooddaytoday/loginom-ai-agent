@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
-import { graphSteps, manualEditFields } from "../../../loginom-host/src/manual-edits"
+import { graphSteps } from "../../../loginom-host/src/manual-edits"
+import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import {
   assistantMessage,
   messageUpdated,
@@ -128,49 +129,36 @@ for (const mode of ["detailed", "compact"] as const) {
 
     const step = graphSteps()
     step("chat", "previous-turn", 1).settle(before)
-    const host = manualEditFields(step("chat", "current-turn", 1).edits(after))
-    const running = decodeLoginomMetadata(undefined, { toolCallId: "edit-step", host, state: "running" })!
-    const settled = decodeLoginomMetadata(undefined, { toolCallId: "edit-step", host })!
+    const manualEdits = step("chat", "current-turn", 1).edits(after)
+
+    if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+    const host = { manualEdits, verificationStale: true }
+
+    const running = decodeLoginomMetadata(undefined, {
+      toolCallId: "edit-step",
+      host,
+      operation: { operationId: "edit-step", state: "running" },
+    })!
+
+    const settled = decodeLoginomMetadata(undefined, {
+      toolCallId: "edit-step",
+      host,
+      operation: { operationId: "edit-step", state: "settled" },
+    })!
+
     const editID = "prt_graph_manual_edits"
     const emptyID = "prt_graph_no_edits"
     const saveID = "prt_graph_save"
     const tool = "loginom_dock_action_execute"
     const save = { action_key: "package.save_checkpoint" }
 
-    let schemaReads = 0
-    let schemaAvailable = false
     let submitted = 0
 
     const timeline = await setupTimeline(page, {
       locale: "ru",
       onPrompt: () => {
         submitted += 1
-      },
-      onRpc(params) {
-        if (params.rpcID !== "loginom.package" || params.method !== "schema") return
-
-        schemaReads += 1
-
-        return {
-          output: {
-            snapshot: schemaAvailable
-              ? {
-                  source: "window",
-                  scope: "active_workflow",
-                  complete: false,
-                  package: { name: "Продажи.lgp" },
-                  observed_at: new Date(1700000000000).toISOString(),
-                  workflow: {
-                    document_id: "sales-package",
-                    workflow_id: "sales",
-                    navigation_path: ["Продажи"],
-                    nodes: [{ ...added, type: "TBGFilterDataEngine", ports: [] }],
-                    links: [],
-                  },
-                }
-              : null,
-          },
-        }
       },
       viewport: { width: mode === "detailed" ? 1280 : 390, height: 900 },
       settings: {
@@ -187,23 +175,24 @@ for (const mode of ["detailed", "compact"] as const) {
     const saved = page.locator(`[data-timeline-part-id="${renderedPartID(saveID)}"]`)
     const empty = page.locator(`[data-timeline-part-id="${renderedPartID(emptyID)}"]`)
     const notice = page.getByText(/^Учёл ваши правки/)
-    await expect(edits).toContainText("Работаю в Loginom")
     await expect(notice).toHaveCount(0)
+    await timeline.send(partUpdated(toolPart(editID, tool, "running", {}, { metadata: { loginom: running } })))
+    await expect(notice).toBeVisible()
+    await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Работаю в Loginom/)
     await timeline.send(
       partUpdated(
         toolPart(
           editID,
           tool,
           "running",
-          { action_key: "workflow.run" },
+          {},
           {
-            metadata: { loginom: running },
+            metadata: { loginom: running, loginomStep: receipts.configuring },
           },
         ),
       ),
     )
-    await expect(notice).toBeVisible()
-    await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Работаю в Loginom/)
+    await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Собираю сценарий в Loginom/)
     await page.screenshot({
       path: testInfo.outputPath(`manual-edits-running-${page.viewportSize()?.width}.png`),
       animations: "disabled",
@@ -224,11 +213,11 @@ for (const mode of ["detailed", "compact"] as const) {
     await timeline.send(
       partUpdated(
         toolPart(saveID, "loginom_dock_action_run", "completed", save, {
-          metadata: { loginom: savedRenameReceipt },
+          metadata: { loginom: receipts.saveGraph },
         }),
       ),
     )
-    await timeline.send(partUpdated(toolPart(emptyID, tool, "completed", { action_key: "workflow.run" })))
+    await timeline.send(partUpdated(toolPart(emptyID, tool, "completed", {}, { metadata: { loginom: receipts.node } })))
     await timeline.send(
       partUpdated(textPart("prt_graph_follow_up", "Пакет сохранён. В сохранённой схеме узел называется «Левое».")),
     )
@@ -237,7 +226,7 @@ for (const mode of ["detailed", "compact"] as const) {
 
     await expect(notice).toHaveCount(1)
     await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Выполнил шаг в Loginom/)
-    await expect(saved).toContainText(/^Loginom переименовал узел[\s\S]*Выполнил шаг в Loginom/)
+    await expect(saved).toContainText(/^В сохранённом пакете имя узла изменилось[\s\S]*Сохранил/)
 
     if (mode === "detailed") {
       await expect(edits.getByRole("listitem")).toHaveCount(5)
@@ -252,19 +241,7 @@ for (const mode of ["detailed", "compact"] as const) {
         await expect(edits.getByRole("listitem").filter({ hasText: detail })).toContainText(subject)
       }
 
-      await expect.poll(() => schemaReads).toBeGreaterThan(0)
-      const filter = edits.getByRole("button", { name: "Фильтр", exact: true })
-      const compact = page.getByRole("button", { name: "Кратко", exact: true })
-      const detailed = page.getByRole("button", { name: "Подробно", exact: true })
-      await expect(filter).toHaveCount(0)
-      await compact.click()
-      await expect(compact).toHaveAttribute("aria-pressed", "true")
-      const beforeRetry = schemaReads
-      schemaAvailable = true
-      await detailed.click()
-      await expect(filter).toBeVisible()
-      expect(schemaReads).toBeGreaterThan(beforeRetry)
-      await expect(edits.getByRole("button", { name: "Сортировка", exact: true })).toHaveCount(0)
+      await expect(edits.getByRole("button", { name: "Фильтр", exact: true })).toHaveCount(0)
     } else {
       await expect(notice).toHaveText(
         "Учёл ваши правки: переименовали «Импорт» в «Продажи», переместили «Продажи», добавили «Фильтр» и ещё 2 правки.",
@@ -272,8 +249,10 @@ for (const mode of ["detailed", "compact"] as const) {
       await expect(edits.getByRole("listitem")).toHaveCount(0)
     }
 
-    await expect(saved.getByText("Loginom переименовал узел «Слияние» в «Левое»", { exact: true })).toBeVisible()
-    await expect(empty.getByText("Выполнил шаг в Loginom", { exact: true })).toBeVisible()
+    await expect(
+      saved.getByText("В сохранённом пакете имя узла изменилось с «Слияние» на «Левое»", { exact: true }),
+    ).toBeVisible()
+    await expect(empty).toBeVisible()
     await expect(empty.getByText(/^Учёл ваши правки/)).toHaveCount(0)
     await expect(page.getByText("В сохранённой схеме узел называется «Левое».", { exact: false })).toBeVisible()
 
@@ -293,56 +272,10 @@ for (const mode of ["detailed", "compact"] as const) {
     )
     expect(submitted).toBe(0)
 
-    if (mode === "detailed") {
-      await edits.getByRole("button", { name: "Фильтр", exact: true }).click()
-      const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
-      await expect(diagram.getByRole("button", { name: "Фильтр", exact: true })).toHaveAttribute("aria-pressed", "true")
-      await page.getByRole("button", { name: "Вернуться к разговору", exact: true }).click()
-    }
-
     await page.getByRole("button", { name: mode === "detailed" ? "Кратко" : "Подробно", exact: true }).click()
     const details = edits.getByText("Узел добавлен", { exact: true })
 
     if (mode === "detailed") await expect(details).toBeHidden()
-    else {
-      await expect(details).toBeVisible()
-      await expect.poll(() => schemaReads).toBe(1)
-      await expect(edits.getByRole("button", { name: "Фильтр", exact: true })).toHaveCount(0)
-    }
+    else await expect(details).toBeVisible()
   })
-}
-
-// Captured from the runtime save producer after comparing an .lgp archive.
-const savedRenameReceipt = {
-  v: 1,
-  operationId: "save-fixture",
-  state: "settled",
-  savedPackageGraph: {
-    saveOperationId: "save-fixture",
-    packagePath: "/user/Продажи.lgp",
-    status: "compared",
-    scope: "activeWorkflow",
-    renameAttribution: "observed_during_save",
-    savedLabels: [
-      {
-        nodeId: "4527f5b0-c77f-4fcc-91be-fccae0406581",
-        label: "Левое",
-      },
-    ],
-    changes: [
-      {
-        kind: "node_renamed",
-        nodeId: "4527f5b0-c77f-4fcc-91be-fccae0406581",
-        before: "Слияние",
-        saved: "Левое",
-        observedBeforeSave: "Слияние",
-        repair: {
-          label: "Попросить исправить",
-          prompt:
-            'Проверьте, можно ли восстановить имя "Слияние" у узла 4527f5b0-c77f-4fcc-91be-fccae0406581, сейчас сохранённого как "Левое".',
-        },
-      },
-    ],
-    uncheckedSorting: [],
-  },
 }

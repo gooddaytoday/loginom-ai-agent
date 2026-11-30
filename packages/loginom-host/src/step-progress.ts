@@ -1,7 +1,8 @@
 import { Option, Schema } from "effect"
-import { ManualEditFields } from "./manual-edits"
+import { ManualEdits } from "./manual-edits"
+import { StepOperationId } from "./step-state"
 
-const Phase = Schema.Struct({
+const Progress = Schema.Struct({
   version: Schema.Literal(1),
   phase: Schema.Literals(["waiting", "configuring", "executing", "reading"]),
   nodeType: Schema.NullOr(Schema.String),
@@ -13,7 +14,20 @@ const Phase = Schema.Struct({
   stalledSince: Schema.NullOr(Schema.Int),
 })
 
-const Progress = Schema.Union([Phase, Schema.Struct({ loginomFields: ManualEditFields })])
-
 export type StepProgress = typeof Progress.Type
 export const decodeStepProgress = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Progress)(value))
+
+export const Busy = Schema.Struct({
+  version: Schema.Literal(1),
+  windowId: Schema.String.check(Schema.isUUID()),
+  operationId: StepOperationId,
+  active: Schema.Boolean,
+})
+export const decodeBusy = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Busy)(value))
+const ManualEditProgress = Schema.Struct({ manualEdits: ManualEdits, verificationStale: Schema.Literal(true) })
+export const decodeManualEditProgress = Schema.decodeUnknownOption(ManualEditProgress)
+
+export type DockProgress =
+  | { loginomStep: StepProgress }
+  | { loginom: { busy: typeof Busy.Type } }
+  | { loginomFields: typeof ManualEditProgress.Type }

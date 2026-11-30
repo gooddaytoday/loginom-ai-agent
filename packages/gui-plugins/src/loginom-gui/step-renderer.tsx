@@ -7,14 +7,12 @@ import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { GraphNotices } from "./graph-notices"
 import type definition from "./index"
-import { setupSchemaView, type SchemaNavigation } from "./schema-view"
-import { decodeFacts, decodeProgress, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
 
 const modes = ["compact", "detailed"] as const
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const timeline = builtinContext(ctx).timeline
-  const navigation = setupSchemaView(ctx)
 
   const renderDetail = () => (
     <div
@@ -44,15 +42,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(ToolRenderer, {
     tool: "loginom_*",
     get title() {
-      return ctx.t("step.done")
+      return ctx.t("step.label")
     },
     separate: true,
-    handlesFailure: true,
-    render: (props) => <Step {...props} navigation={navigation} />,
+    matches: (status, metadata) =>
+      Option.isSome(decodeFacts(metadata.loginom)) ||
+      ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),
+    handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
+    render: (props) => <Step {...props} />,
   })
 }
 
-function Step(props: ToolRendererProps & { navigation: SchemaNavigation }) {
+function Step(props: ToolRendererProps) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
@@ -94,7 +95,10 @@ function Step(props: ToolRendererProps & { navigation: SchemaNavigation }) {
   const title = () => {
     if (failed()) return failureTitle(ctx, facts())
 
-    if (!running()) return loginomStepPhrase(ctx, outcome(), { pending: props.metadata.loginomPending === true })
+    if (!running())
+      return loginomStepPhrase(ctx, outcome(), {
+        pending: props.metadata.loginomPending === true,
+      })
     const step = progress()
 
     if (!step) return ctx.t("step.running")
@@ -118,7 +122,7 @@ function Step(props: ToolRendererProps & { navigation: SchemaNavigation }) {
 
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
-      <GraphNotices ctx={ctx} metadata={props.metadata} detailed={detailed()} navigation={props.navigation} />
+      <GraphNotices ctx={ctx} metadata={props.metadata} detailed={detailed()} />
       <div class="flex min-w-0 items-start gap-2">
         <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
           <Show

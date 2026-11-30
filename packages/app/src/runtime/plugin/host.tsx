@@ -26,6 +26,7 @@ import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry }
 import {
   BuiltinProviderSetup,
   BuiltinSlot,
+  ComposerAddItem,
   Page,
   QuestionRenderer,
   ToolRenderer,
@@ -830,20 +831,19 @@ function createHost(input: HostInput) {
         if (late()) return () => {}
 
         const toolRenderer = registry.id === ToolRenderer.id
+        const restrictSlot = registry.id === BuiltinSlot.id && !builtin
 
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
 
-        if (registry.id === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
+        if (registry.id === ComposerAddItem.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add composer menu items")
 
-        const externalSlot = registry.id === BuiltinSlot.id && !builtin
-
-        const restrictedSlot = (value: T | undefined) =>
-          externalSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile"
-
-        if (registry.id === QuestionRenderer.id && !builtin)
+        if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add question renderers")
 
-        if (registry.id === BuiltinProviderSetup.id && !builtin)
+        if (registry.id === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
+
+        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add provider setup forms")
 
         let active = toolRenderer
@@ -856,6 +856,9 @@ function createHost(input: HostInput) {
         }
 
         const validate = (value: T | undefined) => {
+          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
+            throw new Error("Only built-in plugins can add narrow session header slots")
+
           if (!active) return value
 
           const name = Predicate.hasProperty(value, "tool") && Predicate.isString(value.tool) ? value.tool : undefined
@@ -906,24 +909,19 @@ function createHost(input: HostInput) {
         // Validate the initial value in ctx.add, before installing the contribution.
         const initial = validate(reactive ? untrack(() => read?.()) : item)
 
-        if (restrictedSlot(initial)) throw new Error("Only built-in plugins can add narrow session header slots")
-
         const value =
-          read && (toolRenderer || externalSlot)
-            ? runWithOwner(owner, () =>
-                createMemo(() => {
-                  const current = read()
-
-                  return restrictedSlot(current) ? undefined : validate(current)
-                }),
-              )
-            : read
+          (toolRenderer || restrictSlot) && read ? runWithOwner(owner, () => createMemo(() => validate(read()))) : read
 
         const key = `${plugin}/${++sequence.value}`
 
         setState("entries", registry.id, (entries = []) => [
           ...entries,
-          { key, registry: registry.id, plugin, value: value ?? (() => initial) },
+          {
+            key,
+            registry: registry.id,
+            plugin,
+            value: value ?? (() => initial),
+          },
         ])
 
         return register(() => {
@@ -1001,7 +999,7 @@ function createHost(input: HostInput) {
     )
 
     // SAFETY: one implementation serves `Context` and every `SetupContext`: the declarations' records are built from
-    // the definition, and the required HostApis are getters defined above. Built-in-only getters use the allowlist.
+    // the definition, and every HostApi is a getter defined above.
     // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
     const typed = context as unknown as InstanceContext
 
