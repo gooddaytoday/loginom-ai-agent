@@ -84,7 +84,13 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
               message: ctx.payload.message,
               notice: ctx.payload.notice,
             })
-            .pipe(Effect.catchTag("Permission.NotFoundError", () => missingRequest(ctx.params.requestID)))
+            .pipe(
+              Effect.catchTags({
+                "Permission.NotFoundError": ({ requestID }) => missingRequest(requestID),
+                "Permission.ReplyInProgressError": ({ requestID }) =>
+                  new ConflictError({ resource: requestID, message: "Permission reply is in progress" }),
+              }),
+            )
           return HttpApiSchema.NoContent.make()
         }),
       )

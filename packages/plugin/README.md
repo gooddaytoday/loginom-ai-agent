@@ -11,7 +11,7 @@ Authoring interfaces and runtime loader support for OpenCode V2 plugins:
 
 `ctx.permission.reply(input, { resolveNotice })` in the Promise API accepts an async callback. In the Effect API, pass the notice-producing Effect as the second argument. It supplies the history notice in place of `input.notice`.
 
-The host claims the reply before running `resolveNotice`. Competing replies receive `NotFound`. The resolver can persist the scope granted by this reply while the tool is still waiting, then return the notice for the outcome it saved. For example, a plugin can return a one-time approval notice when saving a session grant fails.
+The host claims the reply before running `resolveNotice`. Another reply receives `Permission.ReplyInProgressError` while the first reply owns the pending request. A request that has closed fails with `Permission.NotFoundError`. The resolver can persist the scope granted by this reply while the tool is still waiting, then return the notice for the outcome it saved. For example, a plugin can return a one-time approval notice when saving a session grant fails.
 
 After saving an approval, return `{ persisted: true, notice }` to acknowledge the saved rule even if the tool was cancelled during the write. A string or `undefined` leaves the outcome tied to the pending tool. If it was cancelled while the resolver ran, the reply fails with `NotFound` and no receipt is published.
 

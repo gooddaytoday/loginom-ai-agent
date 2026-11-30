@@ -1,7 +1,7 @@
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import { Option, Schema } from "effect"
-import { PermissionNotFoundError, RpcError } from "../../../protocol/src/errors"
+import { ConflictError, PermissionNotFoundError, RpcError } from "../../../protocol/src/errors"
 import { SERVER, sessionHref } from "../utils/app"
 import { installSseTransport } from "../utils/sse-transport"
 import { expectSessionTitle } from "../utils/waits"
@@ -274,7 +274,11 @@ test("offers only one-time consent for a terminal permission", async ({ page }) 
   await expect(permission.getByText("git diff")).toBeVisible()
   await expect(permission.getByRole("button", { name: "Allow once" })).toBeVisible()
   await expect(permission.getByRole("button", { name: "Decline" })).toBeVisible()
-  await expect(permission.getByRole("textbox", { name: "Or say what to do instead" })).toBeVisible()
+  const feedback = permission.getByRole("textbox", { name: "What to do instead" })
+  const discloseFeedback = permission.getByRole("button", { name: "Say what to do instead", exact: true })
+  await expect(feedback).toHaveCount(0)
+  await discloseFeedback.click()
+  await expect(feedback).toBeFocused()
   await expect(permission.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
   await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
@@ -750,7 +754,7 @@ for (const decision of [
     const allowOnce = dock.getByRole("button", { name: "Разрешить один раз", exact: true })
     const allowConversation = dock.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
     const deny = dock.getByRole("button", { name: "Отклонить", exact: true })
-    const scope = "В этом разговоре: сохранять пакеты в Loginom"
+    const scope = "В этом разговоре: сохранять пакеты в Loginom и публиковать дашборды"
     await expect(page.getByText("Жду вашего разрешения — внизу")).toBeVisible()
     await expect(details).toBeVisible()
     await expect(dock.getByRole("table")).toBeHidden()
@@ -818,7 +822,7 @@ for (const decision of [
         await expect(page.getByText("Запрос разрешения уже закрыт. Ваш ответ не применён.")).toBeVisible()
         await expect(page.getByText(/Вы разрешили|Действие разрешено один раз/)).toHaveCount(0)
       } else {
-        await expect(page.getByText(/^Вы разрешили в этом разговоре:/)).toBeVisible()
+        await expect(page.getByText(/^Вы разрешили в этом разговоре:.*публиковать дашборды/)).toBeVisible()
       }
 
       expect(grants).toEqual([
@@ -826,14 +830,17 @@ for (const decision of [
           input: {
             sessionID,
             requestID: id,
-            notice: `Вы разрешили в этом разговоре: ${action}`,
+            notice: `Вы разрешили в этом разговоре: ${action}. Область разрешения: сохранять пакеты в Loginom и публиковать дашборды.`,
             onceNotice: `Вы разрешили один раз: ${action}`,
           },
         },
       ])
       expect(replies).toEqual([])
     } else if (decision === "feedback") {
-      const feedback = dock.getByRole("textbox", { name: "Или скажите, что сделать иначе" })
+      const feedback = dock.getByRole("textbox", { name: "Что сделать иначе" })
+      await expect(feedback).toHaveCount(0)
+      await dock.getByRole("button", { name: "Сказать, что сделать иначе", exact: true }).click()
+      await expect(feedback).toBeFocused()
       const send = dock.getByRole("button", { name: "Отправить", exact: true })
       const receipt = (message: string) => `Вы попросили иначе: «${message}»`
       const message = "😀".repeat(2000 - [...receipt("")].length)
@@ -946,6 +953,22 @@ for (const choice of ["Allow once", "Allow in this conversation"]) {
       await expect(dock.getByRole("alert")).toContainText("Could not submit the response")
       await expect(allow).toBeEnabled()
       await expect(decline).toBeEnabled()
+
+      if (choice === "Allow in this conversation") {
+        await page.route(replyURL, (route) =>
+          route.fulfill({
+            status: 409,
+            json: Schema.encodeSync(Schema.toCodecJson(ConflictError))(
+              new ConflictError({ resource: permissionID, message: "Permission reply is in progress" }),
+            ),
+          }),
+          { times: 1 },
+        )
+        await decline.click()
+        await expect(dock.getByRole("alert")).toHaveText("A response to this request is already being processed.")
+        await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
+        await expect(decline).toBeEnabled()
+      }
 
       await decline.click()
       await expect(dock).toHaveCount(0)

@@ -23,6 +23,7 @@ export const PermissionConversation = {
       errors: {
         not_grantable: { type: "object", properties: { action: { type: "string" } }, required: ["action"] },
         request_closed: { type: "object", properties: { requestID: { type: "string" } }, required: ["requestID"] },
+        reply_in_progress: { type: "object", properties: { requestID: { type: "string" } }, required: ["requestID"] },
       },
     },
   },

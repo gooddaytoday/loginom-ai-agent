@@ -22,7 +22,7 @@ import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
-import { Schema } from "effect"
+import { Predicate, Schema } from "effect"
 import { grants, next, permits, type Grant, type Profile } from "./access"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
@@ -683,7 +683,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           notice?: string
           onceNotice?: string
         }
-        const request = await ctx.permission.get(input)
+        const closed = () =>
+          call.error("request_closed", "Permission request is no longer pending", { requestID: input.requestID })
+        const request = await ctx.permission.get(input).catch((error: unknown) => {
+          if (!Predicate.isTagged(error, "Permission.NotFoundError")) throw error
+        })
+        if (!request) return closed()
         const entry = classify(request.action, request.resources)
         if (!entry || !grantable(entry))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
@@ -725,8 +730,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
             },
           )
         } catch (error) {
-          if (error instanceof Object && "_tag" in error && error._tag === "Permission.NotFoundError")
-            return call.error("request_closed", "Permission request is no longer pending", { requestID: input.requestID })
+          if (Predicate.isTagged(error, "Permission.NotFoundError")) return closed()
+          if (Predicate.isTagged(error, "Permission.ReplyInProgressError"))
+            return call.error("reply_in_progress", "Permission reply is in progress", { requestID: input.requestID })
           throw error
         }
         if (!saved) return { kind: entry.kind, saved: false }

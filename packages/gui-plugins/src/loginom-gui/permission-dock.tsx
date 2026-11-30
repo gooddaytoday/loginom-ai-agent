@@ -1,5 +1,5 @@
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
-import { isPermissionNotFoundError } from "@opencode/client/promise"
+import { isConflictError, isPermissionNotFoundError } from "@opencode/client/promise"
 import { usePlugin } from "@opencode/plugin/gui"
 import type { PermissionDockInput } from "@opencode/plugin/gui/builtin"
 import { Permission } from "@opencode/schema/permission"
@@ -7,7 +7,7 @@ import { Button } from "@opencode/ui/button"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
 import { abort } from "@opencode/util/abort"
 import { Option, Schema } from "effect"
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
 import { initialPermission, permissionTransition } from "./machine"
 import { conversationScope, packageLocation, permissionDescription } from "./permission-model"
@@ -31,6 +31,8 @@ const isUnsavedGrant = Schema.is(Schema.Struct({ saved: Schema.Literal(false) })
 
 const isClosedRequest = Schema.is(Schema.Struct({ type: Schema.Literal("request_closed") }))
 
+const isReplyInProgress = Schema.is(Schema.Struct({ type: Schema.Literal("reply_in_progress") }))
+
 const replyTimeoutMs = 15_000
 
 const traces = { once: "traceOnce", reject: "traceDeny", conversation: "traceConversation" } as const
@@ -44,6 +46,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
 
   onCleanup(() => abort(lifetime))
 
+  const [feedbackOpen, setFeedbackOpen] = createSignal(false)
   const [feedback, setFeedback] = createSignal("")
   const [state, setState] = createSignal(initialPermission)
   const pending = () => state().type === "pending"
@@ -82,9 +85,10 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
   function receipt(decision: keyof typeof traces) {
-    const notice = ctx.t(traces[decision], { action: description })
+    const scopeNotice = decision === "conversation" && scope ? `. ${ctx.t("traceScope", { scope: ctx.t(scope) })}` : ""
+    const notice = ctx.t(traces[decision], { action: description }) + scopeNotice
 
-    return isNotice(notice) ? notice : ctx.t(traces[decision], { action: ctx.t("permissionAction") })
+    return isNotice(notice) ? notice : ctx.t(traces[decision], { action: ctx.t("permissionAction") }) + scopeNotice
   }
 
   async function answer(decision: keyof typeof traces, message?: string) {
@@ -132,7 +136,14 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       if (isClosedRequest(error)) {
         ctx.toast.show({ variant: "error", title: ctx.t("permissionRequestClosed") })
       } else if (!isPermissionNotFoundError(error)) {
-        setState((current) => permissionTransition(current, decodeFailure(error) ? "not_grantable" : "failed"))
+        const event =
+          isConflictError(error) || isReplyInProgress(error)
+            ? "in_progress"
+            : decodeFailure(error)
+              ? "not_grantable"
+              : "failed"
+
+        setState((current) => permissionTransition(current, event))
 
         return
       }
@@ -210,43 +221,56 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       }
       footer={
         <div class="w-full px-1 text-sm">
-          <form
-            class="flex flex-wrap gap-2 py-2"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const message = text()
-
-              if (message) void answer("reject", message)
-            }}
+          <Show
+            when={feedbackOpen()}
+            fallback={
+              <Button variant="ghost" size="normal" disabled={pending()} onClick={() => setFeedbackOpen(true)}>
+                {ctx.t("permissionInstead")}
+              </Button>
+            }
           >
-            <label class="flex min-w-0 flex-1 flex-col gap-1">
-              <span>{ctx.t("permissionInstead")}</span>
-              <input
-                class="min-w-0 rounded-md border border-border-base bg-background-base px-2 py-1"
-                value={feedback()}
-                onInput={(event) => setFeedback(event.currentTarget.value)}
-                disabled={pending()}
-                aria-invalid={feedbackTooLong()}
-                aria-describedby={feedbackTooLong() ? "permission-feedback-limit" : undefined}
-              />
-              <Show when={feedbackTooLong()}>
-                <span id="permission-feedback-limit" role="alert">
-                  {ctx.t("permissionFeedbackTooLong", { max: Permission.NoticeMaxLength })}
-                </span>
-              </Show>
-            </label>
-            <Button
-              class="self-end"
-              type="submit"
-              variant="neutral"
-              size="normal"
-              disabled={pending() || !text() || feedbackTooLong()}
+            <form
+              class="flex flex-wrap gap-2 py-2"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const message = text()
+
+                if (message) void answer("reject", message)
+              }}
             >
-              {ctx.t("permissionSend")}
-            </Button>
-          </form>
+              <label class="flex min-w-0 flex-1 flex-col gap-1">
+                <span>{ctx.t("permissionFeedbackLabel")}</span>
+                <input
+                  class="min-w-0 rounded-md border border-border-base bg-background-base px-2 py-1"
+                  ref={(element) => onMount(() => element.focus())}
+                  value={feedback()}
+                  onInput={(event) => setFeedback(event.currentTarget.value)}
+                  disabled={pending()}
+                  aria-invalid={feedbackTooLong()}
+                  aria-describedby={feedbackTooLong() ? "permission-feedback-limit" : undefined}
+                />
+                <Show when={feedbackTooLong()}>
+                  <span id="permission-feedback-limit" role="alert">
+                    {ctx.t("permissionFeedbackTooLong", { max: Permission.NoticeMaxLength })}
+                  </span>
+                </Show>
+              </label>
+              <Button
+                class="self-end"
+                type="submit"
+                variant="neutral"
+                size="normal"
+                disabled={pending() || !text() || feedbackTooLong()}
+              >
+                {ctx.t("permissionSend")}
+              </Button>
+            </form>
+          </Show>
           <Show when={state().locked}>
             <p role="alert">{ctx.t("permissionNotGrantable")}</p>
+          </Show>
+          <Show when={state().type === "in_progress"}>
+            <p role="alert">{ctx.t("permissionReplyInProgress")}</p>
           </Show>
           <Show when={state().type === "failed"}>
             <p role="alert">{ctx.t("permissionFailed")}</p>

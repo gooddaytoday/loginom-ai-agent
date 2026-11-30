@@ -94,6 +94,10 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Permissi
   requestID: ID,
 }) {}
 
+export class ReplyInProgressError extends Schema.TaggedError<ReplyInProgressError>()("Permission.ReplyInProgressError", {
+  requestID: ID,
+}) {}
+
 export type Error = BlockedError | CorrectedError
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
@@ -120,7 +124,7 @@ export interface Interface {
   readonly assertNotDenied: (input: AssertInput) => Effect.Effect<void, BlockedError | SessionErrors.NotFoundError>
   /** True only when the rules already allow the request; never asks the user. */
   readonly allows: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
-  readonly reply: (input: ReplyInput, resolveNotice?: Effect.Effect<ReplyNotice>) => Effect.Effect<void, NotFoundError>
+  readonly reply: (input: ReplyInput, resolveNotice?: Effect.Effect<ReplyNotice>) => Effect.Effect<void, NotFoundError | ReplyInProgressError>
   readonly get: (id: ID) => Effect.Effect<Request | undefined>
   readonly forSession: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<Request>>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
@@ -369,7 +373,8 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
-          if (!existing || existing.claimed || closed) return yield* new NotFoundError({ requestID: input.requestID })
+          if (!existing || closed) return yield* new NotFoundError({ requestID: input.requestID })
+          if (existing.claimed) return yield* new ReplyInProgressError({ requestID: input.requestID })
           existing.claimed = true
 
           const resources = input.reply === "always" ? existing.request.save : undefined

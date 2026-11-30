@@ -418,7 +418,8 @@ describe("Permission", () => {
         try {
           yield* Deferred.await(preparing)
           const competing = yield* service.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.flip)
-          expect(competing).toBeInstanceOf(Permission.NotFoundError)
+          expect(competing).toBeInstanceOf(Permission.ReplyInProgressError)
+          expect((yield* service.list()).map((item) => item.id)).toEqual([request.id])
           expect(fiber.pollUnsafe()).toBeUndefined()
           expect(notices).toEqual([])
         } finally {

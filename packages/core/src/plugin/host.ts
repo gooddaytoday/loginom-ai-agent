@@ -113,7 +113,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
         Effect.flatMap((request) =>
           request?.sessionID === input.sessionID
             ? Effect.succeed(request)
-            : Effect.fail(new Error(`Permission request not found: ${input.requestID}`)),
+            : Effect.fail(new Permission.NotFoundError({ requestID: input.requestID })),
         ),
       )
 

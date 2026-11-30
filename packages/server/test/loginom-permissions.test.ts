@@ -356,6 +356,59 @@ describe("loginom.product permissions (B2.6a)", () => {
   )
 
   it.live(
+    "reports a closed request when the first conversation permission lookup finds no pending request",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        const sessionID = yield* test.create("permission closed elsewhere")
+        const pending = yield* test.ask(sessionID, { action: "edit", resources: ["file.md"] })
+        expect(yield* test.reply(sessionID, pending.id, "reject")).toBe(204)
+        expect(yield* test.conversation(sessionID, pending.id)).toMatchObject({
+          status: 400,
+          body: { type: "request_closed", data: { requestID: pending.id } },
+        })
+        expect(yield* test.conversationGrants(sessionID)).toEqual([])
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "distinguishes a reply still being committed from a closed permission on HTTP and RPC",
+    () =>
+      Effect.gen(function* () {
+        const writing = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const gate = Deferred.succeed(writing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+        const test = yield* boot({}, undefined, undefined, undefined, gate)
+        const sessionID = yield* test.create("permission reply in progress")
+        const action = { action: "edit", resources: ["file.md"] }
+        const pending = yield* test.ask(sessionID, action)
+        const reply = yield* test.conversation(sessionID, pending.id).pipe(Effect.forkScoped)
+        try {
+          yield* Deferred.await(writing)
+          expect(yield* test.reply(sessionID, pending.id, "reject")).toBe(409)
+          expect(yield* test.conversation(sessionID, pending.id)).toMatchObject({
+            status: 400,
+            body: { type: "reply_in_progress", data: { requestID: pending.id } },
+          })
+          expect((yield* test.open(sessionID)).map((item) => item.id)).toEqual([pending.id])
+        } finally {
+          yield* Deferred.succeed(release, undefined)
+        }
+
+        expect((yield* Fiber.join(reply)).status).toBe(200)
+        expect(yield* test.open(sessionID)).toEqual([])
+        expect(yield* test.reply(sessionID, pending.id, "reject")).toBe(404)
+        expect(yield* test.conversation(sessionID, pending.id)).toMatchObject({
+          status: 400,
+          body: { type: "request_closed", data: { requestID: pending.id } },
+        })
+        expect((yield* test.ask(sessionID, action)).effect).toBe("allow")
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "«Разрешать в этом разговоре» answers the request and allows its kind in this session only, saving nothing",
     () =>
       Effect.gen(function* () {
@@ -399,6 +452,15 @@ describe("loginom.product permissions (B2.6a)", () => {
         expect((yield* test.conversation(id, first.id)).status).toBe(200)
         expect((yield* test.open(id)).map((item) => item.id)).toEqual([web.id])
         expect(second.effect).toBe("ask")
+
+        const saving = yield* test.create("save and publish")
+        const save = yield* test.ask(saving, { action: "loginom_dock_action_run", resources: ["*"] })
+        const publish = { action: "dashboard_publish", resources: ["*"] }
+        const publication = yield* test.ask(saving, publish)
+        expect(publication.effect).toBe("ask")
+        expect((yield* test.conversation(saving, save.id)).status).toBe(200)
+        expect(yield* test.open(saving)).toEqual([])
+        expect((yield* test.ask(saving, publish)).effect).toBe("allow")
       }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

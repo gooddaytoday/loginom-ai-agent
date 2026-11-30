@@ -406,7 +406,7 @@ export function view(state: State) {
 }
 
 type PermissionState = {
-  readonly type: "ready" | "pending" | "failed"
+  readonly type: "ready" | "pending" | "failed" | "in_progress"
   readonly locked: boolean
 }
 
@@ -414,13 +414,14 @@ export const initialPermission: PermissionState = { type: "ready", locked: false
 
 export function permissionTransition(
   state: PermissionState,
-  event: "submit" | "failed" | "not_grantable",
+  event: "submit" | "failed" | "in_progress" | "not_grantable",
 ): PermissionState {
   switch (event) {
     case "submit":
       return state.type === "pending" ? state : { ...state, type: "pending" }
     case "failed":
-      return { ...state, type: "failed" }
+    case "in_progress":
+      return { ...state, type: event }
     case "not_grantable":
       return { type: "ready", locked: true }
   }

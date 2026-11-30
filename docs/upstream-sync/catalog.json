@@ -84,7 +84,11 @@
         "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
         "packages/plugin/src/effect/permission.ts", "packages/plugin/src/promise/permission.ts", "packages/plugin/src/permission.ts",
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
-      ]
+      ],
+      "notes": {
+        "packages/core/src/permission.ts": "C3.2. A competing reply returns ReplyInProgressError while the request remains pending.",
+        "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
+      }
     },
     {
       "id": "CAT-19",
