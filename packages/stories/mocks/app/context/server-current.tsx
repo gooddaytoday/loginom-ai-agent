@@ -65,14 +65,17 @@ type ActiveServerValue = {
 
 const ServerContext = createContext<ActiveServerValue>()
 
-export const useOptionalServer = () => useContext(ServerContext)
-
 export function useServer() {
   const active = useOptionalServer()
 
   if (active) return active
 
   return { ctx: { data: fallbackData, handoff: fallbackHandoff } }
+}
+
+// Mirrors the real module: `undefined` when no server is connected.
+export function useOptionalServer() {
+  return useContext(ServerContext)
 }
 
 export function useData() {

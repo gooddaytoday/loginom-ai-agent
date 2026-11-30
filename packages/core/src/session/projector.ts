@@ -63,6 +63,8 @@ const forkTitle = (value?: string) => {
   return `${value} (fork #1)`
 }
 
+export const isForkedMessageID = (id: SessionMessage.ID) => /_\d+$/.test(id)
+
 function setSession(
   db: DatabaseService,
   sessionID: SessionSchema.ID,
@@ -891,6 +893,8 @@ const layer = Layer.effectDiscard(
           .get()
           .pipe(Effect.orDie)
         if (!stored) return yield* Effect.die(new SessionAlreadyProjected())
+        if (event.data.instructionEntries)
+          yield* InstructionEntry.initialize(db, event.data.sessionID, event.data.instructionEntries, event.created)
       }),
     )
     yield* bus.project(SessionEvent.Moved, (event) =>
