@@ -65,6 +65,7 @@ const run = Effect.fnUntraced(function* (events: ReadonlyArray<SessionEvent.Agen
         },
       },
       tool: {
+        ask: () => Effect.die("unused tool.ask"),
         transform: () => Effect.die("unused tool.transform"),
         reload: () => Effect.die("unused tool.reload"),
         list: () => Effect.die("unused tool.list"),
@@ -79,6 +80,13 @@ const run = Effect.fnUntraced(function* (events: ReadonlyArray<SessionEvent.Agen
       },
       event: {
         subscribe: () => Stream.fromIterable(events),
+      },
+      permission: {
+        hook: () => Effect.succeed({ dispose: Effect.void }),
+        list: () => Effect.die("unused permission.list"),
+        get: () => Effect.die("unused permission.get"),
+        reply: () => Effect.die("unused permission.reply"),
+        assert: () => Effect.die("unused permission.assert"),
       },
       session: {
         hook: (name, callback) => {

@@ -1,5 +1,6 @@
+import type { ToolSeparation } from "../context/data"
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
-import { currentToolFailed, currentToolGroupedRead, currentToolInput } from "../message/current-tool-state"
+import { currentToolFailed, currentToolGroupedRead, currentToolInput, currentToolMetadata } from "../message/current-tool-state"
 import { timelineNoticeRequired, type TimelineDetail, type TimelinePlacement } from "../timeline/detail"
 import { isInterruptedError } from "../timeline/turn-phase-machine"
 import { Predicate } from "effect"
@@ -131,13 +132,13 @@ export function contentGroup(
   detail: TimelineDetail,
   content: Content,
   commentary: ReadonlySet<Content>,
-  toolSeparate?: ReadonlySet<string>,
+  toolSeparate?: ToolSeparation,
 ) {
   if (content.type === "text") return commentary.has(content) ? ("context" as const) : undefined
 
   if (content.type === "reasoning") return detail.thinking.placement === "grouped" ? ("context" as const) : undefined
 
-  if (toolSeparate?.has(content.name)) return undefined
+  if (toolSeparate?.has(content.name, content.state.status, currentToolMetadata(content))) return undefined
 
   const rule = toolRule(content)
 

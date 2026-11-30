@@ -1,0 +1,302 @@
+import { packageFolderPath } from "./package-folder-path.mjs"
+
+const unavailable = "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE"
+
+export function isPackageFolder(folder) {
+  return typeof folder === "string" && folder.length <= 1024 && folder.isWellFormed() && packageFolderPath.test(folder)
+}
+
+function bounded(work, timeout, signal) {
+  signal?.throwIfAborted()
+  let timer, cancel
+  const stop = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Error(unavailable)), timeout)
+    cancel = () => reject(signal.reason)
+    signal?.addEventListener("abort", cancel, { once: true })
+  })
+  return Promise.race([Promise.resolve().then(work), stop]).finally(() => {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", cancel)
+  })
+}
+
+// Web Studio's two FileInfoList methods return remote collections.
+async function nativeRows(page, input) {
+  return page.evaluate(async ({ folder, origin, username }) => {
+    const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
+    const connection = mapTree()?.FServerConnection
+    const session = connection?.Session
+    const ownsSession = () => location.origin === origin && connection?.Connected === true
+      && connection.UserName === username && mapTree()?.FServerConnection === connection && connection.Session === session
+    if (!session || !ownsSession()) return null
+    const storage = await session.get_FileStorage()
+    const list = await storage.FileInfoList
+    const read = async (items, kind, select) => {
+      try {
+        const rows = []
+        const project = await bg.selectAllAsync(items, select)
+        let observed = false
+        await project(result => {
+          observed = true
+          bg.forEach(result, row => rows.push({
+            kind, name: row.FileName,
+            ...(kind === "package" && {
+              sizeBytes: row.Size,
+              modifiedAt: row.Time instanceof Date ? row.Time.toISOString() : row.Time,
+            }),
+          }))
+        })
+        if (!observed) throw Error("FileInfoList projection missing")
+        return rows
+      } finally {
+        await ReleaseObject(items, true)
+      }
+    }
+    const directories = await read(await list.GetDirectoryItems(folder + "/"), "folder", item => [item.FileName])
+    const files = await read(await list.GetFileInfoItemsEx(folder + "/", ["*.lgp"]), "package",
+      item => [item.FileName, item.Time, item.Size])
+    return ownsSession() ? [...directories, ...files] : null
+  }, input)
+}
+
+// Open the same Files window as dock_storage_list, then let its controller
+// navigate and load its FileStore. Reading the store includes virtualized rows.
+async function filesRows(page, input) {
+  const alreadyOpen = await page.evaluate(() => {
+    const workspace = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace
+    return workspace?.getActiveTab?.()?.Controller?.FController?.constructor?.name === "FileStorageForm"
+  })
+  if (!alreadyOpen) await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({ timeout: 8000 })
+  const ready = await page.waitForFunction(({ origin, username }) => {
+    const main = globalThis.bg?.app?.Application?.FInstance?.FMainForm
+    const connection = main?.FMapTree?.FServerConnection
+    const form = main?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController
+    return location.origin === origin && connection?.Connected === true && connection.UserName === username
+      && form?.constructor?.name === "FileStorageForm" && form.FFileSenderManager && !form.FChanging
+      && form.FFileStore?.isLoading?.() === false
+  }, input, { timeout: 8000 })
+  await ready.dispose()
+  return page.evaluate(async ({ folder, origin, username }) => {
+    const main = globalThis.bg?.app?.Application?.FInstance?.FMainForm
+    const active = () => main?.Items?.Workspace?.getActiveTab?.()?.Controller?.FController
+    const form = active()
+    const connection = main?.FMapTree?.FServerConnection
+    const session = connection?.Session
+    const ownsSession = () => location.origin === origin && connection?.Connected === true
+      && connection.UserName === username && connection.Session === session && main.FMapTree.FServerConnection === connection
+      && main === globalThis.bg?.app?.Application?.FInstance?.FMainForm && active() === form
+    if (!session || !ownsSession() || form?.constructor?.name !== "FileStorageForm") return null
+    const directory = folder + "/"
+    await form.SetCurrentDirLockWrapper(directory)
+    const store = form.FFileStore
+    if (!ownsSession() || form.FChanging || form.CurrentDirPath !== directory || form.FPreviousFolder !== directory
+      || form.FFileSenderManager?.CurrentDirectory !== directory || store?.$className !== "bg.filedialog.FileStore"
+      || store.isLoading() || store.isBufferedStore || store.isFiltered()) return null
+    const records = store.getRange()
+    if (!Array.isArray(records) || store.getCount() !== records.length || store.getTotalCount() !== records.length) return null
+    const rows = []
+    for (const record of records) {
+      const data = record?.data
+      if (record?.isModel !== true || !data) return null
+      if ((data.Type === 2 && data.FileName === "..") || data.IsVirtual || data.IsFavoriteItem) continue
+      if ((data.Type !== 0 && data.Type !== 1) || typeof data.FileName !== "string") return null
+      if (data.Type === 0 && !/\.lgp$/i.test(data.FileName)) continue
+      const path = directory + data.FileName + (data.Type === 1 ? "/" : "")
+      if (data.FilePath !== path || data.id !== path) return null
+      rows.push(data.Type === 1 ? { kind: "folder", name: data.FileName } : {
+        kind: "package", name: data.FileName, sizeBytes: data.Size,
+        modifiedAt: data.Time instanceof Date ? data.Time.toISOString() : data.Time,
+      })
+    }
+    return rows
+  }, input)
+}
+
+function listing(folder, rows, slow) {
+  if (!Array.isArray(rows)) throw Error(unavailable)
+  const paths = new Set(), directories = [], packages = []
+  for (const row of rows) {
+    if (typeof row?.name !== "string" || !row.name || row.name.includes("/")) throw Error(unavailable)
+    const path = folder + "/" + row.name
+    if (!isPackageFolder(path) || paths.has(path)) throw Error(unavailable)
+    paths.add(path)
+    const { kind, name, sizeBytes, modifiedAt } = row
+    if (kind === "folder") {
+      directories.push({ kind, name, path })
+      continue
+    }
+    if (kind !== "package" || !/\.lgp$/i.test(name) || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0
+      || typeof modifiedAt !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(modifiedAt) || !Number.isFinite(Date.parse(modifiedAt))) throw Error(unavailable)
+    packages.push({ kind, name, path, sizeBytes, modifiedAt: new Date(modifiedAt).toISOString() })
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name, "ru")
+  directories.sort(byName)
+  packages.sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt) || byName(a, b))
+  return { folder, entries: [...directories, ...packages], slow }
+}
+
+async function readPackageFolder(page, input, signal) {
+  if (!isPackageFolder(input.folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+  try {
+    return listing(input.folder, await bounded(() => nativeRows(page, input), 15_000, signal), false)
+  } catch {
+    signal?.throwIfAborted()
+  }
+  try {
+    return listing(input.folder, await bounded(() => filesRows(page, input), 30_000, signal), true)
+  } catch {
+    signal?.throwIfAborted()
+    throw Error(unavailable)
+  }
+}
+
+const maxSearchFolders = 40
+const maxSearchMs = 60_000
+
+export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
+  const timeout = Math.min(60_000, deadline - Date.now() - 6_000)
+  if (timeout <= 0) throw Error(unavailable)
+  signal?.throwIfAborted()
+  let settled = false
+  const pending = page.evaluate(async ({ origin, username, name, content, temporary }) => {
+    const mapTree = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
+    const connection = mapTree()?.FServerConnection
+    const session = connection?.Session
+    const ownsSession = () => location.origin === origin && connection?.Connected === true
+      && connection.UserName === username && mapTree()?.FServerConnection === connection && connection.Session === session
+    if (!session || !ownsSession()) return null
+    let cancelled = false
+    let stop
+    const stopped = new Promise(resolve => { stop = resolve })
+    globalThis.loginomPackageUpload = { token: temporary, cancel: () => { cancelled = true; stop(false) } }
+    const storage = await session.get_FileStorage()
+    const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0))
+    if (!ownsSession() || cancelled) return null
+    const path = `/user/${name}`
+    const staged = `/user/.loginom-agent-${temporary}.part`
+    let moved = false
+    let createAnswered = false
+    const creating = Promise.resolve().then(() => storage.CreateFile(staged)).then(async stream => {
+      if (cancelled && stream && ownsSession()) await ReleaseObject(stream, true)
+      createAnswered = true
+      return cancelled ? null : stream
+    })
+    try {
+      const stream = await Promise.race([creating, stopped])
+      if (!stream) return null
+      try {
+        for (let offset = 0; offset < bytes.length; offset += 512 * 1024) {
+          if (cancelled) return null
+          const write = Promise.resolve(stream.WriteBuffer(bytes.subarray(offset, offset + 512 * 1024)))
+          if (!await Promise.race([write.then(() => true), stopped])) return null
+        }
+      } finally {
+        await ReleaseObject(stream, true)
+      }
+      if (!ownsSession() || cancelled) return null
+      if (await storage.MoveFile(staged, path, false) !== true) {
+        const existing = await storage.GetFileInfo(path)
+        if (!existing) return null
+        await ReleaseObject(existing, true)
+        return "name_taken"
+      }
+      moved = true
+      const info = await storage.GetFileInfo(path)
+      if (!info) return "uncertain"
+      try {
+        const sizeBytes = await info.Size
+        const time = await info.Time
+        const modifiedAt = time instanceof Date ? time.toISOString() : time
+        return sizeBytes === bytes.length && typeof modifiedAt === "string" && ownsSession()
+          ? { kind: "package", name, path, modifiedAt, sizeBytes }
+          : "uncertain"
+      } finally {
+        await ReleaseObject(info, true)
+      }
+    } catch {
+      return moved ? "uncertain" : null
+    } finally {
+      if (!moved) {
+        try {
+          if (!createAnswered) {
+            let deadline
+            await new Promise(resolve => {
+              deadline = setTimeout(resolve, 3_000)
+              void creating.then(resolve, () => undefined)
+            }).finally(() => clearTimeout(deadline))
+          }
+          if (!ownsSession()) return "cleanup_failed"
+          const answered = createAnswered
+          if (await storage.DeleteFile(staged) !== true) {
+            if (!answered) return "cleanup_failed"
+            const remaining = await storage.GetFileInfo(staged)
+            if (remaining) {
+              await ReleaseObject(remaining, true)
+              return "cleanup_failed"
+            }
+          }
+        } catch {
+          return "cleanup_failed"
+        }
+      }
+    }
+  }, { origin, username, name: upload.name, content: upload.content, temporary })
+    .catch(() => "cleanup_failed")
+    .finally(() => { settled = true })
+  let saved
+  try {
+    saved = await bounded(() => pending, timeout, signal)
+  } catch (error) {
+    const cleaned = settled
+      ? await pending !== "cleanup_failed"
+      : await bounded(async () => {
+        await page.evaluate(token => {
+          const current = globalThis.loginomPackageUpload
+          if (current?.token === token) current.cancel()
+        }, temporary)
+        return await pending !== "cleanup_failed"
+      }, 6_000).catch(() => false)
+    if (!cleaned) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+    throw error
+  }
+  if (saved === "cleanup_failed") throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
+  if (saved === "uncertain") throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
+  signal?.throwIfAborted()
+  if (saved === "name_taken") throw Error("LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+  if (!saved) throw Error("LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED")
+  return saved
+}
+
+export async function readPackageFolders(page, { folder, query, origin, username, signal, deadline = Infinity }) {
+  const remaining = Math.max(1, Math.min(maxSearchMs, deadline - Date.now()))
+  const budget = AbortSignal.timeout(remaining)
+  const reading = signal ? AbortSignal.any([signal, budget]) : budget
+  if (query === undefined) {
+    return { listings: [await readPackageFolder(page, { folder, origin, username }, reading)], skippedFolders: [], truncated: false }
+  }
+  const listings = [], skippedFolders = []
+  const pending = [folder]
+  const normalize = text => text.normalize("NFC").toLocaleLowerCase("ru")
+  const match = normalize(query.trim())
+  let attempted = 0
+  while (pending.length && attempted < maxSearchFolders) {
+    const current = pending.pop()
+    attempted++
+    try {
+      const listing = await readPackageFolder(page, { folder: current, origin, username }, reading)
+      for (const entry of listing.entries.filter(entry => entry.kind === "folder").reverse()) pending.push(entry.path)
+      listings.push({ ...listing, entries: listing.entries.filter(entry =>
+        entry.kind === "package" && normalize(entry.name).includes(match)) })
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (budget.aborted && error === budget.reason) {
+        if (current === folder) throw Error(unavailable)
+        return { listings, skippedFolders, truncated: true }
+      }
+      if (current === folder || error?.message !== unavailable) throw error
+      skippedFolders.push(current)
+    }
+  }
+  signal?.throwIfAborted()
+  return { listings, skippedFolders, truncated: pending.length > 0 || skippedFolders.length > 0 }
+}

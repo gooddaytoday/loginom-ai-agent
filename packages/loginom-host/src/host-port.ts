@@ -1,17 +1,22 @@
-import { randomUUID } from "node:crypto"
-import { runtimeChat, type createLoginomHost } from "./host"
+import { createHash, randomUUID } from "node:crypto"
+import type { createLoginomHost } from "./host"
 import type { InputFile } from "./inputs"
 import type { FileReference } from "./file-reference"
-import { hostException, hostFailure } from "./errors"
+import { hostException, hostFailure, uncertainCall } from "./errors"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
+import { StepCheckRequest, StepMetadata, StepOperationId } from "./step-state"
+import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
+import { PackageRecheck } from "./package-access"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
+import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
+const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomStep: StepMetadata }) })
 const Admissions = Schema.Array(
   Schema.Struct({
     userMessage: HostTaskScope.Info.fields.taskMessageID,
@@ -25,6 +30,7 @@ const PackageInput = Schema.Struct({
 const PackageAdmission = Schema.Tuple([
   Schema.Struct({ artifact_id: Schema.NonEmptyString, upload: Schema.Struct({ grant_id: Schema.NonEmptyString }) }),
 ])
+const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
 const diagnosticTool = {
   name: "dock_diagnostics",
   description:
@@ -64,6 +70,10 @@ export type HostPort = {
   start(): void
 }
 
+export function chatId(session: string) {
+  return createHash("sha256").update(session).digest("hex")
+}
+
 export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<typeof createLoginomHost>>) {
   const owner = randomUUID()
   const graphStep = graphSteps()
@@ -71,6 +81,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     string,
     {
       chat: string
+      sessionID: string
       lease?: NonNullable<ReturnType<typeof service.acquire>>
       calls: number
       dispatching: boolean
@@ -92,6 +103,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
   const acquiring = new Map<string, string>()
   const state = { closed: false, stopping: undefined as Promise<void> | undefined }
   const pending = new Set<Promise<void>>()
+  const lostStepReplies = new Map<string, { operationId: string; generation: number; journalIds: string[] }>()
   async function abandon(run: NonNullable<ReturnType<typeof runs.get>>) {
     for (const id of run.active) await service.journal.settle(id, false)
     const retained = [...run.active].filter((id) => service.journal.pending().includes(id))
@@ -106,7 +118,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     const generation = run.lease?.generation
     if (run.recovery && generation !== undefined && service.hasRuntime(generation, run.chat))
       await service
-        .runtime(generation, run.chat)
+        .runtime(generation, run.chat, run.sessionID)
         .then((runtime) =>
           runtime.request(
             "call",
@@ -173,7 +185,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       )
         throw new Error("LOGINOM_CONNECTION_NOT_READY")
     }
-    const lease = service.acquire(`${owner}:${id}`)
+    const lease = service.acquire(`${owner}:${id}`, run.chat)
     if (!lease) throw new Error("LOGINOM_CONNECTION_NOT_READY")
     run.lease = lease
     return lease
@@ -191,6 +203,54 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
+    if (data.method === "busy") {
+      try {
+        const { session } = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString }))(input)
+        const chat = createHash("sha256").update(session).digest("hex")
+        const generation = [...runs.values()].find((run) => run.chat === chat)?.lease?.generation
+          ?? service.recoveries.get(chat)?.generation ?? (await service.api.status()).generation
+        reply({ id: data.id, result: await service.busySnapshot(generation, chat) })
+      } catch (error) {
+        reply({ id: data.id, ...hostFailure(error) })
+      }
+      return
+    }
+    if (data.method === "checkStepState") {
+      try {
+        const check = Schema.decodeUnknownSync(StepCheckRequest)(input)
+        const chat = createHash("sha256").update(check.sessionID).digest("hex")
+        if ([...runs.values()].some((run) => run.chat === chat && run.dispatching)) {
+          reply({ id: data.id, result: { state: "busy", retryAvailable: false } })
+          return
+        }
+        const durable = service.writes?.find(chat, undefined, check.operationId)
+        if (durable && (durable.status === "unknown" || service.writes?.active(durable))) {
+          const result = await service.checkRecordedStep(durable)
+          reply({ id: data.id, result: result.observation })
+          return
+        }
+        const lost = lostStepReplies.get(chat)
+        if (lost && lost.operationId !== check.operationId) {
+          reply({ id: data.id, result: { state: "unavailable", retryAvailable: false } })
+          return
+        }
+        const result = await service.checkStepState(chat, check.operationId, lost?.generation)
+        if (result === "owner_lost") throw Error("LOGINOM_REPLY_INVALID")
+        if (lost && result.state === "observed" && (result.retryAvailable || result.step.outcome === "completed")) {
+          for (const id of lost.journalIds) await service.journal.settle(id, true)
+          lostStepReplies.delete(chat)
+          if (!service.journal.pending().length) {
+            service.recoveries.get(chat)?.reconciled()
+            service.recoveries.delete(chat)
+          }
+        }
+        reply({ id: data.id, result: result.state === "observed" && service.writes?.pending(chat).length
+          ? { ...result, retryAvailable: false, step: { ...result.step, retryAvailable: false } } : result })
+      } catch (error) {
+        reply({ id: data.id, ...hostFailure(error) })
+      }
+      return
+    }
     if (!input || typeof input !== "object" || !("run" in input) || typeof input.run !== "string") {
       reply({ id: data.id, error: "LOGINOM_HOST_REQUEST_FAILED" })
       return
@@ -223,7 +283,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           acquiring.has(input.run)
         )
           throw new Error("LOGINOM_RUN_INVALID")
-        const chat = runtimeChat(input.session)
+        const chat = chatId(input.session)
         if (service.recoveries.has(chat) || service.journal.pending().length)
           throw new Error("LOGINOM_RECOVERY_REQUIRED")
         if ([...runs.values()].some((run) => run.chat === chat) || [...acquiring.values()].includes(chat))
@@ -233,10 +293,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         try {
           const status = await service.api.status()
           await service.retireRuntime(chat)
+          lostStepReplies.delete(chat)
           service.resetRestarts(chat)
           if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
           runs.set(input.run, {
             chat,
+            sessionID: input.session,
             calls: 0,
             dispatching: false,
             released: false,
@@ -430,7 +492,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             await connectionLease(input.run, run).catch(() => undefined)
           const listed =
             automation && run.lease && service.hasRuntime(run.lease.generation, run.chat)
-              ? await (await service.runtime(run.lease.generation, run.chat)).request("list")
+              ? await (await service.runtime(run.lease.generation, run.chat, run.sessionID)).request("list")
               : undefined
           // The runtime lists recovery tools only under its own capability; the host
           // independently withholds them unless this launch carries it too.
@@ -473,7 +535,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (input.files.some((file) => file.name.toLowerCase().endsWith(".lgp")))
             throw new Error("LOGINOM_SCOPE_DENIED")
           const lease = await connectionLease(input.run, run)
-          const runtime = await service.runtime(lease.generation, run.chat)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           const files = await service.inputs(lease.generation, run.chat, input.userMessage, input.files)
           if (run.admitted.has(input.userMessage)) {
             reply({ id: data.id, result: [] }, lease.generation)
@@ -526,7 +588,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             throw Error("LOGINOM_INPUT_INVALID")
           const reference = await service.references.commit(owner, input.reference as FileReference)
           if (state.closed || run.released) throw Error("LOGINOM_HOST_CLOSED")
-          const runtime = await service.runtime(lease.generation, run.chat)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           const result = await runtime.request("admitReference", { reference })
           reply({ id: data.id, result }, lease.generation)
           return
@@ -547,7 +609,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: true })
             return
           }
-          const runtime = await service.runtime(run.lease.generation, run.chat)
+          const runtime = await service.runtime(run.lease.generation, run.chat, run.sessionID)
           await runtime.request("interrupt")
           reply({ id: data.id, result: true })
           return
@@ -590,7 +652,20 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         const lease = await connectionLease(input.run, run, preparation)
         if (input.name !== prepareTool.name && !service.hasRuntime(lease.generation, run.chat))
           throw new Error("LOGINOM_SCOPE_DENIED")
+        const stepWrite = stepWriteTool(input.name, args)
+        const lost = lostStepReplies.get(run.chat)
+        if (stepWrite && lost) throw uncertainCall(lost.operationId)
+        const callArgs = stepWrite && input.name === "dock_action_run" && args && typeof args === "object"
+          && (!("operation_id" in args) || args.operation_id === undefined)
+          ? { ...args, operation_id: randomUUID() }
+          : args
+        const stepId = stepWrite && callArgs && typeof callArgs === "object" && "operation_id" in callArgs
+          && Schema.is(StepOperationId)(callArgs.operation_id)
+          ? callArgs.operation_id : undefined
         const recovery = { id: undefined as string | undefined }
+        const writes = service.writes
+        let write: WriteRecord | undefined
+        let dispatched = false
         try {
           const packageAdmission = packageInput
             ? {
@@ -605,7 +680,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             run.admitted.clear()
             run.catalog = new Set([prepareTool.name])
           }
-          const runtime = await service.runtime(lease.generation, run.chat, preparation)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID, preparation)
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
           const packageArtifact = packageAdmission
             ? await runtime.request("admit", packageAdmission).then((value) => {
@@ -626,36 +701,67 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
-          recovery.id = await service.journal.begin(run.chat, lease.generation)
-          run.active.add(recovery.id)
+          const server = writes ? service.writeServer(lease.generation) : undefined
+          if (writes && server) {
+            const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
+              name: input.name, arguments: callArgs, ...(packageArtifact ? { packageArtifact } : {}),
+            }, 8_000))
+            if (intent.effect === "control") {
+              const pending = writes.pending(run.chat)
+              if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
+                entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
+            } else if (intent.effect !== "read") {
+              const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
+                : { turn: input.userMessage, call: data.id }
+              write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server })
+            }
+          } else {
+            recovery.id = await service.journal.begin(run.chat, lease.generation)
+            run.active.add(recovery.id)
+          }
           if (!service.hasRuntime(lease.generation, run.chat) || packageAborted()) {
             // Exit during journal admission precedes dispatch. Settle this unused
             // record, and require explicit preparation before a replacement owner.
-            await service.journal.settle(recovery.id, true)
-            run.active.delete(recovery.id)
-            recovery.id = undefined
+            if (recovery.id) {
+              await service.journal.settle(recovery.id, true)
+              run.active.delete(recovery.id)
+              recovery.id = undefined
+            }
             throw new Error(packageAborted() ? "LOGINOM_RUN_ABORTED" : "LOGINOM_SCOPE_DENIED")
           }
           if (state.closed) throw new Error("LOGINOM_HOST_CLOSED")
           const remaining = preparation?.waited ? preparation.deadline - Date.now() : undefined
           if (remaining !== undefined && (remaining <= 0 || preparation!.signal.aborted || run.released)) {
-            await service.journal.settle(recovery.id, true)
-            run.active.delete(recovery.id)
-            recovery.id = undefined
+            if (recovery.id) {
+              await service.journal.settle(recovery.id, true)
+              run.active.delete(recovery.id)
+              recovery.id = undefined
+            }
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           }
           const requestID = data.id
           const stepProgress = "stepProgress" in input && input.stepProgress === true
-          const step = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
+          if (writes && write) {
+            await writes.dispatch(write)
+            if (state.closed || run.released || run.packagePreparation?.signal.aborted ||
+              (preparation?.waited && Date.now() >= preparation.deadline) || !service.hasRuntime(lease.generation, run.chat)) {
+              await writes.finish(write, "not_applied")
+              throw Error("LOGINOM_WRITE_NOT_DISPATCHED")
+            }
+          }
+          dispatched = true
+          const graph = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
           const result = await runtime.request(
             "call",
             {
               name: input.name,
-              arguments: remaining === undefined ? args : { ...(args as object), timeout_ms: remaining },
-              ...(step.readBefore ? { graphBefore: true } : {}),
+              arguments: remaining === undefined ? callArgs : { ...(callArgs as object), timeout_ms: remaining },
+              ...(graph.readBefore ? { graphBefore: true } : {}),
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
+              ...(write ? { writeReceipt: write.receipt } : {}),
+              ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
             stepProgress ? (progress) => reply({ id: requestID, progress }) : undefined,
@@ -668,11 +774,28 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             !("result" in result)
           )
             throw new Error("LOGINOM_REPLY_INVALID")
+          if (writes) {
+            const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomStep : undefined
+            if (write && !result.recoveryPending) {
+              if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
+                await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
+              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied" || result.writeVerdict === "not_applied"))
+                await writes.finish(write, result.writeVerdict)
+            }
+            if (!write && input.name === "dock_node_wait" && step && step.step.outcome !== "check_required" && !result.recoveryPending) {
+              const entry = writes.find(run.chat, undefined, step.operationId)
+              if (entry?.status === "unknown" && entry.receipt.fresh && entry.generation === lease.generation &&
+                "writeOwner" in result && result.writeOwner === entry.receipt.owner && writes.reserveCheck(entry)) {
+                try { await writes.finish(entry, step.step.outcome === "completed" ? "applied" : "not_applied", step.step) }
+                finally { writes.release(entry) }
+              }
+            }
+          }
           if (result.recoveryPending && !("activeWork" in result && result.activeWork === true)) {
-            await abandon(run)
+            if (!writes) await abandon(run)
             service.markRuntimeStale(run.chat)
           }
-          if (result.recoveryPending === false) {
+          if (!writes && result.recoveryPending === false) {
             // Only this owner and runtime can prove completion of its prior async work.
             // Keep records durable across wait timeouts; a restart recovers them.
             for (const id of run.active) await service.journal.settle(id, true)
@@ -683,33 +806,58 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
-          const manualEdits = step.settle(
+          const manualEdits = graph.settle(
             "graphBefore" in result ? result.graphBefore : undefined,
             !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined,
           )
+          const candidate = input.name === prepareTool.name && "packagePath" in result
+            ? { sessionID: run.sessionID, packagePath: result.packagePath }
+            : undefined
+          const packageAccess = Schema.is(PackageRecheck)(candidate)
+            ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
+            : undefined
           const body = result.result
-          const meta = body && typeof body === "object" && "_meta" in body ? body._meta : undefined
-          reply(
-            {
-              id: data.id,
-              result:
-                manualEdits.length && body && typeof body === "object"
-                  ? {
-                      ...body,
-                      _meta: { ...(meta && typeof meta === "object" ? meta : {}), loginomManualEdits: manualEdits },
-                    }
-                  : body,
-            },
-            lease.generation,
-          )
+          if ((packageAccess || manualEdits) && body && typeof body === "object") {
+            const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
+            const fields =
+              "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
+                ? meta.loginomFields
+                : {}
+            const enriched = {
+              ...body,
+              _meta: {
+                ...meta,
+                loginomFields: {
+                  ...fields,
+                  ...(packageAccess ? { packageAccess } : {}),
+                  ...(manualEdits ? { manualEdits, verificationStale: true } : {}),
+                },
+              },
+            }
+            reply({ id: data.id, result: enriched }, lease.generation)
+          } else {
+            reply({ id: data.id, result: body }, lease.generation)
+          }
         } catch (error) {
+          if (writes && dispatched && write) {
+            service.markRuntimeStale(run.chat)
+            throw uncertainCall(stepId)
+          }
           if (error instanceof Error && error.message === "LOGINOM_RUNTIME_UNAVAILABLE") throw error
           // A journal write failure precedes runtime dispatch and cannot establish
           // an uncertain external operation without an admitted journal identity.
           if (!recovery.id) throw hostException(error)
+          if (stepId && dispatched) {
+            lostStepReplies.set(run.chat, {
+              operationId: stepId, generation: lease.generation, journalIds: [...run.active],
+            })
+          }
           await abandon(run)
           service.markRuntimeStale(run.chat)
+          if (stepId && dispatched) throw uncertainCall(stepId)
           throw new Error("LOGINOM_CALL_UNCERTAIN")
+        } finally {
+          if (write) writes?.release(write)
         }
       } finally {
         if (data.method === "call" || referenceCall) {

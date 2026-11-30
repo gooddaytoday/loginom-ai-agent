@@ -52,6 +52,7 @@ export const Created = Event.durable({
     /** Host-supplied annotations resolved at creation, including any inherited from a parent. */
     metadata: SessionMetadata.pipe(optional),
     permissions: Permission.Ruleset.pipe(optional),
+    instructionEntries: InstructionEntry.Snapshot.pipe(optional),
     version: Schema.String,
   },
 })
@@ -233,6 +234,13 @@ export const InboxCancelled = Event.durable({
   schema: InboxRef,
 })
 export type InboxCancelled = typeof InboxCancelled.Type
+
+export const InboxEdited = Event.durable({
+  type: "session.inbox.edited",
+  ...options,
+  schema: { ...InboxRef, payload: SessionInbox.UserPayload },
+})
+export type InboxEdited = typeof InboxEdited.Type
 
 export const InboxDeliveryChanged = Event.durable({
   type: "session.inbox.delivery.changed",
@@ -679,6 +687,7 @@ export const Definitions = Event.inventory(
   InboxDelivered,
   InboxEnqueued,
   InboxCancelled,
+  InboxEdited,
   InboxDeliveryChanged,
   Execution.Started,
   Execution.Succeeded,

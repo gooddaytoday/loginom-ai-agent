@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Permission } from "@opencode/schema/permission"
+import type { Patch as ConfigPatch } from "@opencode/schema/config"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { Model } from "@opencode/schema/model"
 import { Worktree } from "@opencode/schema/worktree"
@@ -12,10 +13,13 @@ import {
   MockApi,
   MockBadRequest,
   MockInternal,
+  MockInboxConflict,
+  MockMessageNotFound,
   MockNotFound,
   MockPtyFeatureUnsupported,
   MockPtyNotFound,
   MockServiceUnavailable,
+  MockSessionNotFound,
   MockShellNotFound,
   MockUnauthorized,
   MockUnsupported,
@@ -70,6 +74,7 @@ export interface MockServerConfig {
   // Without it, writes answer 501 MockUnsupported.
   onFileWrite?: (input: { path: string; directory: string; body: string }) => void
   configEntries?: unknown[]
+  onConfigUpdate?: (patch: ConfigPatch) => void
   directory: string
   project: unknown
   // Replaces the `/api/project` inventory, which defaults to `[project]`. A location inside a listed project
@@ -83,6 +88,7 @@ export interface MockServerConfig {
     sessionId: string,
     limit: number,
     before?: string,
+    type?: string,
   ) => {
     items: SessionMessageInfo[]
     cursor?: string
@@ -101,6 +107,7 @@ export interface MockServerConfig {
   onMessage?: (input: { sessionID: string; messageID: string }) => void
   onRevertStage?: (input: { sessionID: string; messageID: string }) => void
   onSession?: (sessionID: string) => void
+  promptSearchFailures?: () => boolean
   onRpc?: (request: {
     rpcID: string
     method: string
@@ -172,7 +179,8 @@ export interface MockServerConfig {
   // answer to replace the response.
   onFork?: (input: { sessionID: string; body: Schema.JsonObject }) => void | MockAnswer | Promise<void | MockAnswer>
   generate?: (input: { sessionID: string; prompt: string }) => { text: string } | Promise<{ text: string }>
-  onInboxChange?: (input: { sessionID: string; inboxID: string; action: "cancel" | "steer" | "queue" }) => void
+  onInboxChange?: (input: { sessionID: string; inboxID: string; action: "cancel" | "steer" | "queue" }) => void | false
+  onInboxEdit?: (input: { sessionID: string; inboxID: string; body: unknown }) => void | false
   onBackground?: (input: { sessionID: string }) => void
   // Serves the session-scoped persistent PTY routes and their connect WebSockets (`e2e/utils/persistent-pty.ts`).
   // Without it, the server has a working daemon and no terminals; `capability: false` makes the routes answer 503.
@@ -948,7 +956,7 @@ function mockHandlers(
             canonical: projectSeed(config)?.canonical ?? config.directory,
           }),
         configShells: () => Effect.succeed(config.shells ?? []),
-        configUpdate: () => noContent,
+        configUpdate: ({ payload }) => Effect.sync(() => config.onConfigUpdate?.(payload)).pipe(Effect.andThen(noContent)),
         websearchProviders: () =>
           Effect.sync(() => ({ location: location(config), data: resolve(config.websearchProviders ?? []) })),
         // No scenario signs in to an OpenCode Console workspace, so none has usage limits.
@@ -1190,6 +1198,9 @@ function mockHandlers(
             })),
           ),
         sessionList: (ctx) => {
+          if (ctx.query.searchField === "prompt" && config.promptSearchFailures?.())
+            return Effect.fail(new MockInternal({ message: "Prompt search failed" }))
+
           const sessions = config.sessions
             .filter(
               (session) =>
@@ -1208,13 +1219,31 @@ function mockHandlers(
               (session) =>
                 !!currentSession(session, config.directory).time.archived === (ctx.query.archived === "true"),
             )
-            .filter((session) =>
-              ctx.query.search === undefined
-                ? true
-                : String(session.title ?? "")
-                    .toLowerCase()
-                    .includes(ctx.query.search.toLowerCase()),
-            )
+            .filter((session) => {
+              const search = ctx.query.search?.toLowerCase()
+
+              if (!search) return true
+
+              if (ctx.query.searchField === "prompt") {
+                return config
+                  .pageMessages(session.id, Number.MAX_SAFE_INTEGER)
+                  .items.some((item) => item.type === "user" && item.text.toLowerCase().includes(search))
+              }
+
+              if (ctx.query.searchField === "project") {
+                const result = [config.project, ...(config.projects ? resolve(config.projects) : [])]
+                  .flatMap((item) => Option.toArray(decodeProject(item)))
+                  .find((item) => item.id === session.projectID)
+
+                const label = result?.name || result?.worktree?.split(/[/\\]/).filter(Boolean).at(-1)
+
+                return !!label?.toLowerCase().includes(search)
+              }
+
+              return String(session.title ?? "")
+                .toLowerCase()
+                .includes(search)
+            })
 
           const ordered = ctx.query.order === "asc" ? sessions : sessions.toReversed()
           const offset = Number(ctx.query.cursor ?? 0)
@@ -1229,16 +1258,21 @@ function mockHandlers(
         // The goal plugin's pill reads each routed session's goal; no scenario sets one.
         rpcCall: (ctx) => {
           const url = new URL(ctx.request.url, config.server ?? SERVER)
+
           const response = config.onRpc?.({
             ...ctx.params,
             directory: url.searchParams.get("location[directory]"),
             body: ctx.payload,
           })
+
           if (response && "unavailable" in response)
             return Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
+
           if (response) return Effect.succeed(response)
+
           if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get")
             return Effect.succeed({ output: null })
+
           return Effect.fail(
             new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
           )
@@ -1273,7 +1307,7 @@ function mockHandlers(
 
             return session
               ? Effect.succeed({ data: currentSession(session, config.directory) })
-              : Effect.fail(new MockNotFound({ message: "Session not found" }))
+              : Effect.fail(new MockSessionNotFound({ sessionID: ctx.params.sessionID, message: "Session not found" }))
           }),
         sessionRemove: () => noContent,
         sessionShell: () => noContent,
@@ -1356,18 +1390,19 @@ function mockHandlers(
               text: "Side-question answer",
             },
           })),
-        sessionInboxCancel: (ctx) =>
-          Effect.sync(() =>
-            config.onInboxChange?.({ sessionID: ctx.params.sessionID, inboxID: ctx.params.inboxID, action: "cancel" }),
-          ).pipe(Effect.andThen(noContent)),
+        sessionInboxCancel: (ctx) => {
+          config.onInboxChange?.({ ...ctx.params, action: "cancel" })
+
+          return noContent
+        },
+        sessionInboxEdit: (ctx) =>
+          config.onInboxEdit?.({ ...ctx.params, body: ctx.payload }) === false
+            ? new MockInboxConflict({ resource: ctx.params.inboxID, message: "Inbox item is no longer pending" })
+            : noContent,
         sessionInboxUpdate: (ctx) =>
-          Effect.sync(() =>
-            config.onInboxChange?.({
-              sessionID: ctx.params.sessionID,
-              inboxID: ctx.params.inboxID,
-              action: ctx.payload.delivery,
-            }),
-          ).pipe(Effect.andThen(noContent)),
+          config.onInboxChange?.({ ...ctx.params, action: ctx.payload.delivery }) === false
+            ? new MockInboxConflict({ resource: ctx.params.inboxID, message: "Inbox item is no longer pending" })
+            : noContent,
         sessionSwitchAgent: () => noContent,
         sessionSwitchModel: () => noContent,
         // Only the session's own list; location requests (`permissions`) come from `/api/permission/request`.
@@ -1462,7 +1497,7 @@ function mockHandlers(
                 .pageMessages(ctx.params.sessionID, Number.MAX_SAFE_INTEGER)
                 .items.find((item) => item.id === ctx.params.messageID)
 
-            if (!message) return yield* new MockNotFound({ message: "Message not found" })
+            if (!message) return yield* new MockMessageNotFound({ ...ctx.params, message: "Message not found" })
 
             return { data: message }
           }),
@@ -1479,7 +1514,7 @@ function mockHandlers(
               yield* Effect.promise(() => config.beforeMessagesResponse!({ sessionID: ctx.params.sessionID, before }))
             }
 
-            const pageData = config.pageMessages(ctx.params.sessionID, ctx.query.limit ?? 50, before)
+            const pageData = config.pageMessages(ctx.params.sessionID, ctx.query.limit ?? 50, before, ctx.query.type)
             config.onMessages?.({ sessionID: ctx.params.sessionID, before, phase: "end" })
             const cursor = pageData.cursor ? `cursor_${++state.nextCursor}` : undefined
 
@@ -1630,6 +1665,7 @@ const decodeJsonObject = Schema.decodeUnknownOption(Schema.JsonObject)
 const decodeProject = Schema.decodeUnknownOption(
   Schema.Struct({
     id: lenient(Schema.String),
+    name: lenient(Schema.String),
     worktree: lenient(Schema.String),
     canonical: lenient(Schema.String),
     sandboxes: lenient(Schema.Array(Schema.String)),

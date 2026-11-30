@@ -63,7 +63,7 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
   d.FLinks.FCollection.push(link);
   return link;
  };
- const schema=()=>readGraph(page,{request:binding,types:[],origin:'http://example.test',build:'7.4.2',snapshot_only:true,snapshot_details:true});
+ const schema=()=>readGraph(page,{request:binding,types:[],origin:'http://example.test',build:'7.4.2',read_only:true,snapshot_details:true});
  return {page,binding,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addLink,schema,diagram:d,
   run:request=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000})+')')(page)};
 }

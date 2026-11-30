@@ -1,10 +1,12 @@
 import { app } from "electron"
 import type { Endpoint } from "@opencode/client/service"
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Cause, Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { SidecarChanged } from "../../shared/ipc-rpc/events"
 import { CHANNEL } from "../constants"
 import { emitIpcEvent } from "../ipc-events"
 import { LoginomResources } from "../loginom/resources"
+import { DesktopInitialization } from "../lifecycle/desktop-initialization"
+import { serviceLogDirectory, writeCrash } from "../native/log-files"
 import { getMainWindows } from "../windows"
 import { BackgroundServiceMachine } from "./background-service-machine"
 import { cleanStages } from "./cli-stages"
@@ -19,11 +21,16 @@ import {
   stopService,
   withoutWindowDescriptors,
 } from "./service-identity"
+import { observeServiceExits } from "./service-exits"
 import { takeSidecarProbe } from "./sidecar-probe"
 
 export * as BackgroundService from "./background-service"
 
-const RegisteredService = Schema.Struct({ version: Schema.optional(Schema.String) })
+const RegisteredService = Schema.Struct({
+  version: Schema.optional(Schema.String),
+  pid: Schema.optional(Schema.Int),
+  url: Schema.optional(Schema.String),
+})
 
 export interface Interface {
   readonly connection: Effect.Effect<SidecarCredentials.Data>
@@ -35,12 +42,27 @@ export class Service extends Context.Service<Service, Interface>()("opencode/des
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | DesktopCli.Service>()
+    const context = yield* Effect.context<
+      FileSystem.FileSystem | Path.Path | DesktopCli.Service | DesktopInitialization.Service
+    >()
+    const exits = observeServiceExits()
+    yield* Effect.addFinalizer(() => Effect.sync(exits.close))
 
     return Service.of(
       yield* BackgroundServiceMachine.make({
         probe: probe().pipe(Effect.provide(context)),
-        ensure: (mode) => ensure(mode).pipe(Effect.provide(context)),
+        ensure: (mode, replacing) =>
+          ensure(mode, replacing).pipe(
+            Effect.tapCause((cause) =>
+              Effect.sync(() => {
+                if (!Cause.hasInterruptsOnly(cause))
+                  writeCrash("background service connection failed", { mode, error: Cause.squash(cause) })
+              }),
+            ),
+            Effect.provide(context),
+          ),
+        watch: exits.watch,
+        reportExit: (result) => writeCrash("background service exited unexpectedly", result),
         publish: (data) => {
           SidecarCredentials.set(data)
           // Every window moves its requests and event stream to the new origin, not only the one that reconnected.
@@ -69,15 +91,20 @@ const probe = Effect.fn("BackgroundService.probe")(function* () {
   return (yield* adopt(setup, service, true)).credentials
 })
 
-const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: BackgroundServiceMachine.ConnectMode) {
+const ensure = Effect.fn("BackgroundService.ensure")(function* (
+  mode: BackgroundServiceMachine.ConnectMode,
+  replacing: () => void,
+) {
   const runFork = Effect.runForkWith(yield* Effect.context<FileSystem.FileSystem | Path.Path>())
   const setup = yield* prepare(mode)
+  const { systemProxy } = yield* DesktopInitialization.Service
+  const env = yield* systemProxy.environment(setup.env)
 
   const run = (version = setup.version) =>
     setup.client.Service.ensure({
       file: setup.file,
       version,
-      env: setup.env,
+      env,
       // A fixed port makes a second contender fail to bind and back off; port 0 never collides, so two
       // services could boot against the same database.
       command: withoutWindowDescriptors([
@@ -86,8 +113,10 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
         "--service",
         ...(setup.isolated ? ["--hostname", "0.0.0.0", "--port", String(0x0c0c)] : []),
       ]),
-      onStart: (reason, previousVersion) =>
-        runFork(Effect.logInfo("v2 CLI background service starting", { reason, previousVersion })),
+      onStart: (reason, previousVersion) => {
+        if (reason === "version-mismatch") replacing()
+        runFork(Effect.logInfo("v2 CLI background service starting", { reason, previousVersion }))
+      },
     })
 
   const service = yield* Effect.tryPromise(() =>
@@ -127,8 +156,16 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
   const installation = LoginomResources.installation(app)
   // Loginom AI Agent (B4.8a): a packaged app's service takes its Loginom resources, or the app does not start it.
   const resources = yield* Effect.promise(() => LoginomResources.serviceEnvironment(installation))
+
   // Loginom AI Agent (B4.9): its own identity and port, and the version the installer verified the resources with.
-  const env = { ...serviceEnvironment(installation.version), ...resources, ...ownerEnvironment() }
+  const env = {
+    ...serviceEnvironment(installation.version),
+    ...resources,
+    ...ownerEnvironment(),
+    LOGINOM_AI_AGENT_SERVICE_LOG_DIR: serviceLogDirectory(),
+    LOGINOM_AI_AGENT_PRINT_LOGS: "0",
+  }
+
   // Loginom AI Agent (B4.16): this window owns the service it starts or adopts; its predecessor's claim ends here.
   yield* Effect.promise(claimService)
 
@@ -139,7 +176,7 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
   setup: Effect.Success<ReturnType<typeof prepare>>,
   service: Endpoint,
   probed: boolean,
-) {
+ ) {
   const fs = yield* FileSystem.FileSystem
 
   if (service.auth?.type !== "basic") throw new Error("V2 CLI background service did not provide authentication")
@@ -147,13 +184,15 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
 
   if (url.hostname === "0.0.0.0") url.hostname = "127.0.0.1"
 
-  const runningVersion = yield* fs.readFileString(setup.file ?? setup.client.fallback()).pipe(
-    Effect.map(
-      (text) =>
-        Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(RegisteredService))(text))?.version,
+  const registration = yield* fs.readFileString(setup.file ?? setup.client.fallback()).pipe(
+    Effect.map((text) =>
+      Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(RegisteredService))(text)),
     ),
     Effect.orElseSucceed(() => undefined),
   )
+
+  const pid = registration?.url === service.url && (registration.pid ?? 0) > 0 ? registration.pid : undefined
+  const runningVersion = registration?.version
 
   yield* Effect.logInfo("v2 CLI background service ready", {
     version: setup.version,
@@ -163,7 +202,7 @@ const adopt = Effect.fn("BackgroundService.adopt")(function* (
   })
 
   return {
-    credentials: { url: url.origin, password: service.auth.password } satisfies SidecarCredentials.Data,
+    credentials: { url: url.origin, password: service.auth.password, pid },
     runningVersion,
   }
 })
