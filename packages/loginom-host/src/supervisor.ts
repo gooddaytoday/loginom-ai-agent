@@ -46,8 +46,7 @@ export type Launch = {
 }
 
 const guardedCloseTimeout = 45_000
-const closeReplyAllowance = 2_000
-const exitObservationAllowance = 1_000
+const closeReplyAllowance = 3_000
 
 type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
@@ -330,25 +329,21 @@ async function superviseProcess(
     closing.promise = (async () => {
       const started = new Date().toISOString()
       const guardedClose = closeTimeout === guardedCloseTimeout
-      const closesAt = performance.now() + closeTimeout
       let closeTimer: ReturnType<typeof setTimeout> | undefined
       const expired = guardedClose ? new Promise<undefined>((resolve) => {
         closeTimer = setTimeout(() => resolve(undefined), closeTimeout)
       }) : undefined
-      // Guarded audit, IPC delivery and actual exit share the original close budget.
-      const replyTimeout = guardedClose ? closeTimeout - exitObservationAllowance : closeTimeout
-      const deadline = Date.now() + replyTimeout - (guardedClose ? closeReplyAllowance : 0)
-      const response = await request("close", { deadline }, replyTimeout)
+      // The audit leaves time for reply and exit. Both stay eligible through the shared cutoff.
+      const deadline = Date.now() + closeTimeout - (guardedClose ? closeReplyAllowance : 0)
+      const received = request("close", { deadline }, closeTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
             "LOGINOM_RUNTIME_CLEANUP_FAILED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
+      const response = (expired ? await Promise.race([received, expired]) : await received)
+        ?? { result: undefined, error: "LOGINOM_RUNTIME_TIMEOUT" }
       const reply = response.result
       const kill = () => { if (!child.killed) child.kill("SIGKILL") }
-      // Leave time to observe the exit after sending SIGKILL.
-      const killAfter = guardedClose
-        ? Math.max(0, Math.min(runtimeExitTimeout, closesAt - performance.now() - exitObservationAllowance))
-        : runtimeExitTimeout
-      const timer = setTimeout(kill, killAfter)
+      const timer = guardedClose ? undefined : setTimeout(kill, runtimeExitTimeout)
       try {
         const outcome = expired ? await Promise.race([exited, expired]) : await exited
         if (!outcome) kill()

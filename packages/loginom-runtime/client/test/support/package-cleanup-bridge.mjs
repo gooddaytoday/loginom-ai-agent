@@ -3,7 +3,7 @@ import {makePackageCleanupCode} from '../../lib/package-cleanup.mjs';
 import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
+import fsPromises,{mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client as AgentClient} from '@modelcontextprotocol/sdk/client/index.js';
@@ -119,6 +119,9 @@ class ExternalClient {
   }
 }
 class ExternalTransport{}
+mock.module('node:fs/promises',{exports:{...fsPromises,default:fsPromises,
+  writeFile:(file,data,options)=>current?.writeCleanupReceipt?.(file,data)??writeFile(file,data,options),
+}});
 mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:ExternalClient}});
 mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
 mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{StreamableHTTPClientTransport:ExternalTransport}});
@@ -460,7 +463,7 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-hash','late-ack','stalled-ack','stalled-terminal','terminal-error','stalled-close-audit'])test('CLI shutdown after pending upload verification: '+fault,async t=>{
+for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-hash','late-ack','stalled-ack','stalled-terminal','terminal-error','stalled-close-audit','stalled-close-audit-and-receipt'])test('CLI shutdown after pending upload verification: '+fault,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-upload-'));
   // A real session creates its private browser download directory (`session.mjs`).
   await mkdir(join(directory,'d'),{recursive:true,mode:0o700});
@@ -480,8 +483,17 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   const ack=Promise.withResolvers();
   let reachedAck=false;
   let eventsAtCloseAudit;
-  const stalledCloseAudit=fault==='stalled-close-audit';
-  const stalled=['stalled-ack','stalled-terminal','stalled-close-audit'].includes(fault);
+  const stalledReceipt=fault==='stalled-close-audit-and-receipt';
+  const stalledCloseAudit=fault==='stalled-close-audit'||stalledReceipt;
+  const stalled=stalledCloseAudit||['stalled-ack','stalled-terminal'].includes(fault);
+  const receiptRelease=Promise.withResolvers();
+  let attemptedBlockedReceipt=false;
+  const receiptPath=join(directory,'saved-package-cleanup.json');
+  if(stalledReceipt)f.writeCleanupReceipt=(file,data)=>{
+    if(file!==receiptPath||JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
+    attemptedBlockedReceipt=true;
+    return receiptRelease.promise;
+  };
   const auditError=fault==='stalled-terminal'?{code:'ARTIFACT_DELIVERY_AUDIT_DEADLINE'}:
     fault==='terminal-error'?{code:'ARTIFACT_DELIVERY_AUDIT_WRITE_FAILED',phase:'verification_completed'}:
     stalledCloseAudit?{code:'CLEANUP_AUDIT_DEADLINE'}:null;
@@ -578,16 +590,27 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
       })]),auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
       assert.equal(reachedAck,true);
       t.diagnostic(`Close refused after ${Math.round(performance.now()-started)} ms with journal acknowledgement still blocked`);
+      if(stalledReceipt){
+        assert.equal(attemptedBlockedReceipt,true);
+        assert.deepEqual(eventsAtCloseAudit.filter(event=>['package-cleanup','browser-close','window-close'].includes(event)),
+          ['package-cleanup','browser-close','window-close']);
+        const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{
+          if(error.code!=='ENOENT')throw error;
+        });
+        assert.notEqual(receipt?.status,'SUCCEEDED');
+      }
       if(!stalledCloseAudit)assert.equal(bridge.hasUnsettledWork(),true);
     }finally{
       clearTimeout(timer);
+      receiptRelease.resolve();
       ack.resolve();
       await closing.catch(()=>{});
       await f.artifactRuntime.closeArtifactDeliveries();
     }
   }
   else await assert.rejects(closeManagedResources(managed,[]),auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
-  const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+  if(stalledReceipt)return;
+  const cleanup=JSON.parse(await readFile(receiptPath,'utf8'));
   assert.equal(cleanup.status,fault==='cancelled'?'SUCCEEDED':'BLOCKED');
   assert.equal(cleanup.reason,fault==='cancelled'?null:auditError?'CLEANUP_EVIDENCE_UNCONFIRMED':'CLEANUP_OR_OPERATION_UNCONFIRMED');
   assert.equal(cleanup.package_closed===true,fault==='cancelled'||stalledCloseAudit);

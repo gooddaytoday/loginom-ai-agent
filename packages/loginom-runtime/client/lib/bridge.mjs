@@ -1087,21 +1087,21 @@ export async function createBridge(config, session, { browserTransport: managedB
       shutdownStarted = true;
       closing ??= (async () => {
         const normalCleanup = config.closeSavedPackageOnShutdown === true;
-        // Use one cutoff for the shutdown journal waits. The delivery retry
-        // can spend at most its shorter 8 s allowance on its own audit.
         const closeBudget=normalCleanup||config.acceptanceCleanupPackage?45000:15000;
         const closeDeadline=performance.now()+Math.min(closeBudget,Number.isSafeInteger(deadline)?deadline-Date.now():Infinity);
-        let auditDeadline=closeDeadline;
-        const writeCloseAudit=async event=>{
+        // Keep time to write the final verdict when the journal misses its cutoff.
+        let auditDeadline=closeDeadline-100;
+        const writeBeforeDeadline=async (write, expiresAt)=>{
           const deadlineError=Error('CLEANUP_AUDIT_DEADLINE');
-          const remaining=auditDeadline-performance.now();
+          const remaining=expiresAt-performance.now();
           if(remaining<=0)throw deadlineError;
           let timer;
           try {
-            await Promise.race([recordExecution(event),new Promise((_,reject)=>{timer=setTimeout(()=>reject(deadlineError),remaining);})]);
-            if(performance.now()>=auditDeadline)throw deadlineError;
+            await Promise.race([write(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(deadlineError),remaining);})]);
+            if(performance.now()>=expiresAt)throw deadlineError;
           } finally {clearTimeout(timer);}
         };
+        const writeCloseAudit=event=>writeBeforeDeadline(()=>recordExecution(event),auditDeadline);
         let lifecycleCleanupFailed=false;
         let artifactVerificationExpired=false;
         let auditError=null;
@@ -1272,24 +1272,24 @@ export async function createBridge(config, session, { browserTransport: managedB
           // The browser can report native cleanup, but only the host records its audit verdict.
           delete cleanup.audit_error;
           if(auditError)cleanup.audit_error=auditError;
-          const saveCleanup=()=>writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
           persistCleanup=async()=>{
-            let receiptSaved=false;
+            const failAudit=error=>{
+              if (config.acceptanceCleanupPackage) throw error;
+              auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
+              cleanup={...cleanup,status:'BLOCKED',reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
+            };
             try {
               await writeTimelineAudit();
-              await saveCleanup();
-              receiptSaved=true;
               // Expired verification or terminal audit can still occupy the queue.
               if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
                 if(bindingAudit)await writeCloseAudit(bindingAudit);
                 await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
               }
-            } catch (error) {
-              if (config.acceptanceCleanupPackage) throw error;
-              auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
-              cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
-              if(receiptSaved)await saveCleanup().catch(()=>{});
-            }
+            } catch (error) { failAudit(error); }
+            try {
+              const receiptPath=join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json');
+              await writeBeforeDeadline(()=>writeFile(receiptPath,JSON.stringify(cleanup,null,2)+'\n',{mode:0o600}),closeDeadline);
+            } catch (error) { failAudit(error); }
           };
           if (!normalCleanup) await persistCleanup();
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
