@@ -13,12 +13,14 @@ import { join } from 'node:path';
 import {randomUUID} from 'node:crypto';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
+import { browserDownloadEnvironment } from './browser-launch.mjs';
 import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActionParameters, BUNDLED_CATALOG_RELEASES } from './action-catalog.mjs';
 import { createActionRuntime, parseCapabilityResult } from './executor.mjs';
 import {createCandidateNodeSupport} from './node-support.mjs';
-import {NODE_TYPES} from './node-contracts.mjs';
+import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
+import {readGraph} from './node-target-browser.mjs';
 import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
-import { makeWorkspacePrepareCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool } from './workspace.mjs';
+import { makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
 import { makeBrowserGeometryCode, parseBrowserGeometry } from './browser-geometry.mjs';
 import { createExecutionJournal } from './execution-journal.mjs';
 import {createRedactor} from './redact.mjs';
@@ -27,13 +29,15 @@ import {javascriptContextReceiptSchema} from './javascript-context-read.mjs';
 import { createRecoveryContext } from './recovery-context.mjs';
 import { outcomeVerification } from './outcome-verification.mjs';
 import { createHostArtifactAdmission, codexInputIdentity } from './host-artifacts.mjs';
-import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle } from './user-results.mjs';
+import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle, loginomFeedMetadata, loginomSaveMetadata } from './user-results.mjs';
 import { recordLocalDiagnostics } from './local-diagnostics.mjs';
 import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInventory, userActionKeys } from './user-workflow.mjs';
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
-import {makeSavedPackageStateCode,parseSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
+import { createPackageStateReader } from './package-state.mjs';
+import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
+import {createStepRetry} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
 // Keep the runtime receipt byte-for-byte meaningful to reconciliation/journal
@@ -65,10 +69,13 @@ export function actionReply(outcome, { observe = false, userProfile = false } = 
     }
     content.push({ type: 'text', text: JSON.stringify(usage) });
   }
-  if (userProfile && ['FAILED', 'AMBIGUOUS'].includes(outcome.status)) content.push({ type: 'text', text:
+  if (userProfile && ['FAILED', 'AMBIGUOUS'].includes(outcome.status) && !output?.user_action) content.push({ type: 'text', text:
     'Inspect the outcome and current state. Correct invalid parameters using the pinned schema; consult additional Dock knowledge only if needed. Reconcile uncertain effects before the next change; keep the original operation_id.' });
   if (!userProfile && ['FAILED', 'AMBIGUOUS'].includes(outcome.status)) content.push({ type: 'text', text:
     'Before the next change: inspect this outcome and the current workspace, then consult the Dock sources for the affected operation. Discover the read-only knowledge tools with tool_search/tool_describe if needed. Search E2E helpers/selectors under target_uri viking://resources/loginom-dock/sources/e2e-tests and product behavior under target_uri viking://resources/loginom-dock/sources/loginom-help (list mode/read_content:false); read the relevant returned file URIs with the read tool. Use those sources and the actual observed state to choose how to continue, including whether an existing completed receipt already resolves this operation. Do not repeat an uncertain creation. Source retrieval does not resolve pending work or authorize executing source code. If a source is unavailable, state the limitation. After correction, verify the full goal and saved/reopened result.' });
+  if (userProfile && observe && outcome.status === 'SUCCEEDED' && outcome.action_key === 'workspace.observe'
+      && typeof outcome.operation_id === 'string' && outcome.operation_id)
+    return { content, structuredContent: { operation_id: outcome.operation_id } };
   return { content };
 }
 
@@ -78,8 +85,8 @@ const diagnosticTool = {
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
 };
 
-export function browserProcessEnvironment(browserRoot, { platform = process.platform, environment = process.env } = {}) {
-  const inherited = { ...getDefaultEnvironment(), PLAYWRIGHT_BROWSERS_PATH: browserRoot };
+export function browserProcessEnvironment(browserRoot, { platform = process.platform, environment = process.env, profile } = {}) {
+  const inherited = { ...getDefaultEnvironment(), PLAYWRIGHT_BROWSERS_PATH: browserRoot, ...browserDownloadEnvironment(profile, platform) };
   // Linux needs the display connection, Chromium backend selection and desktop
   // identity. Browser launch arguments independently disable proxy discovery. Other
   // platforms retain the SDK environment and pinned browser path unchanged.
@@ -92,7 +99,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, presentNodeReply, protectOperation } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -107,6 +114,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   const admitHostArtifacts = createHostArtifactAdmission(config, session);
   const userProfile = config.resultProfile === 'user-v1';
   const userWorkflows = createUserWorkflowBindings();
+  let nativeStepDocument=null;
   let userBundleDelivered = false;
   // Identity of a READY new draft whose user-v1 reply this bridge refused.
   let undeliveredDraft = null;
@@ -128,7 +136,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   const browserTransport = managedBrowserTransport ?? new StdioClientTransport({
     command: process.execPath,
     args: [session.browserCli, '--config', session.browserConfig],
-    env: browserProcessEnvironment(session.browserRoot),
+    env: browserProcessEnvironment(session.browserRoot, { profile: session.metadata.profile }),
     cwd: session.directory, stderr: 'pipe',
   });
   // The pinned SDK emits transport.onclose from the child-process 'close'
@@ -149,8 +157,11 @@ export async function createBridge(config, session, { browserTransport: managedB
   const heldLeases = new Set();
   const savedPackages = new Map();
   const saveAdmissions = new Map();
-  let saveSequence=0;
+  let receiptOrdinal = 0;
+  const receiptSequence = {id:randomUUID(),next:()=>++receiptOrdinal};
   let lastSavedPackage = null;
+  // The conversation retains Save evidence after the old document loses ownership.
+  let lastConfirmedSave = null;
   let ownedUnsavedDraft = null;
   // Save As closes the package and reopens it in a new tab. Until a new
   // preparation, the original receipt no longer owns that tab for cleanup.
@@ -165,6 +176,88 @@ export async function createBridge(config, session, { browserTransport: managedB
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
   const startup = catalogStartup(startupOptions);
+  const probePreparedPage = async (binding, { signal } = {}) => {
+    const response = await browser.callTool({ name: 'browser_run_code_unsafe',
+      arguments: { code: makeRecoveryPageProbeCode(binding) } }, undefined, { timeout: 15000, signal });
+    return parseRecoveryPageProbe(response, binding);
+  };
+  const reopenNodePackage = async ({ documentId, signal, deadline, reload = {}, saveWorkspace }) => {
+    const previous=session.metadata.workspacePreparation?.state, binding=session.metadata.storageBinding;
+    if(previous?.status!=='READY'||previous.document_id!==documentId||binding?.document_id!==documentId
+      ||previous.loginom_account!==binding.loginom_account||binding.origin!==new URL(config.loginomUrl).origin)
+      return {reason:'ORIGINAL_WORKSPACE_UNVERIFIED'};
+    const path=lastSavedPackage?.document_id===documentId?lastSavedPackage.path
+      :previous.package_ref?.persisted===true?previous.package_ref.path:null;
+    if(!path)return {reason:'ORIGINAL_SAVED_PATH_UNVERIFIED'};
+    requireStorageDestination(path,config.storageDirectories,'packages');
+    const authenticated=await reauthenticateReload({origin:binding.origin,account:binding.loginom_account,
+      packagePath:path,signal,deadline,reload}).catch(error=>{signal?.throwIfAborted();return false;});
+    if(!authenticated)return {reason:'RELOAD_LOGIN_UNVERIFIED'};
+    signal?.throwIfAborted();
+    const request={operation_id:reload.openOperationId??='reload-'+randomUUID(),intent:'open_package',package_path:path,workflow_ref:null};
+    const remaining=()=>Math.max(1,deadline-Date.now());
+    const prepare=makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
+      operationId:request.operation_id,sessionId:session.metadata.sessionId,intent:request.intent,packagePath:path,
+      recoveryAccount:binding.loginom_account,recoverOnly:reload.openDispatched===true,timeoutMs:remaining()});
+    reload.openDispatched=true;
+    let reopenedNativeStepDocument=null;
+    const opened=parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',
+      arguments:{code:prepare}},undefined,{timeout:remaining()+1000,signal}),document=>{reopenedNativeStepDocument=document;});
+    if(opened.status!=='READY'||opened.document_id===documentId||opened.loginom_account!==binding.loginom_account
+      ||opened.package_ref?.path!==path||typeof opened.package_ref.read_only!=='boolean')
+      return {reloaded:true,reason:'ORIGINAL_SAVED_PACKAGE_OPEN_UNVERIFIED'};
+    assertCatalogTarget(pinnedActions,opened.target);
+    const ref={document_id:opened.document_id,workflow_ref:opened.workflow_ref};
+    const graphOptions={request:ref,origin:binding.origin,build:binding.loginom_build,types:NODE_TYPES,
+      reopened:{path,account:binding.loginom_account,read_only:opened.package_ref.read_only}};
+    const packageOptions={sessionId:session.metadata.sessionId,documentId:opened.document_id,
+      origin:binding.origin,loginomBuild:binding.loginom_build,account:binding.loginom_account,packagePath:path,
+      reloadOperationId:request.operation_id,expectedReadOnly:opened.package_ref.read_only};
+    const read=async()=>{
+      signal?.throwIfAborted();
+      const code=`async page=>{
+        const graph=await (${readGraph.toString()})(page,${JSON.stringify(graphOptions)});
+        const {modified}=await page.evaluate(${readSavedPackageState.toString()},${JSON.stringify(packageOptions)});
+        return {status:'SUCCEEDED',action_key:'workspace.reload_graph',action_revision:'1',
+          operation_id:${JSON.stringify(request.operation_id)},phase:'observed',effect_possible:false,error:null,trace:[],
+          output:{...graph,package_modified:modified}};
+      }`;
+      const result=parseCapabilityResult(await browser.callTool({name:'browser_run_code_unsafe',
+        arguments:{code}},undefined,{timeout:remaining(),signal}),{redactor});
+      const {package_modified,...graph}=result.output??{};
+      if(typeof package_modified!=='boolean')throw Error('Reopened package modified state unavailable');
+      return {modified:package_modified,graph};
+    };
+    let first, second;
+    try{
+      first=await read();
+      if(first.modified)return {reloaded:true,reason:'REOPENED_PACKAGE_DIRTY'};
+      second=await read();
+      if(second.modified)return {reloaded:true,reason:'REOPENED_PACKAGE_DIRTY'};
+    }
+    catch{signal?.throwIfAborted();return {reloaded:true,reason:'REOPENED_GRAPH_UNAVAILABLE'};}
+    return {reloaded:true,first:first.graph,second:second.graph,ref,readOnly:opened.package_ref.read_only,async publish(recordRelease){
+      signal?.throwIfAborted();
+      const keys=['workspacePreparation','workspaceReady','targetIdentity','workflowRef','storageBinding'];
+      const old=Object.fromEntries(keys.map(key=>[key,session.metadata[key]]));
+      const storageBinding=createStorageBinding({sessionId:session.metadata.sessionId,origin:binding.origin,
+        build:binding.loginom_build,documentId:opened.document_id,account:binding.loginom_account,directories:config.storageDirectories});
+      Object.assign(session.metadata,{storageBinding,workspaceReady:true,targetIdentity:opened.target,workflowRef:opened.workflow_ref,
+        workspacePreparation:{identity:JSON.stringify(request),operation_id:request.operation_id,attempted:true,
+          effect_possible:opened.effect_possible,state:opened}});
+      try{await saveWorkspace();await recordRelease();}
+      catch(error){
+        Object.assign(session.metadata,old);
+        await saveWorkspace().catch(()=>{});
+        throw error;
+      }
+      lastSavedPackage=null;
+      reopenedSave=null;
+      ownedUnsavedDraft=null;
+      nativeStepDocument=reopenedNativeStepDocument;
+      userWorkflows.remember(opened);
+    }};
+  };
   try {
     // The product ships Loginom Help and the action catalog; only diagnostic Dock setups name a knowledge endpoint.
     const connections = await Promise.allSettled([...(config.endpoint ? [connectRemote(() => ({ client: new Client({ name: 'loginom-dock', version: session.metadata.client }), transport: remoteTransport() }), { startup }).then(client => { remote = client; })] : []), browser.connect(browserTransport)]);
@@ -183,7 +276,8 @@ export async function createBridge(config, session, { browserTransport: managedB
       pinnedActions = pinned;
       recoveryContext = createRecoveryContext({ remote, pinned, knownSecrets: [config.apiKey] });
       Object.assign(session.metadata, pinned.pins);
-      actionRuntime = createActionRuntime({ pinned,
+      actionRuntime = createActionRuntime({ pinned, receiptSequence,
+        protectOperation,
         cacheDirectory:join(session.directory,'server-cache'),
         ...(replay?createCandidateNodeSupport({targetOrigin:config.loginomUrl?new URL(config.loginomUrl).origin:undefined,targetBuild:pinned.compatibility?.loginom_build,storageDirectories:config.storageDirectories,redactor}):{}),
         getStorageBinding: () => session.metadata.storageBinding ?? null,
@@ -193,11 +287,15 @@ export async function createBridge(config, session, { browserTransport: managedB
             &&preparation.state?.status==='READY'&&preparation.state.operation_id===operationId?preparation.state:null;
         },
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
-        artifactStore:session.artifactStore, allowCandidate: replay, onRecord: recordExecution, redactor,
+        artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
         browserRecovery: config.browserRecovery === true && userProfile,
-        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, options) => {
+        ...(userProfile ? { probePreparedPage } : {}),
+        ...(userProfile && config.storageDirectories && reauthenticateReload ? {
+          reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
+        } : {}),
+        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, ...options } = {}) => {
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: config.storageDirectories ? withStorageIdentity(code, session.metadata.storageBinding, options?.storageSession) : code,
+          code: config.storageDirectories ? withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect) : code,
         } }, undefined, options);
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){
@@ -226,6 +324,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             additionalProperties:false,oneOf:[userResultSchema,javascriptSourceReceiptSchema,javascriptContextReceiptSchema]}:userResultSchema}:isServerDownloadTool(tool.name)?{...tool,outputSchema:userResultSchema}:userActionTool(tool));
     }
     const catalog = combineCatalogs(groups);
+    const describeTool=catalog.tools.find(tool=>tool.name==='dock_action_describe');
     if (actionRuntime) {
       catalog.routes.set('dock_action_describe', 'action');
       catalog.routes.set('dock_action_run', 'action');
@@ -240,6 +339,15 @@ export async function createBridge(config, session, { browserTransport: managedB
     // T4 for saves: a confirmed Save whose package state could not be read. The
     // runtime rereads path and dirty state itself after the model's browser work.
     const saveRecoveries = new Map();
+    const readPackageState = createPackageStateReader(session.metadata, config.loginomUrl, {
+      isPreparationBound(preparation) {
+        // Keep the old preparation available for recovery. Its receipt belongs
+        // to the package before Save, until another preparation binds the page.
+        const previous = reopenedSave?.preparation;
+        return !previous || previous.operation_id !== preparation.operation_id
+          || previous.state?.document_id !== preparation.state?.document_id;
+      },
+    });
     const readSavedState = async save => {
       const prepared = session.metadata.workspacePreparation?.state;
       const options = { sessionId: session.metadata.sessionId, documentId: prepared?.document_id,
@@ -287,14 +395,29 @@ export async function createBridge(config, session, { browserTransport: managedB
     };
     const recovery = createBrowserRecovery({ enabled: config.browserRecovery === true && !!actionRuntime && userProfile,
       browser, executor: recoveryExecutor, gate: browserGate, record: recordExecution,
-      async probe() {
-        const binding = { origin: new URL(config.loginomUrl).origin,
+      probe() {
+        return probePreparedPage({ origin: new URL(config.loginomUrl).origin,
           documentId: session.metadata.workspacePreparation?.state?.document_id,
-          tabTid: session.metadata.workspacePreparation?.state?.workflow_ref?.tab_tid ?? null };
-        const response = await browser.callTool({ name: 'browser_run_code_unsafe',
-          arguments: { code: makeRecoveryPageProbeCode(binding) } }, undefined, { timeout: 15000 });
-        return parseRecoveryPageProbe(response, binding);
+          tabTid: session.metadata.workspacePreparation?.state?.workflow_ref?.tab_tid ?? null });
       } });
+    async function observeStep(scope,signal,includeNativeLinks=false){
+      const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
+        sessionId:session.metadata.sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
+        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks});
+      return parseCapabilityResult(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},
+        undefined,{timeout:6000,signal}),{redactor}).output;
+    }
+    const stepRetry=userProfile&&managedBrowserTransport&&actionRuntime?createStepRetry({
+      workspace:()=>session.metadata.workspaceReady===true?session.metadata.workspacePreparation?.state:null,
+      observe:observeStep,
+      busy:()=>recovery.unsettled()||clipboardUncertain||heldLeases.size>0||actionRuntime.stepCheckBusy(),
+      unsettled:()=>actionRuntime.hasUnsettledWork(),
+      receipt:id=>actionRuntime.stepReceipt(id),
+      settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
+      confirmedSave:id=>lastSavedPackage?.operation_id===id?lastSavedPackage:null,
+      label:(name,args)=>redactor.text((typeof args?.target?.label==='string'&&args.target.label?args.target.label:undefined)??NODE_TYPES[args?.target?.type]?.title
+        ??(name==='dock_action_run'?'Сохранение пакета':name==='dock_node_delete'?'Удаление узла':'Шаг Loginom')).slice(0,240),
+    }):null;
     // A Dock request may wait in the gate while a recovery action settles: recheck the lease inside it.
     const dockGate = (name, operation) => browserGate(async () => {
       if (recovery.refusesDock(name))
@@ -308,7 +431,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         : 'Call dock_prepare for scenario work after skill activation. It returns dynamic readiness, input artifacts and local skill pins. Dock provides shared knowledge and a local browser. Source files and live DOM take precedence over recalled context. All clipboard copy/paste must use dock_clipboard_transfer so other Dock sessions cannot overwrite it during the operation. The installed native adapter activates shared session archiving after successful preparation. Check dock_diagnostics for actual archive activation and delivery state.'),
     });
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...structuredClone(catalog.tools), ...recovery.listTools(browserTools)] }));
-    const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined) => {
+    const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave) => {
       if (shutdownStarted) throw new McpError(ErrorCode.InvalidRequest, 'Dock shutdown has started');
       if (recovery.owns(request.params.name)) {
         requirePreparedWorkspace(session.metadata);
@@ -349,7 +472,18 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(ms<1)throw Error('Local package preparation deadline elapsed');
             return ms;
           };
-          if (userProfile) args = userWorkflows.normalizePreparation(args);
+          if (userProfile) {
+            const previous=session.metadata.workspacePreparation;
+            const prior=previous?.identity&&JSON.parse(previous.identity);
+            const old=prior?.workflow_ref,supplied=args.workflow_ref;
+            const original=prior?.intent==='existing_workflow'&&args.intent===prior.intent
+              &&(args.operation_id??'prepare')===prior.operation_id
+              &&(previous.state?.status==='READY'||previous.refreshVerified===true)
+              &&['document_id','workflow_id','tab_tid','prefix'].every(key=>old?.[key]===supplied?.[key])
+              &&old?.navigation_path?.length===supplied?.navigation_path?.length
+              &&old?.navigation_path?.every((part,i)=>part.tid===supplied.navigation_path[i].tid&&part.label===supplied.navigation_path[i].label);
+            args=original?{...args,workflow_ref:old}:userWorkflows.normalizePreparation(args);
+          }
           await admitHostArtifacts(args.host_context_token, codexInputIdentity(request.params));
           let preparationRequest = { operation_id: args.operation_id ?? 'prepare', intent: args.intent ?? 'new_draft',
             package_path: privatePackage?.upload.destination??args.package_path??null, workflow_ref: args.workflow_ref ?? null,
@@ -361,12 +495,13 @@ export async function createBridge(config, session, { browserTransport: managedB
               && preparationRequest.package_path === null) preparationRequest = JSON.parse(undeliveredDraft);
           if (config.storageDirectories && preparationRequest.package_path)
             requireStorageDestination(preparationRequest.package_path, config.storageDirectories, 'packages');
-          const workspaceOptions = actionRuntime ? { loginomUrl: config.loginomUrl,
+          const workspaceOptions = ({
+            operation_id: operationId, intent, package_path: packagePath, workflow_ref: workflowRef, graph_navigation: graphNavigation,
+          }) => ({ loginomUrl: config.loginomUrl,
             compatibility: pinnedActions.compatibility, sessionId: session.metadata.sessionId,
-            operationId: preparationRequest.operation_id, intent: preparationRequest.intent,
-            packagePath: preparationRequest.package_path, workflowRef: preparationRequest.workflow_ref, graphNavigation: preparationRequest.graph_navigation, timeoutMs: args.timeout_ms ?? 120000,
-            allowTestLogin: config.mode === 'executor-replay' && config.replayBootstrap, testLoginUser: config.replayLoginUser } : null;
-          if (workspaceOptions) makeWorkspacePrepareCode(workspaceOptions);
+            operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs: args.timeout_ms ?? 120000,
+            allowTestLogin: config.mode === 'executor-replay' && config.replayBootstrap, testLoginUser: config.replayLoginUser });
+          if (actionRuntime) makeWorkspacePrepareCode(workspaceOptions(preparationRequest));
           const prepared = await skill.prepare();
           session.metadata.skillRevision = prepared.detail.revision;
           session.metadata.skillPath = prepared.directory;
@@ -379,12 +514,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                 extra.signal.throwIfAborted(); actionRuntime.assertPreparationAllowed();
                 userWorkflows.resetDescriptions();
               },
-              async prepare({ recoverOnly }) {
+              async prepare({ recoverOnly, refreshVerified, request: originalRequest }) {
                 if (!config.loginomUrl) throw new Error('Workspace preparation requires the configured Loginom URL');
+                const options = workspaceOptions(originalRequest);
                 if(privatePackage){
                   if(recoverOnly)throw Error('Reconcile the original package preparation using its server package_path; do not upload again');
                   extra.signal.throwIfAborted();
-                  const identityCode=makeWorkspacePrepareCode({...workspaceOptions,intent:'new_draft',packagePath:null,identityOnly:true,timeoutMs:remaining()});
+                  const identityCode=makeWorkspacePrepareCode({...options,intent:'new_draft',packagePath:null,identityOnly:true,timeoutMs:remaining()});
                   const identity=parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code:identityCode}},undefined,{timeout:remaining()+1000}));
                   if(identity.status==='NOT_READY'&&identity.effect_possible===false&&identity.created_draft===false)return identity;
                   if(identity.status!=='BOUND')throw Error('Local package storage identity is not ready: '+identity.reason);
@@ -403,13 +539,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                     reason:extra.signal.aborted?'CANCELLED':'DEADLINE',effect_possible:false,created_draft:false,authenticated:true,
                     operation_id:preparationRequest.operation_id,target:identity.target};
                 }
-                const code = makeWorkspacePrepareCode({ ...workspaceOptions, recoverOnly,
+                const code = makeWorkspacePrepareCode({ ...options, recoverOnly, refreshVerified,
                   storageBinding:privatePackage?session.metadata.storageBinding??null:null,
                   ...(privatePackage?{timeoutMs:remaining()}:{}) });
                 const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
                   code:privatePackage?withStorageIdentity(code,session.metadata.storageBinding):code,
                 } }, undefined, { timeout: privatePackage?remaining()+1000:125000 });
-                const state = structuredClone(redactor.redact(parseWorkspacePreparation(response)));
+                const state = structuredClone(redactor.redact(parseWorkspacePreparation(response, document=>{nativeStepDocument=document;})));
                 if (state.status === 'READY') {
                   if (config.storageDirectories) session.metadata.storageBinding = createStorageBinding({
                     sessionId: session.metadata.sessionId, origin: new URL(config.loginomUrl).origin,
@@ -457,6 +593,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const result = { prepared: ready, sessionId: session.metadata.sessionId, skillRevision: prepared.detail.revision,
               source: prepared.detail.source,
               loginomUrl: config.loginomUrl, workspace, result_version: 'user-v1', input_artifacts: session.artifactStore.list(),
+              ...(workspace?.package_ref?.read_only===true?{next_step:{instruction:packageReadOnlyAdvice}}:{}),
               ...(localPackageUpload?{local_package_upload:localPackageUpload}:{}),
               ...(config.storageDirectories ? { storage_directories: config.storageDirectories } : {}),
               knowledge: bundle ?? { reused: true, skillRevision: prepared.detail.revision } };
@@ -501,9 +638,14 @@ export async function createBridge(config, session, { browserTransport: managedB
             requirePreparedWorkspace(session.metadata);
             const args=request.params.arguments??{};
             validateActionParameters(actionRuntime.tools.find(t=>t.name===request.params.name).inputSchema,args);
-            const result=await actionRuntime.serverDownload(args,request.params.name,{signal:extra.signal});
+            let workflowReturn;
+            const result=await actionRuntime.serverDownload(args,request.params.name,{signal:extra.signal,
+              onWorkflowReturn:state=>{workflowReturn=state;}});
             await logResult(request.params.name,result);
-            return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
+            const content=[{type:'text',text:JSON.stringify(result)}];
+            if(workflowReturn==='restored')content.push({type:'text',text:'Returned to the original workflow tab.'});
+            if(workflowReturn==='refused')content.push({type:'text',text:'The original workflow tab was not restored, so call dock_prepare(intent="existing_workflow") before Save.'});
+            return {content,structuredContent:result};
           }
           if(isNodeApiTool(request.params.name)) {
             const invoke=async()=>{
@@ -516,7 +658,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if(request.params.name==='dock_node_delete')args=userWorkflows.expandNodeDelete(args);
               }
               if(userProfile&&request.params.name==='dock_node_apply'){
-                validateActionParameters({type:'string',enum:NODE_TYPES[args.target.type].modes},args.mode,'parameters.mode');
+                if(args.mode!==NODE_ADD_ONLY_MODE)validateActionParameters({type:'string',enum:NODE_TYPES[args.target.type].modes},args.mode,'parameters.mode');
                 const refusal=userWorkflows.checkNodeDescription(args);
                 if(refusal){
                   await recordExecution({phase:'node_type_not_described',operation_id:args.operation_id,
@@ -525,10 +667,60 @@ export async function createBridge(config, session, { browserTransport: managedB
                     ...(userProfile?{structuredContent:refusal}:{isError:true})};
                 }
               }
-              const result=await dispatchNodeApi(actionRuntime,request.params.name,args,{signal:extra.signal,scanReceipt});
+              if(userProfile&&['dock_node_apply','dock_node_delete','dock_node_resume'].includes(request.params.name)
+                &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
+                const result={result_version:'user-v1',operation_id:args.operation_id??null,status:'NOT_APPLIED',phase:'request_rejected',
+                  request_rejected:true,effect_possible:false,cleanup_complete:true,
+                  error:{code:'PACKAGE_READ_ONLY',message:'The original package is read-only'},
+                  next_step:{instruction:packageReadOnlyAdvice}};
+                return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
+              }
+              let observedPackage;
+              const runtime=userProfile&&request.params.name==='dock_node_apply'?{
+                ...actionRuntime,
+                async startNodeApply(admission,options) {
+                  const prior=actionRuntime.nodeApplyWorkflow(admission.operation_id);
+                  if(prior?.document_id===admission.document_id&&prior.workflow_ref.workflow_id===admission.workflow_ref.workflow_id)
+                    admission={...admission,workflow_ref:prior.workflow_ref};
+                  if(!prior&&nativeStepDocument===admission.document_id&&!actionRuntime.hasUnsettledWork()){
+                    const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
+                      sessionId:session.metadata.sessionId,workflowRef:{...admission.workflow_ref,document_id:admission.document_id},
+                      readGraph,types:NODE_TYPES});
+                    const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{
+                      code:config.storageDirectories?withStorageIdentity(code,session.metadata.storageBinding):code,
+                    }},undefined,{timeout:15000,signal:extra.signal});
+                    const step=structuredClone(redactor.redact(parseCapabilityResult(response,{redactor}).output));
+                    if(step.status==='NOT_READY')throw Error(step.reason+': prepared scenario changed before Apply');
+                    if(step.status==='READY'){
+                      extra.signal.throwIfAborted();
+                      admission={...admission,workflow_ref:step.workflow_ref};
+                      const preparation=session.metadata.workspacePreparation,prepared=preparation?.state;
+                      if(step.package_ref&&prepared?.document_id===step.document_id
+                        &&prepared.workflow_ref?.workflow_id===step.workflow_ref.workflow_id
+                        &&['path','name','persisted','read_only'].some(key=>Object.hasOwn(step.package_ref,key)
+                          &&step.package_ref[key]!==prepared.package_ref?.[key])){
+                        session.metadata.workspacePreparation={...preparation,state:{...prepared,
+                          package_ref:{...prepared.package_ref,...step.package_ref}}};
+                        try{await session.save(catalog);}
+                        catch(error){session.metadata.workspacePreparation=preparation;throw error;}
+                        observedPackage=step.package_ref;
+                      }
+                      if(step.package_ref?.read_only===true)throw Error(packageReadOnlyAdvice);
+                    }
+                  }
+                  extra.signal.throwIfAborted();
+                  return actionRuntime.startNodeApply(admission,options);
+                },
+              }:actionRuntime;
+              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt});
               if(userProfile)userWorkflows.rememberDelivery(result,args);
               await logResult(request.params.name,result);
-              return nodeResultReply(result,{userProfile,tool:request.params.name});
+              const reply=nodeResultReply(result,{userProfile,tool:request.params.name});
+              if(observedPackage&&!reply.isError){
+                reply.content.push({type:'text',text:JSON.stringify({kind:'dock_package_observation',package_ref:observedPackage})});
+                return boundedUserToolReply(reply,{tool:request.params.name,operationId:args.operation_id});
+              }
+              return reply;
             };
             // Local lifecycle calls must remain available while another request is
             // awaiting browser work. The runtime owns exclusion through cleanup.
@@ -551,21 +743,41 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const keys=args.action_keys??(args.action_key?[args.action_key]:[]);
                 if(keys.some(key=>!userActionKeys.includes(key)))throw Error('Use dock_node_apply for supported nodes; request node_types for the selected parameter schema. Low-level actions require the diagnostic profile.');
               }
-              const description=actionRuntime.describe(Object.fromEntries(Object.entries(args).filter(([key])=>key!=='modes')));
-              if(args.modes!==undefined&&!args.node_types)throw Error('modes requires node_types');
+              const {modes,...query}=args;
+              const refresh=userProfile&&query.refresh===true;
+              if(userProfile&&Object.hasOwn(query,'refresh')){
+                validateActionParameters(describeTool.inputSchema.properties.refresh,query.refresh,'parameters.refresh');
+                if(!query.node_types)throw Error('refresh requires node_types');
+                delete query.refresh;
+              }
+              const description=actionRuntime.describe(query);
+              if(modes!==undefined&&!query.node_types)throw Error('modes requires node_types');
               if(userProfile&&description.node_types?.length){
                 requirePreparedWorkspace(session.metadata);
-                description.node_types=await skill.describeNodes(description.node_types,args.modes);
+                description.node_types=await skill.describeNodes(description.node_types,modes);
               }
               const delivered=userProfile?userActionInventory(description):description;
+              if(userProfile&&!refresh&&delivered.node_types?.length){
+                const cards=[],reused=[];
+                for(const card of delivered.node_types){
+                  if(userWorkflows.hasDescription(card,modes))reused.push({type:card.type,cache_key:card.cache_key});
+                  else cards.push(card);
+                }
+                if(reused.length){
+                  delivered.node_types=cards;
+                  delivered.reused_node_types=reused;
+                  delivered.description_notice='Description already delivered. Use the earlier node card with the matching cache_key. If you no longer have it, repeat with the same node_types and modes and add refresh: true.';
+                }
+              }
               const content={content:[{type:'text',text:JSON.stringify(delivered)}]};
-              const reply=userProfile?boundedUserToolReply(content,{tool:'dock_action_describe',modes:args.modes}):content;
-              if(userProfile&&reply.isError!==true&&description.node_types?.length){
-                await recordExecution({phase:'node_types_described',node_types:args.node_types,modes:args.modes??[],
+              const reply=userProfile?boundedUserToolReply(content,{tool:'dock_action_describe',modes,refresh}):content;
+              if(userProfile&&reply.isError!==true&&delivered.node_types?.length){
+                await recordExecution({phase:'node_types_described',node_types:delivered.node_types.map(card=>card.type),modes:modes??[],
+                  receipts:delivered.node_types.map(({type,cache_key})=>({type,cache_key})),
                   skill_revision:(await skill.prepare()).detail.revision});
               }
               await logResult('dock_action_describe',reply.isError===true?JSON.parse(reply.content[0].text):delivered);
-              if(userProfile&&reply.isError!==true)userWorkflows.rememberDescriptions(description,args.modes);
+              if(userProfile&&reply.isError!==true)userWorkflows.rememberDescriptions(delivered,modes);
               return reply;
             };
             return await (userProfile?dockGate(request.params.name,invoke):invoke());
@@ -583,10 +795,16 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (!(request.params.name === 'dock_workspace_observe' && args.scope === 'bootstrap')) requirePreparedWorkspace(session.metadata);
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
+            if(userProfile&&saveRequest&&args.action_key==='package.save_checkpoint'
+              &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
+              return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
+                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+                error:{code:'PACKAGE_READ_ONLY',message:'The original package is read-only'},output:{user_action:packageReadOnlyAdvice}},{userProfile});
+            }
             const operationId=saveRequest&&args.operation_id===undefined?randomUUID():args.operation_id;
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
             const saveAdmission=newSave?{
-              sequence:saveSequence++,action_key:args.action_key,path:args.parameters?.path,
+              sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,
               document_id:session.metadata.workspacePreparation?.state?.document_id}:null;
             const outcome = request.params.name === 'dock_workspace_observe' ? await actionRuntime.observe({ signal: extra.signal, scope: args.scope, cursor: args.cursor, rootRef: args.root_ref, observationId: args.observation_id, storageName: args.storage_name })
               : request.params.name === 'dock_operation_inspect' ? await actionRuntime.inspect({ operationId: args.operation_id, signal: extra.signal })
@@ -602,29 +820,34 @@ export async function createBridge(config, session, { browserTransport: managedB
             // Validation throws, earlier reconciliation and proven no-effect
             // refusals do not admit this Save. Bind only its returned receipt;
             // an ambiguous admitted result can still be confirmed by inspection.
-            if(saveAdmission&&outcome.operation_id===operationId
-              &&!(['NOT_APPLIED','FAILED'].includes(outcome.status)&&outcome.effect_possible===false))
-              saveAdmissions.set(operationId,saveAdmission);
+            const admittedSave=saveAdmission&&outcome.operation_id===operationId&&outcome.action_key===saveAdmission.action_key
+              &&!(['NOT_APPLIED','FAILED'].includes(outcome.status)&&outcome.effect_possible===false)?saveAdmission:null;
+            if(admittedSave)saveAdmissions.set(operationId,admittedSave);
             await logResult(request.params.name,outcome);
             const normalization = outcome.trace?.find(e => e.event === 'rest_package_normalization');
             if(normalization)await recordExecution({phase:'rest_package_normalization',operation_id:outcome.operation_id,...normalization});
             if (outcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(outcome.action_key)
                 && outcome.output?.package_ref?.path) savedPackages.set(outcome.output.package_ref.path, outcome.operation_id);
-            const confirmedSave=saveRequest?outcome:request.params.name==='dock_operation_inspect'
+            const confirmedSave=saveRequest?(outcome.operation_id===operationId&&outcome.action_key===args.action_key?outcome:null):request.params.name==='dock_operation_inspect'
               &&outcome.status==='SUCCEEDED'&&outcome.action_key==='operation.inspect'
               &&outcome.operation_id===args.operation_id&&outcome.output?.state==='resolved'
               &&outcome.output.cleanup_confirmed===true&&outcome.output.outcome?.operation_id===args.operation_id
                 ?outcome.output.outcome:null;
             const admission=confirmedSave&&saveAdmissions.get(confirmedSave.operation_id);
+            const ownedConfirmation=admission?.document_id&&confirmedSave.status==='SUCCEEDED'
+              &&confirmedSave.action_key===admission.action_key&&confirmedSave.output?.package_ref?.path===admission.path
+              &&confirmedSave.output?.package_ref?.active_identity===admission.path;
+            if(ownedConfirmation)admission.confirmed??=receiptSequence.next();
             // Reconciliation confirms the original admission, not a new Save.
             // An older receipt can never supersede a later confirmed mutation.
             if(admission&&confirmedSave.status==='SUCCEEDED'&&confirmedSave.action_key===admission.action_key
               &&confirmedSave.output?.package_ref?.path===admission.path
               &&admission.document_id===session.metadata.workspacePreparation?.state?.document_id
-              &&(!lastSavedPackage||admission.sequence>lastSavedPackage.sequence)) {
+              &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)) {
               savedPackages.set(admission.path,confirmedSave.operation_id);
               lastSavedPackage={path:admission.path,operation_id:confirmedSave.operation_id,
-                document_id:admission.document_id,sequence:admission.sequence};
+                document_id:admission.document_id,sequence:admission.sequence,confirmedAt:Date.now()};
+              lastConfirmedSave=lastSavedPackage;
               if(confirmedSave.output?.reopened===true||confirmedSave.trace?.some(e=>e.event==='save_continuations_observed'
                 &&e.recovered_reopen===true&&e.native_identity_verified===true))
                 reopenedSave={path:admission.path,preparation:session.metadata.workspacePreparation};
@@ -721,6 +944,16 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
+            // Every own Save reply names its operation, so a busy snapshot can attach to it.
+            if(userProfile&&admission?.document_id&&confirmedSave.action_key===admission.action_key
+              &&(ownedConfirmation||confirmedSave.status==='AMBIGUOUS')){
+              const start={runtimeId:receiptSequence.id,documentId:admission.document_id,startSequence:admission.sequence};
+              projectSave?.(options=>loginomSaveMetadata(confirmedSave,{...options,
+                verificationRequest:{kind:'save',original:admission===admittedSave,...start},
+                receiptWindow:ownedConfirmation?{...start,confirmedSequence:admission.confirmed}:undefined}));
+            }
+            else if(userProfile&&saveRequest&&outcome.operation_id===operationId)
+              projectSave?.(()=>({operationId:outcome.operation_id,state:'settled',status:outcome.status}));
             return reply;
           });
         }
@@ -779,14 +1012,64 @@ export async function createBridge(config, session, { browserTransport: managedB
         return { isError: true, content: [{ type: 'text', text: message }] };
       }
     };
+    const presentDeliveredNode = (reply, tool) => {
+      if(!presentNodeReply||!userProfile||!isNodeApiTool(tool)||reply.structuredContent?.result_version!=='user-v1')return reply;
+      const facts=actionRuntime?.nodeFeedFacts(reply.structuredContent.operation_id);
+      return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts}));
+    };
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      const reply=await callTool(request,extra);
-      return userProfile && ['local','action'].includes(catalog.routes.get(request.params.name))
+      let saveProjection;
+      const reply=await callTool(request,extra,null,undefined,project=>{saveProjection=project;});
+      const delivered=userProfile && ['local','action'].includes(catalog.routes.get(request.params.name))
         ?boundedUserToolReply(reply,{tool:request.params.name,operationId:request.params.arguments?.operation_id}):reply;
+      if(saveProjection&&presentNodeReply)return presentNodeReply(delivered,saveProjection);
+      return presentDeliveredNode(delivered,request.params.name);
     });
     return { server, catalog,
-      applyWithScanReceipt(args,receipt,extra) {
-        return callTool({params:{name:'dock_node_apply',arguments:args}},extra,null,receipt);
+      async graphSnapshot(signal) {
+        const prepared=session.metadata.workspacePreparation?.state;
+        if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
+          ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||recovery.unsettled()||clipboardUncertain)
+          return null;
+        const state=await observeStep(prepared,signal,true);
+        const graph=state?.graph;
+        if(state?.status!=='READY'||graph?.complete!==true||graph.interaction_ready!==true||!graph.native_links)
+          return null;
+        return redactor.redact({
+          document:graph.document_id,workflow:graph.workflow_ref.workflow_id,
+          nodes:graph.nodes.map(({ref,type,label,position,boundary_role})=>({
+            guid:ref.node_id,type,label,position:boundary_role==='output'?{x:0,y:0}:position,
+          })),
+          links:graph.native_links,
+        });
+      },
+      packageState(context, busy) {
+        return readPackageState(context, lastConfirmedSave, busy);
+      },
+      knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
+      async inspectWithoutRecovery(args, options) {
+        requirePreparedWorkspace(session.metadata);
+        return actionReply(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }), { userProfile });
+      },
+      async trackedStep(name,args,dispatch,signal){
+        if(!stepRetry)return dispatch();
+        const admitted=stepRetry.admit(name,args);
+        if(admitted?.blocked)return {isError:true,content:[{type:'text',text:
+          'Check the state of the original Loginom operation before another mutation: '+admitted.blocked.operationId}],
+          _meta:{loginomStep:admitted.blocked}};
+        let reply;
+        try{reply=await dispatch();}
+        catch(error){
+          await stepRetry.finish(name,args,null,admitted?.step,signal);
+          throw error;
+        }
+        return stepRetry.finish(name,args,reply,admitted?.step,signal);
+      },
+      checkStepState:(id,signal)=>browserGate(()=>stepRetry?.check(id,signal)??{state:'unavailable',retryAvailable:false}),
+      async applyWithScanReceipt(args,receipt,extra) {
+        const tool='dock_node_apply';
+        const reply=await callTool({params:{name:tool,arguments:args}},extra,null,receipt);
+        return presentDeliveredNode(boundedUserToolReply(reply,{tool,operationId:args.operation_id}),tool);
       },
       async prepareLocalPackage(args,pair,extra) {
         if(!userProfile||!actionRuntime||!config.storageDirectories||args?.intent!=='open_package'
@@ -800,15 +1083,42 @@ export async function createBridge(config, session, { browserTransport: managedB
       },
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
-      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close() {
+      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline}={}) {
       shutdownStarted = true;
       closing ??= (async () => {
+        const normalCleanup = config.closeSavedPackageOnShutdown === true;
+        // Use one cutoff for the shutdown journal waits. The delivery retry
+        // can spend at most its shorter 8 s allowance on its own audit.
+        const closeBudget=normalCleanup||config.acceptanceCleanupPackage?45000:15000;
+        const closeDeadline=performance.now()+Math.min(closeBudget,Number.isSafeInteger(deadline)?deadline-Date.now():Infinity);
+        let auditDeadline=closeDeadline;
+        const writeCloseAudit=async event=>{
+          const deadlineError=Error('CLEANUP_AUDIT_DEADLINE');
+          const remaining=auditDeadline-performance.now();
+          if(remaining<=0)throw deadlineError;
+          let timer;
+          try {
+            await Promise.race([recordExecution(event),new Promise((_,reject)=>{timer=setTimeout(()=>reject(deadlineError),remaining);})]);
+            if(performance.now()>=auditDeadline)throw deadlineError;
+          } finally {clearTimeout(timer);}
+        };
         let lifecycleCleanupFailed=false;
-        for(const cleanup of [()=>actionRuntime?.closeArtifactDeliveries(),()=>actionRuntime?.closeNodeOperations?.(),
-          ()=>actionRuntime?.cleanupServerCache(),()=>recovery.close()]){
+        let artifactVerificationExpired=false;
+        let auditError=null;
+        try {
+          const delivery=await actionRuntime?.closeArtifactDeliveries({
+            verifyCancelled:normalCleanup&&!recovery.unsettled()&&!clipboardUncertain&&heldLeases.size===0,
+            closeDeadline,
+          });
+          artifactVerificationExpired=delivery?.verificationDeadlineElapsed===true;
+          lifecycleCleanupFailed=artifactVerificationExpired;
+          auditError=delivery?.auditError??null;
+          if(auditError)auditDeadline=Math.min(auditDeadline,delivery.auditDeadline);
+        } catch {lifecycleCleanupFailed=true;}
+        for(const cleanup of [()=>actionRuntime?.closeNodeOperations?.(),()=>actionRuntime?.cleanupServerCache(),()=>recovery.close()]){
           try{await cleanup();}catch{lifecycleCleanupFailed=true;}
         }
-        if(config.storageDirectories&&actionRuntime){
+        if(config.storageDirectories&&actionRuntime&&!artifactVerificationExpired&&!auditError){
           // Diagnostics are read without the connection guard, including after
           // a disconnect. They never certify package or transport cleanup.
           try{
@@ -828,10 +1138,9 @@ export async function createBridge(config, session, { browserTransport: managedB
               }`,
             }},undefined,{timeout:1000});
             const timeline=parseCapabilityResult(response,{redactor}).output.timeline;
-            if(timeline)await recordExecution({phase:'native_connection_timeline',timeline});
+            if(timeline)await writeCloseAudit({phase:'native_connection_timeline',timeline});
           }catch{ /* Diagnostic availability cannot change shutdown. */ }
         }
-        const normalCleanup = config.closeSavedPackageOnShutdown === true;
         // MCP cancellation settles the caller before the admitted browser task.
         // Read its final receipt only after that task has left the shared gate.
         if (normalCleanup && session.metadata.workspaceReady !== true
@@ -875,7 +1184,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const cleanupState = refusedDraftNavigation ? ownedUnsavedDraft.state : prepared?.state;
         const unsavedDraft = failedDraft || normalCleanup && !lastSavedPackage
           && (preparationRequest?.intent === 'new_draft'&&cleanupState?.created_draft === true
-            || preparationRequest?.intent === 'existing_workflow'&&preparationRequest.graph_navigation&&cleanupState?.status==='READY'
+            || preparationRequest?.intent === 'existing_workflow'&&(preparationRequest.graph_navigation||prepared?.after_refused_navigation===true)&&cleanupState?.status==='READY'
               &&ownedUnsavedDraft&&ownedUnsavedDraft.document_id===cleanupState.document_id
               &&ownedUnsavedDraft.tab_tid===cleanupState.workflow_ref?.tab_tid
               &&ownedUnsavedDraft.account===cleanupState.loginom_account)
@@ -889,7 +1198,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : savedPackages.get(packagePath);
         let cleanup;
         if (packagePath || normalCleanup) {
-          if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
+          if (auditError) cleanup = {status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
+          else if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
           else if (!prepared?.attempted) cleanup = {status:'SKIPPED_UNPREPARED', session_id:session.metadata.sessionId};
           else {
             try {
@@ -935,7 +1245,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const accepted = bound?.status === 'READY' && bound.effect_possible === false && bound.created_draft === false
                     && bound.document_id === prepared.state.document_id && bound.loginom_account === prepared.state.loginom_account
                     && bound.package_ref?.path === packagePath && bound.package_ref.persisted === true;
-                  await recordExecution({phase:'reopened_package_cleanup_binding', package_path:packagePath, accepted, state:bound});
+                  await writeCloseAudit({phase:'reopened_package_cleanup_binding', package_path:packagePath, accepted, state:bound});
                   if (!accepted) return {status:'BLOCKED', reason:'REOPENED_PACKAGE_UNBOUND'};
                   tabTid = bound.workflow_ref.tab_tid;
                 }
@@ -945,6 +1255,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   // binds to the account observed at workspace preparation.
                   tabTid, account:cleanupState.loginom_account??config.replayLoginUser,
                   packagePath, unsavedDraft, loginomUrl:config.loginomUrl,
+                  // Reuse the last confirmed mode for this document and workflow (Open or dock_node_apply).
+                  diagnosticReadOnly: !!openedPackage && cleanupState.package_ref.read_only === true,
                   loginomBuild:session.metadata.targetIdentity?.loginom_build ?? cleanupState.target?.loginom_build,
                 };
                 const response = await browser.callTool({name:'browser_run_code_unsafe', arguments:{code:makePackageCleanupCode(cleanupOptions)}}, undefined, {timeout:30000});
@@ -955,12 +1267,22 @@ export async function createBridge(config, session, { browserTransport: managedB
           cleanup = {...cleanup, session_id:session.metadata.sessionId,
             save_operation_id:saveOperationId ?? null,
             ...(normalCleanup ? {package_path:packagePath ?? null, policy:unsavedDraft?'unsaved_draft':openedPackage||failedOpen?'opened_saved_package':'last_confirmed_own_save'} : {})};
+          // The browser can report native cleanup, but only the host records its audit verdict.
+          delete cleanup.audit_error;
+          if(auditError)cleanup.audit_error=auditError;
+          const saveCleanup=()=>writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
+          let receiptSaved=false;
           try {
-            await writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
-            await recordExecution({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+            await saveCleanup();
+            receiptSaved=true;
+            // Expired verification or terminal audit can still occupy the queue.
+            if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE')
+              await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
           } catch (error) {
             if (config.acceptanceCleanupPackage) throw error;
-            cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
+            auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
+            cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
+            if(receiptSaved)await saveCleanup().catch(()=>{});
           }
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
             browser_transport_closed:false, browser_process_terminated:false, clipboard_leases_retained:heldLeases.size,

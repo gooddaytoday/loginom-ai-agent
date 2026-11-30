@@ -12,6 +12,7 @@ import {describeJavascriptKnowledge} from '../../lib/javascript-knowledge.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {userResultSchema} from '../../lib/user-results.mjs';
+import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 
 // Real bridge, factories, bundled skill, MCP Server/Client and schemas; only
@@ -109,7 +110,8 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
   bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
     endpoint:'http://memory.invalid/mcp',apiKey:'UNIT_NONSECRET',loginomUrl:'http://loginom.test/app/',
     mode:'executor-replay',resultProfile:'user-v1',stateDir:directory,
-    ...(fullWorkspace||threeFiles?{storageDirectories:{inputs:'/'+account,packages:'/'+account,exports:'/'+account}}:{})},session);
+    ...(fullWorkspace||threeFiles?{storageDirectories:{inputs:'/'+account,packages:'/'+account,exports:'/'+account}}:{})},session,
+   {presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})})});
   client=new Client({name:'budget-protocol-client',version:'1'});
   const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(agentTransport),bridge.server.connect(bridgeTransport)]);
@@ -140,14 +142,16 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
    assert.equal(parse(await apply('transform.sorting')).status,'SUCCEEDED');
    assert.equal(applied.length,2,'earlier descriptions survive a later delivery refusal');
    const next=parse(refused).next_step;
-   assert.deepEqual([next.arguments,...next.remaining_requests],args.node_types.map((type,index)=>({node_types:[type],modes:[args.modes[index]]})));
-   for(const request of [next.arguments,...next.remaining_requests]){
+   const requests=[next.arguments,...next.remaining_requests];
+   assert.ok(requests.length<args.node_types.length,JSON.stringify(requests));
+   assert.deepEqual(requests.flatMap(request=>request.node_types).sort(),[...args.node_types].sort());
+   for(const request of requests){
+    assert.deepEqual(request.modes,args.modes.filter((mode,index)=>request.node_types.includes(args.node_types[index])));
     const delivered=await call(next.tool,request);
     assert.notEqual(delivered.isError,true,JSON.stringify(delivered));
     assert.ok(size(delivered)<=46000);
-    assert.equal(parse(delivered).node_types[0].type,request.node_types[0]);
-    assert.ok(parse(delivered).node_types[0].parameter_schema);
-    assert.ok(parse(delivered).node_types[0].guidance);
+    assert.deepEqual(parse(delivered).node_types.map(card=>card.type).sort(),[...request.node_types].sort());
+    for(const card of parse(delivered).node_types){assert.ok(card.parameter_schema);assert.ok(card.guidance);}
    }
    assert.equal(parse(await apply('transform.calculator')).status,'SUCCEEDED');
    assert.equal(applied.length,3);
@@ -209,10 +213,12 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
    const retained=JSON.parse((await readFile(diagnosticPath,'utf8')).trim().split('\n')[0]).result;
    assert.deepEqual(delivered.knowledge,retained.knowledge);
    assert.ok(delivered.knowledge.session_manifest.actionManifestDigest);
+   let importCard;
    for(const node of delivered.knowledge.node_types){
     assert.equal(node.cache_key,undefined);
     const described=parse(await call('dock_action_describe',{node_types:[node.type]})).node_types[0];
     assert.match(described.cache_key,/^[a-f0-9]{64}$/);
+    if(node.type==='imports.text')importCard=described;
     for(const key of Object.keys(node)){
      // Prepare retains its compact limitations; describe routes details to the
      // verified reference without duplicating the diagnostic knowledge asset.
@@ -221,8 +227,10 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
      assert.deepEqual(node[key],expected,node.type+': '+key);
     }
    }
-   const imported=parse(await call('dock_action_describe',{node_types:['imports.text']})).node_types[0];
-   assert.ok(imported.parameter_schema);
+   assert.ok(importCard?.parameter_schema);
+   const repeated=parse(await call('dock_action_describe',{node_types:['imports.text']}));
+   assert.deepEqual(repeated.node_types,[]);
+   assert.deepEqual(repeated.reused_node_types,[{type:'imports.text',cache_key:importCard.cache_key}]);
    return;
   }
 
@@ -357,11 +365,31 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
   }
   assert.equal(JSON.stringify(worker),oversizedWorker);assert.equal(JSON.stringify(inspection),oversizedInspection);
   assert.notEqual(retainedInspection,oversizedInspection);
+
+  const port=worker.outcome.output.output.ports[0];
+  Object.assign(port,{port_guid:'result-port',fresh:true,row_count:100,sample_rows:100,sample_complete:true,
+   sample:Array.from({length:100},()=>[{type:'string',is_null:false,value:'x'.repeat(600),precision:'source_text'}])});
+  const nearLimitOriginal=JSON.stringify(worker);
+  const nearLimit=await call('dock_node_wait',{operation_id:worker.operation_id});
+  // Feed metadata is not model delivery: a compacted preview still reaches the model.
+  assert.notEqual(nearLimit.isError,true);
+  assert.ok(size({...nearLimit,_meta:undefined})<=46000);
+  assert.ok(parse(nearLimit).output.ports[0].sample.length>0);
+  assert.equal(nearLimit._meta.loginom.operationId,worker.operation_id);
+  assert.equal(JSON.stringify(worker),nearLimitOriginal);
+  const rechecked=parse(await call('dock_operation_inspect',{operation_id:worker.operation_id}));
+  assert.equal(rechecked.output.outcome.status,'SUCCEEDED');
+  assert.equal(rechecked.output.outcome.effect_possible,true);
+
   const all=await call('dock_action_describe',{node_types:[...parse(inventory).available_node_types.filter(t=>t!=='programming.javascript').slice(0,31),'programming.javascript']});
   assert.equal(all.isError,true);assert.equal(parse(all).error.scope,'whole_response');assert.ok(size(all)<2000);
   const pair=await call('dock_action_describe',{node_types:['imports.text','programming.javascript']});
-  assert.notEqual(pair.isError,true);assert.equal(parse(pair).node_types.length,2);assert.ok(size(pair)<=46000);
-  assert.deepEqual(parse(pair).node_types[1].parameter_schema,js.parameter_schema);assert.equal(browserCalls,before);
+  assert.notEqual(pair.isError,true);assert.ok(size(pair)<=46000);
+  const mixed=parse(pair);
+  assert.deepEqual(mixed.node_types.map(node=>node.type),['imports.text']);
+  assert.ok(mixed.node_types[0].parameter_schema);
+  assert.deepEqual(mixed.reused_node_types,[{type:'programming.javascript',cache_key:js.cache_key}]);
+  assert.equal(browserCalls,before);
 
   session.metadata.stress='"'.repeat(24000);
   const diagnostic=await call('dock_diagnostics',{checkConnections:false});

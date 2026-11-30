@@ -23,7 +23,16 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
-import type { BuiltinCatalog, BuiltinContext } from "@opencode/plugin/gui/builtin"
+import {
+  BuiltinProviderSetup,
+  BuiltinSlot,
+  ComposerAddItem,
+  Page,
+  QuestionRenderer,
+  ToolRenderer,
+  type BuiltinCatalog,
+  type BuiltinContext,
+} from "@opencode/plugin/gui/builtin"
 import { Predicate } from "effect"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { pluralCategory, resolveTemplate } from "@opencode/ui/context/i18n"
@@ -72,6 +81,7 @@ import {
   type PluginHostEffect,
   type PluginHostEvent,
 } from "./instance-machine"
+import { nativeToolNames } from "./native-tool-names"
 import { createStartupGate } from "./startup"
 import { createSessionStore, whenLoaded } from "./stores"
 
@@ -129,8 +139,8 @@ type HostState = {
   contracts: Record<string, number | undefined>
 }
 
-// How long a plugin may load its window entry and global stores before it fails.
-const activationTimeout = 30_000
+// Give Desktop's 30 s port handshake time to finish, with 15 s of headroom for store reads.
+const activationTimeout = 45_000
 
 type Stores = Record<string, Persisted<object> | ((session: SessionRef) => Persisted<object>)>
 
@@ -143,8 +153,12 @@ const inactive = {
 
 const HostContext = createContext<ReturnType<typeof createHost>>()
 
+export function useOptionalPluginHost() {
+  return useContext(HostContext)
+}
+
 export function usePluginHost() {
-  const host = useContext(HostContext)
+  const host = useOptionalPluginHost()
 
   if (!host) throw new Error("Plugin host is unavailable")
 
@@ -188,6 +202,7 @@ function createHost(input: HostInput) {
   const owner = getOwner()
   const provided = new Map<string, { live: Live<unknown> & { readonly status: "active" } }>()
   const generations = new Map<string, number>()
+  const toolRendererNames = new Set<string>()
 
   // Entries are indexed by registry and contracts versioned by token, so a change wakes only its own readers.
   const [state, setState] = createStore<HostState>({ entries: {}, contracts: {} })
@@ -803,6 +818,7 @@ function createHost(input: HostInput) {
     const stores: Stores = {}
 
     const gui = input.plugin?.(plugin)
+    const builtin = input.builtins?.has(plugin) === true
 
     const context = {
       id: plugin,
@@ -814,24 +830,105 @@ function createHost(input: HostInput) {
       add<T>(registry: Registry<T>, item: T | (() => T | undefined)) {
         if (late()) return () => {}
 
+        const toolRenderer = registry.id === ToolRenderer.id
+        const restrictSlot = registry.id === BuiltinSlot.id && !builtin
+
+        if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
+
+        if (registry.id === ComposerAddItem.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add composer menu items")
+
+        if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add question renderers")
+
+        if (registry.id === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
+
+        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add provider setup forms")
+
+        let active = toolRenderer
+        let claimed: string | undefined
+
+        const releaseName = () => {
+          if (claimed === undefined) return
+          toolRendererNames.delete(claimed)
+          claimed = undefined
+        }
+
+        const validate = (value: T | undefined) => {
+          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
+            throw new Error("Only built-in plugins can add narrow session header slots")
+
+          if (!active) return value
+
+          const name = Predicate.hasProperty(value, "tool") && Predicate.isString(value.tool) ? value.tool : undefined
+
+          if (name === claimed) return value
+
+          if (name !== undefined) {
+            const prefix = name.endsWith("*") ? name.slice(0, -1) : undefined
+
+            if (prefix === "" || (prefix ?? name).includes("*")) throw new Error(`Invalid tool renderer name "${name}"`)
+
+            if (
+              prefix === undefined
+                ? nativeToolNames.has(name)
+                : [...nativeToolNames].some((tool) => tool.startsWith(prefix))
+            )
+              throw new Error(`Cannot register a renderer for native tool "${name}"`)
+
+            if (toolRendererNames.has(name)) throw new Error(`A renderer is already registered for tool "${name}"`)
+          }
+
+          releaseName()
+
+          if (name !== undefined) {
+            toolRendererNames.add(name)
+            claimed = name
+          }
+
+          return value
+        }
+
         // Promise callbacks may have no owner; fall back to the plugin root.
-        const read =
-          // SAFETY: a function item is the SDK's reactive form; registries take no function values.
-          // oxlint-disable-next-line anti-slop/no-runtime-typeof -- see SAFETY above
-          typeof item === "function"
-            ? runWithOwner(getOwner() ?? root, () => createMemo(item as () => T | undefined))
-            : () => item
+        // SAFETY: a function item is the SDK's reactive form; registries take no function values.
+        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- see SAFETY above
+        const reactive = typeof item === "function"
+
+        const owner = getOwner() ?? root
+
+        const read = reactive
+          ? runWithOwner(owner, () => {
+              // SAFETY: the function branch above is the registry's reactive form.
+              const getValue = item as () => T | undefined
+
+              return createMemo(getValue)
+            })
+          : undefined
+
+        // Validate the initial value in ctx.add, before installing the contribution.
+        const initial = validate(reactive ? untrack(() => read?.()) : item)
+
+        const value =
+          (toolRenderer || restrictSlot) && read ? runWithOwner(owner, () => createMemo(() => validate(read()))) : read
 
         const key = `${plugin}/${++sequence.value}`
 
         setState("entries", registry.id, (entries = []) => [
           ...entries,
-          { key, registry: registry.id, plugin, value: read ?? (() => undefined) },
+          {
+            key,
+            registry: registry.id,
+            plugin,
+            value: value ?? (() => initial),
+          },
         ])
 
-        return register(() =>
-          setState("entries", registry.id, (entries = []) => entries.filter((entry) => entry.key !== key)),
-        )
+        return register(() => {
+          active = false
+          releaseName()
+          setState("entries", registry.id, (entries = []) => entries.filter((entry) => entry.key !== key))
+        })
       },
       list,
       provide<T>(token: Contract<T> | Ipc, impl: T) {
@@ -885,17 +982,19 @@ function createHost(input: HostInput) {
     Object.defineProperties(
       context,
       Object.fromEntries(
-        Object.entries(factories).map(([name, create]) => [
-          name,
-          {
-            enumerable: true,
-            get() {
-              if (!created.has(name)) created.set(name, create(plugin, root, typed, register, !gui))
+        Object.entries(factories)
+          .filter(([name]) => builtin || name !== "timeline")
+          .map(([name, create]) => [
+            name,
+            {
+              enumerable: true,
+              get() {
+                if (!created.has(name)) created.set(name, create(plugin, root, typed, register, !gui))
 
-              return created.get(name)
+                return created.get(name)
+              },
             },
-          },
-        ]),
+          ]),
       ),
     )
 

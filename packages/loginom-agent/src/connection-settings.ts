@@ -1,65 +1,82 @@
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
-import { Address, Definition, Status, type Candidate, type Issue } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import {
+  Address,
+  ConnectionSettingsRpc,
+  settingsAddress,
+  type Candidate,
+  type Issue,
+  type Status,
+} from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Schema } from "effect"
 import { ServiceHost } from "./host"
 
 type Request = typeof ServiceHost.connectionSettings.request
 
-export function connectionSettings(
-  request: Request = ServiceHost.connectionSettings.request,
-  deviceOnly = ServiceHost.connectionSettings.deviceOnly,
-) {
-  const allowed = (url: URL) =>
-    !deviceOnly() ||
-    url.hostname === "localhost" ||
-    url.hostname === "[::1]" ||
-    /^127(?:\.\d{1,3}){3}$/.test(url.hostname)
+const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
+  ["LOGINOM_PENDING_RESUME_FAILED", "pendingResumeFailed"],
+  ["LOGINOM_PENDING_NOT_APPLIED", "pendingNotApplied"],
+  ["LOGINOM_STORE_WRITE_FAILED", "pendingWriteFailed"],
+  ["LOGINOM_PENDING_CLEAR_FAILED", "pendingCleanupFailed"],
+])
+
+export function connectionSettings(request: Request = ServiceHost.connectionSettings.request) {
   const readStatus = (reply: unknown): Status => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
-    const url = new URL(view.url)
-    url.username = ""
-    url.password = ""
-    url.search = ""
-    url.hash = ""
-    const blocked = !allowed(url)
+    const pendingOutcome = view.failure && pendingOutcomes.get(view.failure)
     return {
       revision: view.revision,
       generation: view.generation,
-      url: blocked ? "" : url.href,
+      url: settingsAddress(view.url),
       username: view.username,
       folder: view.folder,
-      hasPassword: !blocked && view.hasPassword,
-      state: blocked ? "unconfigured" : view.state,
-      failed: !blocked && (!!view.failure || view.state === "recoverable-error"),
-      deviceOnly: deviceOnly(),
+      hasPassword: view.hasPassword,
+      state: view.state,
+      ...(view.application ? { application: view.application } : {}),
+      failed: !!view.failure || view.state === "recoverable-error",
+      ...(view.cleanupFailure ? { pendingCleanupFailed: true } : {}),
+      ...(pendingOutcome ? { pendingOutcome } : {}),
+      ...(view.pendingNotice ? { pendingNotice: view.pendingNotice } : {}),
     }
   }
-  const status = async (method: "connection.status" | "connection.settings.save", input: unknown) => {
+  const status = async (
+    method: "connection.status" | "connection.settings.save" | "connection.acknowledge-pending-notice",
+    input: unknown,
+    fallback: Issue,
+  ) => {
     try {
       const value = readStatus(await request(method, input))
       return { ok: true as const, value }
     } catch (error) {
-      return { ok: false as const, issue: issue(error, method === "connection.status" ? "unavailable" : "saveFailed") }
+      return {
+        ok: false as const,
+        issue: issue(error, fallback),
+      }
     }
   }
   return {
-    status: () => status("connection.status", {}),
-    async check(candidate: Candidate) {
+    async status() {
+      const startup = ServiceHost.connectionSettings.startup()
+      if (startup === "starting") return { ok: true, state: "starting" }
+      if (typeof startup === "object") return { ok: false, issue: "unavailable", reason: startup.reason }
+      return status("connection.status", {}, "unavailable")
+    },
+    async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
         if (!Schema.is(Address)(candidate.url)) return { ok: false, issue: "invalidAddress" }
-        if (!allowed(new URL(candidate.url))) return { ok: false, issue: "deviceAddress" }
         const { validationId, expiresAt } = Schema.decodeUnknownSync(Loginom.Validation)(
-          await request("connection.settings.check", candidate, 240_000),
+          await request("connection.settings.check", candidate, 240_000, context.signal),
         )
         return { ok: true, value: { validationId, expiresAt } }
       } catch (error) {
         return { ok: false, issue: issue(error, "checkFailed") }
       }
     },
-    save: (input: typeof Loginom.Save.Type) => status("connection.settings.save", input),
-  } satisfies RpcHandlers<typeof Definition>
+    save: (input: typeof Loginom.Save.Type) => status("connection.settings.save", input, "saveFailed"),
+    acknowledgePendingNotice: (input: typeof Loginom.AcknowledgePendingNotice.Type) =>
+      status("connection.acknowledge-pending-notice", input, "acknowledgeFailed"),
+  } satisfies RpcHandlers<typeof ConnectionSettingsRpc>
 }
 
 function issue(error: unknown, fallback: Issue): Issue {
@@ -74,6 +91,8 @@ function issue(error: unknown, fallback: Issue): Issue {
       return "invalidUsername"
     case "LOGINOM_PASSWORD_REQUIRED":
       return "passwordRequired"
+    case "LOGINOM_KNOWLEDGE_AUTH_FAILED":
+      return "knowledgeAuthFailed"
     case "LOGINOM_LOGIN_REJECTED":
       return "credentialsRejected"
     case "LOGINOM_LOGOUT_UNCONFIRMED":

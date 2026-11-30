@@ -1,27 +1,28 @@
 import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,downloadFailureDiagnostic} from './browser-failure.mjs';
 import {createRedactor} from './redact.mjs';
-import {browserDownloadsPath} from './browser-downloads.mjs';
+import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
 import {readSavedPackageState} from './package-persistence.mjs';
-import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,serverDownloadTools,storageListPattern,listStorageDirectory} from './storage-policy.mjs';
+import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
+import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
 import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
-import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt } from './node-target.mjs';
-import {NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, normalizeGraphRefusal } from './node-target.mjs';
+import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
-import { validateNodeTargetRequest } from './node-contracts.mjs';
+import { NODE_ADD_ONLY_MODE, validateNodeTargetRequest } from './node-contracts.mjs';
 import { describeNodeTypes } from './node-contracts.mjs';
 import { randomUUID, createHash } from 'node:crypto';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import { requireCapability } from './capability-registry.mjs';
 import { actionDescribeTool, actionRunTool, assertActionOutcome, validateActionParameters } from './action-catalog.mjs';
 import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspace-ui.mjs';
 import { createObservationPages } from './observation-pages.mjs';
-import { makeWorkspaceBootstrapCode } from './workspace.mjs';
+import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
 import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
@@ -298,6 +299,11 @@ export async function browserServerDownloadProgress(page,task) {
   }
 }
 
+const UNRESOLVED_UPLOAD_VERIFICATION='Server-copy verification of this upload ended without a confirmed download; '
+  +'the upload stays unconfirmed. Do not recover, resume, verify, upload or download it again; report it as a blocker.';
+const UNCONFIRMED_UPLOAD_CLEANUP='The browser upload call finished but its cleanup is unconfirmed; uploads cannot be restored '
+  +'or abandoned. Do not recover, upload or download it again; report it as a blocker.';
+
 async function browserArtifactDownload(page,task,observe,act,reveal,track) {
   let browserStep='preconditions';
   const failureEvidence=error=>{
@@ -344,6 +350,7 @@ async function browserArtifactDownload(page,task,observe,act,reveal,track) {
         received_bytes:Number.isSafeInteger(bytes)?bytes:null,chunks:blobs.length};
     },{origin:task.expected_origin,destination:destination.destination,name:task.artifact.name});}catch{}
     return {operation_id:task.operation_id,...causes[0],causes,
+      ...(browserStep==='download.saveAs'&&typeof error?.code==='string'?{save_error_code:error.code}:{}),
       failure_state:failure.state,download_failure:failure.value??null,
       cancelled:/cancel|abort/i.test(failure.value??'')||causes.some(c=>/cancel|abort/i.test(c.message)),
       received_bytes:progress?.bytes??native.received_bytes??null,native_receipt:native};
@@ -437,7 +444,12 @@ async function browserArtifactDownload(page,task,observe,act,reveal,track) {
     let eventPending=true;
     // Large server files can emit the event after the small artifact window.
     // Consume the host job's existing deadline; do not start a new allowance.
-    const eventTimeout=task.server_source_binding?task.deadline_at-Date.now():15000;
+    // Upload verification reads one tiny file, but Loginom can emit its event
+    // ~30 s after the gesture (LAB-2054). Use its own deadline minus a reserve
+    // for save and post-download settlement; never less than the old window.
+    const eventTimeout=task.server_source_binding?task.deadline_at-Date.now()
+      :task.shutdown_verification?Math.min(5000,task.deadline_at-Date.now())
+      :!task.output_binding&&Number.isFinite(task.deadline_at)?Math.max(15000,task.deadline_at-Date.now()-15000):15000;
     if(eventTimeout<=0)return result(gesture?'AMBIGUOUS':'NOT_APPLIED','LOGINOM_DOWNLOAD_DEADLINE');
     event=page.waitForEvent('download',{timeout:eventTimeout}).then(value=>{
       eventPending=false;
@@ -505,7 +517,11 @@ async function browserArtifactDownload(page,task,observe,act,reveal,track) {
       error_code:/^[A-Z][A-Z0-9_]{0,79}$/.test(action.error?.code??'')?action.error.code:null,
       ...(action.error?.code==='UI_REFERENCE_STALE'?{reference_reason:referenceReasons[action.error.message]??'unclassified',
         ...(referenceChecks?{reference_checks:referenceChecks}:{})}:{})});
-    browserStep='download.event';download=await event;
+    browserStep='download.event';
+    // A gesture refused before any click cannot emit a download (LAB-2054):
+    // bound that wait by the former 15 s window, not the verification deadline.
+    const unclicked=action.effect_possible===false&&action.cleanup_complete===true;
+    download=unclicked&&eventTimeout>15000?await Promise.race([event,page.waitForTimeout(15000).then(()=>null)]):await event;
     if(action.status!=='SUCCEEDED' || action.output?.gesture_applied!==true) {
       if(download) {gesture=true;await download.cancel();completed=true;}
       else if(action.effect_possible===false && action.cleanup_complete===true)completed=true;
@@ -690,7 +706,12 @@ async function browserArtifactDownload(page,task,observe,act,reveal,track) {
     // Drain the bounded listener and cancel any captured transfer before exit.
     if(event && !download)try{download=await event;}catch{}
     evidence.private_download=await captureFailure(error);trace.push(evidence);
-    if(download && !completed)try{await download.cancel();completed=true;}catch(error){
+    const cancelled=browserStep==='download.saveAs'&&evidence.private_download.failure_state==='read'
+      &&evidence.private_download.download_failure==='canceled';
+    if(download && !completed)try{
+      await download.cancel();completed=true;
+      if(cancelled)trace.push({event:'download_cancelled_confirmed'});
+    }catch(error){
       browserStep='download.cancel';trace.push({event:'download_cleanup_failure',...failureEvidence(error)});
     }
     return result(gesture || event?'AMBIGUOUS':'NOT_APPLIED','DOWNLOAD_BROWSER_CALL_FAILED');
@@ -798,8 +819,8 @@ export function rebindNodeTargetLinkEpochs(context,observed) {
 
 // Cached UI state only: calling Loginom's validation methods here would start
 // another server request. The held native drag owns that request and its cache.
-export async function readNodeTargetLinkValidation(page, context, parameters) {
-  return page.evaluate(({context,parameters})=>{
+export async function readNodeTargetLinkValidation(page, context, parameters, endpointsOnly=false) {
+  return page.evaluate(({context,parameters,endpointsOnly})=>{
     const preparation=globalThis.__loginomDockPreparationV1,request=context.request;
     const receipt=preparation&&[...preparation.receipts.values()].find(r=>r.workflowId===request.workflow_ref.workflow_id&&r.phase==='verified');
     const roots=document.querySelectorAll('[data-tid='+JSON.stringify(request.workflow_ref.prefix+';ModelForm;cmpDiagram')+']');
@@ -820,6 +841,18 @@ export async function readNodeTargetLinkValidation(page, context, parameters) {
       return {port:ports[0],element:elements[0]};
     };
     const source=bind(context.nodes[0],'Output',parameters.source_port),target=bind(context.nodes[1],'Input',parameters.target_port);
+    if(endpointsOnly){
+      const blocked_ports={};
+      const point=(role,{element})=>{
+        const box=element.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2;
+        const hit=document.elementFromPoint(x,y);
+        if(box.width>0&&box.height>0&&hit&&(element===hit||element.contains(hit)))return {x,y};
+        blocked_ports[role]=hit?{tag:hit.tagName.toLowerCase().slice(0,24),tid:hit.getAttribute('data-tid')?.slice(0,96)??null,
+          class:hit.getAttribute('class')?.slice(0,96)??null}:null;
+        return null;
+      };
+      return {source:point('source',source),target:point('target',target),blocked_ports};
+    }
     const handler=graph.connectionHandler;
     const ownership={graph_mouse_down:!!graph.isMouseDown,connection_first:!!handler.first,source_cell:handler.previous?.cell===source.port.FCell,
       delegation_mouse_down:diagram.FHandlers?.FConnectionHandler?.FDelegationHandler?.FMouseDown===true};
@@ -840,7 +873,7 @@ export async function readNodeTargetLinkValidation(page, context, parameters) {
       marker_cell:{id:cellId(handler.marker?.validState?.cell),target:handler.marker?.validState?.cell===target.port.FCell},
       target_cell_id:cellId(target.port.FCell),
       target_ready:handler.error==null&&handler.marker?.validState?.cell===target.port.FCell};
-  },{context,parameters});
+  },{context,parameters,endpointsOnly});
 }
 
 function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, readLinkValidation, normalizeVariablesToTableLinkGraph, readSavedState) {
@@ -928,13 +961,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (!(name in bindings)) throw new Error(`Missing selector binding ${name}`);
     return encode(bindings[name], definition.parameters[name], name === 'node_label' ? graph?.nodes.map(node => node.label) : undefined);
   });
-  const ownedGraph = async (prefix, saveSnapshot = false) => {
-    if(await activePrefix()!==prefix)throw new Error('Graph workflow changed');
-    const containerTid=prefix+';ModelForm;cmpDiagram',container=tid('',containerTid);
-    if(await container.count()!==1 || !(await container.isVisible()))throw new Error('Unique visible owned graph container is required');
-    const box=await container.boundingBox(),viewport=page.viewportSize();
-    if(!box || box.x+box.width<=0 || box.y+box.height<=0 || viewport && (box.x>=viewport.width || box.y>=viewport.height))throw new Error('Graph container is outside the visible viewport');
-    const data=await container.evaluate((element,{ownerPrefix,saveSnapshot})=>{
+  const inspectCapabilityGraph = (target, scanOptions) => {
+    const scan = (element,{ownerPrefix,saveSnapshot})=>{
       const started=Date.now();let work=0;
       const charge=()=>{if(++work>250000 || Date.now()-started>500)throw new Error('Graph scan budget exceeded');};
       const visible=e=>{
@@ -984,12 +1012,190 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       }
       return {native_prefix:native,node_keys:nodeKeys,nodes:labels.map(label=>({label,ports:tids.filter(t=>t.startsWith(native+label+';') && /;(?:Input|Output)_[^;]+$/.test(t)).sort()})),
         links:tids.filter(t=>{const body=t.slice(native.length);return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body);}).sort()};
-    },{ownerPrefix:prefix,saveSnapshot});
+    };
+    const snapshot = captured => {
+      const sorted = values => [...values].sort();
+      const nodeKeys=new Map(captured.node_keys);
+      if(nodeKeys.size!==captured.node_keys.length)throw Error('Saved graph native node binding is ambiguous');
+      const key=node=>nodeKeys.get(node)??node;
+      const nodes=captured.nodes.map(node=>node.label);
+      if(new Set(nodes.map(key)).size!==nodes.length)throw Error('Saved graph node keys are ambiguous');
+      const mappings = new Map();
+      const canonicalPorts = new Map();
+      for (const node of nodes) {
+        const rawPorts = captured.nodes.find(item=>item.label===node).ports.map(value => value.split(';Graph;')[1].slice((node+';').length));
+        const groups = new Map(), mapping = new Map();
+        for (const port of rawPorts) {
+          const match = /^(.*)-(\d+)$/.exec(port);
+          if (!match) { mapping.set(port, port); continue; }
+          const kind = match[1], list = groups.get(kind) ?? [];
+          list.push({ raw: port, index: Number(match[2]) }); groups.set(kind, list);
+        }
+        for (const [kind, group] of groups) {
+          group.sort((left, right) => left.index - right.index);
+          group.forEach((port, ordinal) => mapping.set(port.raw, `${kind}[${ordinal}]`));
+        }
+        mappings.set(node, mapping);
+        canonicalPorts.set(key(node),{ node_label: key(node), tids: sorted([...mapping.values()].map(port => `${key(node)};${port}`)) });
+      }
+      // Loginom recreates live port indices on reopen (observed 0,1,3 -> 0,1,2).
+      // Preserve type/direction/count and ordinal, and remap each link endpoint
+      // through the same bijection. A different ordinal still changes the graph.
+      const canonicalLinks = captured.links.map(value => {
+        const [source, output, target, input] = value.split(';Graph;')[1].split('|');
+        const sourcePort = mappings.get(source)?.get(output), targetPort = mappings.get(target)?.get(input);
+        if (!sourcePort || !targetPort) throw new Error('Graph link endpoint is absent from its node port snapshot');
+        return `${key(source)}|${sourcePort}|${key(target)}|${targetPort}`;
+      });
+      const ordered=sorted(nodes.map(key));
+      return { nodes:ordered, ports:ordered.map(node=>canonicalPorts.get(node)), links:sorted(canonicalLinks) };
+    };
+    if(scanOptions){
+      const data=scan(target,scanOptions);
+      return scanOptions.saveSnapshot?{...data,snapshot:snapshot(data)}:data;
+    }
+    const matchesSnapshot=(element,ownerPrefix,expectedGraph,nativePrefix)=>{
+      const current=scan(element,{ownerPrefix,saveSnapshot:true});
+      return (nativePrefix===null||current.native_prefix===nativePrefix)
+        &&JSON.stringify(snapshot(current))===JSON.stringify(expectedGraph);
+    };
+    if(target.reopen){
+      const {current,path,binding,mode,graph:expectedGraph,nativePrefix}=target.reopen;
+      let {previous,nativeNodes}=target.reopen;
+      const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
+      if(!binding)return [];
+      const pending=prep?.savedPackageReopen;
+      if(mode==='recover'){
+        if(!pending)return [];
+        if(JSON.stringify(binding)!==JSON.stringify(pending.binding)||path!==pending.path
+          ||current.tab_tid!==pending.current.tab_tid||current.prefix!==pending.current.prefix)
+          throw Error('Saved reopen binding changed');
+        previous=pending.previous;nativeNodes=pending.nativeNodes;
+      }
+      if(location.origin!==binding.origin||prep?.document!==document||prep.id!==binding.document_id
+        ||app?.Application.FInstance.FMainForm.FMapTree.FServerConnection.UserName!==binding.loginom_account)throw Error('Saved workflow document/account changed');
+      const exact=tid=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
+      const tabs=exact(current.tab_tid),card=app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab();
+      const diagram=card.Controller.FController.FDiagram,graph=exact(current.prefix+';ModelForm;cmpDiagram');
+      const observed=diagram.FNodes.FCollection.map(n=>[n.FGuid,n.FIconCls]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+      if(tabs.length!==1||!tabs[0].classList.contains('x-tab-active')||graph.length!==1||diagram.FmxGraph.container!==graph[0]
+        ||JSON.stringify(observed)!==JSON.stringify(nativeNodes))throw Error('Saved workflow native graph changed');
+      let node=card.Controller.Node.data.node,workflowNode,packageNode;const seen=new Set();
+      while(node&&!seen.has(node)&&seen.size<32){seen.add(node);
+        if(!workflowNode&&node instanceof app.WorkFlowTreeNode)workflowNode=node;
+        if(node instanceof app.PackageTreeNode){packageNode=node;break;}node=node.ParentNode;}
+      if(!workflowNode||!packageNode||'/'+packageNode.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '')!==path)throw Error('Saved workflow package changed');
+      const elements=[...document.querySelectorAll('[data-tid^='+JSON.stringify(current.prefix+';cnrNaviMode;b.s_')+']')];
+      const ends=elements.filter(e=>{const c=globalThis.Ext?.getCmp(e.id);return c?.el?.dom===e&&c?._node?.data?.node===workflowNode;});
+      if(ends.length!==1)throw Error('Saved workflow breadcrumb unavailable');
+      const crumbs=elements.slice(0,elements.indexOf(ends[0])+1).map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
+      if(crumbs.length<3)throw Error('Saved workflow continuation unavailable');
+      const connection=app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+      if(mode==='remember'&&(!connection.Session||connection.Connected!==true))throw Error('Saved reopen session unavailable');
+      if(mode==='recover'&&(pending.packageNode!==packageNode||pending.workflowNode!==workflowNode
+        ||pending.tab!==tabs[0]||pending.connection!==connection||pending.serverSession!==connection.Session
+        ||pending.records.some(p=>![...prep.receipts.values()].includes(p.record)||p.record.tab!==p.tab
+          ||p.record.packageNode!==p.packageNode||p.record.request!==p.request
+          ||p.record.nodeTargetWorkflowNode!==p.workflowNode)))throw Error('Saved reopen native owner changed');
+      const recordsBefore=[];
+      for(const prior of previous){
+        const old=exact(prior.workflow_ref.tab_tid);
+        if(prior.document_id!==prep.id||old.length&&(mode!=='reconcile'||old.length!==1||old[0]!==tabs[0]))throw Error('Saved workflow close was not confirmed');
+        const records=[...prep.receipts.values()].filter(r=>r.phase==='verified'&&r.workflowId===prior.workflow_ref.workflow_id);
+        if(!records.length||records.some(r=>JSON.parse(r.request).session!==binding.session_id))throw Error('Original saved workflow receipt unavailable');
+        if(mode==='recover'&&records.some(r=>!pending.records.some(p=>p.record===r)))throw Error('Saved reopen receipt inventory changed');
+        for(const record of records)recordsBefore.push({record,tab:record.tab,packageNode:record.packageNode,request:record.request,workflowNode:record.nodeTargetWorkflowNode});
+      }
+      if(mode==='remember'){
+        // Evidence only: an ambiguous Save cannot transfer the issued ownership.
+        prep.savedPackageReopen={previous,current,path,nativeNodes,binding,packageNode,workflowNode,tab:tabs[0],
+          connection,serverSession:connection.Session,records:recordsBefore};
+        return [];
+      }
+      if(mode==='recover'){
+        try { if(!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))return null; }
+        catch { return null; }
+      }
+      if((mode==='rebind'||mode==='reconcile')&&!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))
+        throw Error('Saved graph changed before rebinding');
+      const rebound=[];
+      for(const prior of previous){
+        for(const {record:r} of recordsBefore.filter(p=>p.record.workflowId===prior.workflow_ref.workflow_id)){
+          const replaced=r.tab!==tabs[0]||r.packageNode!==packageNode||r.nodeTargetWorkflowNode!==workflowNode;
+          r.tab=tabs[0];r.packageNode=packageNode;r.nodeTargetWorkflowNode=workflowNode;r.crumbs=crumbs;
+          if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}}
+        rebound.push({document_id:prep.id,previous_workflow_ref:prior.workflow_ref,
+          workflow_ref:{...current,workflow_id:prior.workflow_ref.workflow_id,navigation_path:crumbs}});
+      }
+      delete prep.savedPackageReopen;
+      return rebound;
+    }
+    const {binding,publication}=target,previous=publication?.previous;
+    const preparation=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
+    if(!preparation || preparation.document!==document){
+      if(previous?.length)throw Error('Saved continuation identities changed');
+      return [];
+    }
+    const exact=tid=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
+    const tabs=exact(binding.tab_tid);
+    if(tabs.length!==1 || !tabs[0].classList.contains('x-tab-active'))throw Error('Saved continuation tab changed');
+    const card=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab();
+    let node=card?.Controller?.Node?.data?.node,packageNode,workflowNode;
+    const seen=new Set();for(let i=0;node&&i<32&&!seen.has(node);i++,node=node.ParentNode){seen.add(node);
+      if(!workflowNode&&app.WorkFlowTreeNode&&node instanceof app.WorkFlowTreeNode)workflowNode=node;
+      if(app.PackageTreeNode&&node instanceof app.PackageTreeNode){packageNode=node;break;}}
+    const graph=exact(binding.prefix+';ModelForm;cmpDiagram');
+    if(!(card?.Controller?.FController instanceof app.ModelForm)||graph.length!==1
+        ||card.Controller.FController.FDiagram?.FmxGraph?.container!==graph[0])throw Error('Saved continuation graph changed');
+    const elements=[...document.querySelectorAll('[data-tid^='+JSON.stringify(binding.prefix+';cnrNaviMode;b.s_')+']')];
+    if(elements.length<3||elements.length>32)throw Error('Saved continuation navigation unavailable');
+    const workflowCrumbs=elements.filter(element=>{
+      const component=globalThis.Ext?.getCmp?.(element.id);
+      return component?.el?.dom===element&&component?._node?.data?.node===workflowNode;
+    });
+    const crumbs=elements.slice(0,elements.indexOf(workflowCrumbs[0])+1).map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
+    const result=new Map(),records=[];
+    for(const record of preparation.receipts.values()) {
+      if(record.phase!=='verified'||record.tab!==tabs[0]||typeof record.workflowId!=='string')continue;
+      // An opened package may be copied before any node read populates this
+      // cache. Bind it against the original prepared path before Save, so the
+      // existing navigation refresh is not skipped for that workflow.
+      if(!record.nodeTargetWorkflowNode) {
+        if(record.packageNode!==packageNode||!workflowNode||(record.stepWorkflowNode&&record.stepWorkflowNode!==workflowNode)
+            ||JSON.stringify(record.crumbs)!==JSON.stringify(crumbs))
+          throw Error('Saved continuation initial native identity changed');
+        record.nodeTargetWorkflowNode=workflowNode;
+      }
+      if(record.packageNode!==packageNode||record.nodeTargetWorkflowNode!==workflowNode)throw Error('Saved continuation native identity changed');
+      if(workflowCrumbs.length!==1||crumbs.length<3)throw Error('Saved continuation workflow breadcrumb unavailable');
+      records.push(record);
+      result.set(record.workflowId,{document_id:preparation.id,workflow_ref:{...binding,workflow_id:record.workflowId,navigation_path:crumbs}});
+      if(result.size>32)throw Error('Saved continuation bound exceeded');
+    }
+    const continuations=[...result.values()];
+    if(!publication)return continuations;
+    const identity=({document_id,workflow_ref:{workflow_id,tab_tid,prefix}})=>({document_id,workflow_id,tab_tid,prefix});
+    if(JSON.stringify(previous.map(identity))!==JSON.stringify(continuations.map(identity)))throw Error('Saved continuation identities changed');
+    const path=packageNode?.PackageFileName;
+    if(typeof path!=='string'||!path.trim()||('/'+path.replaceAll('\\','/')).replace(/\/+/g,'/')!==publication.path)
+      throw Error('Saved destination changed while refreshing navigation');
+    if(!matchesSnapshot(graph[0],binding.prefix,publication.graph,publication.nativePrefix))
+      throw Error('Saved graph changed while refreshing navigation');
+    for(const record of records)record.crumbs=crumbs;
+    return continuations.map((value,index)=>({...value,previous_workflow_ref:previous[index].workflow_ref}));
+  };
+  const ownedGraph = async (prefix, saveSnapshot = false) => {
+    if(await activePrefix()!==prefix)throw new Error('Graph workflow changed');
+    const containerTid=prefix+';ModelForm;cmpDiagram',container=tid('',containerTid);
+    if(await container.count()!==1 || !(await container.isVisible()))throw new Error('Unique visible owned graph container is required');
+    const box=await container.boundingBox(),viewport=page.viewportSize();
+    if(!box || box.x+box.width<=0 || box.y+box.height<=0 || viewport && (box.x>=viewport.width || box.y>=viewport.height))throw new Error('Graph container is outside the visible viewport');
+    const data=await container.evaluate(inspectCapabilityGraph,{ownerPrefix:prefix,saveSnapshot});
     const binding={container_tid:containerTid,native_prefix:data.native_prefix};
     if(graphBinding && (graphBinding.container_tid!==containerTid || graphBinding.native_prefix!==null && graphBinding.native_prefix!==binding.native_prefix))
       throw new Error('Native graph binding changed after preflight');
     graphBinding=binding;
-    return {container,binding,nodes:data.nodes,links:data.links,node_keys:data.node_keys};
+    return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot};
   };
   const graphPrefixFor=async prefix=>{const native=(await ownedGraph(prefix)).binding.native_prefix;if(!native)throw new Error('No observed native graph namespace');return native;};
   const resolve = async (symbol, bindings = {}, options = {}) => {
@@ -1072,42 +1278,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   const ports=async(prefix,nodeLabel)=>(await ownedGraph(prefix)).nodes.find(node=>node.label===nodeLabel)?.ports??[];
   const graphLinks=async prefix=>(await ownedGraph(prefix)).links;
   const rawGraph=async prefix=>{const graph=await ownedGraph(prefix);return {nodes:graph.nodes,links:graph.links};};
-  const graphSnapshot = async prefix => {
-    const captured=await ownedGraph(prefix,true),nodeKeys=new Map(captured.node_keys);
-    if(nodeKeys.size!==captured.node_keys.length)throw Error('Saved graph native node binding is ambiguous');
-    const key=node=>nodeKeys.get(node)??node;
-    const nodes=captured.nodes.map(node=>node.label);
-    if(new Set(nodes.map(key)).size!==nodes.length)throw Error('Saved graph node keys are ambiguous');
-    const mappings = new Map();
-    const canonicalPorts = new Map();
-    for (const node of nodes) {
-      const rawPorts = captured.nodes.find(item=>item.label===node).ports.map(value => value.split(';Graph;')[1].slice((node+';').length));
-      const groups = new Map(), mapping = new Map();
-      for (const port of rawPorts) {
-        const match = /^(.*)-(\d+)$/.exec(port);
-        if (!match) { mapping.set(port, port); continue; }
-        const kind = match[1], list = groups.get(kind) ?? [];
-        list.push({ raw: port, index: Number(match[2]) }); groups.set(kind, list);
-      }
-      for (const [kind, group] of groups) {
-        group.sort((left, right) => left.index - right.index);
-        group.forEach((port, ordinal) => mapping.set(port.raw, `${kind}[${ordinal}]`));
-      }
-      mappings.set(node, mapping);
-      canonicalPorts.set(key(node),{ node_label: key(node), tids: sorted([...mapping.values()].map(port => `${key(node)};${port}`)) });
-    }
-    // Loginom recreates live port indices on reopen (observed 0,1,3 -> 0,1,2).
-    // Preserve type/direction/count and ordinal, and remap each link endpoint
-    // through the same bijection. A different ordinal still changes the graph.
-    const canonicalLinks = captured.links.map(value => {
-      const [source, output, target, input] = value.split(';Graph;')[1].split('|');
-      const sourcePort = mappings.get(source)?.get(output), targetPort = mappings.get(target)?.get(input);
-      if (!sourcePort || !targetPort) throw new Error('Graph link endpoint is absent from its node port snapshot');
-      return `${key(source)}|${sourcePort}|${key(target)}|${targetPort}`;
-    });
-    const ordered=sorted(nodes.map(key));
-    return { nodes:ordered, ports:ordered.map(node=>canonicalPorts.get(node)), links:sorted(canonicalLinks) };
-  };
+  const graphSnapshot = async prefix => (await ownedGraph(prefix,true)).snapshot;
   const nodeRef = nodeLabel => ({ kind: 'node', node_label: nodeLabel, workflow_ref: { ...workflow } });
   const checkNodeRef = node => {
     if (!node.workflow_ref || node.workflow_ref.tab_tid !== workflow.tab_tid || node.workflow_ref.prefix !== workflow.prefix) throw new Error('Node reference belongs to a different workflow');
@@ -1493,108 +1664,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     value = value.replaceAll('\\', '/').replace(/\/+/g, '/');
     return value.startsWith('/') ? value : '/' + value;
   };
-  const packageContinuations = async binding => page.evaluate(binding => {
-    const preparation=globalThis.__loginomDockPreparationV1, app=globalThis.bg?.app;
-    if(!preparation || preparation.document!==document)return [];
-    const exact=tid=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
-    const tabs=exact(binding.tab_tid);
-    if(tabs.length!==1 || !tabs[0].classList.contains('x-tab-active'))throw Error('Saved continuation tab changed');
-    const card=app?.Application?.FInstance?.FMainForm?.Items?.Workspace?.getActiveTab();
-    let node=card?.Controller?.Node?.data?.node,packageNode,workflowNode;
-    const seen=new Set();for(let i=0;node&&i<32&&!seen.has(node);i++,node=node.ParentNode){seen.add(node);
-      if(!workflowNode&&app.WorkFlowTreeNode&&node instanceof app.WorkFlowTreeNode)workflowNode=node;
-      if(app.PackageTreeNode&&node instanceof app.PackageTreeNode){packageNode=node;break;}}
-    const graph=exact(binding.prefix+';ModelForm;cmpDiagram');
-    if(!(card?.Controller?.FController instanceof app.ModelForm)||graph.length!==1
-        ||card.Controller.FController.FDiagram?.FmxGraph?.container!==graph[0])throw Error('Saved continuation graph changed');
-    const elements=[...document.querySelectorAll('[data-tid^='+JSON.stringify(binding.prefix+';cnrNaviMode;b.s_')+']')];
-    if(elements.length<3||elements.length>32)throw Error('Saved continuation navigation unavailable');
-    const workflowCrumbs=elements.filter(element=>{
-      const component=globalThis.Ext?.getCmp?.(element.id);
-      return component?.el?.dom===element&&component?._node?.data?.node===workflowNode;
-    });
-    const crumbs=elements.slice(0,elements.indexOf(workflowCrumbs[0])+1).map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
-    const result=new Map();
-    for(const record of preparation.receipts.values()) {
-      if(record.phase!=='verified'||record.tab!==tabs[0]||typeof record.workflowId!=='string')continue;
-      // An opened package may be copied before any node read populates this
-      // cache. Bind it against the original prepared path before Save, so the
-      // existing navigation refresh is not skipped for that workflow.
-      if(!record.nodeTargetWorkflowNode) {
-        if(record.packageNode!==packageNode||!workflowNode||JSON.stringify(record.crumbs)!==JSON.stringify(crumbs))
-          throw Error('Saved continuation initial native identity changed');
-        record.nodeTargetWorkflowNode=workflowNode;
-      }
-      if(record.packageNode!==packageNode||record.nodeTargetWorkflowNode!==workflowNode)throw Error('Saved continuation native identity changed');
-      if(workflowCrumbs.length!==1||crumbs.length<3)throw Error('Saved continuation workflow breadcrumb unavailable');
-      result.set(record.workflowId,{document_id:preparation.id,workflow_ref:{...binding,workflow_id:record.workflowId,navigation_path:crumbs}});
-      if(result.size>32)throw Error('Saved continuation bound exceeded');
-    }
-    return [...result.values()];
-  },binding);
-  const bindSavedContinuations = async (before, previous, mode) => page.evaluate(({previous,current,path,nativeNodes,binding,mode})=>{
-      const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
-      if(!binding)return [];
-      const pending=prep?.savedPackageReopen;
-      if(mode==='recover'){
-        if(!pending)return [];
-        if(JSON.stringify(binding)!==JSON.stringify(pending.binding)||path!==pending.path
-          ||current.tab_tid!==pending.current.tab_tid||current.prefix!==pending.current.prefix)
-          throw Error('Saved reopen binding changed');
-        previous=pending.previous;nativeNodes=pending.nativeNodes;
-      }
-      if(location.origin!==binding.origin||prep?.document!==document||prep.id!==binding.document_id
-        ||app?.Application.FInstance.FMainForm.FMapTree.FServerConnection.UserName!==binding.loginom_account)throw Error('Saved workflow document/account changed');
-      const exact=tid=>document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
-      const tabs=exact(current.tab_tid),card=app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab();
-      const diagram=card.Controller.FController.FDiagram,graph=exact(current.prefix+';ModelForm;cmpDiagram');
-      const observed=diagram.FNodes.FCollection.map(n=>[n.FGuid,n.FIconCls]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
-      if(tabs.length!==1||!tabs[0].classList.contains('x-tab-active')||graph.length!==1||diagram.FmxGraph.container!==graph[0]
-        ||JSON.stringify(observed)!==JSON.stringify(nativeNodes))throw Error('Saved workflow native graph changed');
-      let node=card.Controller.Node.data.node,workflowNode,packageNode;const seen=new Set();
-      while(node&&!seen.has(node)&&seen.size<32){seen.add(node);
-        if(!workflowNode&&node instanceof app.WorkFlowTreeNode)workflowNode=node;
-        if(node instanceof app.PackageTreeNode){packageNode=node;break;}node=node.ParentNode;}
-      if(!workflowNode||!packageNode||'/'+packageNode.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '')!==path)throw Error('Saved workflow package changed');
-      const elements=[...document.querySelectorAll('[data-tid^='+JSON.stringify(current.prefix+';cnrNaviMode;b.s_')+']')];
-      const ends=elements.filter(e=>{const c=globalThis.Ext?.getCmp(e.id);return c?.el?.dom===e&&c?._node?.data?.node===workflowNode;});
-      if(ends.length!==1)throw Error('Saved workflow breadcrumb unavailable');
-      const crumbs=elements.slice(0,elements.indexOf(ends[0])+1).map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
-      if(crumbs.length<3)throw Error('Saved workflow continuation unavailable');
-      const connection=app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
-      if(mode==='remember'&&(!connection.Session||connection.Connected!==true))throw Error('Saved reopen session unavailable');
-      if(mode==='recover'&&(pending.packageNode!==packageNode||pending.workflowNode!==workflowNode
-        ||pending.tab!==tabs[0]||pending.connection!==connection||pending.serverSession!==connection.Session
-        ||pending.records.some(p=>![...prep.receipts.values()].includes(p.record)||p.record.tab!==p.tab
-          ||p.record.packageNode!==p.packageNode||p.record.request!==p.request
-          ||p.record.nodeTargetWorkflowNode!==p.workflowNode)))throw Error('Saved reopen native owner changed');
-      const recordsBefore=[];
-      for(const prior of previous){
-        const old=exact(prior.workflow_ref.tab_tid);
-        if(prior.document_id!==prep.id||old.length&&(mode!=='reconcile'||old.length!==1||old[0]!==tabs[0]))throw Error('Saved workflow close was not confirmed');
-        const records=[...prep.receipts.values()].filter(r=>r.phase==='verified'&&r.workflowId===prior.workflow_ref.workflow_id);
-        if(!records.length||records.some(r=>JSON.parse(r.request).session!==binding.session_id))throw Error('Original saved workflow receipt unavailable');
-        if(mode==='recover'&&records.some(r=>!pending.records.some(p=>p.record===r)))throw Error('Saved reopen receipt inventory changed');
-        for(const record of records)recordsBefore.push({record,tab:record.tab,packageNode:record.packageNode,request:record.request,workflowNode:record.nodeTargetWorkflowNode});
-      }
-      if(mode==='remember'){
-        // Evidence only: an ambiguous Save cannot transfer the issued ownership.
-        prep.savedPackageReopen={previous,current,path,nativeNodes,binding,packageNode,workflowNode,tab:tabs[0],
-          connection,serverSession:connection.Session,records:recordsBefore};
-        return [];
-      }
-      const rebound=[];
-      for(const prior of previous){
-        for(const {record:r} of recordsBefore.filter(p=>p.record.workflowId===prior.workflow_ref.workflow_id)){
-          const replaced=r.tab!==tabs[0]||r.packageNode!==packageNode||r.nodeTargetWorkflowNode!==workflowNode;
-          r.tab=tabs[0];r.packageNode=packageNode;r.nodeTargetWorkflowNode=workflowNode;r.crumbs=crumbs;
-          if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}}
-        rebound.push({document_id:prep.id,previous_workflow_ref:prior.workflow_ref,
-          workflow_ref:{...current,workflow_id:prior.workflow_ref.workflow_id,navigation_path:crumbs}});
-      }
-      delete prep.savedPackageReopen;
-      return rebound;
-    },{previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode});
+  const packageContinuations = (binding, publication = null) => page.evaluate(inspectCapabilityGraph,{binding,publication});
+  const bindSavedContinuations = (before, previous, mode) => page.evaluate(inspectCapabilityGraph,{reopen:{
+    previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,
+    graph:before.graph,nativePrefix:graphBinding?.native_prefix??null}});
 
   const refreshSavedNavigation = async current => {
     const crumbs=current.workflow_ref.navigation_path, binding=current.workflow_ref;
@@ -1817,18 +1890,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       let recovered=[];
       try { recovered=await bindSavedContinuations(before,[],'recover'); }
       catch { record('saved_reopen_recovery_refused'); }
-      let continuationsAfter = await packageContinuations(before.workflow_ref);
+      if(recovered===null)throw Error('Saved graph changed during reopen recovery');
+      const continuationsAfter = await packageContinuations(before.workflow_ref);
       if(continuationsBefore.length && continuationsAfter.length
           && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
         await refreshSavedNavigation(continuationsAfter[0]);
         await ensureReady();
         if(!same(await graphSnapshot(workflow.prefix),before.graph))throw Error('Saved graph changed while refreshing navigation');
-        continuationsAfter=await packageContinuations(before.workflow_ref);
       }
-      const identity = value => ({document_id:value.document_id,workflow_id:value.workflow_ref.workflow_id,
-        tab_tid:value.workflow_ref.tab_tid,prefix:value.workflow_ref.prefix});
-      if(!recovered.length&&!same(continuationsBefore.map(identity),continuationsAfter.map(identity)))throw new Error('Saved continuation identities changed');
-      const continuations=recovered.length?recovered:continuationsAfter.map((value,i)=>({...value,previous_workflow_ref:continuationsBefore[i].workflow_ref}));
+      const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
+        {previous:continuationsBefore,path:before.path,graph:before.graph,nativePrefix:graphBinding.native_prefix});
       record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
       transientDialog = false; phase = 'verified';
       record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
@@ -1895,9 +1966,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if(normalizeRest)try {
       const binding = task.storage_binding;
       if (!binding) throw Error('REST package normalization requires its prepared session storage identity');
-      const read = async cleanDeadline => (await page.evaluate(readSavedState, {
+      const read = async (cleanDeadline, confirmationDeadline) => (await page.evaluate(readSavedState, {
         sessionId: binding.session_id, documentId: binding.document_id, account: binding.loginom_account,
-        packagePath: before.path, origin: binding.origin, loginomBuild, cleanDeadline,
+        packagePath: before.path, origin: binding.origin, loginomBuild, cleanDeadline, confirmationDeadline,
       })).modified;
       modifiedBefore = await read();
       modifiedAfter = modifiedBefore;
@@ -1915,9 +1986,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         await waitForNoMask(60000);
         transientDialog = false;
         ensureDeadline();
-        // Bound the transient modified-flag race and keep five seconds for
-        // verified continuation binding after a confirmed Save.
-        modifiedAfter = await read(Math.min(deadline - 5000, Date.now() + 5000));
+        // Poll and confirm within the same budget, leaving five seconds for binding.
+        const bindingReserveStart = deadline - 5000;
+        const cleanDeadline = Math.min(bindingReserveStart, Date.now() + 5000);
+        modifiedAfter = await read(cleanDeadline, Math.min(bindingReserveStart, cleanDeadline + 500));
       }
       if (modifiedAfter !== false) throw Error('REST_PACKAGE_NORMALIZATION_STILL_MODIFIED: package is still modified after the one additional Save; no retry was sent');
       ensureDeadline();
@@ -2168,8 +2240,10 @@ export function parseCapabilityResult(response,{redactor}={}) {
 
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
-  nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null, browserRecovery = false, cacheDirectory, serverSourceCache = true }) {
+  nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
+  const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
   const executeBrowser=execute;
   execute=async(...args)=>{
     let result;
@@ -2187,6 +2261,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!value||typeof value!=='object')return;
       if((value.event==='download_browser_failure'||value.reason==='save_failed')&&Object.hasOwn(value,'private_download')){
         const cause=value.private_download;delete value.private_download;
+        const storageFailure=downloadStorageFailure({code:cause?.save_error_code});
+        if(storageFailure)value.storage_failure=storageFailure;
         diagnostics.push({phase:'download_browser_diagnostic',operation_id:cause?.operation_id,step:value.step,
           cause:downloadFailureDiagnostic(cause,redactor)});
       }
@@ -2198,11 +2274,21 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return result;
   };
   let pending = null;
+  const settlePending = operation => {
+    if(pending!==operation)return;
+    pending=null;
+    operation.endProtection?.();
+  };
   let running = false;
   const operations = new Map();
   const auxiliary = new Map();
   const observations = createObservationPages();
   const serverSources=createServerSourceRegistry({getBinding:getStorageBinding});
+  const currentSource=ref=>{
+    const source=serverSources.peek(ref);
+    if(JSON.stringify(source.binding)!==JSON.stringify(getStorageBinding()))throw Error('LOGINOM_FILE_CHANGED: storage source account or session changed');
+    return source;
+  };
   let storageNavigating=false;
   const waitDownloadConnection=async(call,{signal,deadline,operation_id})=>{
     let recorded=false;
@@ -2237,6 +2323,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(released.status!=='SUCCEEDED')throw Error('Original browser download cleanup is unconfirmed');
   };
   const serverDownloads=cacheDirectory?createServerDownloadRegistry({directory:cacheDirectory,inspect:inspectServerSource,now,recover:drainServerDownload,
+    navigationPending:id=>pending?.id===id,
+    withSource:async(ref,{signal,onWorkflowReturn},read)=>{
+      const source=currentSource(ref);
+      requireServerDownloadFormat(source.path);
+      if(!source.reopen)return read();
+      return runtime.serverDownload({operation_id:randomUUID(),path:source.path},'dock_storage_source',{
+        signal,downloadOperation:true,consume:read,onWorkflowReturn,
+      });
+    },
     download:async({source,path,operation_id,signal,deadline,onProgress})=>{
       const roots=await runtime.observe({scope:'roots',storageName:source.destination.slice(source.destination.lastIndexOf('/')+1)});
       const row=roots.output.ui.elements.find(e=>e.tid===roots.output.workflow_ref.prefix+';FileStorageForm;colName_'+storageTidSuffix(source.destination.slice(source.destination.lastIndexOf('/')+1)));
@@ -2247,7 +2342,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!file)throw Error('LOGINOM_FILE_CHANGED');
       const options={operation_id,snapshot,file_ref:file.ref,artifact:{name:source.destination.slice(source.destination.lastIndexOf('/')+1)},
         server_source_binding:{...source,directory:source.destination.slice(0,source.destination.lastIndexOf('/'))},
-        download_path:path,browser_downloads_path:browserDownloadsPath(join(cacheDirectory,'..')),
+        download_path:path,browser_downloads_path:downloadDirectory,
         deadline_at:deadline,expected_origin:targetOrigin,expected_build:targetBuild};
       signal.throwIfAborted();
       const code=makeServerSourceDownloadCode(options);
@@ -2411,7 +2506,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return outcome;
   };
   const remember = async (operation, phase, outcome) => {
-    await onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
+    return onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
       deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
   };
@@ -2419,7 +2514,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (!reference) return { state: 'missing' };
     const code = `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify({ receipt_namespace: receiptNamespace,
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
-    const value = await execute(code, { timeout: 10000,
+    // Leave time for the original Loginom reconnect guard to return its verdict.
+    const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000,
       ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
     assertActionOutcome(value);
     const state = value.output;
@@ -2437,15 +2533,33 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(raw.action_key!=='artifact.download' || raw.action_revision!=='1' || raw.operation_id!==attempt.id)
       throw new Error('Downloaded artifact receipt identity mismatch');
     attempt.raw=structuredClone(raw);
+    // Shutdown uses one absolute cutoff through readback, hashing, cleanup and
+    // durable delivery acknowledgement. Receipt recovery uses it as well.
+    const checkDeadline=()=>{
+      if(!attempt.acknowledgeShutdown)return;
+      attempt.shutdownSignal?.throwIfAborted();
+      if(now()>=attempt.deadline)throw Error('Artifact verification deadline elapsed');
+    };
+    checkDeadline();
     if(!attempt.rawRecorded) {
       await remember(attempt,'download_completed',raw);attempt.rawRecorded=true;
+      checkDeadline();
     }
     const artifact=operation.checkpoint.artifact;
     let outcome=attempt.byteOutcome ?? {...structuredClone(raw),action_key:'artifact.verify'};
+    if(!attempt.byteOutcome&&raw.error?.code==='DOWNLOAD_BROWSER_CALL_FAILED') {
+      const transfer=raw.trace.find(entry=>entry.event==='download_browser_failure'&&entry.step==='download.saveAs');
+      if(transfer){
+        const failure=transfer.storage_failure
+          ?? (downloadDirectory&&await checkDownloadStorage(downloadDirectory).catch(()=>null))
+          ?? await checkDownloadStorage(dirname(attempt.lease.path)).catch(()=>null);
+        if(failure)outcome.error=failure;
+      }
+    }
     if(!attempt.byteOutcome && raw.status==='SUCCEEDED') {
       const expected={artifact_id:artifact.artifact_id,upload_grant_id:artifact.upload.grant_id,
         upload_operation_id:operation.id,destination:artifact.upload.destination,suggested_name:artifact.name,
-        download_completed:true,bytes_verification_required:true,file_ref:attempt.checkpoint.discovery?verifiedDiscoveryReference(artifact,attempt.checkpoint.discovery,raw):attempt.parameters.file_ref,
+        download_completed:true,bytes_verification_required:true,file_ref:attempt.checkpoint.discovery?verifiedDiscoveryReference(artifact,attempt.checkpoint.discovery,raw,!!attempt.acknowledgeShutdown):attempt.parameters.file_ref,
         observation_id:attempt.parameters.observation_id};
       if(fingerprint('download.output',raw.output)!==fingerprint('download.output',expected) || raw.cleanup_complete!==true
         || raw.phase!=='downloaded' || raw.effect_possible!==true || raw.error!==null)
@@ -2460,8 +2574,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           error:{code:'DOWNLOADED_ARTIFACT_MISMATCH',message:'Downloaded bytes do not match the admitted artifact'}};
       }
     }
+    checkDeadline();
     attempt.byteOutcome=structuredClone(outcome);
-    if(!attempt.byteRecorded) {await remember(attempt,'download_verified',outcome);attempt.byteRecorded=true;}
+    if(!attempt.byteRecorded) {await remember(attempt,'download_verified',outcome);attempt.byteRecorded=true;checkDeadline();}
     if(outcome.output.bytes_verified===true && (operation.outcome.output.upload_submitted===true||attempt.checkpoint.existing_file_check===true)
       && operation.outcome.cleanup_complete===true && raw.cleanup_complete===true) {
       // The transfer contract's postcondition is exact destination bytes/size/
@@ -2475,6 +2590,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         operation.cleanupConfirmed=false;
         return attempt.outcome;
       }
+      checkDeadline();
       const summary={verification_id:attempt.id,status:'SUCCEEDED',bytes_verified:true,upload_completion_verified:true,
         destination:artifact.upload.destination,bytes:artifact.bytes,sha256:artifact.sha256};
       const completedUpload={...structuredClone(operation.outcome),status:'SUCCEEDED',phase:'verified',error:null,
@@ -2482,12 +2598,30 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           ...(attempt.checkpoint.existing_file_check?{existing_file_reused:true,artifact_id:artifact.artifact_id,bytes:artifact.bytes,sha256:artifact.sha256}:{}),
           transfer_postcondition:'destination_bytes_digest_and_size',server_copy_verification:summary}};
       const completedVerification={...structuredClone(outcome),output:{...outcome.output,upload_completion_verified:true}};
-      if(!attempt.transferRecorded) {await remember(operation,'transfer_completed',completedUpload);attempt.transferRecorded=true;}
-      await remember(attempt,'verification_completed',completedVerification);
+      let publishShutdown;
+      if(attempt.acknowledgeShutdown){
+        publishShutdown=await attempt.acknowledgeShutdown(summary);
+        checkDeadline();
+      } else {
+        if(!attempt.transferRecorded) {await remember(operation,'transfer_completed',completedUpload);attempt.transferRecorded=true;}
+        await remember(attempt,'verification_completed',completedVerification);
+      }
       operation.outcome=completedUpload;operation.transportUncertain=false;operation.cleanupConfirmed=true;
       attempt.outcome=completedVerification;attempt.settled=true;
       auxiliary.set(attempt.id,{signature:attempt.signature,outcome:structuredClone(completedVerification)});
       if(pending===operation)pending=null;
+      if(publishShutdown){
+        // Settlement rests on the durable proof. Close still has to confirm
+        // the terminal audit within the remaining shutdown budget.
+        const terminalRecord=async (operation,phase,outcome)=>{
+          const saved=await remember(operation,phase,outcome);
+          if(saved?.phase!==phase||saved.operation_id!==operation.id)throw Error('Terminal artifact evidence was not durably acknowledged');
+        };
+        await publishShutdown([
+          ['transfer_completed',()=>terminalRecord(operation,'transfer_completed',completedUpload)],
+          ['verification_completed',()=>terminalRecord(attempt,'verification_completed',completedVerification)],
+        ]);
+      }
       return completedVerification;
     }
     if(attempt.checkpoint.existing_file_check&&raw.cleanup_complete===true){
@@ -2505,28 +2639,102 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     operation.transportUncertain=false;operation.cleanupConfirmed=raw.cleanup_complete===true;
     operation.outcome.output.server_copy_verification={verification_id:attempt.id,status:outcome.status,
       bytes_verified:outcome.output.bytes_verified===true,upload_completion_verified:false,
+      ...(outcome.error?.code===DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE?{error:outcome.error}:{}),
       ...(outcome.output.bytes_verified ? {destination:artifact.upload.destination,bytes:artifact.bytes,sha256:artifact.sha256} : {})};
     if(!attempt.checkpoint.existing_file_check&&raw.status==='NOT_APPLIED' && raw.cleanup_complete===true)await attempt.lease.release();
     return outcome;
   };
+  const canVerifyCancelledDelivery = (operationId, deliveryId) => {
+    const attempt = pending?.verification;
+    const raw = attempt?.raw;
+    // This is the original, identity-checked browser receipt. Playwright
+    // reported cancellation before our cleanup ran and the cleanup finished.
+    return !running && !leased && !storageNavigating && !serverDownloads?.unsettled
+      && !nodeJobs.unsettled && !sourceReads.unsettled
+      && pending?.id === operationId && pending.deliveryOperationId === deliveryId
+      && pending.action.capability === 'artifact.upload' && pending.cleanupConfirmed === true && !pending.transportUncertain
+      && pending.outcome?.status === 'AMBIGUOUS' && pending.outcome.error?.code === 'UPLOAD_SERVER_VERIFICATION_REQUIRED'
+      && pending.outcome.output?.upload_submitted === true
+      && attempt?.id === deliveryId+':verify' && attempt.settled === true && attempt.checkpoint.discovery
+      && raw?.status === 'AMBIGUOUS' && raw.phase === 'downloading' && raw.effect_possible === true && raw.cleanup_complete === true
+      && raw.error?.code === 'DOWNLOAD_BROWSER_CALL_FAILED'
+      && raw.trace.some(entry => entry.event === 'download_cancelled_confirmed');
+  };
   const nodeTargetOutcome=(operation,result)=>({status:result.status,action_key:operation.action.action_key,action_revision:'1',operation_id:operation.id,
     phase:result.phase,effect_possible:operation.targetPhase?.effect_possible===true,cleanup_complete:result.cleanup_complete===true,
-    output:result,error:result.error?{code:'NODE_TARGET_INCOMPLETE',message:result.error}:null,trace:[]});
+    output:result,error:result.error?{code:result.error_code??'NODE_TARGET_INCOMPLETE',message:result.error}:null,trace:[]});
   const nodeTargetRecord=event=>onRecord({...event,action_key:'node.target.internal',action_revision:'1'});
   const targetAdapter=operation=>nodeTargetAdapterFactory({execute:async(code,options)=>{
     const wrapped='async page => {const base={action_key:"node.target.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"observed",effect_possible:false,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",output:{},error:{code:"NODE_TARGET_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
     const response=await execute(wrapped,options);if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node target transport failed');return response.output.value;
-  },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord});
+  },pinned,origin:targetOrigin,build:targetBuild,record:nodeTargetRecord,
+    requireNoNativeWindow:operation.parameters?.mode===NODE_ADD_ONLY_MODE});
   const nodeApplyOutcome=(operation,result)=>({status:result.status,action_key:'node.apply',
     action_revision:operation.action.revision,operation_id:operation.id,
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
     effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,
     output:structuredClone(result),error:result.error??null,trace:[]});
-  const inspectApply=async operation=>{
+  const inspectPythonInputOpening=async operation=>{
+    if(!operation.transportUncertain||!isPythonInputOpening(operation))return;
+    running=true;
+    try{
+      // A lost MCP reply can leave a completed browser receipt. Inspection
+      // settles transport only; release still has to prove the quiet graph and
+      // rebind and close the port wizard if it is open.
+      const state=await readReceipt(operation).catch(()=>null);
+      if(state?.state!=='completed'||!settledPythonInputOpening(operation,state.receipt))return;
+      await remember(operation,'receipt_recovered',state.receipt);
+      operation.transportUncertain=false;
+      operation.cleanupConfirmed=state.receipt.cleanup_complete===true;
+    }finally{running=false;}
+  };
+  const reloadLoss='Unsaved changes made before reloading were lost.';
+  const reloadObserved=operation=>operation.reloadObserved===true||Number.isFinite(operation.reloadProgress?.timeOrigin);
+  const refuseChangedNodeIdentity=(operation,message)=>{
+    const instruction=operation.reloadAwaitingLogin
+      ?'Sign in to the original Loginom account, then ask Dock to recover the original operation.'
+      :'Ask the user to open the original scenario in Loginom under the original account and complete this step there.';
+    operation.releaseRefused={message,identityChanged:true,
+      ui_blocker:instruction+(reloadObserved(operation)?' '+reloadLoss:'')};
+  };
+  const canReleaseAfterReload=operation=>reopenNodePackage&&!operation.reloadAttempted&&operation.targetPhase?.completed===true
+    &&operation.nodeApply?.pending?.phase==='configure'&&operation.nodeApply.request.target.type==='transform.filter_data';
+  const inspectChangedNodeDocument=async(operation,signal)=>{
+    if(operation.releaseRefused?.identityChanged)return true;
+    const state=operation.nodeApply;
+    if(!probePreparedPage||nodeJobs.busy||state?.pending?.phase!=='configure'
+      ||!operation.transportUncertain&&!canReleaseAfterReload(operation))return false;
+    // A reload can interrupt the browser reply before the connection guard
+    // returns its identity error. This read can only explain a refusal.
+    running=true;
+    try{
+      const observed=await probePreparedPage({origin:targetOrigin,documentId:state.request.document_id},{signal}).catch(()=>null);
+      signal?.throwIfAborted();
+      if(observed?.ok!==false||observed.reason!=='prepared document changed')return false;
+      if(observed.reloaded===true)operation.reloadObserved=true;
+      refuseChangedNodeIdentity(operation,'Original prepared Loginom document changed [LOGINOM_IDENTITY_CHANGED]');
+      return true;
+    }finally{running=false;}
+  };
+  const inspectApply=async(operation,signal)=>{
     // An inspection never calls configuration, execution or generic action
     // reconciliation. Unknown phases keep the gate until a phase-specific
     // verifier is available. A durable node checkpoint is safe to redeliver.
     if(running)return failed(operation,'OPERATION_STILL_PENDING','The original node operation is not yet confirmed. Inspect its operation_id after the active Dock call completes; do not repeat effects.');
+    if(await inspectChangedNodeDocument(operation,signal))return structuredClone(operation.outcome);
+    if(!nodeJobs.busy)await inspectPythonInputOpening(operation);
+    if(operation.storageAdmissionChild?.transportUncertain){
+      const child=operation.storageAdmissionChild;
+      running=true;
+      try{
+        const state=await readReceipt(child).catch(()=>null);
+        if(state?.state==='completed'){
+          await remember(child,'receipt_recovered',state.receipt);
+          child.outcome=state.receipt;child.cleanupConfirmed=state.receipt.cleanup_complete===true;
+          child.transportUncertain=operation.transportUncertain=false;
+        }
+      }finally{running=false;}
+    }
     if(operation.nodeApply?.pending?.phase==='configure'&&operation.nodeApply.request.target.type==='transform.date_time'
       &&typeof operation.nodeApplyDrivers?.inspectConfigure==='function'){
       running=true;
@@ -2594,13 +2802,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.cleanupConfirmed=true;
           await remember(operation,'reconciled',operation.outcome);
         }
+      }catch(error){
+        if(error.code!=='NODE_ADD_ONLY_GRAPH_BLOCKED')throw error;
       }finally{running=false;}
     }
     if(operation.nodeApply?.result){
       const outcome=nodeApplyOutcome(operation,operation.nodeApply.result);
       await remember(operation,'completed',outcome);
       operation.outcome=outcome;operation.cleanupConfirmed=true;
-      if(pending===operation)pending=null;
+      settlePending(operation);
       // A release whose delivery journal failed is redelivered here; its job
       // must not keep the earlier AMBIGUOUS outcome as unsettled work.
       if(nodeJobs.has(operation.id)&&nodeJobs.status(operation.id).state==='settled')nodeJobs.settle(operation.id,outcome);
@@ -2613,12 +2823,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const result=await inspectNodeTarget({request:operation.parameters,operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,deadline:now()+15000});
     const outcome=nodeTargetOutcome(operation,result);await remember(operation,'reconciled',outcome);
     operation.outcome=outcome;operation.cleanupConfirmed=outcome.cleanup_complete;
-    if(result.status!=='AMBIGUOUS'&&result.cleanup_complete===true)pending=null;
+    if(result.status!=='AMBIGUOUS'&&result.cleanup_complete===true)settlePending(operation);
     return outcome;
   };
-  const reconcilePending = async () => {
+  const reconcilePending = async signal => {
     const operation = pending;
-    if(operation.action.capability==='node.apply')return inspectApply(operation);
+    if(operation.action.capability==='node.apply')return inspectApply(operation,signal);
     if(operation.action.capability==='node.target.internal'){try{return await inspectTarget(operation);}catch(error){return failed(operation,'RECONCILIATION_FAILED',String(error.message));}}
     if (running && operation.action.capability === 'node.configure_text_import.v1') {
       return failed(operation, 'OPERATION_STILL_PENDING', 'The bounded node procedure is still running');
@@ -2644,9 +2854,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             ? { recovery_operation_id: cached.outcome.recovery_operation_id } : {}) };
         }
         if (state.receipt.action_key === operation.action.action_key) operation.outcome = state.receipt;
-        if (operation.cleanupConfirmed && operation.outcome.status !== 'AMBIGUOUS') {
+        if (operation.cleanupConfirmed && operation.outcome.status !== 'AMBIGUOUS' && !operation.storageDownloadNavigation) {
           if(operation.action.capability==='artifact.upload' && (operation.outcome.status==='NOT_APPLIED'||operation.outcome.status==='FAILED'&&operation.outcome.output?.conflict_rejected===true))await operation.uploadLease?.release();
-          pending = null; return operation.outcome;
+          settlePending(operation); return operation.outcome;
         }
       }
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
@@ -2654,6 +2864,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key)
           && operation.outcome?.error && operation.outcome.output?.cleanup_error)
         return { ...operation.outcome, cleanup_complete: operation.cleanupConfirmed === true };
+      if (operation.storageDownloadNavigation) return operation.cleanupConfirmed===true ? operation.outcome
+        : failed(operation, 'CLEANUP_RECEIPT_MISSING', 'The original storage navigation has no confirmed browser cleanup.');
+      // A settled server-copy download without confirmed cleanup cannot be
+      // restored or abandoned (LAB-2054). Name the one terminal step instead.
+      if (operation.cleanupConfirmed === false && operation.action.capability === 'artifact.upload' && operation.verification?.settled === true)
+        return failed(operation, 'TRANSFER_VERIFICATION_UNRESOLVED', UNRESOLVED_UPLOAD_VERIFICATION);
+      // Recovery refuses every strategy for uploads; never advise restore_control.
+      if (operation.cleanupConfirmed === false && operation.action.capability === 'artifact.upload')
+        return failed(operation, 'CLEANUP_RECEIPT_MISSING', UNCONFIRMED_UPLOAD_CLEANUP);
       if (operation.cleanupConfirmed === false && !(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
           && operation.outcome?.output?.connection_recovery_pending === true)) return failed(operation, 'CLEANUP_RECEIPT_MISSING',
         'The browser call finished but cleanup is unconfirmed. Inspect and restore_control before further mutations.');
@@ -2667,8 +2886,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       await remember(operation, 'reconciled', outcome);
       operation.outcome = outcome;
       operation.cleanupConfirmed = outcome.cleanup_complete === true;
-      if (outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') {
-        pending = null;
+      if ((outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') &&
+          (!operation.endProtection || operation.cleanupConfirmed)) {
+        settlePending(operation);
         operation.outcome = outcome;
       }
       return outcome;
@@ -2680,6 +2900,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const earlyNodePhase=operation=>!operation?.nodeApply?.node&&!operation?.nodeApply?.result
     &&(['source','workflow','target'].includes(operation?.nodeApply?.pending?.phase)
       ||operation?.nodeApply?.target_reconciled===true);
+  const filterConfigure=operation=>operation.nodeApply?.pending?.phase==='configure'
+    &&operation.nodeApply.request.target.type==='transform.filter_data';
+  const filterReconnectPending=operation=>filterConfigure(operation)
+    &&operation.outcome?.error?.cause?.code==='LOGINOM_RECONNECT_PENDING';
   const earlyRelease=(operation,signal)=>earlyNodePhase(operation)?async()=>{
     const deadline=now()+NODE_RELEASE_BUDGET_MS;
     await operation.nodeApplyDrivers?.releaseBeforeTarget?.({signal,deadline});
@@ -2694,11 +2918,69 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       id_roles:{operation_id:'original_pending_operation',recovery_operation_id:'new_unique_request'},
       requires:['runtime_release_proof'],provides:['released_node_operation','unblocked_workspace'],
       instruction:earlyNodePhase(operation)?'Release this early source/workflow/target failure with a NEW recovery_operation_id. Dock only reads the original receipts and quiet graph, proving that the target was not created or finding its exact partial node. Unknown effects remain blocked. Follow the released next_step; do not replay creation.'
-        :'Release this stopped node operation with a NEW recovery_operation_id; observation_id is not used. Dock itself proves that the node rests unlocked on an unchanged quiet graph. It may cancel only this node\'s own wizard draft or output Table view and never repeats the stopped gesture. Then follow next_step of the released outcome.'}:null;
+        :'Release this stopped node operation with a NEW recovery_operation_id; observation_id is not used. Dock itself proves that the node rests unlocked on an unchanged quiet graph. It may cancel only this node\'s own wizard draft or output Table view and never repeats the stopped gesture. Then follow next_step of the released outcome.'
+          +(filterReconnectPending(operation)?' Release requires the original Loginom session to reconnect. If it cannot reconnect, report the operation as blocked.':'')}:null;
+  const releaseAfterReload=async(operation,signal)=>{
+    const state=operation.nodeApply, request=state.request;
+    const deadline=now()+NODE_RELEASE_BUDGET_MS;
+    const reload=operation.reloadProgress??={};
+    signal?.throwIfAborted();
+    let reopened;
+    try{reopened=await reopenNodePackage({documentId:request.document_id,deadline,signal,reload});}
+    catch{signal?.throwIfAborted();}
+    signal?.throwIfAborted();
+    if(reopened?.reloaded===true)operation.reloadObserved=true;
+    operation.reloadAwaitingLogin=reopened?.reason==='RELOAD_LOGIN_UNVERIFIED'&&reloadObserved(operation)&&!reload.openDispatched;
+    const proof=proveReloadedNode(operation,reopened?.first,reopened?.second,{readOnly:reopened?.readOnly===true});
+    if(!proof||now()>=deadline){
+      operation.reloadAttempted=!operation.reloadAwaitingLogin;
+      const reason=reopened?.reason??'REOPENED_GRAPH_UNVERIFIED';
+      throw Object.assign(new Error('The original saved graph could not be verified after reloading ['+reason+']'),{code:'LOGINOM_IDENTITY_CHANGED'});
+    }
+    const {ref}=reopened;
+    const target=proof.node?{kind:'existing',type:request.target.type,ref:proof.node}:request.target;
+    const inputs=proof.node?[]:request.inputs.map(input=>({...input,
+      source:{document_id:ref.document_id,workflow_id:ref.workflow_ref.workflow_id,node_id:input.source.node_id}}));
+    const result={operation_id:operation.id,status:'FAILED',effect_possible:state.effect_possible,cleanup_complete:true,
+      node:proof.node,configuration:{status:'unknown'},execution:state.execution,output:state.output,
+      phases:state.phases.map(({value,...phase})=>phase),warnings:[reloadLoss],package_saved:false,persisted_package_verified:false,
+      checkpoint_kind:'local_node_released',pending_phase:null,released_phase:'configure',
+      error:{code:'NODE_OPERATION_RELEASED',message:'The original saved graph was verified in a new Loginom session. The stopped configuration was abandoned.'},
+      next_step:reopened.readOnly?{instruction:packageReadOnlyAdvice}:{
+        tool:'dock_node_apply',arguments:{document_id:ref.document_id,workflow_ref:{workflow_id:ref.workflow_ref.workflow_id},
+          target,inputs,contract_revision:request.contract_revision,mode:request.mode},
+        instruction:'Follow the original user request with a NEW operation_id, the verified references below, and the full intended filter settings. Use the retained input links when the target already exists. Read the node card before applying.'}};
+    const event={operation_id:operation.id,action_key:'node.apply',action_revision:request.contract_revision,
+      phase:'node_operation_released',signature:state.signature,receipt:{...state.pending,proof},result};
+    return {result,publish:recordRelease=>reopened.publish(async()=>{
+      const ack=await onRecord(event);
+      if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
+        throw Error('Node phase journal acknowledgement differs');
+      await recordRelease();
+    })};
+  };
+  const addOnlyWindowStep=operation=>{
+    if(operation?.releaseRefused?.identityChanged)return null;
+    const effect=operation?.targetPhase?.pending,receipt=effect?.receipt;
+    if(effect?.kind!=='create'||effect.parameters.add_only!==true||receipt?.add_only_window_pending!==true
+      ||!receipt.add_only_window_node_id||receipt.cleanup_complete!==false)return null;
+    return {tool:'dock_operation_inspect',arguments:{operation_id:operation.id},
+      instruction:'Ask the user to close the window for this node and wait for the graph to settle. Then inspect this same operation and use abandon_operation with a new recovery_operation_id.'};
+  };
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
     if(strategy!=='abandon_operation')throw new Error('Only abandon_operation can release a stopped node operation; every other strategy is refused for it. If abandon_operation is refused too, follow its next_step instead of another strategy');
     if(running||nodeJobs.busy)throw new Error('Another Dock action is still running');
-    if(!nodeReleaseStep(operation))throw new Error('Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier');
+    if(operation.transportUncertain&&isPythonInputOpening(operation)){
+      await inspectPythonInputOpening(operation);
+      signal?.throwIfAborted();
+      if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
+    }
+    const releaseAvailable=nodeReleaseStep(operation);
+    if(!releaseAvailable){
+      if(!await inspectChangedNodeDocument(operation,signal))
+        throw new Error('Release proof unavailable: inspect the operation; its last browser call is unconfirmed or its stopped phase has no node release verifier');
+      if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
+    }
     running=true;
     try{
       const record={...operation,id:recoveryOperationId,parameters:{original_operation_id:operation.id,strategy}};
@@ -2706,26 +2988,60 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       observations.clear();
       let returned;
       try{
-        const result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,record:onRecord,signal,
-          releaseBeforeTarget:earlyRelease(operation,signal)});
-        operation.outcome=nodeApplyOutcome(operation,result);operation.cleanupConfirmed=true;
-        await remember(operation,'operation_abandoned',operation.outcome);
-        pending=null;nodeJobs.settle(operation.id,operation.outcome);
+        let reload, result;
+        if(operation.releaseRefused?.identityChanged&&canReleaseAfterReload(operation))reload=await releaseAfterReload(operation,signal);
+        else{
+          try{
+            if(!releaseAvailable)throw Object.assign(new Error(operation.releaseRefused.message),{code:'LOGINOM_IDENTITY_CHANGED'});
+            result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,record:onRecord,signal,
+              releaseBeforeTarget:earlyRelease(operation,signal)});
+          }catch(error){
+            if(error?.code!=='LOGINOM_IDENTITY_CHANGED'||!canReleaseAfterReload(operation))throw error;
+            reload=await releaseAfterReload(operation,signal);
+          }
+        }
+        const outcome=nodeApplyOutcome(operation,reload?.result??result);
+        if(reload){
+          try{await reload.publish(()=>remember(operation,'operation_abandoned',outcome));}
+          catch{
+            signal?.throwIfAborted();
+            operation.reloadAttempted=true;
+            throw Object.assign(new Error('The verified saved graph could not be bound to the Dock workspace'),{code:'LOGINOM_IDENTITY_CHANGED'});
+          }
+          Object.assign(operation.nodeApply,{pending:null,cleanup_complete:true,result:structuredClone(reload.result)});
+          operation.transportUncertain=false;
+        }else await remember(operation,'operation_abandoned',outcome);
+        operation.outcome=outcome;operation.cleanupConfirmed=true;
+        settlePending(operation);nodeJobs.settle(operation.id,operation.outcome);
         returned={status:'SUCCEEDED',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'resolved',
           effect_possible:false,error:null,trace:[],recovery_operation_id:recoveryOperationId,
           output:{resolution:'released_after_proof',goal_verified:false,original_outcome:structuredClone(operation.outcome)}};
       }catch(error){
         // The original operation keeps its gate. A blocker the user can clear is
         // named explicitly instead of leaving an empty recovery list.
-        operation.releaseRefused={message:String(error?.message??error).slice(0,1000),ui_blocker:error?.userAction??null};
-        const trigger=browserRecoveryTrigger(operation,null);
+        const message=String(error?.message??error).slice(0,1000);
+        const reloaded=error?.code==='LOGINOM_IDENTITY_CHANGED'||signal?.aborted&&operation.reloadProgress;
+        const diagnostic=operationFailureDiagnostic(error);
+        const waitingForLoginom=!reloaded&&filterReconnectPending(operation)&&diagnostic.code==='LOGINOM_DISCONNECTED'
+          &&diagnostic.detail==='reason=awaiting_original_attempt';
+        if(reloaded)refuseChangedNodeIdentity(operation,message);
+        else if(!waitingForLoginom)operation.releaseRefused={message,ui_blocker:error?.userAction??null};
+        const retry=reloaded&&canReleaseAfterReload(operation)?dockRecoveryAdvice(operation):null;
+        const userAction=waitingForLoginom?error?.userAction:operation.releaseRefused.ui_blocker;
+        const trigger=retry||waitingForLoginom?null:browserRecoveryTrigger(operation,null);
+        const windowStep=addOnlyWindowStep(operation);
+        const nextStep=windowStep??(waitingForLoginom?{
+          instruction:'Wait for the original Loginom session to reconnect. Then call dock_operation_recover with abandon_operation for the original operation_id and a NEW recovery_operation_id. If the original session cannot reconnect, report the operation as blocked.'
+        }:trigger?browserRecoveryNext(operation,trigger):null);
         returned={status:'AMBIGUOUS',action_key:'operation.recover',action_revision:'1',operation_id:operation.id,phase:'release_refused',
           effect_possible:true,trace:[],recovery_operation_id:recoveryOperationId,
-          error:{code:'NODE_RELEASE_REFUSED',message:String(error?.message??error).slice(0,1000)},
+          error:{code:'NODE_RELEASE_REFUSED',message},
           // With browser recovery the agent clears the blocker itself; the user is not asked to.
-          output:{original_operation_pending:pending===operation,...(error?.userAction
-            ?trigger?{ui_blocker:error.userAction}:{user_action:error.userAction}:{}),
-            ...(trigger?{next_step:browserRecoveryNext(operation,trigger)}:{})}};
+          output:{original_operation_pending:pending===operation,...(retry
+            ?{next_step:retry.next_steps[0],
+              ...(retry.user_action?{user_action:retry.user_action}:{}),...(retry.warnings?{warnings:retry.warnings}:{})}
+            :{...(userAction?trigger?{ui_blocker:userAction}:{user_action:userAction}:{}),
+              ...(nextStep?{next_step:nextStep}:{})})}};
       }
       await remember(record,'recovery_completed',returned);
       auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(returned)});
@@ -2739,6 +3055,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const base = [{ tool: 'dock_workspace_observe', arguments: {}, required_fields: [],
       requires: [], provides: ['observation_id', 'fresh_ui_refs'] }];
     if (!operation || pending !== operation) return { recovery_options: [], next_steps: base };
+    if(operation.releaseRefused?.identityChanged){
+      if(canReleaseAfterReload(operation))return {recovery_options:['abandon_operation'],next_steps:[{
+        tool:'dock_operation_recover',arguments:{operation_id:operation.id,strategy:'abandon_operation'},
+        required_fields:['recovery_operation_id'],instruction:'Use a new recovery_operation_id. Dock can verify the original saved graph before abandoning this configuration.'}],
+        ...(operation.reloadAwaitingLogin?{user_action:operation.releaseRefused.ui_blocker}
+          :reloadObserved(operation)?{warnings:[reloadLoss]}:{})};
+      return {recovery_options:[],next_steps:[],user_action:operation.releaseRefused.ui_blocker};
+    }
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
     if(saveConnectionPending(operation))return {recovery_options:[],next_steps:[{...base[0],
@@ -2772,7 +3096,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const release=!recovery.available&&nodeReleaseStep(operation);
       return {recovery_options:release?['abandon_operation']:[],next_steps:recovery.available?[base.at(-1)]:release?[release,base[0]]:[base[0]],output_mapping_recovery:structuredClone(recovery),internal_resume_available:false};
     }
-    if (operation.transportUncertain) return { recovery_options: [], next_steps: base };
+    if (operation.transportUncertain) return { recovery_options: [], next_steps: filterConfigure(operation)?[{...base[0],
+      instruction:'The browser did not confirm whether the Filter gesture ran. Keep the original operation_id. If its receipt is still unconfirmed after inspection, report this operation as blocked and leave the wizard and package untouched.'}]:base };
     if(operation.action.capability==='node.apply'){
       const release=nodeReleaseStep(operation);
       return {recovery_options:release?['abandon_operation']:[],next_steps:release?[release,...base]:base,
@@ -2791,7 +3116,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requires:['fresh_observed_authorized_csv_ref','confirmed_browser_completion'],provides:['server_copy_byte_verification']});
       return {recovery_options:[],next_steps:base};
     }
-    const strategies = operation.cleanupConfirmed === false ? ['restore_control']
+    const strategies = operation.storageDownloadNavigation && !operation.cleanupConfirmed ? []
+      : operation.cleanupConfirmed === false ? ['restore_control']
       : ['abandon_operation', ...(operation.action.capability === 'ui.act' ? ['accept_observed_state'] : []),
         ...(operation.action.capability === 'link.create.v1' && operation.parameters.target_port.kind === 'add'
           && !operation.outcome?.output?.reason && operation.outcome?.output?.added_ports?.length === 1
@@ -2804,7 +3130,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requires: ['confirmed_browser_completion', ...(strategy === 'restore_control' ? [] : ['confirmed_cleanup']),
           ...(observed ? ['fresh_observation_id'] : [])], provides: ['recovery_receipt'] });
     }
-    if (operation.cleanupConfirmed === true) base.push({ tool: 'dock_ui_action',
+    if (operation.cleanupConfirmed === true && !operation.storageDownloadNavigation) base.push({ tool: 'dock_ui_action',
       arguments: { recovery_operation_id: operation.id }, required_fields: ['operation_id', 'observation_id', 'action'],
       id_roles: { operation_id: 'new_unique_request', recovery_operation_id: 'original_pending_operation' },
       requires: ['fresh_observation_id', 'observed_owned_ui_ref', 'confirmed_browser_completion', 'confirmed_cleanup'],
@@ -2816,6 +3142,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // the same node failing again after a recovery (T3). Unconfirmed calls never qualify.
   const recoveryAdvice = operation => {
     const advice = dockRecoveryAdvice(operation);
+    const manualStep=addOnlyWindowStep(operation);
+    if(manualStep)return {...advice,next_steps:[manualStep,...advice.next_steps.filter(step=>step.tool!==manualStep.tool)]};
     const trigger = browserRecoveryTrigger(operation, advice);
     if (trigger) return { ...advice, browser_recovery: trigger.reason,
       next_steps: [browserRecoveryNext(operation, trigger), ...advice.next_steps] };
@@ -2861,9 +3189,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         || other.nodeApply.request.parameters.destination === destination));
   }
   function browserRecoveryTrigger(operation, advice) {
+    if (operation?.releaseRefused?.identityChanged) return null;
     const exported = exportRecoveryTrigger(operation);
     if (exported) return exported;
-    if (!browserRecovery || !operation || pending !== operation || operation.action.capability !== 'node.apply'
+    if (!browserRecovery || !operation || addOnlyWindowStep(operation) || pending !== operation || operation.action.capability !== 'node.apply'
       || operation.transportUncertain || !earlyNodePhase(operation)&&typeof operation.nodeApplyDrivers?.releasePending !== 'function') return null;
     // Export draft release must not hand an unsettled file-read lease to the
     // generic node route. Its settled download refusal has the separate T4 path.
@@ -2922,7 +3251,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     async browserRecoveryHandoff(operationId) {
       const operation = operations.get(operationId);
-      if (!operation || pending !== operation && !exportRecoveryTrigger(operation))
+      if (!operation || operation.storageDownloadNavigation || pending !== operation && !exportRecoveryTrigger(operation))
         return { stopped: false, reason: 'The operation is no longer eligible for browser recovery' };
       if (running || nodeJobs.busy || delivery.busy || delivery.blocksMutations || sourceReads.busy) return { stopped: false, reason: 'A Dock action is still running' };
       if (operation.transportUncertain) return { stopped: false, reason: 'The last browser call of this operation is unconfirmed' };
@@ -2930,6 +3259,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         try{await verifyPendingWorkflowReceipt({operation,adapter:operation.nodeTargetAdapter,deadline:now()+10000,now});}
         catch(error){return {stopped:false,reason:String(error.message).slice(0,1000)};}
       }
+      const windowStep=addOnlyWindowStep(operation);
+      if(windowStep)return {stopped:false,reason:windowStep.instruction};
       if(operation.targetPhase?.pending){
         // Target gestures use their own page ledger, not parent lastReceipt.
         // Read only that original effect; graph repair cannot settle its call.
@@ -2998,7 +3329,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       // Redelivery of the original request reports its own failure and the linked recovery.
       operation.outcome.output.browser_recovery = { receipt_id: receipt.id, status: receipt.status, facts: receipt.facts };
       await remember(operation, 'operation_abandoned', operation.outcome);
-      pending = null; nodeJobs.settle(operation.id, operation.outcome);
+      settlePending(operation); nodeJobs.settle(operation.id, operation.outcome);
       recoveryReceipts.set(receipt.id, receipt);
       recoveredSteps.set(step.key, { operation_id: operation.id, code, receipt_id: receipt.id });
       leased = null;
@@ -3068,7 +3399,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         observation_error: 'Observation could not fit a page; request a narrower workspace scope and inspect the operation.' } };
     }
   };
-  const inspect = async ({ operationId, signal } = {}) => {
+  const inspect = async ({ operationId, signal, observeOnly } = {}) => {
     signal?.throwIfAborted();
     const operation = operationId ? operations.get(operationId) : pending;
     if(operationId&&!operation&&!auxiliary.has(operationId)&&!nodeJobs.has(operationId)&&!sourceReads.has(operationId)){
@@ -3078,8 +3409,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           next_steps:[{tool:'dock_action_describe',instruction:'Request selected node_types and modes for complete rules. This is the retained preparation receipt, not a fresh workspace observation.'}]},error:null,trace:[]};
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
-    if (!operation || pending !== operation) return view(operation);
-    return view(operation, await reconcilePending());
+    if (observeOnly || !operation || pending !== operation) return view(operation);
+    return view(operation, await reconcilePending(signal));
   };
   const nodeResumeRefusal='Resume requires the original inspected node checkpoint without an unresolved phase';
   const nodeResumeBlocked=operation=>{
@@ -3160,33 +3491,37 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return session;
   }});
   const runtime=Object.freeze({
-    serverDownload(request,name,{signal,sourceOperation,deadlineAt}={}) {
-      if(!serverDownloads)throw Error('Server download cache is unavailable');
-      if(name==='dock_storage_source'||name==='dock_storage_list')return (async()=>{
-        if(storageNavigating||serverDownloads.unsettled||running||pending
+    serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false}={}) {
+      if(!serverDownloads&&!exportDestination)throw Error('Server download cache is unavailable');
+      if(name==='dock_storage_source'||name==='dock_storage_list'||exportDestination)return (async()=>{
+        if(storageNavigating||serverDownloads?.unsettled&&!downloadOperation||running||pending
           ||nodeJobs.unsettled&&!(sourceOperation&&nodeJobs.active?.operation_id===sourceOperation)||sourceReads.unsettled||delivery.unsettled)
           throw Error('Resolve the pending Dock operation before locating a server source');
         checkId(request.operation_id);
         // A folder listing reads the same native Files rows; it never uploads,
         // imports, creates or deletes anything on the server.
-        const listing=name==='dock_storage_list',directories=getStorageBinding()?.directories;
+        const listing=name==='dock_storage_list',storage=getStorageBinding(),directories=storage?.directories;
         // LAB-1468 stage 0: folder and `<folder>/*.csv` paths were refused only
         // after navigation. Name the listing tool before any browser action.
         if(!listing&&typeof request.path==='string'&&(request.path.endsWith('/')||/[*?]/.test(request.path)||!/\.[^./]{1,8}$/.test(request.path)))
           throw Error('dock_storage_source needs one exact file path, not a folder or mask; to see a server folder\'s files call dock_storage_list with the folder path and pattern');
-        const path=listing?requireStorageDestination(typeof request.path==='string'&&request.path.length>1?request.path.replace(/\/$/,''):request.path,directories,'inputs',{directory:true})
+        const path=exportDestination?requireExportDestination(request.path,directories)
+          :listing?requireStorageDestination(typeof request.path==='string'&&request.path.length>1?request.path.replace(/\/$/,''):request.path,directories,'inputs',{directory:true})
           :requireStorageDestination(request.path,directories,'inputs');
-        if(!listing&&!/\.(csv|tsv|txt|xlsx|lgd)$/i.test(path))throw Error('Server source must be CSV/TSV/TXT/XLSX/LGD');
+        if(!listing&&!downloadOperation&&!/\.(csv|tsv|txt|xlsx|lgd)$/i.test(path))throw Error('Server source must be CSV/TSV/TXT/XLSX/LGD');
         if(listing)storageListPattern(request.pattern);
-        const id=request.operation_id,signature=(listing?'storage.list:'+JSON.stringify([path,request.pattern??null]):'storage.source:'+path);
+        const id=request.operation_id,signature=exportDestination?'storage.export_destination:'+path
+          :listing?'storage.list:'+JSON.stringify([path,request.pattern??null]):'storage.source:'+path;
         if(operations.has(id)||nodeJobs.has(id)||sourceReads.has(id))throw Error('Storage source operation ID conflicts');
         if(auxiliary.has(id)){
           const previous=auxiliary.get(id);
           if(previous.signature!==signature||!previous.outcome)throw Error('Original storage navigation requires inspection; do not repeat');
+          if(previous.workflowReturn)onWorkflowReturn?.(previous.workflowReturn);
           return structuredClone(previous.outcome);
         }
-        auxiliary.set(id,{signature});storageNavigating=true;
-        const deadline=Math.min(now()+90000,deadlineAt??Infinity);let step=0;
+        const entry={signature};auxiliary.set(id,entry);storageNavigating=true;
+        const started=now();
+        let deadline=Math.min(started+90000,deadlineAt??Infinity),step=0;
         const guard=()=>{signal?.throwIfAborted();if(now()>=deadline)throw Error('Server storage navigation deadline elapsed');};
         const readPages=async options=>{
           const original=options.rootRef?observations.get(options.observationId):null;
@@ -3234,44 +3569,90 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const one=(entries,control='storage_control')=>{if(entries.length!==1)throw Object.assign(Error('Server storage control is missing or ambiguous'),
           {code:'STORAGE_CONTROL_UNAVAILABLE',storageControl:control});return entries[0];};
         const detail=(s,e)=>read({rootRef:e.ref,observationId:s.observation_id});
-        const act=async(s,e,verb='click',extra={})=>{
-          // Scrolling detaches virtual rows. Preserve the original grid root
-          // so the post-gesture observation can confirm this one scroll.
+        const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        const owner=state=>[state.origin,state.loginom_build,state.dom_epoch?.document,state.workflow_ref];
+        const binding=state=>[...owner(state),state.active_tab_ref,state.package_identity,state.file_storage?.directory??null];
+        const quiet=state=>state?.authenticated===true&&!state.ui?.masks?.length&&!state.ui?.dialogs?.length;
+        let workflowBeforeFiles,filesEntered,filesCheckpoint,navigationUncertain=false;
+        const noGesture=result=>result.status==='NOT_APPLIED'&&result.phase==='preconditions'&&result.effect_possible===false
+          &&result.cleanup_complete===true&&Array.isArray(result.trace)
+          &&!result.trace.some(t=>['ui_preconditions_verified','ui_gesture_applied','ui_scroll_applied'].includes(t.event));
+        const perform=async(s,e,verb,extra,whole=false)=>{
+          guard();const operationId=id+':nav'+(++step);
+          navigationUncertain=true;
+          const result=await runtime.uiAct({verb,ref:e.ref,...extra},{observationId:s.observation_id,operationId,signal,deadlineAt:deadline,whole});
+          const matched=result.operation_id===operationId&&result.action_key==='ui.act';
+          const succeeded=matched&&result.status==='SUCCEEDED'&&result.cleanup_complete===true;
+          const refused=matched&&noGesture(result);
+          navigationUncertain=!succeeded&&!refused;
+          return {result,succeeded,refused,retry:refused&&result.error?.code==='UI_EPOCH_CHANGED',
+            unconfirmed:()=>Error('Server storage navigation requires inspection: '+operationId)};
+        };
+        const act=async(s,e,verb='click',extra={},exactRef=null)=>{
           if(verb==='scroll'){
-            // Retained whole, like its reads (LAB-1843): the settled in-view rows
-            // that issue the next gesture follow the buffer rows above them.
-            guard();const result=await runtime.uiAct({verb,ref:e.ref,...extra},{observationId:s.observation_id,operationId:id+':nav'+(++step),signal,deadlineAt:deadline,whole:true});
-            if(result.status!=='SUCCEEDED'||result.cleanup_complete!==true)throw Error('Server storage navigation requires inspection: '+result.operation_id);
-            // Its retained post-scroll observation issues the next gesture (LAB-1872).
-            return result.output;
+            // Reissue within the original grid. Virtual rows can detach after
+            // the gesture, so a row cannot own its post-scroll observation.
+            const context=binding(s),filesOwner=owner(s),root=s.observation_root,tableTid=s.workflow_ref.prefix+';FileStorageForm;pnlFileStorage;tbl';
+            const target=observations.get(s.observation_id)?.ui.elements.find(item=>item.ref===e.ref);
+            const match=page=>{
+              const state=observations.get(page?.observation_id);
+              if(!target||!quiet(state)||state.file_storage?.status!=='observed'||!same(binding(state),context)
+                ||!same(state.observation_root,root))return null;
+              const matches=state.ui.elements.filter(item=>item.tid===target.tid);
+              const item=matches[0];
+              return matches.length===1&&item.ref===target.ref&&same(item.identity,target.identity)&&same(item.signature,target.signature)
+                &&same(item.scroll,target.scroll)&&item.storage_entry?.row_ref===target.storage_entry?.row_ref
+                &&item.interaction?.state==='point_observed'&&item.allowed_actions.includes('scroll')
+                ?page.ui.elements.find(e=>e.ref===item.ref):null;
+            };
+            for(let attempt=0;attempt<3;attempt++){
+              const {result,succeeded,retry,unconfirmed}=await perform(s,e,verb,extra,true);
+              if(succeeded)return result.output;
+              if(!retry||attempt===2||root?.identity?.anchor_tid!==tableTid||!match(result.output))throw unconfirmed();
+              let previous=null,settled=false;
+              s=await ready(async()=>{
+                const discovered=await roots();
+                if(!same(owner(discovered),filesOwner))throw unconfirmed();
+                const tables=discovered.ui.elements.filter(item=>item.tid===tableTid);
+                if(tables.length!==1||tables[0].ref!==root.ref)throw unconfirmed();
+                const fresh=await detail(discovered,tables[0]),item=match(fresh);
+                if(!item)throw unconfirmed();
+                const stamp=[fresh.dom_epoch,item.bounding_box,item.interaction];
+                settled=same(stamp,previous);previous=stamp;
+                return fresh;
+              },()=>settled);
+              e=match(s);
+            }
           }
-          const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-          const binding=state=>[state.origin,state.loginom_build,state.dom_epoch?.document,state.workflow_ref,state.active_tab_ref,state.package_identity,state.file_storage?.directory??null];
-          const original=binding(s),rootIdentity=s.observation_root?.identity??e.identity??{anchor_tid:e.tid,path:[]};let quiet=null;
+          const original=binding(s),rootIdentity=s.observation_root?.identity??e.identity??{anchor_tid:e.tid,path:[]};let settled=null;
+          const matchesTarget=item=>item.tid===e.tid&&(!exactRef||item.ref===exactRef)&&same(item.identity,e.identity)&&same(item.signature,e.signature);
           for(let attempt=0;attempt<3;attempt++){
             let previous=null;
             s=await ready(async()=>{
               const fresh=await read({rootRef:e.ref,observationId:s.observation_id});
-              const matches=fresh.ui.elements.filter(item=>item.tid===e.tid&&same(item.identity,e.identity)&&same(item.signature,e.signature));
+              const matches=fresh.ui.elements.filter(matchesTarget);
               if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
               const item=matches[0],stamp=[fresh.dom_epoch,item.bounding_box,item.interaction];
-              quiet=item.interaction?.state==='point_observed'&&same(stamp,previous);previous=stamp;
+              const interaction=item.interaction?.state;
+              const canSettle=interaction==='point_observed'||exactRef&&['outside_viewport','point_not_observed'].includes(interaction);
+              settled=canSettle&&same(stamp,previous);previous=stamp;
               return fresh;
-            },()=>quiet===true);
+            },()=>settled===true);
             e=one(s.ui.elements.filter(item=>item.tid===e.tid));
-            guard();const result=await runtime.uiAct({verb,ref:e.ref,...extra},{observationId:s.observation_id,operationId:id+':nav'+(++step),signal,deadlineAt:deadline});
-            if(result.status==='SUCCEEDED'&&result.cleanup_complete===true)return;
-            if(result.status!=='NOT_APPLIED'||result.phase!=='preconditions'||result.effect_possible!==false
-              ||result.cleanup_complete!==true||result.error?.code!=='UI_EPOCH_CHANGED'||attempt===2
-              ||!Array.isArray(result.trace)||result.trace.some(t=>['ui_preconditions_verified','ui_gesture_applied'].includes(t.event)))
-              throw Error('Server storage navigation requires inspection: '+result.operation_id);
+            if(exactRef&&e.interaction?.state!=='point_observed')return null;
+            const {succeeded,refused,retry,unconfirmed}=await perform(s,e,verb,extra);
+            if(succeeded)return s;
+            if(attempt===2||!retry){
+              if(exactRef&&refused)return null;
+              throw unconfirmed();
+            }
             // uiAct consumes the issued observation even for a no-effect
             // refusal. Reissue the same owner/target before the next read.
             const discovered=await read({scope:'roots',...(e.storage_entry?{storageName:e.label}:{})});
             if(!same(binding(discovered).slice(0,4),original.slice(0,4)))throw Error('Server storage owner changed');
             const root=one(discovered.ui.elements.filter(item=>same(item.identity??{anchor_tid:item.tid,path:[]},rootIdentity)));
             const fresh=await detail(discovered,root);
-            const matches=fresh.ui.elements.filter(item=>item.tid===e.tid&&same(item.identity,e.identity)&&same(item.signature,e.signature));
+            const matches=fresh.ui.elements.filter(matchesTarget);
             if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
             s=fresh;e=matches[0];
           }
@@ -3302,13 +3683,39 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             throw Object.assign(Error('Files tab restored'),{storageRestored:fresh});
           return fresh;
         },s=>s.file_storage?.status==='observed'&&(expected===undefined||s.file_storage.directory===expected));
-        try{
+        const restoreWorkflow=async()=>{
+          if(!filesCheckpoint||!filesEntered||!same(owner(filesCheckpoint),owner(filesEntered))
+            ||filesCheckpoint.active_tab_ref!==filesEntered.active_tab_ref
+            ||!same(owner(filesCheckpoint).slice(0,3),owner(workflowBeforeFiles).slice(0,3)))
+            throw Error('Original Files owner could not be verified');
+          // Reserve bounded cleanup after lookup expiry and leave five seconds
+          // to deliver a public receipt before the 105 s IPC timeout.
+          deadline=Math.min(now()+15000,deadlineAt??Infinity,consume?Infinity:started+100000);
+          const strip='MF;cntMain;cntWorkspace;Workspace;t.br',r=await roots();
+          const tabs=await detail(r,one(r.ui.elements.filter(e=>e.tid===strip)));
+          if(!quiet(tabs)||!same(binding(tabs),binding(filesCheckpoint)))throw Error('Files owner changed before return');
+          const tab=one(tabs.ui.elements.filter(e=>e.tid===workflowBeforeFiles.workflow_ref.tab_tid&&e.ref===workflowBeforeFiles.active_tab_ref));
+          if(!await act(tabs,tab,'click',{},tab.ref))return 'refused';
+          navigationUncertain=true;
+          await ready(async()=>{
+            const r=await roots();
+            if(!same(owner(r),owner(workflowBeforeFiles)))return null;
+            return detail(r,one(r.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar')));
+          },s=>quiet(s)&&same(binding(s),binding(workflowBeforeFiles))&&same(s.navigation_context,workflowBeforeFiles.navigation_context));
+          navigationUncertain=false;
+          return 'restored';
+        };
+        let sourceObservation;
+        const locate=async()=>{
           const initial=await roots();
           if(!initial.ui.elements.some(e=>e.tid?.includes(';FileStorageForm;'))){
             const toolbar=await detail(initial,one(initial.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar'),'main_toolbar'));
-            await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnFilestorage'),'files_button'));
+            const before=await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnFilestorage'),'files_button'));
+            if(before.navigation_context?.kind==='workflow'&&before.navigation_context.status==='observed'
+              &&before.active_tab_ref&&before.package_identity)workflowBeforeFiles=before;
           }
           let current=await directory();const destination=listing?path:path.slice(0,path.lastIndexOf('/'));
+          filesEntered=filesCheckpoint=current;
           const row=async name=>{
             const parent=current;let last;
             return findNativeStorageRow({name,guard,roots:async()=>{last=await roots();return last;},
@@ -3322,30 +3729,90 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             try{
               if(!destination.startsWith(current.file_storage.directory.replace(/\/$/,'')+'/')){
                 await act(current,one(current.ui.elements.filter(e=>e.tid===current.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Файлы'),'files_root'));
-                current=await directory('/',current);continue;
+                current=filesCheckpoint=await directory('/',current);continue;
               }
               const part=destination.slice(current.file_storage.directory==='/'?1:current.file_storage.directory.length+1).split('/')[0];
               const state=await row(part),folder=one(state.ui.elements.filter(e=>e.label===part&&e.storage_entry?.kind==='folder'&&e.allowed_actions.includes('double_click')),'folder');
-              await act(state,folder,'double_click');current=await directory((current.file_storage.directory==='/'?'':current.file_storage.directory)+'/'+part,current);
+              await act(state,folder,'double_click');current=filesCheckpoint=await directory((current.file_storage.directory==='/'?'':current.file_storage.directory)+'/'+part,current);
             }catch(error){
               if(!error.storageRestored)throw error;
-              current=error.storageRestored;
+              current=filesCheckpoint=error.storageRestored;
             }
           }
           if(current.file_storage.directory!==destination)throw Error('Server storage directory differs');
-          if(listing){
-            const output=await listStorageDirectory({destination,pattern:request.pattern,guard,ready,roots,read,act});
-            const result={result_version:'user-v1',operation_id:id,status:'SUCCEEDED',action_key:'storage.list',cleanup_complete:true,effect_possible:step>0,output};
-            auxiliary.get(id).outcome=structuredClone(result);await onRecord({phase:'storage_directory_listed',operation_id:id,outcome:result});return result;
+          if(exportDestination){
+            const task={binding:storage,workflow:current.workflow_ref,directory:destination,destination:path};
+            guard();
+            const response=await execute(`async page=>({status:'SUCCEEDED',action_key:'storage.export_destination',action_revision:'1',
+              operation_id:${JSON.stringify(id)},phase:'inspect',effect_possible:false,cleanup_complete:true,trace:[],error:null,
+              output:await (${readStorageDestination.toString()})(page,${JSON.stringify(task)})})`,{timeout:Math.max(1,deadline-now())});
+            guard();
+            if(response.status!=='SUCCEEDED'||response.operation_id!==id||response.action_key!=='storage.export_destination'
+              ||response.cleanup_complete!==true||response.effect_possible!==false)
+              throw Error('Exact Excel destination could not be verified in Files');
+            return response.output;
           }
+          if(listing)return listStorageDirectory({destination,pattern:request.pattern,guard,ready,roots,read,act});
           const state=await row(path.slice(path.lastIndexOf('/')+1));
           const file=one(state.ui.elements.filter(e=>e.storage_entry?.path===path&&e.storage_entry?.server_source_ref),'source_file');
-          const result={result_version:'user-v1',operation_id:id,status:'SUCCEEDED',action_key:'storage.source',cleanup_complete:true,effect_possible:step>0,output:{source:file.storage_entry}};
-          auxiliary.get(id).sourceObservation=structuredClone(state);
-          auxiliary.get(id).sourceSequence=operations.size;
-          auxiliary.get(id).outcome=structuredClone(result);await onRecord({phase:'storage_source_located',operation_id:id,outcome:result});return result;
-        }catch(error){
+          sourceObservation=structuredClone(state);
+          return {source:file.storage_entry};
+        };
+        try{
+          let output,consumed,error;
+          try{
+            output=await locate();
+            if(consume){
+              if(!same(binding(sourceObservation),binding(filesCheckpoint)))throw Error('Server storage owner changed before reading the file');
+              consumed=await consume(sourceObservation);
+            }
+          }catch(cause){error=cause;}
+          if(workflowBeforeFiles&&!navigationUncertain&&!error?.cleanupUnconfirmed){
+            try{
+              entry.workflowReturn=await restoreWorkflow();
+            }catch(cause){
+              await onRecord({phase:'storage_workflow_restore_failed',operation_id:id,error:{message:String(cause.message).slice(0,500)}});
+              error??=Object.assign(cause,{storageReturn:true});
+            }
+            if(entry.workflowReturn){
+              await onRecord({phase:'storage_workflow_'+(entry.workflowReturn==='restored'?'restored':'restore_refused'),
+                operation_id:id,workflow_ref:workflowBeforeFiles.workflow_ref});
+              if(entry.workflowReturn==='restored'||!error)onWorkflowReturn?.(entry.workflowReturn);
+              else delete entry.workflowReturn;
+            }
+          }
+          const action_key=exportDestination?'storage.export_destination':listing?'storage.list':'storage.source';
+          if(exportDestination&&entry.workflowReturn==='refused')
+            error??=Error('Return to the original workflow was refused during Excel destination check');
+          if(!error){
+            if(entry.workflowReturn&&!consume&&!exportDestination)
+              for(const source of listing?output.entries:[output.source])
+                if(source.server_source_ref)serverSources.markReopen(source.server_source_ref);
+            entry.outcome={result_version:'user-v1',operation_id:id,status:'SUCCEEDED',action_key,cleanup_complete:true,effect_possible:step>0,output};
+            if(sourceObservation){entry.sourceObservation=sourceObservation;entry.sourceSequence=operations.size;}
+            await onRecord({phase:exportDestination?'storage_export_destination_observed':listing?'storage_directory_listed':'storage_source_located',operation_id:id,outcome:entry.outcome});
+            return consume?consumed:structuredClone(entry.outcome);
+          }
           await onRecord({phase:listing?'storage_list_failed':'storage_source_failed',operation_id:id,error:{code:'STORAGE_SOURCE_REFUSED',message:String(error.message).slice(0,500)}});
+          if(consume||exportDestination){
+            if(navigationUncertain){
+              const navigationId=id+':nav'+step;
+              if(!downloadOperation&&!exportDestination)error.storageNavigationOperationId=navigationId;
+              else{
+                const navigation=operations.get(navigationId);
+                // Keep the exact UI receipt even if the click completed but
+                // its resulting workflow could not be verified.
+                if(navigation&&(!pending||pending===navigation)){
+                  navigation.storageDownloadNavigation=true;
+                  pending=navigation;
+                  error.storageNavigationOperationId=navigationId;
+                }
+              }
+            }
+            // Excel's native wizard remains the destination authority when
+            // the optional Files lookup fails with settled navigation.
+            if(consume||navigationUncertain||error.cleanupUnconfirmed||pending||running)throw error;
+          }
           // Keep a bounded diagnostic in the tool result. Throwing through the
           // IPC boundary can collapse an observation refusal to CALL_UNCERTAIN.
           const reason=error.code==='UI_ROOT_STALE'?'observation_root_changed'
@@ -3353,13 +3820,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             :String(error.message).includes('deadline')?'navigation_deadline'
             :String(error.message).startsWith('Server storage navigation requires inspection:')?'navigation_unconfirmed'
             :'storage_observation_refused';
-          const unsettled=!!pending||running;
+          const unsettled=!!pending||running||navigationUncertain;
           const result={result_version:'user-v1',operation_id:id,status:unsettled?'AMBIGUOUS':'FAILED',
-            action_key:listing?'storage.list':'storage.source',cleanup_complete:!unsettled,effect_possible:step>0,
-            output:{},error:{code:'STORAGE_SOURCE_REFUSED',message:'Server storage navigation did not complete',details:{reason,
+            action_key,cleanup_complete:!unsettled,effect_possible:step>0,
+            output:{},error:{code:'STORAGE_SOURCE_REFUSED',message:error.storageReturn?'Return to the original workflow was not confirmed':'Server storage navigation did not complete',details:{reason,
               ...(/^[A-Z_]{1,80}$/.test(error.code??'')?{code:error.code}:{}),
               ...(['main_toolbar','files_button','files_root','folder','source_file','storage_control'].includes(error.storageControl)?{control:error.storageControl}:{})}}};
-          auxiliary.get(id).outcome=structuredClone(result);return result;
+          entry.outcome=structuredClone(result);return result;
         }finally{storageNavigating=false;}
       })();
       if(name==='dock_storage_download_start'){
@@ -3374,13 +3841,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         if(operations.has(request.operation_id)||auxiliary.has(request.operation_id)&&auxiliary.get(request.operation_id).signature!=='storage.download:'+request.server_source_ref
           ||nodeJobs.has(request.operation_id)||sourceReads.has(request.operation_id))
           throw Error('Server download ID conflicts with another operation');
-        const result=serverDownloads.start(request);
+        const result=serverDownloads.start(request,{onWorkflowReturn});
         auxiliary.set(request.operation_id,{signature:'storage.download:'+request.server_source_ref});
         return result;
       }
-      if(name==='dock_storage_download_status')return serverDownloads.status(request.operation_id);
-      if(name==='dock_storage_download_wait')return serverDownloads.wait(request.operation_id,{timeoutMs:request.timeout_ms??1000,signal});
-      if(name==='dock_storage_download_cancel')return serverDownloads.cancel(request.operation_id);
+      if(name==='dock_storage_download_status')return serverDownloads.status(request.operation_id,{onWorkflowReturn});
+      if(name==='dock_storage_download_wait')return serverDownloads.wait(request.operation_id,{timeoutMs:request.timeout_ms??1000,signal,onWorkflowReturn});
+      if(name==='dock_storage_download_cancel')return serverDownloads.cancel(request.operation_id,{onWorkflowReturn});
       if(name==='dock_storage_download_cleanup')return serverDownloads.cleanup(request.operation_id);
       throw Error('Unknown server download tool');
     },
@@ -3427,6 +3894,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       finally{running=false;}
     },
     nodeApplyStatus:id=>sourceReads.has(id)?sourceReads.status(id):nodeJobs.status(id),
+    nodeApplyWorkflow:id=>nodeJobs.workflow(id),
     waitNodeApply:(id,options)=>sourceReads.has(id)?sourceReads.wait(id,options):nodeJobs.wait(id,options),
     cancelNodeApply:id=>sourceReads.has(id)?sourceReads.cancel(id):nodeJobs.cancel(id),
     stopNodeApply:id=>nodeJobs.stop(id),
@@ -3486,8 +3954,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (!operation || pending !== operation) throw new Error('Recovery requires the pending operation of this session');
       if(operation.action.capability==='node.target.internal')throw new Error('Use the enclosing node procedure to resume this internal phase');
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
-      if(operation.action.capability==='artifact.upload')throw new Error('Upload requires server transfer verification before recovery or abandonment');
+      if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false
+        ?'Upload requires server transfer verification before recovery or abandonment'
+        :operation.verification?.settled===true?UNRESOLVED_UPLOAD_VERIFICATION:UNCONFIRMED_UPLOAD_CLEANUP);
       if (!['complete_link', 'restore_control', 'accept_observed_state', 'abandon_operation'].includes(strategy)) throw new Error('Unsupported recovery strategy');
+      if (operation.storageDownloadNavigation && !['accept_observed_state', 'abandon_operation'].includes(strategy))
+        throw new Error('Inspect the pending download navigation and resolve it with a fresh observation');
       if (strategy === 'complete_link' && operation.action.capability !== 'link.create.v1') throw new Error('complete_link requires a pending link.create operation');
       if (strategy === 'accept_observed_state' && operation.action.capability !== 'ui.act') throw new Error('Only a generic UI gesture can accept an observed state; domain actions require verified postconditions');
       if (running) throw new Error('Another Dock action is still running');
@@ -3522,7 +3994,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const resolved = { ...structuredClone(operation.outcome), resolution, goal_verified: false,
             recovery_operation_id: recoveryOperationId, observation_id: observationId };
           await remember(operation, strategy === 'abandon_operation' ? 'operation_abandoned' : 'observed_state_accepted', resolved);
-          operation.outcome = resolved; pending = null; observations.clear();
+          operation.outcome = resolved; settlePending(operation); observations.clear();
           const result = { status: 'SUCCEEDED', action_key: 'operation.recover', action_revision: '1', operation_id: operationId,
             phase: 'resolved', effect_possible: false, error: null, trace: [], output: { resolution,
               goal_verified: false, original_outcome: resolved }, recovery_operation_id: recoveryOperationId };
@@ -3561,7 +4033,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         await remember(record, 'recovery_completed', outcome);
         const returned = { ...outcome, recovery_operation_id: recoveryOperationId };
         auxiliary.set(recoveryOperationId, { signature, outcome: structuredClone(returned) });
-        if (!operation.transportUncertain && operation.cleanupConfirmed && ['SUCCEEDED', 'NOT_APPLIED'].includes(outcome.status)) pending = null;
+        if (!operation.transportUncertain && operation.cleanupConfirmed && ['SUCCEEDED', 'NOT_APPLIED'].includes(outcome.status)) settlePending(operation);
         return returned;
       } finally { running = false; }
     },
@@ -3716,7 +4188,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         try {
           const code = makeWorkspaceUiCode({ mode: 'act', expected_build: targetBuild, expected_origin: targetOrigin,
             operation_id: operationId, action, snapshot,...(deadlineAt===undefined?{}:{deadline_at:deadlineAt}) });
-          outcome = await execute(withBrowserReceipt(`(${code})(page)`, receipt), { timeout: deadlineAt===undefined?35000:Math.max(1,Math.min(35000,deadlineAt-now())) });
+          outcome = await execute(withBrowserReceipt(`(${code})(page)`, receipt), deadlineAt===undefined
+            ?{timeout:35000}:{signal,timeout:Math.max(1,Math.min(35000,deadlineAt-now()))});
         } catch (error) { owner.transportUncertain = true; outcome = failed(uiOperation, 'BROWSER_CALL_UNCERTAIN', String(error?.message ?? error).slice(0, 1000)); }
         if (!owner.transportUncertain) owner.cleanupConfirmed = outcome.cleanup_complete === true;
         uiOperation.outcome = outcome;
@@ -3928,7 +4401,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(recorded?.phase!=='package_upload_completed'||recorded.operation_id!==operationId)throw Error('Package completion was not durably acknowledged');
       pending=null;observations.clear();return result;
     },
-    async verifyArtifact({operationId,verificationId,observationId,fileRef,signal,discover=false,compareExisting=false,onDispatched}={}) {
+    canVerifyCancelledDelivery,
+    async verifyArtifact({operationId,verificationId,observationId,fileRef,signal,discover=false,compareExisting=false,onDispatched,shutdownDeadline,acknowledgeShutdown}={}) {
       signal?.throwIfAborted();checkId(operationId);checkId(verificationId);
       if(!allowCandidate || !artifactStore)throw new Error('Artifact verification is available only in a candidate session');
       const signature=fingerprint(discover?'artifact.verify.discovery':'artifact.verify',[operationId,observationId,fileRef,compareExisting]);
@@ -3953,23 +4427,42 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(running || !operation || (pending!==operation&&!(existingFile&&!pending)) || operation.action.capability!=='artifact.upload'
         || operation.transportUncertain || !operation.cleanupConfirmed || (operation.verification && !operation.verification.settled))
         throw new Error('Inspect and confirm the pending upload browser receipt before verifying its file');
+      const duringShutdown=shutdownDeadline!==undefined;
+      if(duringShutdown && (!discover || typeof acknowledgeShutdown!=='function' || !canVerifyCancelledDelivery(operationId,operation.deliveryOperationId)
+        || !Number.isSafeInteger(shutdownDeadline) || now()>=shutdownDeadline))
+        throw Error('Cancelled delivery verification is unavailable');
       const snapshot=observations.get(observationId);
       if(!snapshot)throw new Error('Observe the authorized file row before verifying');
+      if(duringShutdown){
+        const original=operation.verification.checkpoint.discovery;
+        if(snapshot.dom_epoch.document!==original.document || snapshot.active_tab_ref!==original.active_tab_ref
+          || fingerprint('workflow',snapshot.workflow_ref)!==fingerprint('workflow',original.workflow_ref))
+          throw Error('Original verification browser context changed');
+      }
       if(!discover)observations.assertIssued(observationId,{ref:fileRef});
       const options={operation_id:verificationId,upload_operation_id:operationId,observation_id:observationId,file_ref:fileRef,
         snapshot,artifact:operation.checkpoint.artifact,storage_root_ref:operation.checkpoint.storage_root_ref,
-        expected_build:targetBuild,expected_origin:targetOrigin};
+        expected_build:targetBuild,expected_origin:targetOrigin,...(duringShutdown?{shutdown_verification:true}:{})};
       // Validate exact file identity before allocating any download lease.
       const buildDownload=discover?o=>makeArtifactDiscoveryDownloadCode(o,{download:browserArtifactDownload,reveal:browserArtifactReveal}):makeArtifactDownloadCode;
       buildDownload(options);
       running=true;
       try {
-        const lease=await artifactStore.stageDownload(operation.parameters.artifact_id);
-        const attempt={id:verificationId,signature,lease,action:{action_key:'artifact.verify',revision:'1',capability:'artifact.verify'},
+        if(duringShutdown){await operation.verification.lease.release();signal?.throwIfAborted();}
+        const attempt={id:verificationId,signature,...(duringShutdown?{acknowledgeShutdown,shutdownSignal:signal}:{}),action:{action_key:'artifact.verify',revision:'1',capability:'artifact.verify'},
           parameters:{upload_operation_id:operationId,observation_id:observationId,file_ref:fileRef},checkpoint:{artifact:options.artifact,
             ...(existingFile?{existing_file_check:true}:{}),
-            ...(discover?{discovery:{workflow_ref:snapshot.workflow_ref,document:snapshot.dom_epoch.document,active_tab_ref:snapshot.active_tab_ref}}:{})},deadline:now()+60000};
-        try {signal?.throwIfAborted();await remember(attempt,'download_prepared');signal?.throwIfAborted();}
+            ...(discover?{discovery:{workflow_ref:snapshot.workflow_ref,document:snapshot.dom_epoch.document,active_tab_ref:snapshot.active_tab_ref}}:{})}};
+        const refuse=failure=>({...failed(attempt,failure.code,failure.message,'NOT_APPLIED'),phase:'preconditions',cleanup_complete:true});
+        const storageFailure=downloadDirectory&&await checkDownloadStorage(downloadDirectory);
+        if(storageFailure)return refuse(storageFailure);
+        signal?.throwIfAborted();
+        let lease;
+        try{lease=await artifactStore.stageDownload(operation.parameters.artifact_id);}
+        catch(error){const failure=downloadStorageFailure(error);if(failure)return refuse(failure);throw error;}
+        Object.assign(attempt,{lease,deadline:shutdownDeadline??now()+60000});
+        try {signal?.throwIfAborted();await remember(attempt,'download_prepared');signal?.throwIfAborted();
+          if(duringShutdown&&now()>=attempt.deadline)throw Error('Artifact verification deadline elapsed');}
         catch(error){await lease.release();throw error;}
         let code;
         try {signal?.throwIfAborted();code=buildDownload({...options,download_path:lease.path,deadline_at:attempt.deadline});}
@@ -3980,7 +4473,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         try {
           const dispatched=withBrowserReceipt(`(${code})(page)`,receipt);
           onDispatched?.();
-          raw=await execute(dispatched,{timeout:65000});
+          raw=await execute(dispatched,{timeout:duringShutdown?Math.max(1,shutdownDeadline-now()):65000});
         } catch(error) {
           try{await onRecord({phase:'artifact_download_transport_failed',operation_id:verificationId,
             cause:operationFailureDiagnostic(error,{downloadCause:true,redactor})});}catch{}
@@ -4025,6 +4518,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         operation.deadline=now()+60000;
         await remember(operation,resume?'node_target_resume_prepared':'prepared');signal?.throwIfAborted();
+        if(protectOperation)operation.endProtection??=await protectOperation(operationId);
         operations.set(operation.id,operation);pending=operation;observations.clear();
         const result=await prepareNodeTarget({request:operation.parameters,operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,signal,now});
         // A settled child receipt is needed even after cancellation. Never infer
@@ -4032,7 +4526,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         result.cleanup_complete=!operation.targetPhase?.pending || operation.targetPhase.pending.receipt?.cleanup_complete===true;
         const outcome=nodeTargetOutcome(operation,result);operation.outcome=outcome;operation.cleanupConfirmed=outcome.cleanup_complete;
         try{await remember(operation,'completed',outcome);}catch(error){operation.outcome=failed(operation,'EVIDENCE_WRITE_FAILED',String(error.message));return operation.outcome;}
-        if(result.status!=='AMBIGUOUS'&&operation.cleanupConfirmed)pending=null;
+        if(result.status!=='AMBIGUOUS'&&operation.cleanupConfirmed)settlePending(operation);
         return structuredClone(outcome);
       }finally{running=false;}
     },
@@ -4088,7 +4582,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       checkId(operationId);
       let operation=operations.get(operationId);
       const {handler}=validateNodeApplyRequest(request,nodeApplyHandlers,{fresh:!operation&&!resume});
-      if(typeof nodeApplyDriverFactory!=='function')throw new Error('Local node drivers are not installed');
+      const addOnly=request.mode===NODE_ADD_ONLY_MODE;
+      if(!addOnly&&typeof nodeApplyDriverFactory!=='function')throw new Error('Local node drivers are not installed');
       if(running)throw new Error('Another Dock action is still running');
       const signature=fingerprint('node.apply',{request,handler_revision:handler.revision,...(handler.output_wizard==='separate'?{output_wizard:'separate'}:{})});
       if(auxiliary.has(operationId))throw new Error('Operation ID conflicts with a recovery or UI operation');
@@ -4127,34 +4622,50 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const nodeHistory=()=>[...operations.values()].map((o,sequence)=>({o,sequence})).filter(({o})=>o!==operation&&o.action.capability==='node.apply')
         .map(({o,sequence})=>structuredClone({sequence,request:o.parameters,outcome:o.outcome,cleanup_confirmed:o.cleanupConfirmed,
           source:o.nodeApply?.phases.find(p=>p.phase==='source')?.value?.source,scan_receipt:o.scanReceipt}));
-      let admissionSources=null,admissionFailure=null;
-      if(!operation&&serverDownloads){
+      let admissionSources=null,admissionFailure=null,admissionUncertainty=null;
+      const checkExcelDestination=request.target.type==='exports.excel'&&getStorageBinding()?.document_id===request.document_id;
+      if(!operation&&!addOnly&&(serverDownloads||checkExcelDestination)){
         const proofs=new Map(),deadline=Math.min(admissionDeadline,now()+request.budgets.configure_ms);
         const resolve=async(ref,receipt=scanReceipt)=>{
           if(!proofs.has(ref)){
             // Restore Files before claiming the node gate. Compare the old
             // witness; a new reference from navigation cannot approve drift.
-            const source=serverSources.peek(ref);
-            const located=await runtime.serverDownload({operation_id:randomUUID(),path:source.path},'dock_storage_source',
-              {signal,sourceOperation:operationId,deadlineAt:deadline});
-            if(located.status!=='SUCCEEDED')throw Error('Server source navigation requires inspection before node admission');
-            proofs.set(ref,await inspectServerSource(ref,{signal,deadline}));
+            const source=currentSource(ref);
+            const proof=await runtime.serverDownload({operation_id:randomUUID(),path:source.path},'dock_storage_source',
+              {signal,sourceOperation:operationId,deadlineAt:deadline,consume:state=>serverSources.resolve(ref,{status:'SUCCEEDED',output:state})});
+            proofs.set(ref,proof);
           }
           return serverDownloads.bind(proofs.get(ref),receipt);
         };
         try{
-          const history=nodeHistory();
-          if(request.finish==='execute'&&history.some(e=>e.request.parameters?.source_switch)){
-            const {verifyDeferredTextImportSources}=await import('./text-import-node.mjs');
-            await verifyDeferredTextImportSources(request,history,resolve);
+          if(checkExcelDestination){
+            const proof=await preflightExcelExportDestination(request,async path=>{
+              const result=await runtime.serverDownload({operation_id:randomUUID(),path},null,
+                {signal,sourceOperation:operationId,deadlineAt:deadline,exportDestination:true});
+              return result.status==='SUCCEEDED'?result.output:null;
+            });
+            if(proof)await onRecord({operation_id:operationId,phase:'excel_export_destination_preflight_completed',proof});
           }
-          if(request.parameters.source?.kind==='storage')await resolve(request.parameters.source.server_source_ref);
-          if(['imports.text','imports.excel'].includes(request.target.type)&&request.parameters.source?.kind==='verified_sources')
-            for(const source of request.parameters.source.sources)if(source.kind==='storage')await resolve(source.server_source_ref);
+          if(serverDownloads){
+            const history=nodeHistory();
+            if(request.finish==='execute'&&history.some(e=>e.request.parameters?.source_switch)){
+              const {verifyDeferredTextImportSources}=await import('./text-import-node.mjs');
+              await verifyDeferredTextImportSources(request,history,resolve);
+            }
+            if(request.parameters.source?.kind==='storage')await resolve(request.parameters.source.server_source_ref);
+            if(['imports.text','imports.excel'].includes(request.target.type)&&request.parameters.source?.kind==='verified_sources')
+              for(const source of request.parameters.source.sources)if(source.kind==='storage')await resolve(source.server_source_ref);
+          }
         }catch(error){
-          if(pending||running)throw error;
-          error.nodePhaseRefusal??={phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
-          admissionFailure=error;
+          if(running||pending&&pending.id!==error.storageNavigationOperationId)throw error;
+          if(error.storageNavigationOperationId){
+            // Carry the original gesture ledger into the unresolved source
+            // phase. No second gesture can settle it.
+            admissionUncertainty={error,deadline,child:pending};
+          }else{
+            error.nodePhaseRefusal??={phase:'source',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true};
+            admissionFailure=error;
+          }
         }
         admissionSources=proofs;
       }
@@ -4164,6 +4675,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),
             action:{action_key:'node.apply',capability:'node.apply',revision:request.contract_revision},
             checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline};
+          if(admissionUncertainty?.child){
+            const child=admissionUncertainty.child;
+            operation.lastReceipt=child.lastReceipt;
+            operation.storageAdmissionChild=child;
+            operation.transportUncertain=child.transportUncertain===true;
+          }
           // Private attestation of the existing session gate, including cleanup.
           operation.exclusiveNodeExecution=()=>running===true&&pending===operation;
           operation.nodeTargetAdapter=targetAdapter(operation);
@@ -4171,13 +4688,26 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // Internal node readers return both typed action outcomes and plain
           // native observations. The real bridge accepts typed envelopes only;
           // unwrap their value locally, preserving the driver's original data.
-          const executeNodeScript=async(code,options)=>{
-            const wrapped='async page => {const base={action_key:"node.apply.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"transport",effect_possible:true,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+code+')(page)}};}catch(error){return {...base,status:"FAILED",cleanup_complete:false,output:{},error:{code:"NODE_APPLY_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
-            const response=await execute(wrapped,options);
+          const executeNodeScript=async(code,{fillOperationId,...options}={})=>{
+            const wrap=script=>'async page => {const base={action_key:"node.apply.transport",action_revision:"1",operation_id:'+JSON.stringify(operation.id)+',phase:"transport",effect_possible:true,trace:[]};try{return {...base,status:"SUCCEEDED",error:null,output:{value:await ('+script+')(page)}};}catch(error){return {...base,status:"FAILED",cleanup_complete:false,output:{},error:{code:"NODE_APPLY_TRANSPORT",message:String(error.message).slice(0,500)}};}}';
+            const reference=operation.lastReceipt;
+            if(fillOperationId&&filterConfigure(operation)&&reference?.id===fillOperationId&&reference.action_key==='ui.act'){
+              // The bridge invokes this fallback only when the native guard
+              // stops before calling the gesture. A lost browser reply remains uncertain.
+              const refusal={status:'NOT_APPLIED',action_key:'ui.act',action_revision:'1',operation_id:fillOperationId,
+                phase:'preconditions',effect_possible:false,cleanup_complete:true,output:{},trace:[],
+                error:{code:'LOGINOM_RECONNECT_PENDING',message:'The original Loginom session is still reconnecting. The filter value was not sent.'}};
+              options.onPendingReconnect=wrap(withBrowserReceipt('('+JSON.stringify(refusal)+')',{receipt_namespace:receiptNamespace,
+                receipt_id:reference.id,receipt_signature:reference.signature,operation_id:reference.operation_id}));
+            }
+            const response=await execute(wrap(code),options);
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             return response.output.value;
           };
-          operation.nodeApplyDrivers=nodeApplyDriverFactory({operation,execute:executeNodeScript,onRecord,now,artifactStore,scanReceipt,
+          operation.nodeApplyDrivers=addOnly?{
+            verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
+            verifyContinuation:async state=>state.target_reconciled===true,
+          }:nodeApplyDriverFactory({operation,execute:executeNodeScript,onRecord,now,artifactStore,scanReceipt,
             resolveStorageSource:async(ref,receipt=scanReceipt)=>{
               const source=admissionSources?.get(ref)??await inspectServerSource(ref,{signal,deadline:operation.deadline});
               return serverDownloads?serverDownloads.bind(source,receipt):source;
@@ -4223,7 +4753,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             verifiedUploads:()=>[...operations.values()].filter(o=>o.action.capability==='artifact.upload'
               && o.outcome?.status==='SUCCEEDED'&&o.cleanupConfirmed===true)
               .map(o=>structuredClone({operation_id:o.id,artifact:o.checkpoint.artifact,outcome:o.outcome}))});
-          for(const name of ['verifySource','mapPorts','openWizard','finish','waitExecution','readOutput','verifyContinuation'])
+          for(const name of addOnly?[]:['verifySource','mapPorts','openWizard','finish','waitExecution','readOutput','verifyContinuation'])
             if(typeof operation.nodeApplyDrivers?.[name]!=='function')throw new Error('Local node driver missing: '+name);
           // Reuse the accepted graph driver directly, under this operation ID.
           const originalContinuation=operation.nodeApplyDrivers.verifyContinuation;
@@ -4296,7 +4826,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 }}:{})});
             }finally{operation.deadline=overallDeadline;}
             if(result.status!=='SUCCEEDED'){
-              const error=new Error(result.error??'Node target is not verified');
+              const error=Object.assign(new Error(result.error??'Node target is not verified'),{code:result.error_code});
               if(result.status==='FAILED'&&result.cleanup_complete===true&&operation.targetPhase?.move_mismatch&&!operation.targetPhase.pending)
                 error.nodePhaseRefusal={phase:'target',status:'FAILED',effect_possible:true,cleanup_complete:true,
                   settings_unchanged:true,verification:'node_move_position_mismatch'};
@@ -4322,11 +4852,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
               node:result.node.ref,target:result};
           }};
         }
-        await remember(operation,resume?'node_apply_resume_prepared':'prepared');signal?.throwIfAborted();
+        await remember(operation,resume?'node_apply_resume_prepared':'prepared');
+        if(!admissionUncertainty)signal?.throwIfAborted();
+        if(protectOperation)operation.endProtection??=await protectOperation(operationId);
         operations.set(operation.id,operation);pending=operation;observations.clear();
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
-          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline});}
+          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
+          nextReceiptSequence:receiptSequence?.next});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
           // A reused ID must never silently acquire a different request.
@@ -4350,7 +4883,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             error:{code:'EVIDENCE_WRITE_FAILED',message:String(error.message).slice(0,1000)}});
           return structuredClone(operation.outcome);
         }
-        if(result.status!=='AMBIGUOUS'&&operation.cleanupConfirmed)pending=null;
+        if(result.status!=='AMBIGUOUS'&&operation.cleanupConfirmed)settlePending(operation);
         // T4: an unconfirmed export download is offered to browser recovery first;
         // the plain save-and-report continuation stays available as the alternative.
         const exported=exportRecoveryTrigger(operation);
@@ -4409,6 +4942,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         await remember(operation, 'prepared');
         signal?.throwIfAborted();
         if (deadlineAt !== undefined && now() >= operation.deadline) throw new Error('Action parent deadline expired before mutation');
+        if(protectOperation&&['package.save_as','package.save_checkpoint'].includes(actionKey)){
+          operation.endProtection=await protectOperation(operation.id);
+          if(signal?.aborted||now()>=operation.deadline){
+            operation.endProtection();
+            signal?.throwIfAborted();
+            throw Error('Save deadline expired before mutation');
+          }
+        }
         operations.set(operation.id, operation);
         pending = operation;
         observations.clear();
@@ -4428,7 +4969,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation.outcome = failed(operation, 'EVIDENCE_WRITE_FAILED', String(error?.message ?? error).slice(0, 1000));
           return operation.outcome;
         }
-        if (outcome.status !== 'AMBIGUOUS' && operation.cleanupConfirmed) pending = null;
+        if (outcome.status !== 'AMBIGUOUS' && operation.cleanupConfirmed) settlePending(operation);
         return outcome;
       } finally { running = false; }
     },
@@ -4454,12 +4995,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','waitNodeApply']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','waitNodeApply']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{
       if((storageNavigating||serverDownloads?.unsettled)&&!['serverDownload','cleanupServerCache'].includes(name)){
         const error=Error('Server download retains the browser; use download status/wait/cancel');
+        if(value.constructor.name==='AsyncFunction')return Promise.reject(error);throw error;
+      }
+      if(pending?.storageDownloadNavigation&&!['serverDownload','cleanupServerCache','inspect','observe','recover'].includes(name)){
+        const error=Error('Inspect and resolve the pending download navigation before further Dock actions');
         if(value.constructor.name==='AsyncFunction')return Promise.reject(error);throw error;
       }
       if(leased&&!readOnly.has(name)){const error=Error('Browser recovery holds the page; finish or stop it before further Dock actions');
@@ -4471,16 +5016,64 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return value(...args);
     }]));
   return Object.freeze({...exposed,...browserRecoveryApi,
+    nodeFeedFacts:id=>{
+      const verificationRequest=nodeJobs.verificationRequest(id);
+      const state=operations.get(id)?.nodeApply;
+      const observed=state?.phases.find(phase=>phase.phase==='target')?.value?.target?.node;
+      if(!observed||observed.ref?.node_id!==state.node?.node_id)return {verificationRequest};
+      const finish=state.phases.find(phase=>phase.phase==='finish')?.value;
+      const label=finish?.node_label??observed.label;
+      const request=state.request;
+      const kind=request.mode===NODE_READ_MODE?'read':request.mode==='add_only'?'add':request.finish==='execute'
+        ?observed.type?.startsWith('exports.')?'export':'execute'
+        :request.finish==='done'?'configure':undefined;
+      return {node:{ref:observed.ref,label,type:observed.type},kind,verificationRequest,
+        launchedExecutionId:finish?.mode==='execute'?finish.execution_id:undefined,
+        executionWindow:receiptSequence&&{runtimeId:receiptSequence.id,documentId:observed.ref.document_id,
+          startSequence:state.execution_started,confirmedSequence:state.execution_confirmed}};
+    },
     // Host lifecycle cleanup must bypass the user mutation facade. A retained
     // node/recovery gate still blocks package cleanup; it cannot block draining
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
+    stepReceipt:id=>operations.get(id)?.outcome,
+    stepCheckBusy:()=>!!(running||nodeJobs.busy||leased||storageNavigating||serverDownloads?.unsettled||delivery.unsettled||sourceReads.unsettled),
+    async settleUnappliedStep(id,graph,{signal,deadline}){
+      const operation=pending;
+      if(operation?.id!==id||running||nodeJobs.busy||operation.transportUncertain)return false;
+      const target=operation.targetPhase,effect=target?.pending,state=operation.nodeApply;
+      if(!effect||target.receipts.length||state&&(state.pending?.phase!=='target'||state.phases.some(p=>p.effect_possible!==false))
+        ||!sameDomainGraph(effect.before,graph))return false;
+      // Inspect the exact native receipt. An equal graph alone cannot disprove a write.
+      running=true;
+      try{
+        const result=await operation.nodeTargetAdapter.reconcile(effect,graph,deadline,signal);
+        const receipt=normalizeGraphRefusal(effect,result?.receipt);
+        if(result?.completed!==true||result.cleanup_complete!==true||receipt?.status!=='NOT_APPLIED'
+          ||receipt.effect_possible!==false)return false;
+        const request=state?validateNodeApplyRequest(state.request,nodeApplyHandlers).graph:operation.parameters;
+        const after=await operation.nodeTargetAdapter.observe(request,deadline,signal);
+        signal?.throwIfAborted();
+        if(!after.interaction_ready||!sameDomainGraph(graph,after))return false;
+        const outcome={...operation.outcome,status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,phase:'checked',
+          error:{code:'NODE_WRITE_NOT_APPLIED',message:'The original graph gesture was confirmed not applied.'}};
+        if(state)outcome.output={...outcome.output,status:outcome.status,effect_possible:false,cleanup_complete:true,pending_phase:null,error:outcome.error};
+        await remember(operation,'reconciled_without_effect',outcome);
+        target.pending=null;target.effect_possible=false;target.last_graph=after;
+        if(state)Object.assign(state,{pending:null,effect_possible:false,cleanup_complete:true,result:outcome.output});
+        operation.outcome=outcome;operation.cleanupConfirmed=true;
+        if(nodeJobs.has(id))nodeJobs.settle(id,outcome);
+        settlePending(operation);
+        return true;
+      }finally{running=false;}
+    },
     cleanupServerCache:runtime.cleanupServerCache,
     // Retained ambiguous jobs are active recovery work even while no worker is
     // running. Keep the same host lease so the next model turn can use the
     // explicitly bounded status/resume tools instead of dead-ending in global
     // recovery mode.
     hasActiveWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
+    knowsWriteOperation: id => operations.has(id) || auxiliary.has(id) || nodeJobs.has(id),
     hasUnsettledWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     deliverArtifact:(request,options)=>delivery.deliver(request,options),
     deliverPackageArtifact:(request,options)=>delivery.deliver(request,{...options,packageUpload:true}),
@@ -4488,5 +5081,5 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     artifactDeliveryStatus:id=>delivery.status(id),
     cancelArtifactDelivery:id=>delivery.cancel(id),
     cancelArtifactDeliveries:()=>delivery.interrupt(),
-    closeArtifactDeliveries:()=>delivery.close()});
+    closeArtifactDeliveries:options=>delivery.close(options)});
 }

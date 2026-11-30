@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
@@ -578,23 +578,11 @@ describe("loginom local file admission (B2.5a)", () => {
         const tools = names.map((name) => sent.match(new RegExp(String.raw`${name}\. Use (\w+)`))?.[1])
         expect(tools).toEqual(["loginom_file_admit", "loginom_file_admit", "loginom_file_profile", undefined])
         expect(sent).toContain("No file bytes are included in this message.")
-        // The guidance is a separate synthetic message without a description (the timeline does not show it); the
-        // user's own message keeps its text.
         const history = yield* Effect.promise(() => test.plugin.session.context({ sessionID }))
         const user = history.find((message) => message.type === "user")
-        const synthetic = history.filter((message) => message.type === "synthetic")
         expect(user?.type === "user" ? user.text : undefined).toBe(script({ text: "attached" }))
-        // The harness builds its own `localFiles` beside the product plugin's, so its hook adds the same message too.
-        expect(synthetic.length).toBeGreaterThan(0)
-        expect(synthetic.every((message) => message.type === "synthetic" && message.description === undefined)).toBe(
-          true,
-        )
-        expect(new Set(synthetic.map((message) => (message.type === "synthetic" ? message.text : ""))).size).toBe(1)
-        const hidden = synthetic[0].type === "synthetic" ? synthetic[0].text : ""
-        expect(hidden).toContain("loginom_file_admit")
-        expect(hidden).toContain("loginom_file_profile")
-        // The model gets it; the user's message does not.
-        expect(sent).toContain("Attached local data reference")
+        expect(history.filter((message) => message.type === "synthetic")).toEqual([])
+        expect(sent.match(/Attached local data reference/g)).toHaveLength(3)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -1067,6 +1055,42 @@ describe("loginom local file admission (B2.5a)", () => {
         expect(JSON.stringify(grantedRequests[1].messages)).not.toContain("LOGINOM_SCOPE_DENIED")
         for (const sessionID of [plain, docs]) expect(test.asked(sessionID)).toEqual([])
         expect(test.asked(granted)).toEqual(["loginom_file_admit", "read"])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a task reads its delivered prompt a fixed number of times however many files it admits",
+    () =>
+      Effect.gen(function* () {
+        yield* preparedDock
+        const test = yield* boot
+        using activePrompt = spyOn(test.sessions, "activePrompt")
+        const run = (count: number) =>
+          Effect.gen(function* () {
+            const sessionID = yield* test.create()
+            const paths = Array.from({ length: count }, (_, index) => `${sessionID}-${index}.csv`)
+            yield* Effect.promise(() =>
+              Promise.all(paths.map((file) => Bun.write(path.join(test.dir, file), "amount\n10\n"))),
+            )
+            yield* test.wizard(
+              sessionID,
+              "loginom-automation",
+              script(...paths.map((path) => ({ tool: "loginom_file_admit", input: { path } })), { text: "end" }),
+            )
+            const requests = yield* test.requests(sessionID)
+            expect(requests).toHaveLength(count + 1)
+            expect(test.asked(sessionID).filter((action) => action === "loginom_file_admit")).toHaveLength(count)
+            expect(JSON.stringify(requests.at(-1)?.messages)).toContain("artifact-")
+            return activePrompt.mock.calls.filter(([id]) => id === sessionID).length
+          })
+        // Each step prepares its tools and checks its call, and each admission binds the task. The first step reads the
+        // prompt; the execution's start and the two inbox events of its delivery may each drop that read once more.
+        const short = yield* run(2)
+        const long = yield* run(12)
+        expect(short).toBeGreaterThan(0)
+        expect(short).toBeLessThanOrEqual(4)
+        expect(long).toBeLessThanOrEqual(4)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

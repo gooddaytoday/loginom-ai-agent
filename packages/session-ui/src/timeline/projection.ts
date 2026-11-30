@@ -1,3 +1,6 @@
+import type { ToolSeparation } from "../context/data"
+import { currentToolMetadata } from "../message/current-tool-state"
+import { collapseToolGroups, toolGroupSummary } from "../message/tool-group"
 import type {
   ModelRef,
   SessionMessageAssistant,
@@ -92,6 +95,7 @@ export type TimelineProjectionInput = {
   pendingInputIDs?: ReadonlySet<string>
   queuedCompactionIDs?: readonly string[]
   turnDiffs?: boolean
+  toolSeparate?: ToolSeparation
   previousRows?: TimelineRow.TimelineRow[]
 }
 
@@ -109,6 +113,7 @@ export function createTimelineProjection(input: TimelineProjectionInput) {
     input.timelineDetail,
     input.queuedCompactionIDs,
     input.turnDiffs,
+    input.toolSeparate,
   )
 
   const rows = reuseTimelineRows(input.previousRows, projection.rows)
@@ -150,6 +155,7 @@ export function createReactiveTimelineProjection(input: {
   queuedCompactionIDs?: Accessor<readonly string[]>
   /** Summarize each finished turn's changed files after it. */
   turnDiffs?: Accessor<boolean>
+  toolSeparate?: Accessor<ToolSeparation | undefined>
 }) {
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
@@ -196,6 +202,7 @@ export function createReactiveTimelineProjection(input: {
       input.timelineDetail?.(),
       input.queuedCompactionIDs?.(),
       input.turnDiffs?.(),
+      input.toolSeparate?.(),
     ),
   )
 
@@ -271,6 +278,7 @@ export namespace Timeline {
     detail?: TimelineDetail,
     queuedCompactionIDs: readonly string[] = [],
     turnDiffs = false,
+    toolSeparate?: ToolSeparation,
   ) {
     type Turn = {
       id: string
@@ -463,6 +471,7 @@ export namespace Timeline {
           visible,
           detail,
           commentary,
+          toolSeparate,
         )
       }),
     ]
@@ -521,6 +530,7 @@ export namespace Timeline {
     isRenderable = renderable,
     detail?: TimelineDetail,
     commentary: ReadonlySet<Content> = new Set(),
+    toolSeparate?: ToolSeparation,
   ) {
     const rows: TimelineRow.TimelineRow[] = []
     const assistantMessages = entries.flatMap((entry) => (entry.type === "assistant" ? [entry.message] : []))
@@ -555,22 +565,25 @@ export namespace Timeline {
       const before = interruptedAt < 0 ? refs : refs.filter((ref) => ref.messageIndex <= interruptedAt)
       const after = interruptedAt < 0 ? [] : refs.filter((ref) => ref.messageIndex > interruptedAt)
 
-      const appendGroups = (items: typeof refs) => {
+      const appendGroups = (refsToGroup: typeof refs) => {
+        const items = collapseToolGroups(refsToGroup)
         let offset = 0
-        groupContent(items, shellToolDefaultOpen, editToolDefaultOpen, commentary, detail).forEach((group) => {
-          const tool = group.type !== "part" || items[offset]?.content.type !== "text"
-          offset += group.type === "part" ? 1 : group.refs.length
-          rows.push(
-            new TimelineRow.AssistantPart({
-              userMessageID: turnID,
-              group,
-              previousAssistantPart: assistantGroupIndex > 0,
-              spacing: assistantGroupIndex > 0 ? (previousAssistantTool && tool ? "tool" : "content") : undefined,
-            }),
-          )
-          assistantGroupIndex += 1
-          previousAssistantTool = tool
-        })
+        groupContent(items, shellToolDefaultOpen, editToolDefaultOpen, commentary, detail, toolSeparate).forEach(
+          (group) => {
+            const tool = group.type !== "part" || items[offset]?.content.type !== "text"
+            offset += group.type === "part" ? 1 : group.refs.length
+            rows.push(
+              new TimelineRow.AssistantPart({
+                userMessageID: turnID,
+                group,
+                previousAssistantPart: assistantGroupIndex > 0,
+                spacing: assistantGroupIndex > 0 ? (previousAssistantTool && tool ? "tool" : "content") : undefined,
+              }),
+            )
+            assistantGroupIndex += 1
+            previousAssistantTool = tool
+          },
+        )
       }
 
       appendGroups(before)
@@ -995,6 +1008,7 @@ function groupContent(
   editToolDefaultOpen: boolean,
   commentary: ReadonlySet<Content>,
   detail?: TimelineDetail,
+  toolSeparate?: ToolSeparation,
 ): PartGroup[] {
   const groups: PartGroup[] = []
   let adjacent: { type: "context" | "file" | "read"; refs: PartRef[]; tools: boolean } | undefined
@@ -1026,14 +1040,19 @@ function groupContent(
   }
 
   items.forEach((item) => {
-    const type = contentGroupType(
-      item.content,
-      shellToolDefaultOpen,
-      editToolDefaultOpen,
-      adjacent?.type === "context" && adjacent.tools,
-      commentary,
-      detail,
-    )
+    const summary = item.content.type === "tool" && toolGroupSummary(currentToolMetadata(item.content))
+
+    const type = summary
+      ? undefined
+      : contentGroupType(
+          item.content,
+          shellToolDefaultOpen,
+          editToolDefaultOpen,
+          adjacent?.type === "context" && adjacent.tools,
+          commentary,
+          detail,
+          toolSeparate,
+        )
 
     if (type) {
       if (adjacent?.type !== type) flush()
@@ -1063,8 +1082,13 @@ function contentGroupType(
   hasContextGroup: boolean,
   commentary: ReadonlySet<Content>,
   detail?: TimelineDetail,
+  toolSeparate?: ToolSeparation,
 ) {
-  if (content.type === "tool") return toolGroupType(content, shellExpanded, editExpanded, hasContextGroup, detail)
+  if (content.type === "tool") {
+    if (toolSeparate?.has(content.name, content.state.status, currentToolMetadata(content))) return undefined
+
+    return toolGroupType(content, shellExpanded, editExpanded, hasContextGroup, detail)
+  }
 
   if (content.type === "text") return commentary.has(content) ? "context" : undefined
 

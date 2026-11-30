@@ -1,5 +1,6 @@
+import type { ToolSeparation } from "../context/data"
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
-import { currentToolFailed, currentToolGroupedRead, currentToolInput } from "../message/current-tool-state"
+import { currentToolFailed, currentToolGroupedRead, currentToolInput, currentToolMetadata } from "../message/current-tool-state"
 import { timelineNoticeRequired, type TimelineDetail, type TimelinePlacement } from "../timeline/detail"
 import { isInterruptedError } from "../timeline/turn-phase-machine"
 import { Predicate } from "effect"
@@ -92,7 +93,10 @@ export function toolFailed(tool: SessionMessageAssistantTool) {
 export function toolStopped(tool: SessionMessageAssistantTool) {
   if (tool.state.status !== "error") return false
 
-  return isInterruptedError(tool.state.error) || tool.state.error.message === "Command cancelled"
+  return (
+    isInterruptedError(tool.state.error) ||
+    (tool.state.error.message === "Command cancelled" && toolRule(tool).name === "shell")
+  )
 }
 
 /** Whether a part of an assistant message shows. A failure shows only where its category does. */
@@ -127,10 +131,19 @@ export function textShows(content: Exclude<Content, { type: "tool" }>) {
  * - `read`: files read one after another, where reads stand on their own.
  * - `file`: a file's changes, as a card.
  */
-export function contentGroup(detail: TimelineDetail, content: Content, commentary: ReadonlySet<Content>) {
+export function contentGroup(
+  detail: TimelineDetail,
+  content: Content,
+  commentary: ReadonlySet<Content>,
+  toolSeparate?: ToolSeparation,
+) {
   if (content.type === "text") return commentary.has(content) ? ("context" as const) : undefined
 
   if (content.type === "reasoning") return detail.thinking.placement === "grouped" ? ("context" as const) : undefined
+
+  if (toolSeparate?.has(content.name, content.state.status, currentToolMetadata(content), toolStopped(content)))
+    return undefined
+
   const rule = toolRule(content)
 
   // Starting work that runs on is an action like any other, so it joins the activity group where its setting groups

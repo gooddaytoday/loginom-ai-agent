@@ -1,13 +1,109 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
+import type { FormAnswer, FormInfo } from "@opencode/client/promise"
 import type { Schema } from "effect"
+import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
 import { Registry, type Catalog, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
 import type { Desktop, Layout, Locale, StorageScope, StoreOptions } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
+
+/** Host capabilities for a built-in form in the provider dialog. */
+export interface ProviderSetupProps {
+  /** Client for the server whose provider profile the form edits. */
+  readonly client: OpenCodeClient
+  /** Location where the dialog was opened, or the server's default Location. */
+  readonly location: RpcCallOptions["location"]
+  /** Refreshes the catalog and selects a model after the form saves a provider. */
+  readonly onConnected: (
+    providerID: string,
+    models: readonly string[],
+    selected: string,
+    signal: AbortSignal,
+  ) => Promise<void>
+}
+
+/** A form that connects a provider not yet present in the integration catalog. */
+export interface ProviderSetup {
+  /** Stable identifier for the setup action. */
+  readonly id: string
+  /** Localized label for the action and dialog. */
+  readonly title: string
+  /** Reports whether to list this action first, initially and on changes until the dialog aborts the signal. */
+  readonly preferFirst?: (
+    client: () => OpenCodeClient,
+    directory: string | undefined,
+    signal: AbortSignal,
+    report: (first: boolean) => void,
+    listen: (handler: (event: OpenCodeEvent) => void) => VoidFunction,
+  ) => Promise<void>
+  /** Identifies configured providers to place alongside the action in Settings. */
+  readonly matchesProvider?: (id: string) => boolean
+  /** Removal action for providers that own a profile entry rather than just a credential. */
+  readonly removal?: {
+    /** Localized label for the removal button. */
+    readonly title: string
+    /** Runs confirmation and removal, returning true only when the server confirmed it. */
+    readonly run: (
+      client: OpenCodeClient,
+      provider: {
+        /** ID sent to the server. */
+        readonly id: string
+        /** Name shown in confirmation. */
+        readonly name: string
+      },
+      directory: string | undefined,
+      signal: AbortSignal,
+    ) => Promise<boolean>
+  }
+  /** Renders the form inside the host's provider dialog. */
+  readonly render: (props: ProviderSetupProps) => JSX.Element
+}
+
+/** Setup actions contributed by the app's built-in plugins. */
+export const BuiltinProviderSetup = Registry.define<ProviderSetup>("builtin-provider-setup")
+
+type BuiltinDeepLink = { readonly channel: string; readonly data: typeof Schema.Json.Type }
+
+type DeepLinkListener = (data: BuiltinDeepLink["data"]) => void
+
+const deepLinkListeners = new Map<string, DeepLinkListener>()
+
+const pendingDeepLinks = new Map<string, BuiltinDeepLink["data"]>()
+
+/**
+ * Delivers opaque data in this Desktop renderer, retaining only the latest payload on an unsubscribed channel.
+ * @param link - The destination channel and its JSON payload.
+ */
+export function deliverBuiltinDeepLink(link: BuiltinDeepLink) {
+  const listener = deepLinkListeners.get(link.channel)
+
+  if (listener) return listener(link.data)
+
+  pendingDeepLinks.set(link.channel, link.data)
+}
+
+/**
+ * Consumes a built-in channel's latest buffered link, then every live link.
+ * @param channel - The channel the built-in owns.
+ * @param listener - Decodes and handles each payload.
+ * @returns Stops listening; later arrivals are buffered again.
+ */
+export function subscribeBuiltinDeepLinks(channel: string, listener: DeepLinkListener) {
+  deepLinkListeners.set(channel, listener)
+  const pending = pendingDeepLinks.get(channel)
+
+  pendingDeepLinks.delete(channel)
+
+  if (pending !== undefined) listener(pending)
+
+  return () => {
+    if (deepLinkListeners.get(channel) === listener) deepLinkListeners.delete(channel)
+  }
+}
 
 /**
  * Runs fn when the main thread is idle (a short timeout where requestIdleCallback is missing, e.g. Safari). Load lazy
@@ -33,6 +129,108 @@ export function onIdle(fn: () => void) {
 
   return () => clearTimeout(id)
 }
+
+/** The live state and display options of a tool call in the timeline. */
+export interface ToolRendererProps {
+  /** The exact tool name in the transcript, even when the renderer registered a prefix. */
+  readonly tool: string
+  /** The registered display title, which can follow the window's locale. */
+  readonly title: string
+  /** The tool's input fields, including partial input while streaming. */
+  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- A renderer decodes the input for its own tool.
+  readonly input: Readonly<Record<string, unknown>>
+  /** Tool-specific data attached to this call. */
+  // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- A renderer decodes the metadata for its own tool.
+  readonly metadata: Readonly<Record<string, unknown>>
+  /** The call's current status. */
+  readonly status?: string
+  /** Whether the timeline identified the call as stopped. Omitted when the timeline does not report stops. */
+  readonly stopped?: boolean
+  /** The output text, once available. */
+  readonly output?: string
+  /** Whether disclosure starts open. */
+  readonly defaultOpen?: boolean
+  /** The current disclosure state, if controlled by the timeline. */
+  readonly open?: boolean
+  /** Saves the user's disclosure choice in the timeline. */
+  readonly onOpenChange?: (open: boolean) => void
+}
+
+/** A built-in plugin's renderer for one tool it owns. */
+export interface ToolRenderer {
+  /**
+   * The exact tool name, or a namespace prefix ending in `*`. Native names are reserved.
+   * The timeline picks an eligible exact renderer first, then the longest eligible matching prefix.
+   */
+  readonly tool: string
+  /** A display title. Use a getter for a localized title. */
+  readonly title: string
+  /** Keep visible calls on their own rows, even when tool activity is grouped. */
+  readonly separate?: boolean
+  /**
+   * Restricts this renderer to calls with matching data. Other calls use the usual renderer and grouping.
+   * @param status - The call's current status.
+   * @param metadata - The call's current metadata.
+   * @param stopped - Whether the timeline identified the call as stopped, if available.
+   */
+  matches?(status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"], stopped?: boolean): boolean
+  /**
+   * Return true when the call metadata can explain a failure. The timeline otherwise uses its standard error card.
+   * @param metadata - The metadata recorded on the failed tool call.
+   */
+  handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
+  /**
+   * Draws a call under the plugin context. The host shows its tool error card if this throws.
+   * @param props - Live call data and the timeline's display options.
+   */
+  render(props: ToolRendererProps): JSX.Element
+}
+
+/**
+ * The tool renderer registry for built-in plugins. Register once in setup; unloading the plugin withdraws the item.
+ * @example
+ * ```ts
+ * ctx.add(ToolRenderer, { tool: "example_action", title: ctx.t("action"), separate: true, render })
+ * ```
+ */
+export const ToolRenderer = Registry.define<ToolRenderer>("tool.renderer")
+
+/** Live question data and the host's draft and reply controls. */
+export interface QuestionRendererProps {
+  /** The open question and its server metadata. */
+  readonly request: FormInfo
+  /** Whether the host is settling a submitted reply. */
+  readonly busy: boolean
+  /** Text saved for this question while it remains open, including across dock remounts. */
+  readonly draft: string
+  /**
+   * Updates the saved text.
+   * @param text - The current text in the renderer's input.
+   */
+  setDraft(text: string): void
+  /**
+   * Submits the answer through the host's form controller.
+   * @param answer - The answer keyed by form field.
+   */
+  reply(answer: FormAnswer): void
+}
+
+/** A built-in plugin's renderer for questions it recognizes. */
+export interface QuestionRenderer {
+  /**
+   * Selects questions this plugin renders.
+   * @param request - The open question as published by the server.
+   */
+  matches(request: FormInfo): boolean
+  /**
+   * Draws the question in the composer dock.
+   * @param props - Live question data and the host's draft and reply controls.
+   */
+  render(props: QuestionRendererProps): JSX.Element
+}
+
+/** The registry of question renderers supplied by built-in plugins. */
+export const QuestionRenderer = Registry.define<QuestionRenderer>("question.renderer")
 
 /** A `Command` with the fields only built-ins set. */
 export interface BuiltinCommand extends Command {
@@ -96,8 +294,77 @@ export interface BuiltinPanel extends Panel {
  */
 export const BuiltinPanel = Registry.define<BuiltinPanel>("panel")
 
+/** A top-level page at `/page/<plugin>/<id>`. */
+export interface Page {
+  /** Nonempty page id within this plugin, used as a route segment. */
+  readonly id: string
+  /** Label shown in app navigation. */
+  readonly title: string
+  /** Lists the page in app navigation, lowest `order` first. */
+  readonly nav?: {
+    /** Sort position in app navigation; defaults to zero. */
+    readonly order?: number
+  }
+  /** Renders the page inside the plugin's contribution boundary. */
+  render(): JSX.Element
+}
+
+/**
+ * The registry of top-level pages contributed by built-in plugins.
+ *
+ * @example
+ * ```ts
+ * ctx.add(Page, { id: "overview", title: ctx.t("overview"), nav: {}, render: () => <Overview /> })
+ * ```
+ */
+export const Page = Registry.define<Page>("page")
+
+/** The current composer and navigation available to an attachment menu entry. */
+export interface ComposerAddInput {
+  /** Opaque identity of this composer draft, stable across editor remounts and suitable as a WeakMap key. */
+  readonly draft: object
+  /**
+   * Opens a registered page of the same plugin.
+   *
+   * @param id - ID of the contributed page.
+   */
+  openPage(id: string): void
+}
+
+/** An entry supplied by a built-in plugin to the composer attachment menu. */
+export interface ComposerAddItem {
+  /** Label shown in the menu. */
+  readonly title: string
+  /** Optional icon shown beside the label. */
+  readonly icon?: IconName
+  /**
+   * Runs when the user picks the entry.
+   *
+   * @param input - The draft and its page navigation.
+   */
+  run(input: ComposerAddInput): void
+  /**
+   * Renders draft-specific content above the composer.
+   *
+   * @param input - The same draft and navigation passed to the menu action.
+   */
+  renderSelection?(input: ComposerAddInput): JSX.Element
+}
+
+/**
+ * The registry of additional composer attachment menu entries for built-in plugins.
+ *
+ * @example
+ * ```ts
+ * ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
+ * ```
+ */
+export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
+
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** Actions beside the session location on narrow screens, while the conversation is visible. */
+  readonly "session.header.mobile": Pick<SlotMap["session.header"], "session" | "screen">
   /** Items after Copy branch name in the branch submenu. Only rendered for a named branch with an owning screen. */
   readonly "session.location.branch.menu": SlotMap["session.location.menu"]
   /** Items after the host's copy and reveal actions in the session directory's path submenu. Requires an owning screen. */
@@ -111,6 +378,31 @@ export interface BuiltinSlotMap extends SlotMap {
     readonly label: string
     /** The location icon: monitor for the local repository, worktree for a worktree. */
     readonly icon: IconName
+  }
+  /** Replaces the wordmark above the draft composer. */
+  readonly "session.new.heading": Record<string, never>
+  /** Replaces the empty normal-mode draft hint. */
+  readonly "session.new.composer.placeholder": Record<string, never>
+  /** Replaces the project picker's label and moves the picker into the composer toolbar. */
+  readonly "session.new.composer.project": {
+    /** Display name of the selected project. */
+    readonly project: string
+  }
+  /** Items at the end of the draft composer's Add menu. Render rows with `Ui.MenuItem`. */
+  readonly "session.new.composer.add.menu": Record<string, never>
+  /** Content below the draft composer and its location controls. */
+  readonly "session.new.below": {
+    /**
+     * Prefills the draft and tags its origin without submitting it.
+     * @param text - The replacement text, leaving attachments in place.
+     * @param origin - A plugin-prefixed identifier for the source of the text.
+     */
+    insertPrompt(text: string, origin: string): void
+    /**
+     * Listen for successful promotion of this draft. Returns a function that unregisters the listener.
+     * @param listener - Receives the origin captured at submit time, if any.
+     */
+    onStarted(listener: (origin: string | undefined) => void): () => void
   }
 }
 
@@ -289,6 +581,20 @@ export interface BuiltinLocale extends Locale {
   setDirection(direction: "ltr" | "rtl"): void
 }
 
+/** Shortcuts to the app's persisted timeline detail presets. */
+export interface BuiltinTimeline {
+  /**
+   * The effective two-mode display preference. Detailed and Everything expand details
+   * and other presets and custom settings use compact renderer details.
+   */
+  detail(): "compact" | "detailed"
+  /**
+   * Sets the app's shared timeline preset for all sessions, persisted by the app.
+   * @param mode - Compact or Detailed, as offered by the app's settings.
+   */
+  setDetail(mode: "compact" | "detailed"): void
+}
+
 /** The window context as the app's host builds it for every plugin, with the members only built-ins use. */
 export interface BuiltinContext extends Context {
   /** Desktop-only abilities, `forceFocus` included; undefined on the web. */
@@ -297,8 +603,26 @@ export interface BuiltinContext extends Context {
   readonly locale: BuiltinLocale
   /** The session layout, with `command`. */
   readonly layout: BuiltinLayout
+  /** The app's route, with navigation to a built-in plugin's pages. */
+  readonly router: Context["router"] & {
+    /**
+     * Opens a top-level page contributed by the calling plugin. Waits for the app interface to mount.
+     *
+     * @param id - The page's id within the plugin, as registered with `Page`.
+     */
+    openPage(id: string): void
+  }
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage
+  /**
+   * The current timeline detail preset. Use the app's saved setting for plugin tool details.
+   * @example
+   * ```ts
+   * const timeline = builtinContext(ctx).timeline
+   * timeline.setDetail(timeline.detail() === "compact" ? "detailed" : "compact")
+   * ```
+   */
+  readonly timeline: BuiltinTimeline
 }
 
 /**
@@ -314,8 +638,7 @@ export interface BuiltinContext extends Context {
  * ```
  */
 export function builtinContext(ctx: Context): BuiltinContext {
-  // SAFETY: the app's window host builds every context as a `BuiltinContext` (its HostApi factories are typed by it),
-  // and built-ins run only in that host.
+  // SAFETY: the app's window host attaches the built-in APIs to the built-in plugins that call this helper.
   return ctx as BuiltinContext
 }
 

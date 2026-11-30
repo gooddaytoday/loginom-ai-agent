@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { withBrowserReceipt, makeCapabilityCode } from './executor.mjs';
 import { NODE_TYPES, NODE_POSITION_MIN } from './node-contracts.mjs';
 import {activatePreparedWorkflow,needsPreparedWorkflowActivation} from './node-workflow-activation.mjs';
+import {bindAddOnlyDrop,readAddOnlyDrop,settleAddOnlyDrop} from './node-add-only-window.mjs';
 import {exportPaletteScroll} from './text-export-palette.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
@@ -14,7 +15,8 @@ export async function readGraph(page, task) {
   const finishes=[...(page[Symbol.for('loginom-dock.operation-receipts.v1')]?.values()??[])]
     .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
-  return page.evaluate(({ request, types, origin, build, read_bindings=false, finishes }) => {
+  return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
+    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, reopened }) => {
     const fail = message => { throw new Error(message); };
     const preparation = globalThis.__loginomDockPreparationV1;
     if (location.origin !== origin || globalThis.bg?.app?.Version !== build || preparation?.document !== document
@@ -23,11 +25,13 @@ export async function readGraph(page, task) {
     const exact = value => document.querySelectorAll('[data-tid=' + JSON.stringify(value) + ']');
     const active = exact(request.workflow_ref.tab_tid);
     if (!record || active.length !== 1 || active[0] !== record.tab || !active[0].classList.contains('x-tab-active')) fail('Prepared workflow changed');
+    const visible = e => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden';
+    const blocked = selector => [...document.querySelectorAll(selector)].some(visible);
+    // An embedded wizard has its own breadcrumbs in the original tab.
+    if (window_blocker_selector && blocked(window_blocker_selector)) fail('Graph is blocked by a native window');
     const crumbs = [...document.querySelectorAll('[data-tid^=' + JSON.stringify(request.workflow_ref.prefix + ';cnrNaviMode;b.s_') + ']')].map(e => ({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
     if (crumbs.length!==request.workflow_ref.navigation_path.length || crumbs.some((c,i)=>c.tid!==request.workflow_ref.navigation_path[i].tid||c.label!==request.workflow_ref.navigation_path[i].label)) fail('Workflow navigation changed');
-    const visible = e => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden';
-    const blockers = [...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].filter(visible);
-    if (blockers.length) fail('Graph is blocked');
+    if (blocked('[role="dialog"],.bg-mask-message,.x-mask-msg')) fail('Graph is blocked');
     const app = bg.app, card = app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab();
     let ancestor = card.Controller.Node?.data?.node, packageNode = null, workflowNode = null;
     for (let i=0;ancestor && i<32;i++,ancestor=ancestor.ParentNode) {
@@ -35,6 +39,16 @@ export async function readGraph(page, task) {
       if (ancestor instanceof app.PackageTreeNode) {packageNode=ancestor;break;}
     }
     if (packageNode !== record.packageNode) fail('Prepared package identity changed');
+    if(reopened){
+      const form=app.Application.FInstance.FMainForm, map=form.FMapTree, c=map?.FServerConnection;
+      const file=packageNode?.PackageFileName;
+      const path=typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
+      if(!workflowNode||workflowNode!==card.Controller.Node?.data?.node||c?.Connected!==true||form.FReconnecting===true
+        ||c!==record.openConnection||c.Session!==record.openServerSession||c.UserName!==reopened.account
+        ||path!==reopened.path||map.PackageNodes?.Count!==1||packageNode.ReadOnly!==reopened.read_only
+        ||[...document.querySelectorAll('.x-window,.bg-dialog,.x-message-box,[data-tid$=";WizrdMCF;btnClose"]')].some(e=>
+          visible(e)&&!(e===record.openDialogElement&&record.openDialog?.hidden===true)))fail('Reopened workspace identity changed');
+    }
     const model = card.Controller.FController, diagram = model.FDiagram, graph = diagram?.FmxGraph;
     const containers = exact(request.workflow_ref.prefix + ';ModelForm;cmpDiagram');
     if (!(model instanceof app.ModelForm) || containers.length !== 1 || graph?.container !== containers[0] || !visible(containers[0])) fail('Graph model/DOM binding unavailable');
@@ -42,14 +56,22 @@ export async function readGraph(page, task) {
     // Older hosts without this native class still support the graph driver,
     // but cannot enter a bound composite node configuration.
     if (record.nodeTargetWorkflowNode && record.nodeTargetWorkflowNode !== workflowNode) fail('Prepared workflow object changed');
-    if (workflowNode) record.nodeTargetWorkflowNode=workflowNode;
-    const epochs=preparation.nodeTargetDomEpochs??={objects:new WeakMap(),next:0};
-    const epoch=e=>{if(!epochs.objects.has(e))epochs.objects.set(e,++epochs.next);return epochs.objects.get(e);};
+    if (workflowNode && !read_only) record.nodeTargetWorkflowNode=workflowNode;
+    const epochs=preparation.nodeTargetDomEpochs??{objects:new WeakMap(),next:0};
+    if(!read_only)preparation.nodeTargetDomEpochs=epochs;
+    const epoch=e=>{
+      if(read_only)return epochs.objects.get(e)??0;
+      if(!epochs.objects.has(e))epochs.objects.set(e,++epochs.next);
+      return epochs.objects.get(e);
+    };
     const domEpoch=epoch(containers[0]);
-    const portIdentities=record.nodeTargetPortIdentities??=new WeakMap();
+    const portIdentities=record.nodeTargetPortIdentities??new WeakMap();
+    if(!read_only)record.nodeTargetPortIdentities=portIdentities;
+    const stepPorts=[];
     const collection = diagram.FNodes?.FCollection;
     if (!Array.isArray(collection) || collection.length > 200) fail('Graph node bound exceeded');
     const nodeTypes = Object.values(types), byTid = new Map(),variableByTid=new Map(),connectionPorts = new Map(),nativeBindings=[];
+    const nativePorts=read_only&&include_native_links?new Map():null;
     const nodes = collection.map(n => {
       const dom = graph.view.getState(n.FCell)?.shape?.node, tid = dom?.getAttribute('data-tid');
       if (!tid || !containers[0].contains(dom) || !n.FGuid || !n.FCell?.geometry) fail('Node identity is not rendered');
@@ -70,6 +92,7 @@ export async function readGraph(page, task) {
         ||(n.FPorts??[]).flatMap(g=>g.FCollection??[]).some(p=>p.parent!==n||p.FCell?.parent!==n.FCell||p.FType!==(boundaryRole==='input'?1:0))))fail('Submodel boundary identity changed');
       const inputs = [], outputs = [], allPorts=[],variableInputs=[],variableOutputs=[];
       for (const ports of n.FPorts ?? []) for (const p of ports.FCollection ?? []) {
+        if(nativePorts&&p.parent===n&&p.FCell?.parent===n.FCell&&typeof p.FGuid==='string'&&p.FGuid)nativePorts.set(p,n.FGuid);
         const element = graph.view.getState(p.FCell)?.shape?.node;
         let ptid = element?.getAttribute('data-tid');
         let renderedPort=element;
@@ -78,6 +101,11 @@ export async function readGraph(page, task) {
         // port whose live hit-test resolves to this exact native cell. Preserve
         // prior identity checks; never infer an index or repair the DOM.
         const previous=portIdentities.get(p);
+        // Only the host's new-step read can rebind a manually renamed port.
+        // Reuse the prior suffix and native identity, then prove the unique
+        // current renderer hit just as for an ordinary alternate SVG.
+        const renamedBetweenSteps=step_rebaseline&&previous&&previous.nodeTid!==tid
+          &&/^(?:(?:Input|Output)_(?:Data(?:Tree)?|Var)-\d+|Input_ControlVar)$/.test(previous.tid.slice(previous.nodeTid.length+1));
         // Binning, regression, CrossTable and factor analysis replace captions after configuration,
         // leaving an alternate SVG without data-tid. Rebind only the same
         // native data port with its exact previous suffix; other types retain
@@ -112,13 +140,15 @@ export async function readGraph(page, task) {
         if((!ptid||variableRedraw) && element && containers[0].contains(element) && visible(element)
           && p.FGuid && p.data && p.parent===n && p.FCell.parent===n.FCell
           && (!previous || (previous.graph===graph && previous.node===n && previous.cell===p.FCell
-            && previous.guid===p.FGuid && previous.data===p.data && (previous.nodeTid===tid || renamedDataPort || renamedVariablePort || renamedExcelVariable)
+            && previous.guid===p.FGuid && previous.data===p.data && (previous.nodeTid===tid || renamedDataPort || renamedVariablePort || renamedExcelVariable || renamedBetweenSteps)
             && previous.type===p.FType && previous.subtype===p.FSubType))){
           const box=containers[0].getBoundingClientRect();
-          const rendered=(previous&&!renamedDataPort&&!renamedVariablePort&&!renamedExcelVariable?[...exact(previous.tid)]:[...containers[0].querySelectorAll('[data-tid]')]).filter(e=>{
+          const rendered=(previous&&!renamedDataPort&&!renamedVariablePort&&!renamedExcelVariable&&!renamedBetweenSteps?[...exact(previous.tid)]:[...containers[0].querySelectorAll('[data-tid]')]).filter(e=>{
             const candidate=e.getAttribute('data-tid');
             if(!containers[0].contains(e) || !visible(e) || !candidate?.startsWith(tid+';')
               || (!previous && !/^(Input|Output)_Data(?:Tree)?-\d+$/.test(candidate.slice(tid.length+1))))return false;
+            if(renamedBetweenSteps && (candidate.slice(tid.length+1)!==previous.tid.slice(previous.nodeTid.length+1)
+              ||[...exact(candidate)].filter(e=>containers[0].contains(e)).length!==1))return false;
             if(renamedDataPort && (!/^(Input|Output)_Data-\d+$/.test(candidate.slice(tid.length+1)) || candidate.slice(tid.length+1)!==previous.tid.slice(previous.nodeTid.length+1)
               || p.FType!==(candidate.slice(tid.length+1).startsWith('Input_')?0:1)))return false;
             if(renamedVariablePort&&(!/^Output_Var-\d+$/.test(candidate.slice(tid.length+1))
@@ -143,7 +173,13 @@ export async function readGraph(page, task) {
         if (!ptid || !containers[0].contains(element)) continue; // Hidden service ports are outside tabular phase.
         if(!ptid.startsWith(tid+';'))fail('Port identity belongs to another node');
         if(renderedPort.getAttribute('data-tid')===ptid && p.FGuid && p.data && p.parent===n && p.FCell.parent===n.FCell
-          && (nativeRebound||[...exact(ptid)].filter(e=>containers[0].contains(e)).length===1))portIdentities.set(p,{graph,node:n,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid});
+          && (nativeRebound||[...exact(ptid)].filter(e=>containers[0].contains(e)).length===1)){
+          const identity={graph,node:n,cell:p.FCell,guid:p.FGuid,data:p.data,nodeTid:tid,type:p.FType,subtype:p.FSubType,tid:ptid};
+          if(!read_only){
+            if(step_rebaseline)stepPorts.push([p,identity]);
+            else portIdentities.set(p,identity);
+          }
+        }
         const suffix = ptid.slice(tid.length + 1), m = /^(Input|Output)_Data(Tree)?-(\d+)$/.exec(suffix);
         const variable=/^(Input|Output)_Var-(\d+)$/.exec(suffix),control=suffix==='Input_ControlVar';
         if([3,4].includes(p.FSubType)&&!variable&&!control)fail('Variable port native identity changed');
@@ -187,9 +223,19 @@ export async function readGraph(page, task) {
         other_ports:allPorts.filter(p=>! /^(Input|Output)_Data(?:Tree)?-\d+$/.test(p)).sort(),locked:n.FLocked===true};
     }).sort((a,b)=>a.ref.node_id.localeCompare(b.ref.node_id));
     const links=[],variable_links=[],foreign_links=[],rest_connection_links=[];
+    const linkGuids=new Map();
+    const nativeLinks=diagram.FLinks?.FCollection;
+    if(track_link_guids&&Array.isArray(nativeLinks)&&nativeLinks.length<=400){
+      for(const link of nativeLinks){
+        const shape=link.FCell&&graph.view.getState(link.FCell)?.shape?.node;
+        if(!shape||typeof link.FGuid!=='string'||!link.FGuid)continue;
+        linkGuids.set(shape,linkGuids.has(shape)?null:link.FGuid);
+      }
+    }
     for(const e of containers[0].querySelectorAll('[data-tid]')) {
       const tid=e.getAttribute('data-tid'), parts=tid.split(';Graph;'); if(parts.length!==2)continue;
       const body=parts[1];if(!/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body))continue;
+      const nativeIdentity=linkGuids.get(e)?{native_link_guid:linkGuids.get(e)}:{};
       const endpoints=body.split('|');
       const prefix=parts[0]+';Graph;',s=byTid.get(prefix+endpoints[0]+';'+endpoints[1]),t=byTid.get(prefix+endpoints[2]+';'+endpoints[3]);
       const vs=variableByTid.get(prefix+endpoints[0]+';'+endpoints[1]),vt=variableByTid.get(prefix+endpoints[2]+';'+endpoints[3]);
@@ -199,8 +245,8 @@ export async function readGraph(page, task) {
           &&vt.port.FCell.edges?.includes(edge)&&graph.view.getState(edge)?.shape?.node===e);
         if(edges?.length!==1)fail('Variable link native reciprocity changed');
         variable_links.push({source:vs.node,output:vs.descriptor.port,target:vt.node,input:vt.descriptor.port,kind:vt.kind,
-          source_port_guid:vs.port.FGuid,target_port_guid:vt.port.FGuid});
-      }else if(s&&t){if(s.kind!==t.kind)fail('Incompatible tree/table link');links.push({source:s.node,output:s.index,target:t.node,input:t.index});}else {
+          source_port_guid:vs.port.FGuid,target_port_guid:vt.port.FGuid,...nativeIdentity});
+      }else if(s&&t){if(s.kind!==t.kind)fail('Incompatible tree/table link');links.push({source:s.node,output:s.index,target:t.node,input:t.index,...nativeIdentity});}else {
         foreign_links.push(tid);
         const source=connectionPorts.get(prefix+endpoints[0]+';'+endpoints[1]),target=connectionPorts.get(prefix+endpoints[2]+';'+endpoints[3]);
         if(endpoints[1]==='Output_Connection-0' && endpoints[3]==='Input_Connection-0'
@@ -208,23 +254,33 @@ export async function readGraph(page, task) {
             || source?.node.FIconCls==='bg-vendor-icon-sqliteunidacdbconnection' && target?.node.FIconCls==='bg-vendor-icon-dbimport')
           && source.port.FCell.edges?.filter(edge=>edge.source===source.port.FCell && edge.target===target.port.FCell
             && graph.view.getState(edge)?.shape?.node===e).length===1)
-          rest_connection_links.push({tid,source:source.node.FGuid,target:target.node.FGuid,output:'connection:0',input:'connection:0'});
+          rest_connection_links.push({tid,source:source.node.FGuid,target:target.node.FGuid,output:'connection:0',input:'connection:0',...nativeIdentity});
       }
     }
     links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));foreign_links.sort();
     variable_links.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
     if(links.length+variable_links.length+foreign_links.length>400)fail('Graph link bound exceeded');
     rest_connection_links.sort((a,b)=>a.tid.localeCompare(b.tid));
+    const nativeEndpoints=nativePorts&&Array.isArray(nativeLinks)&&nativeLinks.length<=400
+      ?nativeLinks.map(({FSourcePort:output,FTargetPort:input})=>{
+        const source=nativePorts.get(output),target=nativePorts.get(input);
+        return source&&target?{source,output:output.FGuid,target,input:input.FGuid}:null;
+      }):null;
+    for(const [port,identity] of stepPorts)portIdentities.set(port,identity);
     return {complete:true,document_id:request.document_id,workflow_ref:request.workflow_ref,dom_epoch:domEpoch,nodes,links,foreign_links,...(variable_links.length?{variable_links}:{}),...(rest_connection_links.length?{rest_connection_links}:{}),...(read_bindings?{native_bindings:nativeBindings}:{}),
+      ...(nativeEndpoints?.every(Boolean)?{native_links:nativeEndpoints}:{}),
       interaction_ready:model.FCreateDraggedNodeStarted===false && model.FDraggingOverGraph===false && !model.FDraggedNode};
   },{...task,finishes});
 }
 
 // Fixed UI gestures used only through the enclosing graph phase. The complete
 // pre-effect graph must still match immediately before the gesture.
-export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph, overflow, gap) {
+export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph, overflow, gap, addOnlyWindow) {
+  const graphConflict=message=>Object.assign(Error(message),{code:'NODE_GRAPH_CONFLICT'});
   let effectPossible=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion;
   let gestureBefore=task.effect.before;
+  let dropBinding,ownedWindowNodeId;
+  const addOnly=task.effect.kind==='create'&&task.effect.parameters.add_only===true;
   const remaining=()=>{if(page[Symbol.for('loginom-dock.node-target-cancel')]?.has(task.effect.id))throw new Error('Node target cancelled');const value=task.deadline-Date.now();if(value<=0)throw new Error('Graph deadline');return value;};
   const ensureContext=()=>page.evaluate(({request,epoch})=>{
     const p=globalThis.__loginomDockPreparationV1;
@@ -270,26 +326,27 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     try{remaining();await page.mouse.down();for(let step=1;step<=24;step++){remaining();await ensureContext();await page.mouse.move(from.x+(to.x-from.x)*step/24,from.y+(to.y-from.y)*step/24);}}finally{await page.mouse.up();held=false;}};
   try {
     const before=await read(page,task);
-    if(JSON.stringify(before)!==JSON.stringify(task.effect.before) || !before.interaction_ready)throw new Error('Graph changed before gesture');
+    if(JSON.stringify(before)!==JSON.stringify(task.effect.before))throw graphConflict('Graph changed before gesture');
+    if(!before.interaction_ready)throw Error('Graph interaction is not ready');
     const p=task.effect.parameters,kind=task.effect.kind;
     if(kind==='rename'||kind==='move'||kind==='reveal_control'||kind==='delete_node'){
       const node=before.nodes.find(n=>n.ref.node_id===p.ref.node_id);
       if(!node||node.locked)throw Error('Exact unlocked target node required');
       const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');
       placementNavigation=await revealPosition({page,root:canvas,nodeId:p.ref.node_id,position:node.position,prefix:task.request.workflow_ref.prefix,scrollNode:true,
-        remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();if(!sameGraph(before,await read(page,task)))throw Error('Graph changed during target navigation');}});
+        remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();if(!sameGraph(before,await read(page,task)))throw graphConflict('Graph changed during target navigation');}});
       if(!placementNavigation.fully_visible)throw Error('Target node and ports are not fully visible');
       gestureBefore=await read(page,task);
-      if(!sameGraph(before,gestureBefore))throw Error('Graph changed after target navigation');
+      if(!sameGraph(before,gestureBefore))throw graphConflict('Graph changed after target navigation');
     }
     if(kind==='create'){
       const title=task.types[p.type].title.replace(/\s/g,'_');
       const palette=task.request.workflow_ref.prefix+';ModelForm;colVendors_Компоненты>'+task.types[p.type].palette_group+'>'+title+';TreeText';
       const canvas=find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram');
       placementNavigation=await revealPosition({page,root:canvas,position:p.position,prefix:task.request.workflow_ref.prefix,scrollNode:true,
-        remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();if(!sameGraph(before,await read(page,task)))throw Error('Graph changed during placement navigation');}});
+        remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();if(!sameGraph(before,await read(page,task)))throw graphConflict('Graph changed during placement navigation');}});
       gestureBefore=await read(page,task);
-      if(!sameGraph(before,gestureBefore))throw Error('Graph changed after placement navigation');
+      if(!sameGraph(before,gestureBefore))throw graphConflict('Graph changed after placement navigation');
       placementNavigation.rebound_node_epochs=gestureBefore.nodes.filter(n=>before.nodes.find(b=>b.ref.node_id===n.ref.node_id)?.dom_epoch!==n.dom_epoch).map(n=>({node_id:n.ref.node_id,dom_epoch:n.dom_epoch}));
       const origin=await canvas.boundingBox();
       const reachable=await canvas.evaluate((e,{point,scale,prefix})=>{
@@ -321,7 +378,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
             const hit=await canvas.evaluate((e,p)=>{const h=document.elementFromPoint(p.x,p.y);return !!h&&(h===e||e.contains(h))&&!h.closest('[role="dialog"],.x-window,.x-mask,.x-mask-msg');},candidate);
             if(!hit||JSON.stringify(await canvas.evaluate(readViewport))!==JSON.stringify(v))suggested=null;
           }
-          await ensureContext();if(!sameGraph(before,await read(page,task)))throw Error('Graph changed during placement suggestion');
+          await ensureContext();if(!sameGraph(before,await read(page,task)))throw graphConflict('Graph changed during placement suggestion');
           if(suggested)placementRefusal.suggested_position=suggested;
         }
         throw new Error(outside
@@ -336,7 +393,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         try{
           const plan=await handle.evaluate(scrollExport,args);paletteScroll={before:plan,applied:false};
           if(!plan.visible){
-            remaining();await ensureContext();if(JSON.stringify(await read(page,task))!==JSON.stringify(gestureBefore))throw Error('Graph changed before palette scroll');
+            remaining();await ensureContext();if(JSON.stringify(await read(page,task))!==JSON.stringify(gestureBefore))throw graphConflict('Graph changed before palette scroll');
             effectPossible=true;paletteScrollUncertain=true;
             const moved=await handle.evaluate(scrollExport,{...args,before:plan,apply:true});
             paletteScroll={before:plan,...moved};paletteScrollUncertain=false;
@@ -345,7 +402,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
           }
         }finally{await handle.dispose();}
         const revealedGraph=await read(page,task);
-        if(!sameGraph(gestureBefore,revealedGraph))throw Error('Graph changed after palette reveal');
+        if(!sameGraph(gestureBefore,revealedGraph))throw graphConflict('Graph changed after palette reveal');
         gestureBefore=revealedGraph;
         const currentView=await canvas.evaluate(readViewport);
         if(currentView.scale!==placementNavigation.view.scale
@@ -355,6 +412,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         const currentOrigin=await find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram').boundingBox();
         if(JSON.stringify(currentOrigin)!==JSON.stringify(origin)||!await find(task.request.workflow_ref.prefix+';ModelForm;cmpDiagram').evaluate((e,p)=>{const b=e.getBoundingClientRect(),hit=document.elementFromPoint(p.x,p.y);return p.x>=b.x&&p.x<b.right&&p.y>=b.y&&p.y<b.bottom&&p.x>=0&&p.y>=0&&p.x<innerWidth&&p.y<innerHeight&&!!hit&&(hit===e||e.contains(hit));},target))throw Error('Export drop changed after palette reveal');
       }
+      if(addOnly)dropBinding=await page.evaluateHandle(addOnlyWindow.bind,task);
       await drag(find(palette),target,palette);
     }else if(kind==='rename'){
       const tid=await targetTid(p.ref);await point(find(tid+';Label;Label'));effectPossible=true;
@@ -378,7 +436,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       effectPossible=true;await page.mouse.click(blank.x,blank.y);
       await wait('node_selection_controls_closed',()=>page.evaluate(()=>bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram.FmxGraph.getSelectionCells().length===0));
       const deselected=await read(page,task);
-      if(!sameGraph(gestureBefore,deselected))throw new Error('Graph changed while deselecting');
+      if(!sameGraph(gestureBefore,deselected))throw graphConflict('Graph changed while deselecting');
       // Selection can redraw SVG. Rebind only drawing epochs after the full
       // native graph comparison; drag rechecks it even if another repaint lands.
       gestureBefore=deselected;
@@ -420,7 +478,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         throw Error('Native control reveal body hit unavailable');
       },{task,mode});
       const tid=await targetTid(p.ref),label=find(tid+';Label;Label');await point(label);effectPossible=true;await label.click({timeout:remaining()});
-      if(!sameGraph(gestureBefore,await read(page,task)))throw Error('Graph changed before control reveal');
+      if(!sameGraph(gestureBefore,await read(page,task)))throw graphConflict('Graph changed before control reveal');
       const body=await inspect('body');await ensureContext();await page.mouse.click(body.x,body.y,{button:'right'});transient=true;
       await find('mn;mniShowControlVariablesPort').waitFor({state:'visible',timeout:remaining()});
       const command=await inspect('menu');await ensureContext();await page.mouse.click(command.x,command.y);transient=false;
@@ -457,7 +515,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       // rendered as Input_Data-2; resolve both ends with the same native reader
       // used by link creation before selecting the exact owned edge.
       const {native_bindings:bindings,...boundGraph}=await read(page,{...task,read_bindings:true});
-      if(JSON.stringify(boundGraph)!==JSON.stringify(before))throw Error('Graph changed before owned link binding');
+      if(JSON.stringify(boundGraph)!==JSON.stringify(before))throw graphConflict('Graph changed before owned link binding');
       const resolve=(id,direction,index)=>{
         const matches=bindings.filter(b=>b.node_id===id);
         if(p.edge.kind){
@@ -523,6 +581,16 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       const yes=find('msgbox;tlb;yes');
       await wait('single_link_confirmation_reachable',async()=>{try{await point(yes);return true;}catch{return false;}});
       if((await message.textContent()).trim()!=='Удалить выделенную связь?')throw new Error('Single-link confirmation changed');
+      if(p.edge.native_link_guid){
+        const exactSelected=await page.evaluate(({tid,guid})=>{
+          const d=bg.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController.FDiagram;
+          const cells=d.FmxGraph.getSelectionCells();
+          return cells.length===1&&d.FmxGraph.view.getState(cells[0])?.shape?.node?.getAttribute('data-tid')===tid
+            &&d.FLinks.FCollection.some(link=>link.FGuid===guid&&link.FCell===cells[0]);
+        },{tid:linkTid,guid:p.edge.native_link_guid});
+        if(!exactSelected||JSON.stringify(await nativeLinks())!==JSON.stringify(linkIdentities))
+          throw Error('Owned link identity changed before native confirmation');
+      }
       await yes.click({timeout:remaining()});transient=false;
     }else if(kind==='delete_node'){
       // Reuse the exact node selection, or select it by an owned body pixel
@@ -602,7 +670,16 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     const settleJavascript=kind==='create' && p.type==='programming.javascript';
     const maskDeadline=Math.min(task.deadline,Date.now()+15000);
     let pendingNode;
-    let after=await wait('graph_effect_visible_and_drag_idle',async()=>{
+    let after=addOnly?await addOnlyWindow.settle(page,dropBinding,{
+      readSurface:addOnlyWindow.read,remaining,onOwnedWindow:id=>{ownedWindowNodeId=id;},readQuietGraph:async()=>{
+        try{return await read(page,task);}
+        catch(error){
+          if(['Graph is blocked','Workflow navigation changed','Visible port identity is not rendered','Node identity is not rendered']
+            .some(reason=>String(error.message).includes(reason)))return null;
+          throw error;
+        }
+      },
+    }):await wait('graph_effect_visible_and_drag_idle',async()=>{
       try{const g=await read(page,task);return g.interaction_ready&&JSON.stringify(g)!==JSON.stringify(before)?g:null;}
       catch(error){
         if(!settleJavascript)return null;
@@ -620,6 +697,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         pendingNode=id;return null;
       }
     },0,settleJavascript);
+    ownedWindowNodeId=undefined;
     if(kind==='create'){
       const created=after.nodes.filter(n=>!before.nodes.some(b=>b.ref.node_id===n.ref.node_id));
       if(created.length!==1)throw Error('Created node visibility owner is ambiguous');
@@ -630,20 +708,33 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       }
       if(settleJavascript && pendingNode && node.ref.node_id!==pendingNode)throw Error('Created JavaScript rendering owner changed');
       const visibility=await revealPosition({page,root:canvas,nodeId:node.ref.node_id,position:node.position,prefix:task.request.workflow_ref.prefix,
-        remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();if(!sameGraph(baseline,await read(page,task)))throw Error('Graph changed while revealing created node');}});
+        remaining,readViewport,project:projectPosition,guard:async()=>{remaining();await ensureContext();if(!sameGraph(baseline,await read(page,task)))throw graphConflict('Graph changed while revealing created node');}});
       placementNavigation.node_visibility=visibility;
       if(!visibility.fully_visible)throw Error('Created node and ports are not fully visible');
       after=await read(page,task);
       if(!sameGraph(baseline,after))throw Error('Created node graph changed after viewport navigation');
     }
-    outcome={status:'SUCCEEDED',effect_possible:true,after};
-  }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,error:String(error.message),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
-  finally{try{if(held){await page.mouse.up();held=false;}if(transient==='delete'){const cancel=find('msgbox;tlb;no');if(await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient)await page.keyboard.press('Escape');transient=false;outcome.cleanup_complete=true;}catch(error){outcome={...outcome,status:'AMBIGUOUS',cleanup_complete:false,cleanup_error:String(error.message)};}}
+    let dropLinkGuids;
+    if(addOnly){
+      const handle=await dropBinding.getProperty('createdLinkGuids');
+      try{dropLinkGuids=await handle.jsonValue();}finally{await handle.dispose();}
+    }
+    outcome={status:'SUCCEEDED',effect_possible:true,after,...(addOnly?{drop_link_guids:dropLinkGuids}:{})};
+  }catch(error){if(error.placement_navigation_unverified){effectPossible=true;placementNavigationUncertain=true;}outcome={...outcome,status:effectPossible?'AMBIGUOUS':'NOT_APPLIED',effect_possible:effectPossible,error:String(error.message),...(error.code==='NODE_GRAPH_CONFLICT'?{error_code:error.code}:{}),...(placementRefusal?{placement_refusal:placementRefusal}:{})};}
+  finally{try{if(held){await page.mouse.up();held=false;}if(transient&&outcome.error_code==='NODE_GRAPH_CONFLICT')throw Error('Transient UI ownership is unconfirmed after a graph conflict');if(transient==='delete'){const cancel=find('msgbox;tlb;no');if(await cancel.isVisible())await cancel.click({timeout:3000});}else if(transient)await page.keyboard.press('Escape');transient=false;outcome.cleanup_complete=true;}catch(error){outcome={...outcome,status:'AMBIGUOUS',cleanup_complete:false,cleanup_error:String(error.message)};}}
+  if(dropBinding)await dropBinding.dispose().catch(()=>{});
   if(paletteScroll)outcome.palette_scroll=paletteScroll;
   if(placementNavigation)outcome.placement_navigation=placementNavigation;
   if(moveGeometry)outcome.move_geometry=moveGeometry;
   if(deletion)outcome.deletion=deletion;
   if(paletteScrollUncertain||placementNavigationUncertain)outcome.cleanup_complete=false;
+  if(ownedWindowNodeId){
+    if(outcome.cleanup_complete===true){
+      outcome.add_only_window_pending=true;
+      outcome.add_only_window_node_id=ownedWindowNodeId;
+    }
+    outcome.cleanup_complete=false;
+  }
   return outcome;
 }
 
@@ -844,10 +935,13 @@ export async function prepareLinkHover(page,task,read,sameGraph,reveal,readViewp
   return after;
 }
 
-export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{}}) {
+export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,record=async()=>{},requireNoNativeWindow=false}) {
   if(build!=='7.4.2')throw new Error('Node target browser profile is verified only for Loginom 7.4.2');
   let request;
-  const task = extra => ({request,types:NODE_TYPES,origin,build,...extra});
+  const graphBlockers='[role="dialog"],.bg-mask-message,.x-mask-msg';
+  const nativeWindowBlockers='[role="dialog"],.x-window,[role="alertdialog"],[aria-modal="true"],[data-tid$=";WizrdMCF"]';
+  const task = extra => ({request,types:NODE_TYPES,origin,build,
+    ...(requireNoNativeWindow?{window_blocker_selector:nativeWindowBlockers,track_link_guids:true}:{}),...extra});
   const readCode = t => `async page => (${readGraph.toString()})(page,${JSON.stringify(t)})`;
   const call = (code,deadline) => execute(code,{timeout:Math.max(1,deadline-Date.now())});
   const observeGraph=async(value,deadline,{readBindings=false}={})=>{
@@ -868,11 +962,14 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
             await new Promise(resolve=>setTimeout(resolve,80));
             continue;
           }
+          if(requireNoNativeWindow&&message.includes('Graph is blocked by a native window'))
+            throw Object.assign(Error('Graph is blocked by a native window. Close it, wait for the graph to settle, then inspect the same operation.'),
+              {code:'NODE_ADD_ONLY_GRAPH_BLOCKED'});
           if(maskRefresh++>=2 || !message.includes('Graph is blocked') || Date.now()>=deadline)throw error;
           // Observe only: a transient loading mask may arrive after the prior
           // graph receipt. Wait for its disappearance, then recheck the complete
           // original preparation identity; never retry a possible gesture.
-          await call(`async page => {await page.waitForFunction(()=>![...document.querySelectorAll('[role="dialog"],.bg-mask-message,.x-mask-msg')].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden'),null,{timeout:${Math.max(1,Math.min(15000,deadline-Date.now()))}});return true;}`,deadline);
+          await call(`async page => {await page.waitForFunction(selector=>![...document.querySelectorAll(selector)].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility!=='hidden'),${JSON.stringify(graphBlockers)},{timeout:${Math.max(1,Math.min(15000,deadline-Date.now()))}});return true;}`,deadline);
         }
       }
   };
@@ -1064,8 +1161,20 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       }
       const options={receipt_namespace:'node-target:'+request.document_id,receipt_id:effect.id,
         operation_id:effect.id,receipt_signature:createHash('sha256').update(JSON.stringify(effect)).digest('hex')};
-      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()})`,options),deadline);
+      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}})`,options),deadline);
       }finally{signal?.removeEventListener('abort',cancel);if(cancellation){await cancellation;await call(`async page=>{page[Symbol.for('loginom-dock.node-target-cancel')]?.delete(${JSON.stringify(effect.id)});return true;}`,Date.now()+3000);}}
+    },
+    async verifyAddOnlyCleanup(graph,deadline){
+      const scoped={document_id:graph.document_id,workflow_ref:graph.workflow_ref};
+      const probe=task({request:scoped,window_blocker_selector:nativeWindowBlockers});
+      return call(`async page=>{
+        const read=${readGraph.toString()},probe=${JSON.stringify(probe)},expected=${JSON.stringify(graph)};
+        const first=await read(page,probe);
+        if(!first.interaction_ready||JSON.stringify(first)!==JSON.stringify(expected))return false;
+        await page.waitForTimeout(200);
+        const second=await read(page,probe);
+        return Date.now()<${deadline}&&JSON.stringify(second)===JSON.stringify(first);
+      }`,deadline);
     },
     async reconcile(effect,graph,deadline){
       const options={receipt_namespace:'node-target:'+request.document_id,receipt_id:effect.id,

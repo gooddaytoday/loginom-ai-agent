@@ -1,6 +1,8 @@
 import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs';
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
+import {createRedactor} from './redact.mjs';
+import {LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
@@ -106,7 +108,7 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
           :outcome.error?.code==='NODE_APPLY_STOPPED'&&outcome.error.message.startsWith('Node procedure readiness timeout: calculator done available;')
           ?'The input mapping or node wizard did not expose an authorized Done action. The timeout authorized no new gesture; earlier node/link/mapping effects may remain. Inspect this original operation and follow its offered recovery: abandon_operation with a NEW recovery_operation_id, or dock_browser_recovery when offered after refused release. Do not submit another node operation, recreate the target, or save through this pending operation.'
           :'Inspect the original operation; do not repeat an unresolved effect.'}
-    :null);
+    :deliveredUpload(result,outcome));
   const reply={
     ...(result.upload_operation_id&&result.status?{upload_status:result.status,progress:pick(result,['bytes','total_bytes','percent','elapsed_ms','deadline_at','poll_after_ms'])}:{}),
     result_version: 'user-v1', ...pick(result, ['operation_id', 'attempt', 'state', 'cancel_requested', 'server_stop_requested']),
@@ -120,14 +122,26 @@ export function compactNodeResult(result,{wireSize=previewWireSize}={}) {
   // JS configuration/source bindings remain complete; only ordinary analytical
   // rows may be omitted. Native full-table evidence keeps its strict contract.
   if(node?.configuration?.readback?.kind!=='user_variables'&&!node?.configuration?.variable_mappings?.length)budgetUserPreview(reply,
-    {preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
+    {allowCompleteTreePreview:node?.configuration?.readback?.kind==='json_to_tree',
+     preserveConfiguration:node?.configuration?.readback?.kind==='javascript'||node?.configuration?.bindings!==undefined||data?.javascript_source?.policy==='javascript-module-v1',
       wireSize:value=>wireSize({...value,limitations:[...value.limitations,...previewLimitations(value.output)]})});
   limitations.push(...previewLimitations(output));
   return reply;
 }
 
+// A verified delivery is consumed by its upload ID, not by the delivery
+// request ID; name the exact value so the first node request can use it.
+function deliveredUpload(result,outcome) {
+  if(!result.upload_operation_id||result.state!=='settled'||outcome?.status!=='SUCCEEDED'||outcome.upload_completion_verified!==true
+    ||outcome.upload_operation_id!==result.upload_operation_id)return null;
+  return {instruction:`To use this file as a node source, use upload_operation_id "${result.upload_operation_id}" (output.upload_operation_id), `
+    +`not the delivery operation_id "${result.operation_id}".`};
+}
+
 function previewLimitations(output) {
   const limitations=[];
+  for(const port of output.ports??[])if(port.port_kind==='tree'&&port.sample_complete===false)
+    limitations.push('Tree preview: '+port.tree.node_count+' instances returned in native order. The exact total was not read. Use the native output port for the full tree.');
   for(const port of output.ports??[])if(Number.isSafeInteger(port.row_count)&&port.sample_rows<port.row_count)
     limitations.push('Output port '+port.port+': only '+port.sample_rows+' of '+port.row_count+' rows returned. Do not report unseen rows or a complete ranking from this preview. Compute report statistics in nodes and request the needed output.');
   for(const port of output.ports??[])if(port.sample?.length){
@@ -155,7 +169,7 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   if(node?.output?.ports&&wireSize({...copy,result_version:'user-v1'})>USER_PREVIEW_WIRE_BUDGET){
     const preview={output:node.output,limitations:node.warnings??[]};
     node.warnings=preview.limitations;
-    budgetUserPreview(preview,{preserveConfiguration:true,wireSize:()=>wireSize({...copy,result_version:'user-v1'})});
+    budgetUserPreview(preview,{allowCompleteTreePreview:node.configuration?.readback?.kind==='json_to_tree',preserveConfiguration:true,wireSize:()=>wireSize({...copy,result_version:'user-v1'})});
   }
   if (copy.status === 'SUCCEEDED' && ['package.save_as', 'package.save_checkpoint'].includes(copy.action_key)) {
     copy.output = pick(copy.output, ['package_ref', 'reopened', 'workflow_preserved', 'save_completed', 'persisted_content_verified', 'workflow_continuations']);
@@ -177,4 +191,168 @@ export function compactKnowledgeBundle(description) {
     node_types: description.node_types.map(node => pick(node, ['type', 'candidate_node_apply_available',
       'semantics', 'modes', 'limitations', 'knowledge_sha256', 'validated_for'])),
   };
+}
+
+const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
+
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest} = {}) {
+  if (verificationRequest && outcome.status === 'AMBIGUOUS')
+    return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
+  const path = outcome.output?.package_ref?.path;
+  if (outcome.status !== 'SUCCEEDED' || !['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key)
+      || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
+  const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
+    && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
+  const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets).text(path).toWellFormed()].slice(0, 1000).join('')}];
+  if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
+    evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
+  return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
+    ...(verificationRequest && {verificationRequest}),
+    ...(receiptWindow?.documentId && {receiptWindow})};
+}
+
+export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {
+  const receipt = reply.structuredContent;
+  if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
+      || receipt?.result_version !== 'user-v1' || !['running', 'settled'].includes(receipt.state)
+      || typeof receipt.operation_id !== 'string' || !receipt.operation_id) return;
+
+  const redactor = createRedactor(knownSecrets);
+  const text = (value, max = 1000) => typeof value === 'string'
+    ? [...redactor.text(value).toWellFormed()].slice(0, max).join('') : undefined;
+  const reference = receipt.node ?? receipt.progress?.node;
+  const matchingFacts = facts?.node && ['document_id','workflow_id','node_id']
+    .every(key => facts.node.ref[key] === (reference?.ref ?? reference)?.[key]) ? facts : undefined;
+  const node = matchingFacts?.node ?? reference;
+  const guid = node?.ref?.node_id ?? node?.node_id;
+  const label = text(node?.label);
+  const type = text(node?.type, 128);
+  const execution = receipt.execution ?? receipt.progress?.execution;
+  const state = receipt.state;
+  const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
+  const result = {
+    v: 1, operationId: receipt.operation_id, state,
+    ...(facts?.verificationRequest && {verificationRequest:facts.verificationRequest}),
+    attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
+    phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
+    node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,
+    executionId: typeof execution?.execution_id === 'string' ? execution.execution_id : undefined, executionStatus: execution?.status,
+    effectPossible: receipt.effect_possible, cleanupComplete: receipt.cleanup_complete,
+    limitations: receipt.limitations?.slice(0, 8).map(value => text(value)),
+    nextStep: typeof receipt.next_step?.instruction === 'string'
+      ? {tool: text(receipt.next_step.tool, 128), instruction: text(receipt.next_step.instruction)} : undefined,
+  };
+  const limitationsOmitted = (receipt.limitations?.length ?? 0) - (result.limitations?.length ?? 0);
+  if (limitationsOmitted) result.omitted = {limitations: limitationsOmitted};
+  const error = receipt.error;
+  const native = error?.native;
+  const afterLaunch = native?.source === 'loginom_post_launch_error_toast' && native.attribution === 'own_action_wait';
+  const verified = error?.code === 'NODE_EXECUTION_FAILED'
+    && (native?.source === 'loginom_error_toast' || execution?.failure_verified === true);
+  if (state === 'settled' && error?.code) {
+    const message = text(afterLaunch ? native.message : error.message);
+    if (message) result.error = {code: text(error.code, 128), message,
+      source: afterLaunch || verified ? 'loginom' : 'runtime',
+      attribution: afterLaunch ? 'after_launch' : verified ? 'verified_node' : undefined};
+  }
+
+  const artifacts = succeeded ? receipt.output?.file_artifacts ?? [] : [];
+  const files = artifacts.flatMap(file => {
+    const verifiedFile = outputFiles.find(output => output.artifact_id === file.artifact_id);
+    return verifiedFile ? [{artifactId: file.artifact_id, name: text(verifiedFile.name), bytes: file.bytes}] : [];
+  });
+  if (files.length) result.files = files;
+  if (matchingFacts?.kind) result.kind = matchingFacts.kind;
+  else if (artifacts.length) result.kind = 'export';
+  else if (tool === 'dock_node_read') result.kind = 'read';
+  else if (execution?.execution_id || ['completed', 'failed', 'pending', 'cancelled'].includes(execution?.status)) result.kind = 'execute';
+  else if (receipt.configuration?.status === 'applied') result.kind = 'configure';
+
+  let ports = succeeded ? receipt.output?.ports : undefined;
+  if (succeeded && !ports && tool === 'dock_node_wait' && reply.content[0]?.type === 'text') {
+    try {
+      const delivered = JSON.parse(reply.content[0].text);
+      if (delivered.result_version === 'user-v1' && delivered.operation_id === receipt.operation_id
+        && delivered.attempt === receipt.attempt && delivered.state === state && delivered.status === receipt.status) ports = delivered.output?.ports;
+    } catch {}
+  }
+  const safeCount = value => Number.isSafeInteger(value) && value >= 0;
+  const boundTable = port => port.port_kind !== 'tree' && port.fresh === true && safeCount(port.port) && safeCount(port.row_count)
+    && typeof port.port_guid === 'string' && port.port_guid && Array.isArray(port.schema)
+    && (!execution?.execution_id || port.execution_id === execution.execution_id);
+  const tables = (ports ?? []).flatMap(port => {
+    if (!boundTable(port)) return [];
+    const table = {index: port.port, guid: port.port_guid, rowCount: port.row_count, columnCount: port.schema.length};
+    return [{table, port}];
+  });
+  if (tables.length) result.ports = tables.map(({table}) => table);
+
+  const evidence = [];
+  if (state === 'settled' && execution?.status === 'completed' && result.executionId
+      && matchingFacts?.launchedExecutionId === result.executionId) {
+    evidence.push({kind:'executed', executionId:result.executionId, scope:'activeWorkflow'});
+  }
+  for (const {port} of tables) {
+    const rowsRead = port.sample?.length;
+    if (!safeCount(rowsRead) || rowsRead > port.row_count) continue;
+    evidence.push({kind:'tableRead', port:port.port, portGuid:port.port_guid, rowsRead, rowCount:port.row_count,
+      executionId:result.executionId});
+  }
+  const receiptWindow = evidence.some(fact => fact.kind === 'executed')
+    && safeCount(matchingFacts?.executionWindow?.confirmedSequence) ? matchingFacts.executionWindow : undefined;
+  const withEvidence = () => evidence.length ? {...result, evidence, ...(receiptWindow && {receiptWindow})} : result;
+
+  // Reserve space for the receipt and table summaries before adding rows.
+  let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
+  while (blockRemaining < 0 && result.limitations?.length) {
+    result.limitations.pop();
+    result.omitted = {limitations: (result.omitted?.limitations ?? 0) + 1};
+    blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
+  }
+  for (const key of ['files', 'ports']) {
+    if (blockRemaining >= 0) break;
+    if (!result[key]) continue;
+    delete result[key];
+    (result.dropped ??= []).push(key);
+    blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
+  }
+  if (blockRemaining < 0) return;
+  if (!result.ports) return withEvidence();
+
+  let previewRemaining = FEED_PREVIEW_MAX_BYTES;
+  const previewKeyBytes = ',"preview":'.length;
+  for (const {table, port} of tables) {
+    const remaining = Math.min(previewRemaining, blockRemaining - previewKeyBytes);
+    if (remaining <= 0) break;
+    const rows = port.sample ?? [];
+    if (!rows.length && (table.rowCount !== 0 || !port.sample_complete)) continue;
+    const sensitive = port.schema.map(column => [column.name, column.label].some(name => {
+      if (typeof name !== 'string') return false;
+      const words = name.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
+      return /(?:^|[^\p{L}\p{N}])(?:api[\s_-]?key|secret|token|password|pwd|pass|пароль|ключ[\s_-]+(?:api|доступа)|credential)(?=$|[^\p{L}\p{N}])/iu.test(words);
+    }));
+    const schema = port.schema.map(column => ({index: column.index, name: text(column.name), label: text(column.label),
+      type: text(column.type, 128), data_kind: text(column.data_kind, 128)}));
+    const sample = [];
+    const preview = {schema, sample, sampleComplete: false};
+    if (loginomMetadataBytes(preview) > remaining) continue;
+    for (const row of rows.slice(0, 10)) {
+      if (row.length !== schema.length) break;
+      sample.push(row.map((cell, index) => {
+        if (sensitive[index] && cell.is_null !== true) return {type: text(cell.type, 128), is_null: cell.is_null, value: '[redacted]'};
+        return Object.fromEntries(Object.entries(pick(cell, ['type', 'value', 'decimal', 'representation', 'display_text',
+          'precision', 'is_null', 'timezone', 'cell_type', 'non_finite'])).flatMap(([key, value]) =>
+          value === null || ['string', 'number', 'boolean'].includes(typeof value)
+            ? [[key, typeof value === 'string' ? redactor.text(value) : value]] : []));
+      }));
+      if (loginomMetadataBytes(preview) > remaining) { sample.pop(); break; }
+    }
+    if (rows.length && !sample.length) continue;
+    preview.sampleComplete = port.sample_complete === true && sample.length === rows.length && sample.length === table.rowCount;
+    const previewBytes = loginomMetadataBytes(preview);
+    previewRemaining -= previewBytes;
+    blockRemaining -= previewBytes + previewKeyBytes;
+    table.preview = preview;
+  }
+  return withEvidence();
 }

@@ -11,7 +11,9 @@
     "./terminal": "./src/terminal/index.ts",
     "./managed-folders": "./src/loginom-gui/folders.ts",
     "./conversation-sidebar": "./src/loginom-gui/sidebar.tsx",
-    "./debug/options": "./src/debug/options.ts"
+    "./debug/options": "./src/debug/options.ts",
+    "./loginom-gui/contract": "./src/loginom-gui/contract.ts",
+    "./updater/proxy-preference": "./src/updater/proxy-preference.ts"
   },
   "scripts": {
     "typecheck": "bun check --no-script -b",
@@ -25,6 +27,7 @@
     "@betteroffice/xlsx": "0.3.0",
     "@effect/platform-node": "catalog:",
     "@kobalte/core": "catalog:",
+    "@loginom-ai-agent/loginom-agent": "workspace:*",
     "@loginom-ai-agent/loginom-host": "workspace:*",
     "@loginom-ai-agent/product": "workspace:*",
     "@opencode/client": "workspace:*",

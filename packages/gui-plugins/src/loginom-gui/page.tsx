@@ -1,10 +1,11 @@
-import { Definition, type Issue } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { ConnectionSettingsRpc, type Issue } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
 import { initial, transition, view } from "./machine"
+import { profileDirectory, profileService } from "./profile-service"
 
 export default function Page() {
   const ctx = usePlugin<typeof definition>()
@@ -14,18 +15,13 @@ export default function Page() {
 
   const errorText = (issue: Issue | undefined) => (issue ? ctx.t(issue) : undefined)
 
-  const client = createMemo(() => {
-    const servers = ctx.servers.list().flatMap((id) => ctx.servers.get(id) ?? [])
-    // Desktop owns the sidecar. Web uses the serving origin, or the single local service in development.
-    if (ctx.desktop) return servers.find((server) => server.builtin)?.client
-    const serving = ctx.servers.get(location.origin)
-    if (serving) return serving.client
-    const local = servers.filter((server) => server.local)
-    if (local.length === 1) return local.at(0)?.client
-  })
+  const service = createMemo(() => profileService(ctx))
+
+  const client = () => service()?.client
 
   let controller: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+
   const dispatch = (event: Parameters<typeof transition>[1]) => {
     const next = transition(untrack(state), event)
     setState(next.state)
@@ -36,42 +32,113 @@ export default function Page() {
     if (effect.type === "cancel") {
       clearTimeout(timer)
       controller?.abort()
+
       return
     }
+
     const request = async () => {
+      const current = untrack(state)
+      const startup = effect.type === "status" && current.type === "loading" ? current : undefined
+      const now = Date.now()
+
+      if (startup && now >= startup.until) {
+        dispatch({ type: "status", attempt: effect.attempt, now, result: undefined })
+
+        return
+      }
+
       controller = new AbortController()
-      const signal = AbortSignal.any([
-        controller.signal,
-        AbortSignal.timeout(effect.type === "check" ? 245_000 : 12_000),
-      ])
-      const rpc = untrack(client)?.rpc(Definition)
+      const timeout = effect.type === "check" ? 245_000 : 12_000
+
+      const deadline = startup
+        ? Math.min(timeout, startup.until - now)
+        : effect.type === "status"
+          ? Math.min(timeout, effect.timeout ?? timeout)
+          : timeout
+
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(deadline)])
+      const server = untrack(service)
+
+      // Connection settings are service-wide. Use the selected service's default Location.
+      const directory = await profileDirectory(server, signal)
+      const rpc = server?.client.rpc(ConnectionSettingsRpc)
+      const options = directory ? { location: { directory }, signal } : undefined
+
       switch (effect.type) {
-        case "status": {
-          const result = await rpc?.status({}, { signal }).catch(() => undefined)
-          dispatch({ type: "status", attempt: effect.attempt, result: result ?? { ok: false, issue: "unavailable" } })
+        case "acknowledge": {
+          const result = options && (await rpc?.acknowledgePendingNotice({ id: effect.id }, options).catch(() => undefined))
+          dispatch({ type: "status", attempt: effect.attempt, now: Date.now(), result })
           break
         }
+
+        case "status": {
+          // A cold Location can answer the inventory before the product RPC is callable.
+          const plugin =
+            startup && options
+              ? await server?.client.plugin
+                  .list({ location: options.location }, { signal })
+                  .then(({ data }) => data.find((entry) => entry.id === "loginom.product")?.state.status ?? "starting")
+                  .catch(() => "failed")
+              : undefined
+
+          const result =
+            !options || plugin === "failed"
+              ? undefined
+              : plugin === "starting"
+                ? ({ ok: true, state: "starting" } as const)
+                : await rpc?.status({}, options).catch(() => undefined)
+
+          dispatch({
+            type: "status",
+            attempt: effect.attempt,
+            now: Date.now(),
+            result,
+          })
+          break
+        }
+
         case "check": {
-          const result = await rpc?.check(effect.input, { signal }).catch(() => undefined)
+          const result = options && (await rpc?.check(effect.input, options).catch(() => undefined))
           dispatch({ type: "checked", attempt: effect.attempt, result: result ?? { ok: false, issue: "unavailable" } })
           break
         }
+
         case "save": {
-          const result = await rpc?.save(effect.input, { signal }).catch(() => undefined)
-          dispatch({ type: "saved", attempt: effect.attempt, result: result ?? { ok: false, issue: "saveFailed" } })
+          const result = options && (await rpc?.save(effect.input, options).catch(() => undefined))
+          dispatch({
+            type: "saved",
+            attempt: effect.attempt,
+            now: Date.now(),
+            result: result ?? { ok: false, issue: "saveFailed" },
+          })
           break
         }
       }
     }
+
     if (effect.type === "status" && effect.delay) {
       timer = setTimeout(() => void request(), effect.delay)
+
       return
     }
+
     void request()
   }
 
-  const reload = () => dispatch({ type: "target", available: !!client() })
-  createKeyed(client, reload, { otherwise: reload })
+  const reload = () => dispatch({ type: "target", available: !!client(), now: Date.now() })
+  createKeyed(
+    client,
+    (target) => {
+      const events = target.rpc(ConnectionSettingsRpc).events
+
+      for (const outcome of ["applied", "failed", "ready"] as const) {
+        onCleanup(events.on(outcome, ({ data }) => dispatch({ type: "application", ...data, now: Date.now() })))
+      }
+
+      reload()
+    },
+    { otherwise: reload },
+  )
   onCleanup(() => dispatch({ type: "disposed" }))
 
   return (
@@ -93,8 +160,7 @@ export default function Page() {
                     label={ctx.t("url")}
                     value={draft().url}
                     inputMode="url"
-                    placeholder={page().deviceOnly ? "http://127.0.0.1:8080" : "https://loginom.example.org"}
-                    description={page().deviceOnly && !page().fieldErrors.url ? ctx.t("deviceAddress") : undefined}
+                    placeholder="https://loginom.example.org"
                     disabled={page().readOnly}
                     validationState={page().fieldErrors.url ? "invalid" : "valid"}
                     error={errorText(page().fieldErrors.url)}
@@ -140,7 +206,15 @@ export default function Page() {
                 <span>{ctx.t("connected", { username: connection().username, folder: connection().folder })}</span>
               )}
             </Show>
-            <Show when={page().message}>{(message) => <span>{ctx.t(message())}</span>}</Show>
+            <Show
+              when={page().waitingTasks}
+              fallback={<Show when={page().message}>{(message) => <span>{ctx.t(message())}</span>}</Show>}
+            >
+              {(tasks) => <span>{ctx.plural("waitingTasks", tasks())}</span>}
+            </Show>
+            <Show when={page().pendingCleanupFailed}>
+              <span>{ctx.t("pendingCleanupFailed")}</span>
+            </Show>
           </div>
           <Show when={page().issue}>
             {(issue) => (
@@ -163,7 +237,12 @@ export default function Page() {
                 </ui.Button>
               </Show>
               <Show when={page().retry}>
-                <ui.Button onClick={reload}>{ctx.t("retry")}</ui.Button>
+                <ui.Button onClick={() => dispatch({ type: "refresh", now: Date.now() })}>{ctx.t("retry")}</ui.Button>
+              </Show>
+              <Show when={page().canAcknowledge}>
+                <ui.Button type="button" onClick={() => dispatch({ type: "acknowledge" })}>
+                  {ctx.t("acknowledgePendingNotice")}
+                </ui.Button>
               </Show>
             </div>
           </Show>

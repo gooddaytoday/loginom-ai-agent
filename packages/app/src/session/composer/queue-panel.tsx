@@ -35,7 +35,7 @@ import "./queue-panel.css"
 // Pullout above the composer listing the prompts queued behind the current
 // turn. The panel slides under the composer card (negative margin, opaque
 // composer background) so the two read as one attached surface.
-export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boolean }) {
+export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boolean; sendLimit?: { text?: string } }) {
   const language = useLanguage()
 
   let current = createQueuePanelState(
@@ -91,6 +91,8 @@ export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boo
     <Grow when={open()} fade class="relative z-0" onClosed={() => dispatch(PANEL_CLOSED_EVENT)}>
       <div
         data-component="session-queue-panel"
+        role="region"
+        aria-label={language.t("session.queue.label")}
         inert={!open()}
         class="relative z-0 -mb-3 rounded-xl bg-v2-background-bg-base px-1.5 pt-1.5 shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)]"
         // Match the composer overlap so the scroll crop meets the input edge.
@@ -101,6 +103,11 @@ export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boo
             {language.plural("session.queue.count", count())}
           </div>
         </Grow>
+        <Show when={count() > 0 && !props.queue.working()}>
+          <p role="status" class="px-1.5 py-1 text-[12px] leading-4 text-v2-text-text-muted">
+            {language.t("session.queue.waiting")}
+          </p>
+        </Show>
         <DragDropProvider
           sensors={(defaults) => [
             ...defaults.filter((sensor) => sensor !== PointerSensor),
@@ -149,7 +156,13 @@ export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boo
                     fade
                     onClosed={() => dispatch({ type: "row.closed", id })}
                   >
-                    <SessionQueueRow queue={props.queue} id={id} row={entry()?.row} index={live().indexOf(id)} />
+                    <SessionQueueRow
+                      queue={props.queue}
+                      id={id}
+                      row={entry()?.row}
+                      index={live().indexOf(id)}
+                      sendLimit={props.sendLimit}
+                    />
                   </Grow>
                 )
               }}
@@ -167,7 +180,13 @@ function sameIDs(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((id, index) => id === b[index])
 }
 
-function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: QueueRow | undefined; index: number }) {
+function SessionQueueRow(props: {
+  queue: SessionQueueView
+  id: string
+  row: QueueRow | undefined
+  index: number
+  sendLimit?: { text?: string }
+}) {
   const language = useLanguage()
   const leaving = () => props.index < 0
   const editing = () => props.queue.editing() === props.id
@@ -220,8 +239,9 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                 type="button"
                 data-action="session-queue-edit"
                 dir="auto"
+                title={language.t("session.queue.edit")}
                 aria-disabled={entry().pending}
-                class="max-w-full min-w-0 self-start truncate rounded-sm text-start text-[13px] font-[440] leading-[var(--line-height-compact)]"
+                class="flex max-w-full min-w-0 items-center gap-1 self-start rounded-sm text-start text-[13px] font-[440] leading-[var(--line-height-compact)]"
                 classList={{
                   "text-v2-text-text-faint": editing() || entry().pending,
                   "cursor-progress": entry().pending,
@@ -230,8 +250,11 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                 }}
                 onClick={() => props.queue.edit(props.id)}
               >
-                {entry().text ||
-                  (entry().attachments ? language.plural("session.queue.attachments", entry().attachments) : "")}
+                <Icon name="edit" size="small" class="shrink-0 text-v2-icon-icon-muted" />
+                <span class="min-w-0 truncate">
+                  {entry().text ||
+                    (entry().attachments ? language.plural("session.queue.attachments", entry().attachments) : "")}
+                </span>
               </button>
               <Show when={entry().attachments && entry().text}>
                 <span class="shrink-0 whitespace-nowrap text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted">
@@ -255,14 +278,17 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
             <Show when={!editing() && !entry().pending}>
               <Tooltip
                 placement="top"
-                inactive={!props.queue.working()}
+                inactive={props.sendLimit ? !props.sendLimit.text : !props.queue.working()}
+                triggerTabIndex={props.sendLimit?.text ? 0 : undefined}
                 value={
-                  <div class="flex items-center gap-4">
-                    <span>{language.t("session.queue.steerTooltip")}</span>
-                    <Show when={props.index === 0}>
-                      <Keybind keys={[formatKeybind("mod", language.t), "↵"]} variant="neutral" />
-                    </Show>
-                  </div>
+                  props.sendLimit?.text ?? (
+                    <div class="flex items-center gap-4">
+                      <span>{language.t("session.queue.steerTooltip")}</span>
+                      <Show when={props.index === 0}>
+                        <Keybind keys={[formatKeybind("mod", language.t), "↵"]} variant="neutral" />
+                      </Show>
+                    </div>
+                  )
                 }
               >
                 <Button
@@ -271,7 +297,7 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                   size="small"
                   variant="ghost-faint"
                   icon="arrow-up"
-                  disabled={props.queue.busy()}
+                  disabled={props.queue.busy() || !!props.sendLimit}
                   class="gap-0.5 ps-1 ![font-weight:530] [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted"
                   onClick={() => void props.queue.steer(props.id)}
                 >

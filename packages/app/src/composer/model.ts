@@ -37,7 +37,9 @@ import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
 
 export type ComposerModel = ComposerEditorModel & {
+  readonly draft: object
   readonly model: ComposerControls["model"]
+  readonly modelStatus?: { text: string; changeModel?: true; retry?: () => void }
 }
 
 const sendFailedTitle = {
@@ -46,7 +48,10 @@ const sendFailedTitle = {
   prompt: "prompt.toast.promptSendFailed.title",
 } as const
 
-export function createComposerModel(adapter: ComposerAdapter, options?: { queue?: ComposerQueue }): ComposerModel {
+export function createComposerModel(
+  adapter: ComposerAdapter,
+  options?: { queue?: ComposerQueue },
+): ComposerModel & { readonly modelLimited: () => boolean } {
   const sdk = useWorkspaceLocation()
   const data = useData()
   const server = useServer()
@@ -293,9 +298,19 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
   const variants = createMemo(() => ["default", ...adapter.controls().model.selection.variant.list()])
 
+  const selectedModel = () => {
+    const key = adapter.controls().model.selection.key()
+
+    return key && { id: key.modelID, providerID: key.providerID }
+  }
+
+  const { freeModelLimits } = server.ctx
+  const modelLimited = () => !freeModelLimits.canSend(selectedModel())
+
   const submission = createComposerSubmit({
     adapter,
     mode,
+    modelLimited,
     commands: () => data.location.command.list({ directory: sdk().directory }),
     editor: () => editor,
     queueScroll: () => requestAnimationFrame(() => editor?.scrollIntoView({ block: "nearest" })),
@@ -529,7 +544,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
         stopping,
         held: () => submitView().held,
         busy: () => submitView().busy,
-        canSubmit: () => submitView().canSubmit,
+        canSubmit: () => submitView().canSubmit && (mode() === "shell" || !modelLimited()),
         working: adapter.working,
         queue: options?.queue,
         quote:
@@ -538,6 +553,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
                 available: () =>
                   available() &&
                   !adapter.controls().model.loading &&
+                  !modelLimited() &&
                   submitView().canSubmit &&
                   !options?.queue?.undoing(),
                 delivery: () => (adapter.working() ? (options?.queue?.alternate() ?? "steer") : undefined),
@@ -550,11 +566,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
           if (queue?.undoing()) return
 
-          // Confirming an edit re-admits the queued prompt instead of sending
-          // the composer value as a new prompt. Enter keeps it queued in
-          // place; the alternate action sends it as a steer.
           if (queue?.editing()) {
-            queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue")
+            if (!modelLimited()) queue.confirmEdit()
 
             return
           }
@@ -562,7 +575,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
           // With no draft to send, the explicit alternate shortcut acts on the next queued prompt.
           // Plain Enter, touch's primary send and an empty shell composer still do nothing.
           if (submitOptions?.alternate && mode() === "normal" && blank()) {
-            if (adapter.working() && submitView().canSubmit && prompt.context.items().length === 0) queue?.steerFirst()
+            if (adapter.working() && submitView().canSubmit && !modelLimited() && prompt.context.items().length === 0)
+              queue?.steerFirst()
 
             return
           }
@@ -574,7 +588,42 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     },
   })
 
-  Object.defineProperty(controller, "model", { get: () => adapter.controls().model })
+  const model = Object.assign(controller, { draft: prompt.identity })
+  Object.defineProperties(model, {
+    model: { get: () => adapter.controls().model },
+    modelStatus: {
+      get: () => {
+        if (freeModelLimits.unresolved().length)
+          return {
+            text: language.t("session.modelStop.limitUnresolved"),
+            retry: freeModelLimits.canRetryUnresolved()
+              ? () => {
+                  if (mode() === "normal" && freeModelLimits.allowUnresolvedRetry()) controller.submit()
+                }
+              : undefined,
+          }
+
+        const model = selectedModel()
+        const limit = model && freeModelLimits.limit(model)
+
+        if (!limit) return
+
+        if (limit.resetAt === null)
+          return {
+            text: language.t("session.modelStop.limitUnknown"),
+            changeModel: true,
+            retry: () => {
+              const current = selectedModel()
+
+              if (mode() === "normal" && current && freeModelLimits.allowRetry(current)) controller.submit()
+            },
+          }
+        const time = new Intl.DateTimeFormat(language.locale(), { timeStyle: "short" }).format(limit.resetAt)
+
+        return { text: language.t("session.modelStop.limitLabel", { time }), changeModel: true }
+      },
+    },
+  })
 
   command.register("composer-editor", () => [
     {
@@ -610,7 +659,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   ])
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
-  return controller as ComposerModel
+  return Object.assign(model as ComposerModel, { modelLimited })
 }
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {
