@@ -175,6 +175,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
+        graphSnapshot: async () => work().graph ?? null,
         async packageState(_context, busy) {
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
           return { staleForSeconds: busy ? 2 : null };
@@ -203,10 +204,21 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
     "runtime/client/node_modules/@modelcontextprotocol/sdk/client/index.js": `
+      let nextObservation = 0;
       exports.Client = class {
         async connect() {} async close() {}
-        async listTools() { return { tools: [{ name: 'fixture', inputSchema: { type: 'object' } }, { name: 'dock_node_apply', inputSchema: { type: 'object' } }] }; }
+        async listTools() {
+          return { tools: ['fixture', 'dock_node_apply', 'dock_workspace_observe']
+            .map(name => ({ name, inputSchema: { type: 'object' } })) };
+        }
         async callTool(input, _unused, { signal }) {
+          if (input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph') {
+            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
+            return actionReply({
+              status: 'SUCCEEDED', action_key: 'workspace.observe', operation_id: 'runtime-observe-' + ++nextObservation,
+              output: { observation_id: 'ui-observation-ref', ui: { elements: [] } },
+            }, { observe: true, userProfile: true });
+          }
           if (input.arguments.failAfterDispatch) throw Error('LOGINOM_FILE_CHANGED');
           if (input.arguments.pendingFixture) {
             const { protect } = await import('../../../../lib/bridge.mjs');
@@ -277,6 +289,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         tools: [
           { name: "fixture", inputSchema: { type: "object" } },
           { name: "dock_node_apply", inputSchema: { type: "object" } },
+          { name: "dock_workspace_observe", inputSchema: { type: "object" } },
         ],
       })
     }
@@ -365,6 +378,20 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       error: { message: "Projection error with password: [redacted]" },
     })
     const lastBusy = { ...busy, operationId: "projection-error" }
+    await Bun.write(
+      work,
+      JSON.stringify({
+        activeWork: false,
+        unsettledWork: true,
+        graph: { document: "doc", workflow: "wf", nodes: [], links: [] },
+      }),
+    )
+    expect(await runtime.request("call", { name: "fixture", arguments: {} })).toEqual({
+      result: { content: [] },
+      recoveryPending: true,
+      activeWork: false,
+    })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
     const pendingSnapshot = runtime.request("packageState")
     const call = runtime
       .request("call", { name: "fixture", arguments: { hold: true } })
@@ -478,7 +505,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     })
     await run.call("dock_prepare", {}, "msg_original")
     await run.tools()
+    const manualSessionID = Session.ID.make("ses_manual_edits")
     const messageID = SessionMessage.ID.make("msg_original")
+    let manualRun: Awaited<ReturnType<typeof LoginomHost.acquire>>
     type DockPlugin = Parameters<typeof dockTools>[0]["plugin"]
     const captured: { transform?: Parameters<DockPlugin["tool"]["transform"]>[0] } = {}
     const dock = await dockTools({
@@ -497,7 +526,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
       profiles: directory,
       ready: () => true,
-      lease: async () => run,
+      lease: async (id) => (id === manualSessionID ? manualRun : run),
       task: async () => messageID,
       failure: () => undefined,
       wrap: (tool) => tool,
@@ -622,6 +651,52 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(uncertain).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     await run.release()
     expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
+
+    const observe = tools.get("loginom_dock_workspace_observe")
+    if (!observe) throw Error("Workspace observation tool not registered")
+    for (const [index, label] of ["Импорт", "Продажи"].entries()) {
+      const task = SessionMessage.ID.make("msg_step_" + index)
+      await Bun.write(work, JSON.stringify({
+        activeWork: false,
+        unsettledWork: false,
+        prepared: true,
+        graph: {
+          document: "doc",
+          workflow: "wf",
+          nodes: [{ guid: "import", label, type: "import", position: { x: 0, y: 0 } }],
+          links: [],
+        },
+      }))
+      manualRun = await LoginomHost.acquire("manual-edits")
+      if (!manualRun) throw Error("Adapter unavailable")
+      await dock.refresh(manualSessionID, "loginom-automation", undefined, task)
+      if (index === 0) {
+        await manualRun.call("dock_prepare", {}, task)
+        await dock.refresh(manualSessionID, "loginom-automation", undefined, task)
+      }
+      const call = (id: string) => observe.execute({ scope: "graph" }, {
+        sessionID: manualSessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
+        signal: new AbortController().signal, progress: async () => undefined,
+      })
+      const observed = await call("first-tool")
+      if (index === 0) expect(observed.metadata).toEqual({ generation: 1 })
+      else {
+        expect(observed.content).toContain("Учёл ваши правки в Loginom: переименовали «Импорт» → «Продажи».")
+        expect(observed.metadata).toEqual({
+          generation: 1,
+          loginom: {
+            v: 1, operationId: "runtime-observe-2", state: "settled",
+            manualEdits: {
+              edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }],
+              omitted: 0,
+            },
+            verificationStale: true,
+          },
+        })
+        expect((await call("second-tool")).metadata).toEqual({ generation: 1 })
+      }
+      await manualRun.release()
+    }
   } finally {
     LoginomHost.disconnect()
     await port.close()
