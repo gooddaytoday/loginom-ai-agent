@@ -1,9 +1,9 @@
 export * as ServiceRegistration from "./service-registration"
 
-import { Service, withRegistrationLock, type Info } from "@opencode/client/effect/service"
+import { isServiceProcessAlive, Service, withRegistrationLock, type Info } from "@opencode/client/effect/service"
 import { Flock } from "@opencode/util/flock"
 import path from "node:path"
-import { Effect, Exit, FileSystem, Schedule, Schema, Scope } from "effect"
+import { Effect, Exit, FileSystem, Option, Schedule, Schema, Scope } from "effect"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { LOGINOM_AI_AGENT_VERSION } from "../version"
@@ -31,6 +31,19 @@ export const lockStartup = Effect.fnUntraced(function* (file: string) {
   return Scope.close(scope, Exit.void)
 })
 
+// A failed HTTP probe does not release the registered process's claim.
+export const requireVacant = Effect.fnUntraced(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* fs.readFileString(file).pipe(
+    Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed(undefined)),
+  )
+  if (text === undefined) return
+  const info = yield* decodeInfo(text).pipe(Effect.option)
+  if (Option.isNone(info) || !(yield* Effect.promise(() => isServiceProcessAlive(info.value.pid)))) return
+
+  return yield* Effect.fail(new Error(`Managed service PID ${info.value.pid} still owns its registration`))
+})
+
 export const register = Effect.fnUntraced(function* (options: {
   readonly address: NetAddress.SocketAddress
   readonly password: string
@@ -56,17 +69,15 @@ export const register = Effect.fnUntraced(function* (options: {
     found.url === info.url &&
     found.pid === info.pid &&
     found.password === info.password
-  yield* fs
-    .writeFileString(temp, encoded, { mode: 0o600 })
-    .pipe(
+  yield* withRegistrationLock(
+    options.file,
+    Effect.gen(function* () {
+      yield* requireVacant(options.file)
+      yield* fs.writeFileString(temp, encoded, { mode: 0o600 })
       // Windows rename can fail with EPERM while a contender or test polls the registration file.
-      Effect.andThen(
-        withRegistrationLock(
-          options.file,
-          fs.rename(temp, options.file).pipe(Effect.retry({ times: 20, schedule: Schedule.spaced("10 millis") })),
-        ),
-      ),
-    )
+      yield* fs.rename(temp, options.file).pipe(Effect.retry({ times: 20, schedule: Schedule.spaced("10 millis") }))
+    }),
+  )
   yield* current.pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("managed service registration check failed; shutting down", {

@@ -8,7 +8,7 @@ import { decide, fallback, headers, isServiceProcessAlive, probeResult, requestS
 import { lockRegistration } from "../service-registration-lock.js"
 
 export * from "../service.js"
-export { headers }
+export { headers, isServiceProcessAlive }
 /** Contents of the local service registration file. */
 export type Info = typeof Info.Type
 

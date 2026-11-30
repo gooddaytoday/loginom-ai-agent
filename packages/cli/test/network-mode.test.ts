@@ -147,6 +147,84 @@ test("starting the same managed service after saving a different port keeps the 
   }, env, ["--service"])
 }, 30_000)
 
+for (const platform of ["linux", "win32"] as const) {
+  test.skipIf(process.platform !== "linux")(
+    `a live unresponsive owner prevents service replacement on ${platform}`,
+    async () => {
+      const root = await temporary("cli-network-unresponsive-owner-")
+      const maximum = ServiceConfig.maximumPort(platform)
+      const [activePort, nextPort] = await Promise.all([listen(maximum), listen(maximum)])
+      const current = boundPort(activePort)
+      const saved = boundPort(nextPort)
+      await Promise.all([close(activePort), close(nextPort)])
+
+      const name = "network-unresponsive-owner"
+      const file = ServiceConfig.filename("local", { name, port: current })
+      const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+      const env = {
+        LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+        LOGINOM_AI_AGENT_SERVICE_PORT: String(current),
+        LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+        LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+        LOGINOM_AI_AGENT_PASSWORD: password,
+        NO_PROXY: "*",
+        no_proxy: "*",
+      }
+      const managed = ["--service"]
+      const windows = platform === "win32" ? {} : undefined
+      await Bun.write(path.join(root, "config", file), JSON.stringify({ port: current, password }))
+
+      let originalPid = 0
+
+      await serve(root, async (call, client, pid) => {
+        originalPid = pid
+        await active(call, root)
+        expect(await waitForServiceInfo(current, 5_000)).toEqual({ status: 200, pid })
+        expect(await client.rpc(Definition).savePort({ port: saved }, { location: { directory: root } })).toBe("saved")
+
+        process.kill(pid, "SIGSTOP")
+
+        try {
+          expect(await waitForServiceInfo(current, 750)).toBeUndefined()
+          const command = windows
+            ? [path.join(import.meta.dir, "fixture/network-fallback.ts")]
+            : [path.join(cli, "src/index.ts"), "serve", ...managed]
+          const contender = Bun.spawn([process.execPath, ...command], {
+            cwd: cli,
+            env: isolatedEnv(root, env),
+            stdout: "ignore",
+            stderr: "pipe",
+          })
+          const stderr = new Response(contender.stderr).text()
+          try {
+            expect(await waitForServiceInfo(saved, 5_000)).toBeUndefined()
+            expect(await Promise.race([contender.exited, Bun.sleep(8_000).then(() => undefined)])).toBe(1)
+            expect(await stderr).toContain(`Managed service PID ${pid} still owns its registration`)
+            expect(await Bun.file(registration).json()).toMatchObject({ pid, url: `http://127.0.0.1:${current}` })
+          } finally {
+            contender.kill("SIGTERM")
+            await contender.exited
+          }
+        } finally {
+          process.kill(pid, "SIGCONT")
+        }
+
+        expect(await waitForServiceInfo(current, 5_000)).toEqual({ status: 200, pid })
+        // Leave the registration behind to exercise recovery from a dead owner as well.
+        process.kill(pid, "SIGKILL")
+      }, env, managed, windows)
+
+      expect(await Bun.file(registration).json()).toMatchObject({ pid: originalPid })
+      await serve(root, async (_call, _client, pid) => {
+        expect(pid).not.toBe(originalPid)
+        expect(await waitForServiceInfo(saved, 5_000)).toEqual({ status: 200, pid })
+        expect(await Bun.file(registration).json()).toMatchObject({ pid, url: `http://127.0.0.1:${saved}` })
+      }, env, managed, windows)
+    },
+    45_000,
+  )
+}
+
 test("Windows accepts configured ports only below 0x8000", () => {
   expect(ServiceConfig.maximumPort("win32")).toBe(0x7fff)
   expect(ServiceConfig.maximumPort("linux")).toBe(65_535)
@@ -518,7 +596,7 @@ type Call = ReturnType<typeof api>
 // `serve --port 0` (or `args`) in an isolated home with a recording proxy stub; `run` drives it, then the server stops.
 async function serve<A>(
   root: string,
-  run: (call: Call, client: ReturnType<typeof OpenCode.make>) => Promise<A>,
+  run: (call: Call, client: ReturnType<typeof OpenCode.make>, pid: number) => Promise<A>,
   overrides: Record<string, string | undefined> = {},
   args = ["--port", "0"],
   windows?: { accessDeniedPort?: number },
@@ -578,7 +656,7 @@ async function serve<A>(
       baseUrl: url,
       headers: { authorization: `Basic ${btoa(`loginom-ai-agent:${secret}`)}` },
     })
-    const value = await run(api(url, secret), client)
+    const value = await run(api(url, secret), client, child.pid)
     return { value, requests }
   } finally {
     child.kill("SIGTERM")

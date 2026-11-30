@@ -88,9 +88,14 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
 
         // Saving a port does not move an already running service.
         const registered = yield* Service.incumbent(serviceOptions)
-        if (registered || platform === "win32" || candidate === undefined) return registered
+        if (registered) return registered
 
-        return yield* Service.incumbent({ ...serviceOptions, url: serviceURL(hostname, candidate) })
+        if (platform !== "win32" && candidate !== undefined) {
+          const matchingPort = yield* Service.incumbent({ ...serviceOptions, url: serviceURL(hostname, candidate) })
+          if (matchingPort) return matchingPort
+        }
+
+        yield* ServiceRegistration.requireVacant(serviceOptions.file)
       })
       if ((yield* findIncumbent(port)) !== undefined) return
       // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor
