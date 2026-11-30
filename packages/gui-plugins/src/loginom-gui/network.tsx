@@ -108,19 +108,19 @@ export default function NetworkPage() {
             description={ctx.t(`network.proxy.${proxy()?.source ?? "unavailable"}`)}
           >
             <Show when={proxy()?.hosts.length}>
-              <span class="loginom-network-proxy">{proxy()?.hosts.join(", ")}</span>
+              <span class="max-w-[min(20rem,100%)] [overflow-wrap:anywhere]">{proxy()?.hosts.join(", ")}</span>
             </Show>
           </ui.SettingsRow>
           <ui.SettingsRow id="network-port" title={ctx.t("network.port")} description={portDescription()}>
             <Show when={port()?.editable}>
               <form
-                class="loginom-network-port"
+                class="flex flex-wrap items-center gap-2"
                 onSubmit={(event) => {
                   event.preventDefault()
                   dispatch({ type: "save" })
                 }}
               >
-                <div class="loginom-network-port-field">
+                <div class="w-24">
                   <TextField
                     type="text"
                     inputmode="numeric"

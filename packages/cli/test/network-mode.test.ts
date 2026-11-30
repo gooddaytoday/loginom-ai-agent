@@ -4,6 +4,8 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { withRegistrationLock } from "@opencode/client/effect/service"
+import { Effect } from "effect"
 import { OpenCode } from "@opencode/client/promise"
 import { NetworkMode } from "../src/network-mode"
 import { ServiceConfig } from "../src/services/service-config"
@@ -145,6 +147,96 @@ test.each(["EADDRINUSE", "EACCES"] as const)("a saved Windows port with %s falls
     if (candidate.listening) await close(candidate)
   }
 }, 60_000)
+
+test.each(["EADDRINUSE", "EACCES"] as const)(
+  "Windows fallback keeps one service when the saved port becomes available after %s",
+  async (code) => {
+    const root = await temporary("cli-network-fallback-race-")
+    const maximum = ServiceConfig.maximumPort("win32")
+    const [candidate, fallbackListener] = await Promise.all([listen(maximum), listen(maximum)])
+    const saved = boundPort(candidate)
+    const fallback = boundPort(fallbackListener)
+    await close(fallbackListener)
+    if (code === "EACCES") await close(candidate)
+
+    const name = "network-race"
+    const file = ServiceConfig.filename("local", { name, port: fallback })
+    const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+    const env = isolatedEnv(root, {
+      LOGINOM_AI_AGENT_PASSWORD: password,
+      LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+      LOGINOM_AI_AGENT_SERVICE_PORT: String(fallback),
+      LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+      NO_PROXY: "*",
+      no_proxy: "*",
+    })
+    await Bun.write(path.join(root, "config", file), JSON.stringify({ port: saved, password }))
+
+    // Pause publication while the fallback HTTP listener is already answering.
+    const held = Promise.withResolvers<void>()
+    const publish = Promise.withResolvers<void>()
+    const holding = Effect.runPromise(
+      withRegistrationLock(
+        registration,
+        Effect.promise(async () => {
+          held.resolve()
+          await publish.promise
+        }),
+      ),
+    )
+    await Promise.race([held.promise, holding])
+
+    const start = (denied?: number) =>
+      Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/network-fallback.ts"), String(denied ?? "")], {
+        cwd: cli,
+        env,
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+    const first = start(code === "EACCES" ? saved : undefined)
+    let second: ReturnType<typeof start> | undefined
+    try {
+      expect(await waitForServiceInfo(fallback, 30_000)).toEqual({ status: 503, pid: first.pid })
+      expect(await Bun.file(registration).exists()).toBe(false)
+      if (candidate.listening) await close(candidate)
+      second = start()
+      expect(await waitForServiceInfo(saved, 4_000)).toBeUndefined()
+
+      publish.resolve()
+      await holding
+      expect(await Promise.race([second.exited, Bun.sleep(15_000).then(() => undefined)])).toBe(0)
+      expect(await Bun.file(registration).json()).toMatchObject({
+        pid: first.pid,
+        url: `http://127.0.0.1:${fallback}`,
+      })
+      expect(await waitForServiceInfo(saved, 500)).toBeUndefined()
+    } finally {
+      publish.resolve()
+      await holding
+      second?.kill("SIGTERM")
+      first.kill("SIGTERM")
+      await Promise.all([first.exited, second?.exited])
+      if (candidate.listening) await close(candidate)
+    }
+  },
+  60_000,
+)
+
+async function waitForServiceInfo(port: number, timeout: number) {
+  const deadline = Date.now() + timeout
+
+  while (Date.now() < deadline) {
+    const response = await fetch(`http://127.0.0.1:${port}/api/info`, {
+      headers: { authorization: `Basic ${btoa(`loginom-ai-agent:${password}`)}` },
+      signal: AbortSignal.timeout(500),
+    }).catch(() => undefined)
+    if (response) {
+      const info = await response.json()
+      return { status: response.status, pid: info.pid }
+    }
+    await Bun.sleep(50)
+  }
+}
 
 async function listen(maximum = ServiceConfig.maximumPort()) {
   for (let attempt = 0; attempt < 20; attempt++) {

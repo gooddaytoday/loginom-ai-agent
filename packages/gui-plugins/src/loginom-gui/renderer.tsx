@@ -1,6 +1,6 @@
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, SettingsPage, Style, type Plugin } from "@opencode/plugin/gui"
+import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
@@ -17,7 +17,6 @@ import { unwrap } from "solid-js/store"
 import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
-import networkCss from "./network.css?inline"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
@@ -335,8 +334,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 
   const Network = lazy(() => import("./network"))
-
-  ctx.add(Style, networkCss)
 
   ctx.add(SettingsPage, {
     id: "network",

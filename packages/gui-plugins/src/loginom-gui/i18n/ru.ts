@@ -229,6 +229,7 @@ export default {
   "network.proxy.kde": "Системный · настройки KDE",
   "network.proxy.chromium": "Системный · определён Chromium",
   "network.proxy.none": "Без прокси · прямое подключение",
+  "network.proxy.bypassed": "Прямое подключение · заданный прокси обходится (NO_PROXY=*)",
   "network.proxy.disabled": "Без прокси · использование системного прокси выключено",
   "network.proxy.unavailable": "Нет данных о прокси службы.",
   "network.port": "Порт службы",

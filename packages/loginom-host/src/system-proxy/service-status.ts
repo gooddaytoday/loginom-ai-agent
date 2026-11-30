@@ -23,6 +23,10 @@ export function serviceProxyStatus(environment: NodeJS.ProcessEnv, configured: N
   const discovered = environment[serviceProxySourceKey]
   const source = Schema.is(ProxySource)(discovered) ? discovered : undefined
   if (selected.length) {
+    // Bun uses the first nonempty spelling, with lowercase taking precedence.
+    const bypass = environment.no_proxy || environment.NO_PROXY
+    if (bypass?.split(/[\s,]+/).includes("*")) return { source: "bypassed", hosts }
+
     const override = selected.some((proxy) => proxy.configured)
     return {
       source:

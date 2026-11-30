@@ -76,6 +76,10 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
     Effect.gen(function* () {
       const foreground = options.mode === "default"
       const serviceOptions = options.mode === "service" ? yield* ServiceConfig.options() : undefined
+      const releaseStartup =
+        serviceOptions !== undefined && platform === "win32"
+          ? yield* ServiceRegistration.lockStartup(serviceOptions.file)
+          : undefined
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
       const defaultPort = options.mode === "service" ? ServiceConfig.defaultPort(LOGINOM_AI_AGENT_CHANNEL, platform) : undefined
@@ -85,7 +89,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       const findIncumbent = (candidate: number | undefined) =>
         serviceOptions !== undefined && candidate !== undefined
           ? Service.incumbent(
-              fallbackPort === undefined ? { ...serviceOptions, url: serviceURL(hostname, candidate) } : serviceOptions,
+              releaseStartup === undefined ? { ...serviceOptions, url: serviceURL(hostname, candidate) } : serviceOptions,
             )
           : Effect.succeed(undefined)
       if ((yield* findIncumbent(port)) !== undefined) return
@@ -216,7 +220,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
                       id: instanceID,
                       file: serviceOptions.file,
                       shutdown,
-                    })
+                    }).pipe(Effect.tap(() => releaseStartup ?? Effect.void))
                   }),
               },
           transform,

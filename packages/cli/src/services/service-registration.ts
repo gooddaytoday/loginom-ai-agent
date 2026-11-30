@@ -1,8 +1,9 @@
 export * as ServiceRegistration from "./service-registration"
 
 import { Service, withRegistrationLock, type Info } from "@opencode/client/effect/service"
+import { Flock } from "@opencode/util/flock"
 import path from "node:path"
-import { Effect, FileSystem, Schedule, Schema } from "effect"
+import { Effect, Exit, FileSystem, Schedule, Schema, Scope } from "effect"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { LOGINOM_AI_AGENT_VERSION } from "../version"
@@ -10,6 +11,23 @@ import { LOGINOM_AI_AGENT_VERSION } from "../version"
 const infoJson = Schema.fromJsonString(Service.Info)
 const encodeInfo = Schema.encodeEffect(infoJson)
 const decodeInfo = Schema.decodeUnknownEffect(infoJson)
+
+// Separate from the registration write lock, which onListen takes while this lease is held.
+export const lockStartup = Effect.fnUntraced(function* (file: string) {
+  const scope = yield* Scope.fork(yield* Scope.Scope)
+  yield* Effect.acquireRelease(
+    Effect.tryPromise(() =>
+      Flock.acquire(`service-startup:${path.basename(file).toLowerCase()}`, {
+        dir: path.dirname(file),
+        timeoutMs: 65_000,
+        baseDelayMs: 10,
+        maxDelayMs: 100,
+      }),
+    ),
+    (lock) => Effect.promise(() => lock.release()),
+  ).pipe(Effect.provideService(Scope.Scope, scope))
+  return Scope.close(scope, Exit.void)
+})
 
 export const register = Effect.fnUntraced(function* (options: {
   readonly address: NetAddress.SocketAddress

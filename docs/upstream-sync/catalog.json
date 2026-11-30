@@ -313,7 +313,7 @@
       "paths": [
         "packages/cli/src/server-process.ts", "packages/cli/src/services/network-settings.ts",
         "packages/cli/test/network-mode.test.ts", "packages/cli/test/fixture/network-fallback.ts",
-        "packages/gui-plugins/src/loginom-gui/network.tsx", "packages/gui-plugins/src/loginom-gui/network.css",
+        "packages/gui-plugins/src/loginom-gui/network.tsx",
         "packages/gui-plugins/src/loginom-gui/network/**", "packages/loginom-host/src/network-settings-rpc.ts",
         "packages/loginom-host/src/system-proxy/service-status.ts", "packages/app/e2e/regression/settings-network.spec.ts",
         "packages/app/e2e/utils/settings-network.fixture.tsx", "packages/app/e2e/utils/settings-network.html"

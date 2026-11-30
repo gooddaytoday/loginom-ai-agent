@@ -11,6 +11,7 @@ const environments = {
   explicit: { HTTPS_PROXY: "http://sample-user:sample-pass@proxy.example:8080" },
   system: { HTTPS_PROXY: "http://proxy.example:8080", LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: "windows" },
   direct: {},
+  bypassed: { HTTP_PROXY: "http://sample-user:sample-pass@proxy.example:8080", NO_PROXY: "*" },
 }
 
 async function settings(
@@ -139,6 +140,15 @@ test("uses the canonical service connection in the web app", async ({ page }) =>
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
   await expect(screen.getByText("Без прокси · прямое подключение")).toBeVisible()
   await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
+})
+
+test("shows the configured proxy address and reports a full bypass", async ({ page }) => {
+  const screen = await settings(page, "bypassed")
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByText("Прямое подключение · заданный прокси обходится (NO_PROXY=*)")).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
 })
 
 test("confirms a saved port using status after the save request times out", async ({ page }) => {

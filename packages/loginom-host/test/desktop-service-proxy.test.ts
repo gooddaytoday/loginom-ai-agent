@@ -59,6 +59,23 @@ test("proxy status attributes only the configured routes selected by the service
   })
 })
 
+test("proxy status reports a configured proxy as bypassed only for an effective wildcard", () => {
+  const HTTP_PROXY = "http://sample-user:sample-pass@proxy.example:8080"
+
+  expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "*" })).toEqual({
+    source: "bypassed",
+    hosts: ["proxy.example:8080"],
+  })
+  expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "*", no_proxy: "localhost" })).toEqual({
+    source: "environment",
+    hosts: ["proxy.example:8080"],
+  })
+  expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "localhost", no_proxy: "localhost, *" })).toEqual({
+    source: "bypassed",
+    hosts: ["proxy.example:8080"],
+  })
+})
+
 test("explicit HTTPS_PROXY skips system and PAC readers and survives in the runtime", async () => {
   const environment = { ...inherited, HTTPS_PROXY: "http://explicit.example:8080", NODE_USE_ENV_PROXY: "1" }
   const proxy = await desktopServiceProxy({

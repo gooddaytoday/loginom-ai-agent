@@ -225,6 +225,7 @@ export default {
   "network.proxy.kde": "System proxy · KDE settings",
   "network.proxy.chromium": "System proxy · detected by Chromium",
   "network.proxy.none": "No proxy · direct connection",
+  "network.proxy.bypassed": "Direct connection · configured proxy bypassed (NO_PROXY=*)",
   "network.proxy.disabled": "No proxy · system proxy is turned off",
   "network.proxy.unavailable": "Proxy status unavailable.",
   "network.port": "Service port",

@@ -10,6 +10,7 @@ export const ProxySource = Schema.Literals([
   "kde",
   "chromium",
   "none",
+  "bypassed",
   "disabled",
   "unavailable",
 ])
