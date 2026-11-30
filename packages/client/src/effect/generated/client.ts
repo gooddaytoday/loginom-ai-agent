@@ -213,8 +213,6 @@ import type {
   SkillListOutput,
   RpcCallInput,
   RpcCallOutput,
-  RpcCallSessionInput,
-  RpcCallSessionOutput,
   EventSubscribeInput,
   EventSubscribeOutput,
   PtyListInput,
@@ -273,6 +271,8 @@ import type {
   ExperimentalArtifactsDeleteOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
+  ExperimentalRpcCallSessionInput,
+  ExperimentalRpcCallSessionOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1433,18 +1433,7 @@ const EndpointRpcCall = (raw: RawClient["server.rpc"]) => (input: RpcCallInput) 
     }).pipe(Effect.mapError(mapClientError)),
   )
 
-const EndpointRpcCallSession = (raw: RawClient["server.rpc"]) => (input: RpcCallSessionInput) =>
-  preserveEffect<RpcCallSessionOutput>()(
-    raw["rpc.callSession"]({
-      params: { sessionID: input["sessionID"], rpcID: input["rpcID"], method: input["method"] },
-      payload: { input: input["input"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({
-  call: EndpointRpcCall(raw),
-  callSession: EndpointRpcCallSession(raw),
-})
+const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({ call: EndpointRpcCall(raw) })
 
 const EndpointEventSubscribe = (raw: RawClient["server.event"]) => (input?: EventSubscribeInput) =>
   preserveStream<EventSubscribeOutput>()(
@@ -1746,6 +1735,15 @@ const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (
     ),
   )
 
+const EndpointExperimentalRpcCallSession =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalRpcCallSessionInput) =>
+    preserveEffect<ExperimentalRpcCallSessionOutput>()(
+      raw["experimental.rpc.callSession"]({
+        params: { sessionID: input["sessionID"], rpcID: input["rpcID"], method: input["method"] },
+        payload: { input: input["input"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -1776,6 +1774,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     delete: EndpointExperimentalArtifactsDelete(raw),
   },
   job: { list: EndpointExperimentalJobList(raw) },
+  rpc: { callSession: EndpointExperimentalRpcCallSession(raw) },
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>

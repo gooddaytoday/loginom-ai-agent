@@ -392,7 +392,7 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
-    HttpApiEndpoint.post("rpcCallSession", "/api/session/:sessionID/rpc/:rpcID/:method", {
+    HttpApiEndpoint.post("rpcCallSession", "/api/experimental/rpc/session/:sessionID/:rpcID/:method", {
       params: { sessionID: Schema.String, rpcID: Schema.String, method: Schema.String },
       payload: JsonPayload,
       success: Json,

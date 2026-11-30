@@ -255,6 +255,8 @@ export type TurnPresentationValue =
       readonly label?: string
       /** Optional component after the answer, mounted when the footer is in the visible timeline. */
       readonly footer?: Component<TurnPresentationFooterProps>
+      /** Tool call IDs whose rows carry results and stay visible while activity is collapsed. */
+      readonly visibleToolIDs?: readonly string[]
     }
 
 /** Supplies optional plan and summary rows for a built-in plugin's turns. */

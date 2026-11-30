@@ -211,8 +211,6 @@ import type {
   SkillListOutput,
   RpcCallInput,
   RpcCallOutput,
-  RpcCallSessionInput,
-  RpcCallSessionOutput,
   EventSubscribeInput,
   EventSubscribeOutput,
   PtyListInput,
@@ -275,6 +273,8 @@ import type {
   ExperimentalArtifactsViewOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
+  ExperimentalRpcCallSessionInput,
+  ExperimentalRpcCallSessionOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1725,6 +1725,20 @@ export function make(options: ClientOptions) {
             requestOptions,
           ).then((value) => value.data),
       },
+      rpc: {
+        callSession: (input: ExperimentalRpcCallSessionInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalRpcCallSessionOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/rpc/session/${encodeURIComponent(input.sessionID)}/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}`,
+              body: { input: input["input"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
       migration: {
         v1: {
           status: (requestOptions?: RequestOptions) =>
@@ -2297,18 +2311,6 @@ export function make(options: ClientOptions) {
             method: "POST",
             path: `/api/rpc/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}`,
             query: { location: input["location"] },
-            body: { input: input["input"] },
-            successStatus: 200,
-            declaredStatuses: [400, 401, 404, 500],
-            empty: false,
-          },
-          requestOptions,
-        ),
-      callSession: (input: RpcCallSessionInput, requestOptions?: RequestOptions) =>
-        request<RpcCallSessionOutput>(
-          {
-            method: "POST",
-            path: `/api/session/${encodeURIComponent(input.sessionID)}/rpc/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}`,
             body: { input: input["input"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 500],

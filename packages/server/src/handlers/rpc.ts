@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 
-const call = (params: { rpcID: string; method: string }, payload: { input?: unknown }) =>
+export const callPluginRpc = (params: { rpcID: string; method: string }, payload: { input?: unknown }) =>
   Effect.gen(function* () {
     const rpc = yield* Rpc.Service
     const output = yield* rpc.call(params.rpcID, params.method, payload.input)
@@ -28,7 +28,5 @@ const call = (params: { rpcID: string; method: string }, payload: { input?: unkn
   )
 
 export const RpcHandler = HttpApiBuilder.group(Api, "server.rpc", (handlers) =>
-  handlers
-    .handle("rpc.call", ({ params, payload }) => call(params, payload))
-    .handle("rpc.callSession", ({ params, payload }) => call(params, payload)),
+  handlers.handle("rpc.call", ({ params, payload }) => callPluginRpc(params, payload)),
 )

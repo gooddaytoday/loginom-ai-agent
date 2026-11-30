@@ -84,6 +84,11 @@ export function createTurnPresentation(base: ReturnType<typeof createTimelinePro
 
         return value?.kind === "summary" && !!value.footer
       },
+      keepToolVisible: (id, toolID) => {
+        const value = descriptions().get(id)
+
+        return value?.kind === "summary" && value.visibleToolIDs?.includes(toolID) === true
+      },
       ...disclosure,
     }),
   }

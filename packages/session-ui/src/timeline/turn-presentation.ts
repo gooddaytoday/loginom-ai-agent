@@ -9,6 +9,7 @@ export function createTurnPresentationProjection(input: {
   base: Projection
   presentation: (id: string) => "plan" | "summary" | undefined
   footer: (id: string) => boolean
+  keepToolVisible: (id: string, toolID: string) => boolean
   open: (id: string) => boolean
   setOpen: (id: string, open: boolean) => void
 }) {
@@ -26,6 +27,7 @@ export function createTurnPresentationProjection(input: {
         return (
           content?.type === "reasoning" ||
           (content?.type === "tool" &&
+            !input.keepToolVisible(row.userMessageID, content.id) &&
             (content.state.status === "completed"
               ? content.state.content.every((item) => item.type === "text")
               : content.state.status !== "error"))

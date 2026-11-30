@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import {
   assistantMessage,
+  reasoningPart,
   sessionID,
   setupTimeline,
   textPart,
@@ -22,7 +23,9 @@ const [localFile] = receipts.first.outputFiles
 
 const repeatID = "msg_2000_timeline_user"
 
-const turnPath = `**/api/session/${sessionID}/rpc/loginom.exports/turn`
+const turnEndpoint = `/api/experimental/rpc/session/${sessionID}/loginom.exports/turn`
+
+const turnPath = `**${turnEndpoint}`
 
 async function setupExportTimeline(
   page: Page,
@@ -65,10 +68,6 @@ function timeline(page: Page) {
   return page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
 }
 
-async function showActivity(page: Page) {
-  await page.getByRole("button", { name: /^Работал / }).click()
-}
-
 test("shows the renamed node on the export card and names the file after the answer", async ({ page }, testInfo) => {
   const revealed: string[] = []
   await page.route("**/e2e/reveal-path", async (route) => {
@@ -84,7 +83,11 @@ test("shows the renamed node on the export card and names the file after the ans
     settings: { newTimeline: true },
     messages: [
       userMessage([userText("Выгрузи CSV с продажами за период.")]),
-      assistantMessage([confirmed("prt_export"), answer()]),
+      assistantMessage([
+        reasoningPart("prt_export_reason", "Сначала проверю исходную таблицу."),
+        confirmed("prt_export"),
+        answer(),
+      ]),
     ],
   })
 
@@ -93,7 +96,8 @@ test("shows the renamed node on the export card and names the file after the ans
   await expect(timeline(page)).toHaveText(
     new RegExp(`Готово\\. Отчёт по продажам в папке «Продажи»\\.[\\s\\S]*Файлы этого хода:`),
   )
-  await showActivity(page)
+  await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+  await expect(page.getByText("Сначала проверю исходную таблицу.")).toHaveCount(0)
 
   const card = page.getByRole("group", { name: report.name })
   await expect(card.getByText("Узел «Выгрузка продаж»", { exact: true })).toBeVisible()
@@ -130,7 +134,6 @@ test("shows two confirmed export cards at 390 px", async ({ page }, testInfo) =>
     timeout: 30_000,
   })
   await expect(page.getByText(`Файлы этого хода: ${report.name} и ${detailReport.name}`, { exact: true })).toBeVisible()
-  await showActivity(page)
   await expect(page.getByRole("group", { name: report.name })).toBeInViewport()
   const card = page.getByRole("group", { name: detailReport.name })
   await expect(card).toBeInViewport()
@@ -143,8 +146,7 @@ test("shows two confirmed export cards at 390 px", async ({ page }, testInfo) =>
 test("reads files for the owning turn even when only a later status call is loaded", async ({ page }) => {
   const repeated = page.waitForResponse(
     (response) =>
-      response.url().endsWith(`/api/session/${sessionID}/rpc/loginom.exports/turn`) &&
-      response.request().postDataJSON().input.messageID === repeatID,
+      response.url().endsWith(turnEndpoint) && response.request().postDataJSON().input.messageID === repeatID,
   )
 
   await setupExportTimeline(page, {
@@ -199,7 +201,6 @@ test("shows a verified resume card and opens its UNC copy", async ({ page }) => 
     ],
   })
 
-  await showActivity(page)
   const card = page.getByRole("group", { name: report.name })
   await expect(card.getByText("Узел «Выгрузка продаж»")).toBeVisible()
   const open = card.getByRole("button", { name: "Открыть папку" })
@@ -236,17 +237,78 @@ test("reports a failed resume of a known export using only its operation ID", as
   await expect(resumed.getByText("Файлы не создавались", { exact: true })).toBeVisible()
 })
 
-test("a stalled old request releases its slot and does not block a newer summary", async ({ page }) => {
-  const oldest = "msg_0500_timeline_user"
+test("a later apply does not identify an earlier failed resume as an export", async ({ page }) => {
+  const priorID = "msg_0500_timeline_user"
+
+  const priorRead = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(turnEndpoint) && response.request().postDataJSON().input.messageID === priorID,
+  )
+
+  await setupExportTimeline(page, {
+    locale: "ru",
+    messages: [
+      userMessage([userText("Возобнови операцию.")], { id: priorID, created: 1699999998000 }),
+      assistantMessage(
+        [
+          toolPart("prt_unknown_resume", "loginom_dock_node_resume", "error", { operation_id: "sales" }),
+          textPart("prt_unknown_answer", "Операция не найдена."),
+        ],
+        { id: "msg_0501_timeline_assistant", parentID: priorID, created: 1699999999000 },
+      ),
+      userMessage(),
+      assistantMessage([confirmed("prt_later_export"), answer()]),
+    ],
+  })
+
+  expect((await priorRead).ok()).toBe(true)
+  await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+  const prior = page.locator(`[data-message-id="${priorID}"][data-timeline-row="TurnPresentation"]`)
+  await expect(prior.getByText("Файлы не создавались", { exact: true })).toHaveCount(0)
+})
+
+test("retries a timed-out export read while the footer stays mounted", async ({ page }) => {
+  const release = Promise.withResolvers<void>()
+  let reads = 0
+
+  const aborted = page.waitForEvent("requestfailed", {
+    predicate: (request) => request.url().endsWith(turnEndpoint) && request.postDataJSON().input.messageID === userID,
+  })
+
+  try {
+    await setupExportTimeline(
+      page,
+      {
+        locale: "ru",
+        messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
+      },
+      receipts.single,
+      async () => {
+        reads += 1
+
+        if (reads === 1) await release.promise
+      },
+    )
+
+    await aborted
+    await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+    expect(reads).toBe(2)
+  } finally {
+    release.resolve()
+  }
+})
+
+test("two stalled ordinary turns do not delay a confirmed export", async ({ page }) => {
+  const oldest = "msg_0400_timeline_user"
+  const next = "msg_0500_timeline_user"
   const release = Promise.withResolvers<void>()
   const started = Promise.withResolvers<void>()
+  let backgroundReads = 0
   let expired = false
 
   const deadline = page
     .waitForEvent("requestfailed", {
-      predicate: (request) =>
-        request.url().endsWith(`/api/session/${sessionID}/rpc/loginom.exports/turn`) &&
-        request.postDataJSON().input.messageID === oldest,
+      predicate: (request) => request.url().endsWith(turnEndpoint) && request.postDataJSON().input.messageID === oldest,
     })
     .then(() => {
       expired = true
@@ -258,10 +320,16 @@ test("a stalled old request releases its slot and does not block a newer summary
       {
         locale: "ru",
         messages: [
-          userMessage([userText("Предыдущий обычный вопрос.")], { id: oldest, created: 1699999998000 }),
+          userMessage([userText("Обычный вопрос.")], { id: oldest, created: 1699999996000 }),
           assistantMessage([textPart("prt_old_answer", "Обычный ответ.")], {
-            id: "msg_0501_timeline_assistant",
+            id: "msg_0401_timeline_assistant",
             parentID: oldest,
+            created: 1699999997000,
+          }),
+          userMessage([userText("Ещё один вопрос.")], { id: next, created: 1699999998000 }),
+          assistantMessage([textPart("prt_next_answer", "Ещё один ответ.")], {
+            id: "msg_0501_timeline_assistant",
+            parentID: next,
             created: 1699999999000,
           }),
           userMessage(),
@@ -270,17 +338,20 @@ test("a stalled old request releases its slot and does not block a newer summary
       },
       receipts.single,
       async (turn) => {
-        if (turn !== oldest) {
+        if (turn === userID) {
           await started.promise
           expect(expired).toBe(false)
+          expect(backgroundReads).toBe(1)
 
           return
         }
 
+        backgroundReads += 1
         started.resolve()
         await release.promise
       },
     )
+
     await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
     await deadline
     await expect(page.getByText("Файлы не создавались", { exact: true })).toHaveCount(0)
@@ -356,7 +427,6 @@ test("focus rechecks a local file without detaching the timeline or resetting sc
     viewport: { width: 1280, height: 720 },
     messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
   })
-  await showActivity(page)
   const card = page.getByRole("group", { name: report.name })
   const button = card.getByRole("button", { name: "Открыть папку" })
   await expect(button).toBeEnabled()

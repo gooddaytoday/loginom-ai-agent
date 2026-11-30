@@ -1,4 +1,4 @@
-import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
+import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { getFilename } from "@opencode/util/path"
@@ -78,7 +78,11 @@ export function localExportPath(receipt: ExportReceipt, metadata: ToolMetadata) 
   )?.path
 }
 
-export function isExportRequest(call: SessionMessageAssistantTool, history: () => readonly SessionMessageInfo[]) {
+export function isExportRequest(
+  call: SessionMessageAssistantTool,
+  message: SessionMessageAssistant,
+  history: () => readonly SessionMessageInfo[],
+) {
   if (call.name !== "loginom_dock_node_apply" && call.name !== "loginom_dock_node_resume") return false
 
   if (Option.isSome(decodeExportRequest(call.state.input))) return true
@@ -94,15 +98,20 @@ export function isExportRequest(call: SessionMessageAssistantTool, history: () =
 
   if (facts?.kind === "export" || isExportNode(facts?.node?.type)) return true
 
-  return history().some(
-    (message) =>
-      message.type === "assistant" &&
-      message.content.some((part) => {
-        if (part.type !== "tool" || part.name !== "loginom_dock_node_apply") return false
+  const applied = (part: SessionMessageAssistant["content"][number]) =>
+    part.type === "tool" &&
+    part.name === "loginom_dock_node_apply" &&
+    Option.getOrUndefined(decodeExportRequest(part.state.input))?.operation_id === operation.operation_id
 
-        const request = Option.getOrUndefined(decodeExportRequest(part.state.input))
+  const callIndex = message.content.findIndex((part) => part.type === "tool" && part.id === call.id)
 
-        return request?.operation_id === operation.operation_id
-      }),
+  if (callIndex > 0 && message.content.slice(0, callIndex).some(applied)) return true
+
+  const transcript = history()
+  const messageIndex = transcript.findIndex((item) => item.id === message.id)
+
+  return (
+    messageIndex > 0 &&
+    transcript.slice(0, messageIndex).some((item) => item.type === "assistant" && item.content.some(applied))
   )
 }

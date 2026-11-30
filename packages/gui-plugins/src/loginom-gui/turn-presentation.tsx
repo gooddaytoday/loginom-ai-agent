@@ -1,9 +1,14 @@
-import type { SessionMessageAssistantTool } from "@opencode/client/promise"
-import { Effect, Option, Schema, Semaphore } from "effect"
+import {
+  ClientError,
+  isRpcInternalError,
+  type RpcInternalError,
+  type SessionMessageAssistantTool,
+} from "@opencode/client/promise"
+import { Cause, Effect, Option, Schedule, Schema, Semaphore } from "effect"
 import { createLatest, type Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation, type TurnPresentationFooterProps } from "@opencode/plugin/gui/builtin"
-import { Show } from "solid-js"
-import { isExportRequest } from "./export-receipt"
+import { createMemo, Show } from "solid-js"
+import { confirmedExport, isExportRequest } from "./export-receipt"
 import type definition from "./index"
 import { decodeFacts, loginomStepPhrase } from "./step-phrase"
 
@@ -11,10 +16,40 @@ const decodeFiles = Schema.decodeUnknownOption(
   Schema.Struct({ files: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })) }),
 )
 
+const isTransientStatus = Schema.is(Schema.Struct({ status: Schema.Literals([408, 429, 500, 502, 503, 504]) }))
+
+function transient(error: Error | RpcInternalError) {
+  return (
+    Cause.isTimeoutError(error) ||
+    (isRpcInternalError(error) && error.type === "rpc.internal") ||
+    (error instanceof ClientError &&
+      (error.reason === "Transport" || (error.reason === "UnexpectedStatus" && isTransientStatus(error.cause))))
+  )
+}
+
+function carriesExport(call: SessionMessageAssistantTool) {
+  return call.state.status === "completed" && !!confirmedExport(call.name, call.state.status, call.state.metadata)
+}
+
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  const requests = Semaphore.makeUnsafe(2)
+  const exportReads = Semaphore.makeUnsafe(1)
+  const backgroundReads = Semaphore.makeUnsafe(1)
 
   function ExportFooter(props: TurnPresentationFooterProps) {
+    const history = () => ctx.servers.get(props.serverID)?.data.session.message.list(props.sessionID) ?? []
+
+    const requested = createMemo(() =>
+      props.messages.some((message) =>
+        message.content.some((part) => part.type === "tool" && isExportRequest(part, message, history)),
+      ),
+    )
+
+    const useExportLane = createMemo(
+      () =>
+        requested() ||
+        props.messages.some((message) => message.content.some((part) => part.type === "tool" && carriesExport(part))),
+    )
+
     const exports = createLatest(
       () => {
         const client = ctx.servers.get(props.serverID)?.client
@@ -26,32 +61,43 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           serverID: props.serverID,
           sessionID: props.sessionID,
           messageID: props.messageID,
+          reads: useExportLane() ? exportReads : backgroundReads,
         }
       },
-      ({ client, serverID, sessionID, messageID }, signal) =>
-        Effect.runPromise(
-          requests.withPermit(
-            Effect.tryPromise(async (requestSignal) => {
-              const { output } = await client.rpc.callSession(
-                {
-                  rpcID: "loginom.exports",
-                  method: "turn",
-                  sessionID,
-                  input: { sessionID, messageID },
-                },
-                { signal: requestSignal },
-              )
-
-              return {
-                serverID,
+      ({ client, serverID, sessionID, messageID, reads }, signal) => {
+        const read = Effect.tryPromise({
+          try: async (requestSignal) => {
+            const { output } = await client.experimental.rpc.callSession(
+              {
+                rpcID: "loginom.exports",
+                method: "turn",
                 sessionID,
-                messageID,
-                files: Option.getOrUndefined(decodeFiles(output))?.files,
-              }
-            }).pipe(Effect.timeout("5 seconds")),
-          ),
+                input: { sessionID, messageID },
+              },
+              { signal: requestSignal },
+            )
+
+            return {
+              serverID,
+              sessionID,
+              messageID,
+              files: Option.getOrUndefined(decodeFiles(output))?.files,
+            }
+          },
+          catch: (error) =>
+            error instanceof Error || isRpcInternalError(error) ? error : new Error("Export read failed", { cause: error }),
+        })
+
+        return Effect.runPromise(
+          reads
+            .withPermit(read)
+            .pipe(
+              Effect.timeout("5 seconds"),
+              Effect.retry({ times: 1, schedule: Schedule.spaced("250 millis"), while: transient }),
+            ),
           { signal },
-        ),
+        )
+      },
     )
 
     const text = () => {
@@ -71,14 +117,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         return ctx.t("export.turnFiles", { names: new Intl.ListFormat(ctx.locale.locale()).format(names) })
       }
 
-      const history = () => ctx.servers.get(props.serverID)?.data.session.message.list(props.sessionID) ?? []
-
-      if (
-        props.messages.some((message) =>
-          message.content.some((part) => part.type === "tool" && isExportRequest(part, history)),
-        )
-      )
-        return ctx.t("export.noFiles")
+      if (requested()) return ctx.t("export.noFiles")
     }
 
     return <Show when={text()}>{(label) => <p class="wrap-break-word">{label()}</p>}</Show>
@@ -151,10 +190,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (actions.length > displayed.length) displayed.push("…")
 
+      const visibleToolIDs = calls.filter(carriesExport).map((call) => call.id)
+
       return {
         kind: "summary",
         label: ctx.t("turn.worked", { duration, actions: displayed.join(", ") }),
         footer: ExportFooter,
+        visibleToolIDs,
       }
     },
   })

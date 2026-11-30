@@ -66,13 +66,16 @@ it.live("routes a session RPC to the workspace that owns the session in a shared
     const rpc = { rpcID: Journal.id, method: "turn" }
 
     yield* Effect.promise(async () => {
+      expect("callSession" in client.rpc).toBe(false)
       expect((await client.session.get({ sessionID: workspaceSession.id })).location).toEqual({ directory })
       expect(await client.rpc.call({ ...rpc, location: { directory } })).toEqual({ output: { files: [] } })
-      expect(await client.rpc.callSession({ ...rpc, sessionID: localSession.id })).toEqual({ output: { files: [] } })
-      expect(await client.rpc.callSession({ ...rpc, sessionID: workspaceSession.id })).toEqual({
+      expect(await client.experimental.rpc.callSession({ ...rpc, sessionID: localSession.id })).toEqual({
+        output: { files: [] },
+      })
+      expect(await client.experimental.rpc.callSession({ ...rpc, sessionID: workspaceSession.id })).toEqual({
         output: { files: ["report.csv"] },
       })
-      await expect(client.rpc.callSession({ ...rpc, sessionID: "ses_missing" })).rejects.toMatchObject({
+      await expect(client.experimental.rpc.callSession({ ...rpc, sessionID: "ses_missing" })).rejects.toMatchObject({
         _tag: "SessionNotFoundError",
       })
     })

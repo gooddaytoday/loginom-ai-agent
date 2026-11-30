@@ -4440,15 +4440,6 @@ export type RpcCallInput = {
 
 export type RpcCallOutput = RpcOutput
 
-export type RpcCallSessionInput = {
-  readonly sessionID: string
-  readonly rpcID: string
-  readonly method: string
-  readonly input?: JsonValue | undefined
-}
-
-export type RpcCallSessionOutput = RpcOutput
-
 export type EventSubscribeInput = {
   readonly types?:
     | ReadonlyArray<
@@ -4823,6 +4814,15 @@ export type ExperimentalJobListInput = {
 }
 
 export type ExperimentalJobListOutput = { data: Array<JobInfo> }["data"]
+
+export type ExperimentalRpcCallSessionInput = {
+  readonly sessionID: string
+  readonly rpcID: string
+  readonly method: string
+  readonly input?: JsonValue | undefined
+}
+
+export type ExperimentalRpcCallSessionOutput = RpcOutput
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

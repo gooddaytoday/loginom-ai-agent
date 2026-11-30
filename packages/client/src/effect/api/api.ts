@@ -2094,18 +2094,8 @@ export type RpcCallInput = {
 export type RpcCallOutput = { readonly output?: unknown }
 export type RpcCallOperation<E = never> = (input: RpcCallInput) => Effect.Effect<RpcCallOutput, E>
 
-export type RpcCallSessionInput = {
-  readonly sessionID: Session.ID
-  readonly rpcID: string
-  readonly method: string
-  readonly input?: unknown | undefined
-}
-export type RpcCallSessionOutput = { readonly output?: unknown }
-export type RpcCallSessionOperation<E = never> = (input: RpcCallSessionInput) => Effect.Effect<RpcCallSessionOutput, E>
-
 export interface RpcApi<E = never> {
   readonly call: RpcCallOperation<E>
-  readonly callSession: RpcCallSessionOperation<E>
 }
 
 export type EventSubscribeInput = {
@@ -2570,6 +2560,17 @@ export type ExperimentalJobListOperation<E = never> = (
   input?: ExperimentalJobListInput,
 ) => Effect.Effect<ExperimentalJobListOutput, E>
 
+export type ExperimentalRpcCallSessionInput = {
+  readonly sessionID: Session.ID
+  readonly rpcID: string
+  readonly method: string
+  readonly input?: unknown | undefined
+}
+export type ExperimentalRpcCallSessionOutput = { readonly output?: unknown }
+export type ExperimentalRpcCallSessionOperation<E = never> = (
+  input: ExperimentalRpcCallSessionInput,
+) => Effect.Effect<ExperimentalRpcCallSessionOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2600,6 +2601,7 @@ export interface ExperimentalApi<E = never> {
     readonly delete: ExperimentalArtifactsDeleteOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E> }
+  readonly rpc: { readonly callSession: ExperimentalRpcCallSessionOperation<E> }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
