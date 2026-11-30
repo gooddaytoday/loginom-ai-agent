@@ -178,3 +178,18 @@ test('source pre-dispatch continuation cancellation leaves its cursor unconsumed
  const calls=[...f.calls];await assert.rejects(f.reader.read(next,{signal:controller.signal}),error=>error===reason);
  assert.deepEqual(f.calls,calls);assert.equal((await f.reader.read(next)).receipt.source_text,'efgh');
 });
+
+test('source delivery preserves operators and non-secret query text byte for byte',()=>{
+ const source="if(row.ok&&row.kind==='A') return flags&mask===0 ? '?q=a%20b&x=1,2' : 'https://example.test/?q=a%20b&x=1,2';";
+ const redactor=createRedactor();
+ assert.equal(redactor.text(source),source);
+ assert.equal(redactor.text('?q=a%20b&x=1,2'),'?q=a%20b&x=1,2');
+ assert.equal(prepareJavascriptSourceDelivery({source,owner,redactor}).chunks.join(''),source);
+});
+
+test('Dock replies keep access and refresh fields; only service logs mask OAuth pairs',()=>{
+ const reply=[{node:'Import',access:'Full',refresh:'Manual'},'Full table import, Manual mode'];
+ assert.equal(JSON.stringify(createRedactor().redact(reply)),JSON.stringify(reply));
+ const logs=createRedactor([],{logQueries:true});
+ assert.equal(JSON.stringify(logs.redact({access:'fixture-access',refresh:'fixture-refresh'})),'{"access":"[redacted]","refresh":"[redacted]"}');
+});
