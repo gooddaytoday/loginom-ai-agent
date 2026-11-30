@@ -5,7 +5,7 @@ import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
 import { initial, transition, view } from "./machine"
-import { loginomLocation, loginomService } from "./target"
+import { profileDirectory, profileService } from "./profile-service"
 
 export default function Page() {
   const ctx = usePlugin<typeof definition>()
@@ -15,7 +15,7 @@ export default function Page() {
 
   const errorText = (issue: Issue | undefined) => (issue ? ctx.t(issue) : undefined)
 
-  const service = createMemo(() => loginomService(ctx))
+  const service = createMemo(() => profileService(ctx))
 
   const client = () => service()?.client
 
@@ -58,9 +58,11 @@ export default function Page() {
 
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(deadline)])
       const server = untrack(service)
+
+      // Connection settings are service-wide. Use the selected service's default Location.
+      const directory = await profileDirectory(server, signal)
       const rpc = server?.client.rpc(ConnectionSettingsRpc)
-      const location = server && (await loginomLocation(server, signal))
-      const options = location ? { location, signal } : undefined
+      const options = directory ? { location: { directory }, signal } : undefined
 
       switch (effect.type) {
         case "acknowledge": {

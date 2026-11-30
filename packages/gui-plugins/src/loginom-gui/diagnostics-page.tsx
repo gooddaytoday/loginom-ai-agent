@@ -4,13 +4,13 @@ import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-j
 import { reportName, ReportSave } from "./contract"
 import { initial, transition, view } from "./diagnostics-machine"
 import type definition from "./index"
-import { loginomLocation, loginomService } from "./target"
+import { profileDirectory, profileService } from "./profile-service"
 
 export default function DiagnosticsPage() {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const nativeSave = ctx.use(ReportSave)
-  const service = createMemo(() => loginomService(ctx))
+  const service = createMemo(() => profileService(ctx))
   const client = () => service()?.client
   const saveAvailable = () => !ctx.desktop || nativeSave().status === "active"
   const [state, setState] = createSignal(initial)
@@ -48,9 +48,9 @@ export default function DiagnosticsPage() {
 
     if (effect.type === "status") {
       void Promise.try(async () => {
-        const location = server && (await loginomLocation(server, timeout))
+        const directory = await profileDirectory(server, timeout)
 
-        return location && rpc?.status({ check: effect.check }, { location, signal: timeout })
+        return directory ? rpc?.status({ check: effect.check }, { location: { directory }, signal: timeout }) : undefined
       })
         .then(
           (status) => dispatch({ type: "status", attempt: effect.attempt, status }),
@@ -62,8 +62,8 @@ export default function DiagnosticsPage() {
     }
 
     void Promise.try(async () => {
-      const location = server && (await loginomLocation(server, timeout))
-      const content = location && (await rpc?.report({}, { location, signal: timeout }))
+      const directory = await profileDirectory(server, timeout)
+      const content = directory && (await rpc?.report({}, { location: { directory }, signal: timeout }))
       signal.throwIfAborted()
 
       if (!content) throw new Error("REPORT_UNAVAILABLE")
