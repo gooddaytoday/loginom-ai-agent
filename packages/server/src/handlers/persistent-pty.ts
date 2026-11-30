@@ -1,6 +1,7 @@
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
 import { PtyTicket } from "@opencode/core/pty/ticket"
+import { rmdir } from "node:fs/promises"
 import {
   ForbiddenError,
   InvalidRequestError,
@@ -46,7 +47,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
         ),
       )
       .handle("project.experimental.forget", (ctx) =>
-        Project.Service.use((project) => project.forget(ctx.params.projectID, ctx.query)).pipe(
+        Project.Service.use((project) =>
+          project.forget(ctx.params.projectID, ctx.query, (directory) =>
+            Effect.tryPromise({ try: () => rmdir(directory), catch: () => "not removed" as const }),
+          ),
+        ).pipe(
           Effect.as(HttpApiSchema.NoContent.make()),
         ),
       )

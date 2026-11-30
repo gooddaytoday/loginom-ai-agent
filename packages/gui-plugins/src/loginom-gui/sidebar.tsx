@@ -21,6 +21,7 @@ export type SidebarProject = {
   id: string
   directory: string
   title: string
+  activeDraftID?: string
   conversations: readonly SidebarConversation[]
 }
 
@@ -220,6 +221,7 @@ export function ConversationSidebar(props: {
             <Show when={projects().get(id)}>
               {(project) => {
                 createKeyed(() => project().conversations.find((item) => item.active)?.id, () => open(id))
+                createKeyed(() => project().activeDraftID, () => open(id))
                 const limit = createMemo(() => projectConversationLimit(expanded(), id))
                 const [page, setPage] = createSignal<{ loading: boolean; more: boolean }>({ loading: false, more: false })
 

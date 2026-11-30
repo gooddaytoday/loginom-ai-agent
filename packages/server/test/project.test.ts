@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { ClientError, OpenCode } from "@opencode/client/promise"
 import { Session } from "@opencode/schema/session"
 import assert from "node:assert/strict"
-import { mkdir, rmdir, stat } from "node:fs/promises"
+import { mkdir, readFile, realpath, rmdir, stat, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
@@ -135,7 +135,10 @@ it.live("recovers the persisted session by ID when its HTTP create response is l
 it.live("cancelled projects retain their directory until an interrupted HTTP rollback is confirmed", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-cancel-rollback-")))
-    const folders = managedFolders(tmp.path, path.join(tmp.path, "profile"))
+    const documents = path.join(tmp.path, "documents")
+    const redirect = path.join(tmp.path, "redirect")
+    yield* Effect.promise(() => mkdir(documents).then(() => symlink(documents, redirect, "junction")))
+    const folders = managedFolders(redirect, path.join(tmp.path, "profile"))
     const server = yield* serveRoutes({
       database: { path: ":memory:" },
       config: { directory: path.join(tmp.path, "config") },
@@ -144,7 +147,7 @@ it.live("cancelled projects retain their directory until an interrupted HTTP rol
     })
 
     yield* Effect.promise(async () => {
-      for (const fault of ["dropped-request", "lost-response", "offline"] as const) {
+      for (const fault of ["dropped-request", "lost-response", "offline", "nonempty"] as const) {
         let deletes = 0
         const client = OpenCode.make({
           baseUrl: "http://opencode.local",
@@ -166,6 +169,11 @@ it.live("cancelled projects retain their directory until an interrupted HTTP rol
           ),
         })
         const directory = await folders.project(fault)
+        const canonical = await realpath(directory)
+        const file = path.join(directory, "input.csv")
+
+        if (fault === "nonempty") await writeFile(file, "total\n12\n")
+
         await expect(
           allocateManagedFolder(
             Promise.resolve(directory),
@@ -173,16 +181,80 @@ it.live("cancelled projects retain their directory until an interrupted HTTP rol
               await client.experimental.project.register({ directory, name: fault })
               throw new DOMException("Project creation was cancelled", "AbortError")
             },
-            folders.finish,
             (directory) => forgetWorkspace(client.experimental.project, directory, false),
           ),
         ).rejects.toMatchObject({ name: "AbortError" })
 
-        const listed = (await client.project.list()).some((project) => project.canonical === directory)
-        expect(listed).toBe(fault === "offline")
+        const listed = (await client.project.list()).some((project) => project.canonical === canonical)
+        expect(listed).toBe(fault === "offline" || fault === "nonempty")
         if (listed) expect((await stat(directory)).isDirectory()).toBe(true)
         else await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
-        expect(deletes).toBe(fault === "lost-response" ? 1 : 2)
+        if (fault === "nonempty") expect(await readFile(file, "utf8")).toBe("total\n12\n")
+        expect(deletes).toBe(fault === "lost-response" || fault === "nonempty" ? 1 : 2)
+      }
+    })
+  }),
+)
+
+it.live("a session racing the cancellation either keeps its workspace or is not created", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-cancel-race-")))
+    const folders = managedFolders(tmp.path, path.join(tmp.path, "profile"))
+    const alias = path.join(tmp.path, "documents")
+    yield* Effect.promise(() => symlink(tmp.path, alias, "junction"))
+    const server = yield* serveRoutes({
+      database: { path: ":memory:" },
+      config: { directory: path.join(tmp.path, "config") },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+
+    yield* Effect.promise(async () => {
+      for (const timing of ["before", "after"] as const) {
+        const directory = await folders.project(timing)
+        const id = Session.ID.create()
+        const create = () =>
+          server.fetch("http://opencode.local/api/session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id, location: { directory: path.join(alias, path.relative(tmp.path, directory)) } }),
+          })
+        let created: Response | undefined
+        const client = OpenCode.make({
+          baseUrl: "http://opencode.local",
+          fetch: Object.assign(
+            async (input: string | URL | Request, init?: RequestInit) => {
+              const request = new Request(input, init)
+              if (request.method !== "DELETE") return server.handler(request)
+              if (timing === "before") created = await create()
+              const result = await server.handler(request)
+              if (timing === "after") created = await create()
+              return result
+            },
+            { preconnect: fetch.preconnect },
+          ),
+        })
+        const workspace = await allocateManagedFolder(
+          Promise.resolve(directory),
+          async (directory) => {
+            await client.experimental.project.register({ directory, name: timing })
+          },
+          (directory) => forgetWorkspace(client.experimental.project, directory, false),
+        )
+        await workspace.finish(false)
+
+        const persisted = await server.fetch(`http://opencode.local/api/session/${id}`)
+        if (timing === "before") {
+          expect(created?.status).toBe(200)
+          expect(persisted.status).toBe(200)
+          expect((await stat(directory)).isDirectory()).toBe(true)
+        } else {
+          expect(created?.status).toBe(404)
+          expect(persisted.status).toBe(404)
+          await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
+          await mkdir(directory)
+          expect((await create()).status).toBe(200)
+        }
       }
     })
   }),

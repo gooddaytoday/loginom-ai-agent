@@ -19,6 +19,8 @@ import { ProjectTable, upsertProject } from "./project/sql.js"
 import { ProjectIcon } from "./project/icon.js"
 import { SessionTable } from "./session/sql.js"
 import { WorktreeTable } from "./worktree/sql.js"
+import { KeyedMutex } from "./effect/keyed-mutex.js"
+import { KV } from "./kv.js"
 
 export const ID = ProjectSchema.ID
 export type ID = ProjectSchema.ID
@@ -96,10 +98,42 @@ export interface ActivateOptions {
 
 type ForgetOptions = { includeVisible?: boolean; emptyDirectory?: AbsolutePath }
 
+const directoryLocks = KeyedMutex.makeUnsafe<string>()
+const directoryKey = (directory: AbsolutePath) => process.platform === "win32" ? directory.toLowerCase() : directory
+const rollbackKey = (directory: AbsolutePath) => `project:rollback:${Hash.fast(directoryKey(directory))}`
+
+export function wasRolledBack(directory: AbsolutePath) {
+  return KV.Service.use((kv) => kv.get(rollbackKey(directory)).pipe(Effect.map((value) => value === true)))
+}
+
+export function withDirectory<A, E, R>(
+  directory: AbsolutePath,
+  use: (canonical: AbsolutePath) => Effect.Effect<A, E, R>,
+) {
+  return FSUtil.Service.use((fs) =>
+    Effect.gen(function* () {
+      const absolute = AbsolutePath.make(path.resolve(FSUtil.windowsPath(directory)))
+      const canonical = yield* fs.realPath(absolute).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound" && path.dirname(absolute) !== absolute,
+          () => fs.resolve(path.dirname(absolute)).pipe(Effect.map((parent) => path.join(parent, path.basename(absolute)))),
+        ),
+        Effect.map(AbsolutePath.make),
+        Effect.orElseSucceed(() => absolute),
+      )
+      return yield* directoryLocks.withLock(directoryKey(canonical))(Effect.suspend(() => use(canonical)))
+    }),
+  )
+}
+
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
   readonly register: (input: ProjectContract.RegisterInput) => Effect.Effect<Info, RegistrationError>
-  readonly forget: (id: ID, options?: ForgetOptions) => Effect.Effect<void>
+  readonly forget: (
+    id: ID,
+    options?: ForgetOptions,
+    removeEmpty?: (directory: AbsolutePath) => Effect.Effect<void, "not removed">,
+  ) => Effect.Effect<void>
   readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
@@ -147,6 +181,7 @@ const layer = Layer.effect(
     const proc = yield* AppProcess.Service
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
+    const kv = yield* KV.Service
     const scope = yield* Scope.Scope
 
     const announcing = new Set<string>()
@@ -524,8 +559,10 @@ const layer = Layer.effect(
       )
     })
 
-    const register = Effect.fn("Project.register")(function* (input: ProjectContract.RegisterInput) {
-      const directory = AbsolutePath.make(yield* fs.resolve(input.directory))
+    const register = Effect.fn("Project.register")(function* (
+      input: ProjectContract.RegisterInput,
+      directory: AbsolutePath,
+    ) {
       if (!(yield* fs.isDir(directory))) return yield* new RegistrationError({ message: "Project directory not found" })
       const resolved = yield* resolve(directory, { persist: false })
       if (resolved.canonical !== directory)
@@ -534,46 +571,75 @@ const layer = Layer.effect(
       const row = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, resolved.id)).get().pipe(Effect.orDie)
       if (!row) return yield* Effect.die(new Error("Registered project not found"))
       const project = fromRow(row)
+      yield* kv.remove(rollbackKey(directory))
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project
     })
 
-    const forget = Effect.fn("Project.forget")(function* (id: ID, options?: ForgetOptions) {
+    const forget = Effect.fn("Project.forget")(function* (
+      id: ID,
+      options?: ForgetOptions,
+      removeEmpty?: (directory: AbsolutePath) => Effect.Effect<void, "not removed">,
+    ) {
       const filter = and(
         eq(ProjectTable.id, id),
         ne(ProjectTable.id, ID.global),
         or(eq(ProjectTable.hidden, true), options?.includeVisible ? isNull(ProjectTable.vcs) : undefined),
-        options?.emptyDirectory ? and(eq(ProjectTable.worktree, options.emptyDirectory), isNull(ProjectTable.vcs)) : undefined,
       )
+      const unused = notExists(db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.project_id, id)))
+      const emptyDirectory = options?.emptyDirectory
+      if (emptyDirectory) {
+        if (!removeEmpty) return
+        yield* directoryLocks.withLock(directoryKey(emptyDirectory))(
+          db.transaction(
+            (tx) =>
+              Effect.gen(function* () {
+                const row = yield* tx
+                  .delete(ProjectTable)
+                  .where(and(filter, unused, eq(ProjectTable.worktree, emptyDirectory), isNull(ProjectTable.vcs)))
+                  .returning({ directory: ProjectTable.worktree })
+                  .get()
+                if (!row) return
+                yield* kv.set(rollbackKey(row.directory), true)
+                if (!(yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true)))) return
+                if ((yield* fs.resolve(row.directory)) !== row.directory) return yield* Effect.fail("not removed" as const)
+                yield* removeEmpty(row.directory)
+              }),
+            { behavior: "immediate" },
+          ).pipe(
+            Effect.catchIf((error) => error === "not removed", () => Effect.void),
+            Effect.orDie,
+            Effect.uninterruptible,
+          ),
+        )
+        return
+      }
+
       const row = yield* db
         .select({ directory: ProjectTable.worktree })
         .from(ProjectTable)
         .where(filter)
         .get()
         .pipe(Effect.orDie)
-      if (!row) return
-      if (yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true))) {
-        if (!options?.emptyDirectory) return
-        const empty = yield* fs.readDirectory(row.directory).pipe(
-          Effect.map((entries) => entries.length === 0),
-          Effect.orElseSucceed(() => false),
-        )
-        if (!empty) return
-      }
+      if (!row || (yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true)))) return
       yield* db
         .delete(ProjectTable)
-        .where(
-          and(
-            filter,
-            eq(ProjectTable.worktree, row.directory),
-            notExists(db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.project_id, id))),
-          ),
-        )
+        .where(and(filter, eq(ProjectTable.worktree, row.directory), unused))
         .run()
         .pipe(Effect.orDie)
     })
 
-    return Service.of({ list, register, forget, update, activate, resolve, sweep })
+    return Service.of({
+      list,
+      register: (input) => withDirectory(input.directory, (directory) => register(input, directory)).pipe(
+        Effect.provideService(FSUtil.Service, fs),
+      ),
+      forget,
+      update,
+      activate,
+      resolve,
+      sweep,
+    })
   }),
 )
 
@@ -581,7 +647,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, Database.node, FSUtil.node, Git.node, AppProcess.node],
+    deps: [Bus.node, Database.node, FSUtil.node, Git.node, AppProcess.node, KV.node],
   })
 }
 

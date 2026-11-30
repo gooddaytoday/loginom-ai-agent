@@ -302,6 +302,8 @@ export type NavigationProject = {
   directory: string
   /** The project's display name. */
   title: string
+  /** Active unsent draft in this project, if any. */
+  activeDraftID?: string
 }
 
 /** A conversation in the navigation, including those whose projects are hidden. */
@@ -361,7 +363,7 @@ export interface ShellNavigationInput {
     signal: AbortSignal
   }): Promise<void>
   /**
-   * Roll back metadata for a newly created project. Returns whether the empty directory can now be removed.
+   * Roll back a newly created project and its empty directory together.
    *
    * @param directory - The directory pending removal.
    */
@@ -421,7 +423,7 @@ export interface ShellNavigation {
     hidden: boolean
     /** Registers a workspace before the window opens it. */
     register: RegisterWorkspace
-    /** Removes failed hidden workspace metadata before the empty directory can be removed. */
+    /** Rolls back the failed hidden workspace and its empty directory together. */
     forget: ForgetWorkspace
   }): Promise<string>
   /**
@@ -432,7 +434,7 @@ export interface ShellNavigation {
   discardDraft(input: {
     /** Directory used by the draft that was closed or promoted. */
     directory: string
-    /** Returns whether no project metadata remains for the directory. */
+    /** Rolls back the draft workspace and its empty directory together. */
     forget(): Promise<boolean>
   }): Promise<void>
   /**
@@ -447,7 +449,7 @@ export interface ShellNavigation {
     prompt: string
     /** Registers a workspace before a session starts there. */
     register: RegisterWorkspace
-    /** Removes failed hidden workspace metadata before the empty directory can be removed. */
+    /** Rolls back the failed hidden workspace and its empty directory together. */
     forget: ForgetWorkspace
   }):
     | (() => Promise<{

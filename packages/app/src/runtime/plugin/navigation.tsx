@@ -156,10 +156,18 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
           {() =>
             entry.value.render({
               get projects() {
-                return (ctx()?.projects.used() ?? []).map((project) => ({
+                const draft = props.tab?.type === "draft" && props.tab.server === key() ? props.tab : undefined
+                const current = ctx()
+                const draftProject = draft && current?.data.location.info({ directory: draft.directory })?.project.id
+
+                const hasDraft = (project: { id: string; worktree: string }) =>
+                  draft && (draftProject === project.id || pathKey(draft.directory) === pathKey(project.worktree))
+
+                return (current?.projects.used() ?? []).map((project) => ({
                   id: project.id,
                   directory: project.worktree,
                   title: displayName(project),
+                  activeDraftID: hasDraft(project) ? draft?.draftID : undefined,
                 }))
               },
               get sessions(): NavigationSession[] {

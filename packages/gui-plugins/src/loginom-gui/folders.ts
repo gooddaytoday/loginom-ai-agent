@@ -10,23 +10,20 @@ export const ManagedFolders = Ipc.define({
   methods: {
     draftDirectory: { input: Schema.String, output: Schema.String },
     isDraftDirectory: { input: Schema.String, output: Schema.Boolean },
-    discardDraft: { input: Schema.String, output: Schema.Boolean },
     project: { input: Schema.String, output: Schema.String },
     conversation: { input: Schema.String, output: Schema.String },
-    finish: { input: Schema.Struct({ directory: Schema.String, keep: Schema.Boolean }), output: Schema.Boolean },
   },
 })
 
 export async function allocateManagedFolder(
   pending: Promise<string>,
   use: (directory: string) => Promise<void>,
-  release: (input: { directory: string; keep: boolean }) => Promise<boolean>,
   forget: (directory: string) => Promise<boolean>,
 ) {
   const directory = await pending
 
   const finish = async (keep: boolean) => {
-    if (keep || (await forget(directory))) await release({ directory, keep })
+    if (!keep) await forget(directory)
   }
 
   try {

@@ -394,18 +394,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
             const name = availableProjectName(requested, names)
 
-            const project = await allocateManagedFolder(
+            await allocateManagedFolder(
               folders.project(name),
               (directory) => {
                 signal.throwIfAborted()
 
                 return input.createProject({ directory, name, signal })
               },
-              folders.finish,
               input.forgetProject,
             )
-
-            void project.finish(true)
           }}
         />
       ),
@@ -421,7 +418,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             await register({ directory, hidden: true })
             active.throwIfAborted()
           },
-          ({ directory }) => folders.discardDraft(directory),
           forget,
         )
 
@@ -430,8 +426,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       async discardDraft(input) {
         const options = { signal: ctx.signal }
 
-        if ((await folders.isDraftDirectory(input.directory, options)) && (await input.forget()))
-          await folders.discardDraft(input.directory, options)
+        if (await folders.isDraftDirectory(input.directory, options)) await input.forget()
       },
       prepare({ hidden, prompt, register, forget }) {
         if (!hidden) return
@@ -440,7 +435,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           allocateManagedFolder(
             folders.conversation(conversationTitle(prompt, ctx.t("newConversation"))),
             (directory) => register({ directory, hidden: true }),
-            folders.finish,
             forget,
           )
       },

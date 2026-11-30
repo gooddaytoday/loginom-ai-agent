@@ -80,6 +80,23 @@ story("project creation preserves the entered name when retrying an error", asyn
   await expect(page.locator("[data-created]")).toHaveAttribute("data-created", "Отчёт: Q1/Q2")
 })
 
+story("opening an unsent draft reveals its project without overriding manual collapse", async ({ mount, page }) => {
+  await mount("ui-line-comment--editor")
+  await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)
+  const project = page.getByRole("button", { name: /^Отчёты/ })
+
+  const openDraft = (id: string) =>
+    page.evaluate((detail) => document.dispatchEvent(new CustomEvent("sidebar-draft", { detail })), id)
+
+  await expect(project).toHaveAttribute("aria-expanded", "false")
+  await openDraft("first")
+  await expect(project).toHaveAttribute("aria-expanded", "true")
+  await project.click()
+  await expect(project).toHaveAttribute("aria-expanded", "false")
+  await openDraft("second")
+  await expect(project).toHaveAttribute("aria-expanded", "true")
+})
+
 story("a hung project save times out and lets the user retry or cancel", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")
   await page.clock.install()

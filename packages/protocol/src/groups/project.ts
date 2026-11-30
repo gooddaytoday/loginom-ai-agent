@@ -83,7 +83,7 @@ export const ExperimentalProjectEndpoints = [
       identifier: "experimental.project.forget",
       summary: "Forget a project without sessions",
       description:
-        "Forget a hidden project with no directory or sessions. An exact emptyDirectory also permits forgetting a matching empty non-VCS project before cleanup. Set includeVisible=true to include non-VCS visible projects. This does not delete files. Experimental: may change without compatibility guarantees.",
+        "Forget a hidden project with no directory or sessions. An exact emptyDirectory also permits removing a matching empty directory and its non-VCS project record together. Set includeVisible=true to include non-VCS visible projects. Experimental: may change without compatibility guarantees.",
     }),
   ),
 ] as const

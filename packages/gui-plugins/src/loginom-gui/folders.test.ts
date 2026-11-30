@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { mkdtemp, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { allocateManagedFolder, availableProjectName, conversationTitle } from "./folders"
@@ -12,7 +12,7 @@ afterEach(async () => {
 })
 
 test("each draft is private and conversations have separate dated folders", async () => {
-  const documents = await mkdtemp(path.join(tmpdir(), "loginom-folders-"))
+  const documents = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
   roots.push(documents)
   const profile = path.join(documents, "profile")
   const api = managedFolders(documents, profile, () => new Date(2026, 10, 27))
@@ -38,7 +38,7 @@ test("each draft is private and conversations have separate dated folders", asyn
 })
 
 test("path characters in titles cannot escape the managed directories", async () => {
-  const documents = await mkdtemp(path.join(tmpdir(), "loginom-folders-"))
+  const documents = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
   roots.push(documents)
   const api = managedFolders(documents, path.join(documents, "profile"))
   const parent = path.join(documents, "Loginom AI Agent", "Проекты")
@@ -47,22 +47,17 @@ test("path characters in titles cannot escape the managed directories", async ()
   await expect(api.draftDirectory("../outside")).rejects.toThrow()
 })
 
-test("an unavailable Documents directory falls back to the profile and failed starts remove only empty folders", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "loginom-folders-"))
+test("an unavailable Documents directory falls back to the profile", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
   roots.push(root)
   const documents = path.join(root, "Documents")
   await writeFile(documents, "")
   const profile = path.join(root, "profile")
   const api = managedFolders(documents, profile, () => new Date(2026, 10, 27))
-  const failed = await api.conversation("Не запущен")
-  const retained = await api.conversation("С файлом")
+  const directory = await api.conversation("Сводка")
   const parent = path.join(profile, "Loginom AI Agent", "Без проекта")
-  expect(path.dirname(failed)).toBe(parent)
-  await writeFile(path.join(retained, "input.csv"), "total\n12\n")
-  await api.finish({ directory: failed, keep: false })
-  await api.finish({ directory: retained, keep: false })
-  expect(await readdir(parent)).toEqual(["2026-11-27 С файлом"])
-  expect(await readdir(retained)).toEqual(["input.csv"])
+  expect(path.dirname(directory)).toBe(parent)
+  expect(await readdir(parent)).toEqual(["2026-11-27 Сводка"])
 })
 
 test("project display names preserve punctuation and distinguish duplicates", () => {
@@ -72,50 +67,19 @@ test("project display names preserve punctuation and distinguish duplicates", ()
   expect(availableProjectName(requested, [requested, "ОТЧЁТ: Q1/Q2 (2)"])).toBe("Отчёт: Q1/Q2 (3)")
 })
 
-test("closing a draft removes an empty private directory but leaves projects and nonempty drafts intact", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "loginom-drafts-"))
+test("only private draft locations are eligible for cleanup on tab close", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-drafts-")))
   roots.push(root)
 
   const api = managedFolders(path.join(root, "Documents"), path.join(root, "profile"))
   const draft = await api.draftDirectory("unused")
-  const populated = await api.draftDirectory("with-file")
   const project = await api.project("Project")
-  await writeFile(path.join(populated, "data.csv"), "value\n42\n")
-
-  expect(await api.discardDraft(draft)).toBe(true)
-  expect(await api.discardDraft(populated)).toBe(false)
-  expect(await api.discardDraft(project)).toBe(false)
-  expect(await readdir(path.dirname(draft))).toEqual(["with-file"])
-  expect(await readdir(populated)).toEqual(["data.csv"])
-  expect(await readdir(project)).toEqual([])
-})
-
-test("a failed conversation start forgets its hidden project before removing the folder", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "loginom-rollback-"))
-  roots.push(root)
-  const folders = managedFolders(root, path.join(root, "profile"))
-  const hidden = new Set<string>()
-
-  const workspace = await allocateManagedFolder(
-    folders.conversation("Failed session"),
-    async (directory) => void hidden.add(directory),
-    folders.finish,
-    async (directory) => {
-      expect((await stat(directory)).isDirectory()).toBe(true)
-
-      return hidden.delete(directory)
-    },
-  )
-
-  expect([...hidden]).toEqual([workspace.directory])
-
-  await workspace.finish(false)
-  expect([...hidden]).toEqual([])
-  await expect(stat(workspace.directory)).rejects.toMatchObject({ code: "ENOENT" })
+  expect(await api.isDraftDirectory(draft)).toBe(true)
+  expect(await api.isDraftDirectory(project)).toBe(false)
 })
 
 test("a draft registration that completes after Ctrl+N times out is rolled back", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "loginom-drafts-"))
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-drafts-")))
   roots.push(root)
   const folders = managedFolders(root, path.join(root, "profile"))
   const hidden = new Set<string>()
@@ -131,9 +95,8 @@ test("a draft registration that completes after Ctrl+N times out is rolled back"
       await response.promise
       timeout.signal.throwIfAborted()
     },
-    ({ directory }) => folders.discardDraft(directory),
     async (directory) => {
-      expect((await stat(directory)).isDirectory()).toBe(true)
+      await rmdir(directory)
 
       return hidden.delete(directory)
     },

@@ -212,7 +212,7 @@
       "paths": ["packages/desktop/**"]
     },
     {
-      "id": "CAT-22",
+      "id": "CAT-29",
       "title": "Conversation folders and Desktop navigation (C1.4a)",
       "paths": [
         "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/session-create-outcome.ts",

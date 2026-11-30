@@ -1,4 +1,4 @@
-import { mkdir, rmdir } from "node:fs/promises"
+import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
 import { conversationsFolder, workspaceFolder } from "./folders"
 
@@ -15,9 +15,10 @@ function folderName(title: string) {
 
 async function createFolder(parent: string, name: string) {
   await mkdir(parent, { recursive: true })
+  const canonical = await realpath(parent)
 
   for (let index = 1; ; index++) {
-    const directory = path.join(parent, index === 1 ? name : `${name} (${index})`)
+    const directory = path.join(canonical, index === 1 ? name : `${name} (${index})`)
 
     try {
       await mkdir(directory)
@@ -33,39 +34,15 @@ function hasCode(error: Error, codes: readonly string[]) {
   return "code" in error && codes.some((code) => code === error.code)
 }
 
-function removeEmptyFolder(directory: string) {
-  return rmdir(directory).then(
-    () => true,
-    (error) => {
-      if (!(error instanceof Error)) throw error
-
-      if (hasCode(error, ["ENOENT"])) return true
-
-      if (hasCode(error, ["ENOTEMPTY", "EEXIST"])) return false
-
-      throw error
-    },
-  )
-}
-
 export function managedFolders(documents: string, profile: string, today = () => new Date()) {
   const drafts = path.join(profile, "drafts")
-  const allocations = new Set<string>()
 
-  const isDraftDirectory = (directory: string) =>
-    path.dirname(directory) === drafts && /^[a-z0-9-]{1,80}(?: \(\d+\))?$/i.test(path.basename(directory))
-
-  const allocate = async (folder: string, name: string) => {
-    const directory = await createFolder(path.join(documents, workspaceFolder, folder), name).catch((error) => {
+  const allocate = (folder: string, name: string) =>
+    createFolder(path.join(documents, workspaceFolder, folder), name).catch((error) => {
       if (!(error instanceof Error) || !hasCode(error, ["EACCES", "EPERM", "EROFS", "ENOENT", "ENOTDIR", "ENOSPC"])) throw error
 
       return createFolder(path.join(profile, workspaceFolder, folder), name)
     })
-
-    allocations.add(directory)
-
-    return directory
-  }
 
   return {
     async draftDirectory(draftID: string) {
@@ -74,12 +51,9 @@ export function managedFolders(documents: string, profile: string, today = () =>
       return createFolder(drafts, draftID)
     },
     async isDraftDirectory(directory: string) {
-      return isDraftDirectory(directory)
-    },
-    async discardDraft(directory: string) {
-      if (!isDraftDirectory(directory)) return false
+      const parent = await realpath(drafts).catch(() => undefined)
 
-      return removeEmptyFolder(directory)
+      return path.dirname(directory) === parent && /^[a-z0-9-]{1,80}(?: \(\d+\))?$/i.test(path.basename(directory))
     },
     project(title: string) {
       if (!title.trim()) throw new Error("Missing project name")
@@ -94,11 +68,6 @@ export function managedFolders(documents: string, profile: string, today = () =>
         .join("-")
 
       return allocate(conversationsFolder, `${day} ${folderName(title)}`)
-    },
-    async finish({ directory, keep }: { directory: string; keep: boolean }) {
-      if (!allocations.delete(directory) || keep) return false
-
-      return removeEmptyFolder(directory)
     },
   }
 }

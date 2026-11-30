@@ -1,4 +1,8 @@
 import { Instance } from "@opencode/core/instance/service"
+import { Location } from "@opencode/core/location"
+import { Project } from "@opencode/core/project"
+import { KV } from "@opencode/core/kv"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Session } from "@opencode/core/session"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
@@ -22,6 +26,7 @@ import {
   ForbiddenError,
   InvalidRequestError,
   InvalidCursorError,
+  LocationNotFoundError,
   MessageNotFoundError,
   ServiceUnavailableError,
   SessionBusyError,
@@ -41,6 +46,21 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const transfer = yield* SessionTransfer.Service
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
+    const fs = yield* FSUtil.Service
+    const kv = yield* KV.Service
+    const withLocalDirectory = <A, E, R>(
+      location: Location.Ref,
+      effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E | LocationNotFoundError, R> =>
+      location.workspaceID
+        ? effect
+        : Project.withDirectory(location.directory, (canonical) =>
+            Effect.gen(function* () {
+              if (!(yield* fs.isDir(canonical)) && (yield* Project.wasRolledBack(canonical)))
+                return yield* new LocationNotFoundError({ location, message: `Location not found: ${location.directory}` })
+              return yield* effect
+            }),
+          ).pipe(Effect.provideService(FSUtil.Service, fs), Effect.provideService(KV.Service, kv))
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
     const requireOwnedForm = Effect.fnUntraced(function* (sessionID: Form.Info["sessionID"], formID: Form.ID) {
@@ -101,43 +121,57 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.create",
         Effect.fn(function* (ctx) {
+          const location = ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) }
+          const parentID = ctx.payload.parentID
+          const id = ctx.payload.id
+          const create = session
+            .create({
+              id,
+              title: ctx.payload.title,
+              agent: ctx.payload.agent,
+              model: ctx.payload.model,
+              metadata: ctx.payload.metadata,
+              permissions: ctx.payload.permissions,
+              ...(parentID === undefined ? { location } : { parentID }),
+            })
+            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
           return {
-            data: yield* session
-              .create({
-                id: ctx.payload.id,
-                title: ctx.payload.title,
-                agent: ctx.payload.agent,
-                model: ctx.payload.model,
-                metadata: ctx.payload.metadata,
-                permissions: ctx.payload.permissions,
-                ...(ctx.payload.parentID === undefined
-                  ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
-                  : { parentID: ctx.payload.parentID }),
-              })
-              .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+            data: yield* (parentID === undefined
+              ? withLocalDirectory(location, create).pipe(
+                  Effect.catchTag("LocationNotFoundError", (error) =>
+                    id
+                      ? session.get(id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.fail(error)))
+                      : Effect.fail(error),
+                  ),
+                )
+              : create),
           }
         }),
       )
       .handle(
         "session.import",
         Effect.fn(function* (ctx) {
+          const location = ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) }
           return {
-            data: yield* transfer
-              .import({
-                data: { info: ctx.payload.info, messages: ctx.payload.messages },
-                location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) },
-              })
-              .pipe(
-                Effect.catchTag("Session.NotFoundError", missingSession),
-                Effect.catchTag(
-                  "SessionTransfer.ImportConflictError",
-                  (error) =>
-                    new ConflictError({
-                      message: `Session already exists: ${error.sessionID}`,
-                      resource: error.sessionID,
-                    }),
+            data: yield* withLocalDirectory(
+              location,
+              transfer
+                .import({
+                  data: { info: ctx.payload.info, messages: ctx.payload.messages },
+                  location,
+                })
+                .pipe(
+                  Effect.catchTag("Session.NotFoundError", missingSession),
+                  Effect.catchTag(
+                    "SessionTransfer.ImportConflictError",
+                    (error) =>
+                      new ConflictError({
+                        message: `Session already exists: ${error.sessionID}`,
+                        resource: error.sessionID,
+                      }),
+                  ),
                 ),
-              ),
+            ),
           }
         }),
       )

@@ -24,6 +24,7 @@ export function mountSidebar(mode: "retry" | "timeout" = "retry") {
     const [refresh, setRefresh] = createSignal(false)
     const [loaded, setLoaded] = createSignal(items.slice(-1))
     const [active, setActive] = createSignal<string>()
+    const [draftID, setDraftID] = createSignal<string>()
     const refreshRows = () => setRefresh(true)
     document.addEventListener("sidebar-refresh", refreshRows)
     onCleanup(() => document.removeEventListener("sidebar-refresh", refreshRows))
@@ -35,6 +36,13 @@ export function mountSidebar(mode: "retry" | "timeout" = "retry") {
     document.addEventListener("sidebar-select", select)
     onCleanup(() => document.removeEventListener("sidebar-select", select))
 
+    const draft = (event: Event) => {
+      if (event instanceof CustomEvent && Predicate.isString(event.detail)) setDraftID(event.detail)
+    }
+
+    document.addEventListener("sidebar-draft", draft)
+    onCleanup(() => document.removeEventListener("sidebar-draft", draft))
+
     return (
       <ConversationSidebar
         text={(key) => key}
@@ -43,6 +51,7 @@ export function mountSidebar(mode: "retry" | "timeout" = "retry") {
             id: "reports",
             directory: "/reports",
             title: "Отчёты",
+            activeDraftID: draftID(),
             conversations:
               refresh() || active() ? loaded().map((item) => ({ ...item, active: active() === item.id })) : loaded(),
           },
