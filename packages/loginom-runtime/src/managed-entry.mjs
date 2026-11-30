@@ -640,6 +640,8 @@ async function handle(message) {
         signal: controller.signal,
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
+      const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
+      const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const result = await withStepProgress({
         name,
@@ -662,13 +664,17 @@ async function handle(message) {
         && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
         ? pkg.path : undefined
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
+      const recoveryPending = state.bridge.hasUnsettledWork()
+      const graphAfter = recoveryPending ? null : await snapshot()
       send({
         id: message.id,
         result: {
           result: outputFiles.length ? { ...result, _meta: { ...result._meta, outputFiles } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
-          recoveryPending: state.bridge.hasUnsettledWork(),
+          recoveryPending,
           activeWork: state.bridge.hasActiveWork(),
+          ...(graphBefore ? { graphBefore } : {}),
+          ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(observeOnly ? { writeOwner: state.owner.attempt } : {}),
         },
