@@ -499,7 +499,7 @@ async function handle(message) {
       const controller = new AbortController()
       state.controller = controller
       try {
-        state.schemaRead = state.bridge.graphSnapshot(controller.signal).catch(() => null)
+        state.schemaRead = state.bridge.schemaSnapshot(controller.signal).catch(() => null)
         const result = await state.schemaRead
         send({ id: message.id, result: controller.signal.aborted ? null : result })
       } finally {
@@ -604,6 +604,9 @@ async function handle(message) {
         signal: controller.signal,
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
+      const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
+      const graphBefore = message.input.graphBefore === true ? await snapshot() : null
+      controller.signal.throwIfAborted()
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const result = await withStepProgress({
@@ -634,6 +637,8 @@ async function handle(message) {
         && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
         ? pkg.path : undefined
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
+      const recoveryPending = state.bridge.hasUnsettledWork()
+      const graphAfter = recoveryPending ? null : await snapshot()
       send({
         id: message.id,
         result: {
@@ -642,8 +647,10 @@ async function handle(message) {
             ...(schemaRef ? { loginomFields: { ...result._meta?.loginomFields, package_schema: schemaRef } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
-          recoveryPending: state.bridge.hasUnsettledWork(),
+          recoveryPending,
           activeWork: state.bridge.hasActiveWork(),
+          ...(graphBefore ? { graphBefore } : {}),
+          ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(observeOnly ? { writeOwner: state.owner.attempt } : {}),
         },

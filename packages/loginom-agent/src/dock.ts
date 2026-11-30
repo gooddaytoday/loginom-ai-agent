@@ -28,6 +28,7 @@ import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
+import { manualEditNotice } from "./manual-edits"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
@@ -318,7 +319,7 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
-    })
+    }, forwarded.operation_id)
   }
 
   // Inline attachments of the session's user messages reach a Dock call as eager admissions, as 0.4 admitted `data:`
@@ -352,6 +353,7 @@ export async function dockToolResult(
   result: typeof Reply.Type,
   generation: Lease["generation"],
   feed?: DockMetadataInput,
+  requestedOperationId?: unknown,
 ): Promise<Tool.Result> {
   const text = result.content
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
@@ -361,7 +363,7 @@ export async function dockToolResult(
     ? loginomResultSummary(result as Parameters<typeof loginomResultSummary>[0])
     : undefined
   const outputPath = summary ? await retain(text) : undefined
-  const content =
+  const body =
     summary && outputPath
       ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
       : text
@@ -373,9 +375,24 @@ export async function dockToolResult(
           packageAccess: (await visiblePackageAccess(fields.packageAccess, feed?.hasSession)) ?? fields.packageAccess,
         }
       : fields
+  const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
+  const content = notice ? [notice, body].filter(Boolean).join("\n\n") : body
+  const receipt = result.structuredContent
+  const receiptId = receipt && typeof receipt === "object" && "operation_id" in receipt ? receipt.operation_id : undefined
+  const operationId = notice
+    ? [receiptId, requestedOperationId].find((id) => typeof id === "string" && stepOperationIdPattern.test(id))
+    : undefined
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
-    feed && { toolCallId: feed.toolCallId, agent: feed.agent, host },
+    feed && {
+      toolCallId: feed.toolCallId,
+      agent: feed.agent,
+      host,
+      operation:
+        typeof operationId === "string"
+          ? { operationId, state: state === "pending" ? "running" : "settled" }
+          : feed.operation,
+    },
     Option.getOrUndefined(decodeStep(result._meta?.loginomStep)),
   )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
