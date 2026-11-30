@@ -7,6 +7,7 @@ import { Icon } from "@opencode/ui/icon"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { sessionTodos } from "../composer/todos"
+import type { TimelineSessionSource } from "./controller"
 import type { createTimelineProjection } from "./projection"
 
 export type TurnDisclosure = {
@@ -18,6 +19,7 @@ export function createTurnPresentation(
   base: ReturnType<typeof createTimelineProjection>,
   disclosure: TurnDisclosure,
   detail: Accessor<TimelineDetail>,
+  session: Pick<TimelineSessionSource["data"], "status" | "info">,
 ) {
   const host = usePluginHost()
 
@@ -36,25 +38,41 @@ export function createTurnPresentation(
     if (!entries.length) return views
 
     const transcript = [...base.messageByID().values()]
-    const indexes = new Map(transcript.map((message, index) => [message.id, index] as const))
     const legacy = SessionTurn.legacy(transcript)
     const phases = base.turnPhaseByID()
+
+    // A delivered steer opens a new display segment inside the same execution. Only the next idle marker can settle
+    // its preceding steps. For legacy histories, use the idle status or the start of the first recorded execution.
+    const completed = new Map<string, number>()
+    const busySince = legacy ? session.info()?.time.busy : undefined
+    let succeeded = legacy && busySince === undefined && session.status().type === "idle"
+
+    for (let index = transcript.length - 1; index >= 0; index--) {
+      const message = transcript[index]
+
+      if (message.type === "idle") succeeded = message.outcome === "succeeded"
+
+      if (message.type !== "assistant" || message.time.completed === undefined) continue
+
+      if (succeeded || (busySince !== undefined && message.time.completed < busySince)) completed.set(message.id, index)
+    }
 
     for (const [id, messages] of base.assistantMessagesByParent()) {
       if (base.messageByID().get(id)?.type !== "user") continue
 
       const phase = phases.get(id)?.status
       const last = messages.at(-1)
+      const completedIndex = last ? completed.get(last.id) : undefined
 
       let input: TurnPresentationInput
 
       if (phase === "working" || phase === "thinking" || phase === "retrying") {
         input = { phase: "working", messages, todos: sessionTodos(messages) }
-      } else if (phase === "idle" && last?.time.completed !== undefined) {
+      } else if (phase === "idle" && last && completedIndex !== undefined) {
         input = {
           phase: "completed",
           messages,
-          durationMs: SessionTurn.duration(transcript, last, { legacy, index: indexes.get(last.id) }),
+          durationMs: SessionTurn.duration(transcript, last, { legacy, index: completedIndex }),
         }
       } else {
         continue

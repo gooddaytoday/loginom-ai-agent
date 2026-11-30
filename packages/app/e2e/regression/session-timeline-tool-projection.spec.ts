@@ -1,13 +1,20 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
+import { Schema } from "effect"
 import stepReceipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 // Captured from the projection functions in #1471 (c67339391b) and #1504 (e887158b27).
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
 import {
   assistantMessage,
+  inboxDelivered,
+  inboxEnqueued,
+  messageUpdated,
   partUpdated,
   reasoningPart,
+  sessionID,
   setupTimeline,
+  status,
+  stepStarted,
   textPart,
   toolPart,
   userMessage,
@@ -131,7 +138,7 @@ function loginomSave() {
     "completed",
     {},
     {
-      metadata: { loginom: stepReceipts.save },
+      metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(stepReceipts.save) },
     },
   )
 }
@@ -178,6 +185,77 @@ for (const [width, newTimeline] of [
     await expect(plan.getByText("Собрать сценарий")).toHaveAttribute("aria-current", "step")
     await expect(page.getByRole("button", { name: /^Работал / })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-plan-${width}.png`), animations: "disabled" })
+  })
+
+  test(`Loginom waits for execution to finish after a delivered correction at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    const correctionID = "msg_loginom_correction"
+    const correction = "Используй регион вместо категории."
+    const nextTask = "Пересобрать сценарий по регионам"
+
+    const previousIdle = {
+      id: "msg_loginom_previous_idle",
+      type: "idle",
+      outcome: "succeeded",
+      time: { created: 1699999999000 },
+    } as const
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 850 },
+      reducedMotion: true,
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      sessionStatus: { [sessionID]: { type: "busy" } },
+      sessionMessages: [
+        ...(newTimeline ? [previousIdle] : []),
+        userMessage([userText("Построй сценарий ABC-анализа по продажам.")]),
+        assistantMessage([loginomRead()], { created: 1700000012000 }),
+      ],
+    })
+
+    const summary = page.getByRole("button", { name: /^Работал / })
+    const read = page.locator('[data-timeline-part-id="prt_loginom_read"]')
+    const correctionMessage = page.getByText(correction, { exact: true })
+
+    await expect(read).toBeVisible()
+    await expect(summary).toHaveCount(0)
+
+    await timeline.send(
+      inboxEnqueued({
+        sessionID,
+        inboxID: correctionID,
+        item: { type: "user", payload: { text: correction }, delivery: "steer" },
+      }),
+    )
+    await expect(correctionMessage).toBeVisible()
+    await expect(summary).toHaveCount(0)
+
+    const next = assistantMessage([], { id: "msg_loginom_corrected_step", parentID: correctionID })
+    await timeline.send([
+      inboxDelivered({ sessionID, inboxID: correctionID }),
+      stepStarted(next),
+      ...partUpdated({
+        ...toolPart("prt_loginom_corrected_plan", "todowrite", "completed", {
+          todos: [{ content: nextTask, status: "in_progress" }],
+        }),
+        messageID: next.id,
+      }),
+      messageUpdated(next),
+    ])
+    const plan = page.getByRole("list", { name: "План", exact: true })
+
+    await expect(plan.getByText(nextTask)).toHaveAttribute("aria-current", "step")
+    await expect(correctionMessage).toBeInViewport()
+    await expect(summary).toHaveCount(0)
+    await expect(read).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-steer-working-${width}.png`), animations: "disabled" })
+
+    await timeline.send(status("idle"))
+    await expect(summary).toHaveText(/прочитал результат узла «Продажи»/)
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(read).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-steer-completed-${width}.png`), animations: "disabled" })
   })
 
   test(`Loginom completed turn at ${width}px`, async ({ page }, testInfo) => {
