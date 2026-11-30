@@ -206,7 +206,15 @@ Built-in window plugins can import `ToolRenderer` from `@opencode/plugin/gui/bui
 `ctx.add(ToolRenderer, { tool, title, separate, render })` in setup for a tool they own. The host rejects native or
 already registered tool names and withdraws the renderer when the plugin unloads. `separate: true` gives visible calls
 their own row in grouped timelines. The renderer receives live data, including partial input. The timeline shows a tool
-error card if rendering throws and retries rendering at the next call status.
+error card if rendering throws and retries rendering at the next call status. An exact tool name takes priority over
+namespace prefixes ending in `*`. Use `matches(status, metadata)` to restrict rendering, labels and separation to
+the calls the contribution can present. A renderer can provide `handlesFailure(metadata)` to render failures with the
+facts it understands. The host keeps the standard error card for other failures.
+
+Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
+`session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
+compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
@@ -350,8 +358,8 @@ to the displayed repository or worktree instead of adding a second menu item.
 | `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
 | `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
 | `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
-| `ComposerAddItem`                                       | A menu item under the composer `+`, optionally with content above the current draft           |
-| `ComposerFileType`                                      | A file type the composer attaches by path                                                     |
+| `ComposerAddItem`                                       | A menu item under the composer `+`                                                             |
+| `ComposerFileType`                                      | A file type the composer attaches by path                                                      |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
 | `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
@@ -370,9 +378,9 @@ ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage
 ```
 
 Only built-in plugins can register `ComposerAddItem`, `ComposerFileType`, or fill `composer.above`.
-Use the shared menu for adding items and the slot above the editor for package cards. The stable `draftKey`
-scopes package selection in the plugin's own store. The Loginom GUI provides one `PackagePicker` contract
-for opening the package dialog.
+Use the shared menu for adding items and the slot above the editor for package cards. The opaque `draft` identity
+passed to both survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI
+provides one `PackagePicker` contract for opening the package dialog and listing package actions.
 
 ## Ipc: main ↔ window
 

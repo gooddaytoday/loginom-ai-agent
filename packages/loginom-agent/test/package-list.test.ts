@@ -63,22 +63,36 @@ function fixture() {
   return { rpc: packageListHandlers(host), host, table, requests, view }
 }
 
+test("list and search reject a previous connection without reading the new account", async () => {
+  const f = fixture()
+  const input = { folder: "/user", generation: 11, text: "", recursive: true }
+  const first = await f.rpc.search(input, call())
+  if (!("cursor" in first) || !first.cursor) throw Error("Expected cursor")
+
+  f.host.generation = async () => 12
+  await expect(f.rpc.list(input, call())).rejects.toMatchObject({ type: "connection_changed" })
+  await expect(f.rpc.search(input, call())).rejects.toMatchObject({ type: "connection_changed" })
+  await expect(f.rpc.search({ ...input, cursor: first.cursor }, call())).rejects.toMatchObject({
+    type: "connection_changed",
+  })
+  expect(f.requests).toEqual([{ folder: "/user", generation: 11, query: "" }])
+
+  const ongoing = fixture()
+  const read = ongoing.host.read
+  ongoing.host.read = async (input, signal) => {
+    const result = await read(input, signal)
+    ongoing.host.generation = async () => 12
+    return result
+  }
+  await expect(ongoing.rpc.search(input, call())).rejects.toMatchObject({ type: "connection_changed" })
+})
+
 test("list reads only the requested folder", async () => {
   const f = fixture()
   const result = f.table.get("/user")
   if (!result) throw Error("Expected fixture folder")
   expect(await f.rpc.list({ folder: "/user" }, call())).toEqual(result)
   expect(f.requests).toEqual([{ folder: "/user", generation: 11 }])
-})
-
-test("a picker on a stale connection cannot read packages from the current connection", async () => {
-  const { rpc, requests } = fixture()
-  const input = { folder: "/user", generation: 10 }
-  await expect(rpc.list(input, call())).rejects.toMatchObject({ type: "connection_changed" })
-  await expect(rpc.search({ ...input, text: "продажи", recursive: true }, call())).rejects.toMatchObject({
-    type: "connection_changed",
-  })
-  expect(requests).toEqual([])
 })
 
 test("recursive search filters pages and reuses one host read for every cursor", async () => {

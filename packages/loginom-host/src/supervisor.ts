@@ -183,7 +183,7 @@ export async function supervise(input: Launch, signal?: AbortSignal) {
   const ready = runtime.ready
   if (
     input.packageFolder !== undefined
-      ? !(input.packageUpload === undefined ? "listings" in ready : "uploaded" in ready)
+      ? !((input.packageUpload ? "uploaded" : "listings") in ready)
       : input.validation
         ? !("checked" in ready) || ready.checked !== true
         : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat

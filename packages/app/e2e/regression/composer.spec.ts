@@ -29,7 +29,7 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   const view = await openDraft(page, {
     name: "LoginomComposer",
     provider: loginomModel,
-    seed: { locale: "ru" },
+    seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
     onFileWrite: () => {},
   })
 
@@ -53,7 +53,8 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   const remove = page.getByRole("button", { name: `Убрать пакет ${packageFixture.name}` })
   await expect(remove).toBeVisible()
   await expect(page.getByRole("button", { name: /^Схема/ })).toHaveCount(0)
-  await expect(actions.getByRole("button")).toHaveText(["Документировать", "Проверить", "Улучшить", "Сравнить", "Ещё"])
+  // Installed package actions come from the PackagePicker registry, before the built-in check and catalog entries.
+  await expect(actions.getByRole("button")).toHaveText(["Example package action", "Проверить", "Улучшить", "Сравнить", "Ещё"])
   await expect(actions.getByRole("button", { name: "Улучшить" })).toHaveAttribute("title", "Добавить из каталога")
   await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
   const actionsBounds = await actions.boundingBox()
@@ -67,6 +68,10 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(actions).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath("composer-390x844.png"), animations: "disabled" })
 
+  await actions.getByRole("button", { name: "Example package action" }).click()
+  await expect(page.getByText(/^Package action 1: .*Продажи\.LGP$/)).toBeVisible()
+  await expect(view.editor).toHaveText("Inspect package")
+
   await actions.getByRole("button", { name: "Улучшить" }).click()
   await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
   await page.goBack()
@@ -76,39 +81,36 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(view.editor).toHaveText("Inspect package")
 })
 
-for (const action of [
-  { label: "Document", skill: "package-docs", text: "Document the Loginom package" },
-  { label: "Check", skill: "package-linter", text: "Check the Loginom package" },
-]) {
-  test(`Loginom ${action.label} prepares and sends the built-in skill with the package`, async ({ page }) => {
-    const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
+test("Loginom Check prepares and sends the built-in skill with the package", async ({ page }) => {
+  const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
 
-    const view = await openDraft(page, {
-      name: "LoginomPackageAction",
-      provider: loginomModel,
-      skills: [{ id: action.skill, name: action.skill, path: `skill://${action.skill}/SKILL.md`, content: "fixture" }],
-      onFileWrite: () => {},
-      onPrompt: ({ body }) => void prompts.push(body),
-    })
-
-    await page.locator('input[type="file"]').setInputFiles(packageFixture)
-    await view.editor.fill("Keep my notes")
-    await page.getByRole("button", { name: action.label, exact: true }).click()
-    await expect(view.editor).toContainText("Keep my notes")
-    await expect(view.editor).toContainText(`@${action.skill} ${action.text} ${packageFixture.name}`)
-    await expect(page.getByRole("button", { name: `Remove package ${packageFixture.name}` })).toBeVisible()
-    expect(prompts).toHaveLength(0)
-
-    await view.editor.press("Enter")
-    await expect.poll(() => prompts).toMatchObject([
-      {
-        skills: [{ id: action.skill }],
-        text: expect.stringContaining("Attached file: `"),
-        metadata: { attachments: [{ name: packageFixture.name, mime: "application/vnd.loginom.package" }] },
-      },
-    ])
+  const view = await openDraft(page, {
+    name: "LoginomPackageAction",
+    provider: loginomModel,
+    skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
+    onFileWrite: () => {},
+    onPrompt: ({ body }) => void prompts.push(body),
   })
-}
+
+  await page.locator('input[type="file"]').setInputFiles(packageFixture)
+  await view.editor.fill("Keep my notes")
+  // Document is a registered package action that opens its wizard, not a skill prompt from the card.
+  await expect(page.getByRole("button", { name: "Document", exact: true })).toHaveCount(0)
+  await page.getByRole("button", { name: "Check", exact: true }).click()
+  await expect(view.editor).toContainText("Keep my notes")
+  await expect(view.editor).toContainText(`@package-linter Check the Loginom package ${packageFixture.name}`)
+  await expect(page.getByRole("button", { name: `Remove package ${packageFixture.name}` })).toBeVisible()
+  expect(prompts).toHaveLength(0)
+
+  await view.editor.press("Enter")
+  await expect.poll(() => prompts).toMatchObject([
+    {
+      skills: [{ id: "package-linter" }],
+      text: expect.stringContaining("Attached file: `"),
+      metadata: { attachments: [{ name: packageFixture.name, mime: "application/vnd.loginom.package" }] },
+    },
+  ])
+})
 
 test("Loginom disables a package action when its skill is missing", async ({ page }) => {
   const view = await openDraft(page, {
@@ -120,7 +122,6 @@ test("Loginom disables a package action when its skill is missing", async ({ pag
 
   await page.locator('input[type="file"]').setInputFiles(packageFixture)
   await view.editor.fill("Keep my notes")
-  await expect(page.getByRole("button", { name: "Document", exact: true })).toBeEnabled()
 
   const check = page.getByRole("button", { name: "Check", exact: true })
   const hint = "The package-linter skill is not available in this workspace."

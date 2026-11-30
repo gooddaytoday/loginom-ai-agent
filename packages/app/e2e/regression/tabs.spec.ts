@@ -70,9 +70,10 @@ for (const viewport of [
     const calls: Schema.Json[] = []
     let status: "ready" | "unconfigured" | "recoverable-error" | "error" = "ready"
     let generation = 1
+    let username = "analyst"
     let holdStatus: Promise<void> | undefined
 
-    const nextSearchPage = Promise.withResolvers<void>()
+    let nextSearchPage = Promise.withResolvers<void>()
     const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
     const directory = "C:/OpenCode/Packages"
     const payload = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
@@ -84,13 +85,8 @@ for (const viewport of [
     const workspace = await openSession(page, {
       name: "Packages",
       directory,
-      seed: { locale: "ru" },
-      skills: ["package-docs", "package-linter"].map((id) => ({
-        id,
-        name: id,
-        path: `skill://${id}/SKILL.md`,
-        content: "fixture",
-      })),
+      seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+      skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
       onFileWrite: () => {},
       provider: {
         all: [
@@ -123,7 +119,7 @@ for (const viewport of [
             revision: generation,
             generation,
             url: "https://loginom.test/",
-            username: generation === 1 ? "analyst" : "another-user",
+            username,
             folder: "/user",
             hasPassword: false,
             state: status,
@@ -135,8 +131,7 @@ for (const viewport of [
       const { input } = payload(route.request().postDataJSON())
       calls.push(input)
 
-      if (method === "upload") return answer(entry(copy))
-      const { folder, cursor, generation: openedGeneration } = filter(input)
+      const { generation: openedGeneration } = Schema.decodeUnknownSync(Schema.Struct({ generation: Schema.Number }))(input)
 
       if (openedGeneration !== generation) {
         return route.fulfill({
@@ -145,21 +140,26 @@ for (const viewport of [
         })
       }
 
+      if (method === "upload") return answer(entry(copy))
+      const { folder, cursor } = filter(input)
+
       if (method === "search") {
+        const found = username === "analyst" ? archive : replacement
+
         if (cursor) {
           await nextSearchPage.promise
 
-          return answer({ folder: "/user/Архив", entries: [], slow: false })
+          return answer({ folder: found.folder, entries: [entry(found)], slow: false })
         }
 
-        return answer({ folder: "/user/Архив", entries: [entry(archive)], slow: false, cursor: searchCursor })
+        return answer({ folder: found.folder, entries: [entry(found)], slow: false, cursor: searchCursor })
       }
 
       if (method !== "list") return route.fallback()
 
       if (folder === "/common") return answer({ folder, entries: [], slow: false })
 
-      if (generation === 2) return answer({ folder, entries: [entry(replacement)], slow: false })
+      if (username === "another-user") return answer({ folder, entries: [entry(replacement)], slow: false })
 
       return answer({
         folder: "/user",
@@ -206,28 +206,46 @@ for (const viewport of [
     await expect(page).toHaveURL(draftUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
     const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
+    const cardAction = actions.getByRole("button", { name: "Example package action" })
     await expect(actions.getByText(/Скачайте пакет из Loginom/)).toBeVisible()
     await expect(actions.getByRole("button", { name: "Документировать", exact: true })).toHaveCount(0)
     await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toHaveCount(0)
     await expect(workspace.editor).toHaveText("")
     await page.screenshot({ path: testInfo.outputPath("composer-card.png") })
+    await cardAction.click()
+    await expect(page.getByText("Package action 1: /user/Архив/Архив.lgp")).toBeVisible()
+    await expect(workspace.editor).toHaveText("")
     const chooser = page.waitForEvent("filechooser")
     await actions.getByRole("button", { name: "Выбрать файл с компьютера" }).click()
     const localName = "Архив с компьютера.lgp"
     await (await chooser).setFiles({ name: localName, mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     const removeLocal = page.getByRole("button", { name: `Убрать пакет ${localName}`, exact: true })
     await expect(removeLocal).toBeVisible()
-    await expect(page.getByRole("button", { name: "Документировать", exact: true })).toBeEnabled()
     await expect(page.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
+    await expect(cardAction).toHaveCount(2)
     await removeLocal.click()
+    await expect(cardAction).toHaveCount(1)
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("packages.png") })
+    const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
+
+    await packageActions.locator("..").getByRole("link", { name: "Ещё действия в каталоге" }).click()
+    await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
+    await page.goBack()
+    await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     await page.goBack()
     await expect(page).toHaveURL(draftUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
-    await page.getByRole("button", { name: "Схема пакета" }).click()
+    // Another account behind the same Loginom address drops the package chosen under the first one.
+    username = "another-user"
+    generation = 2
+    await expect(page.getByText("Архив.lgp", { exact: true })).toHaveCount(0, { timeout: 15_000 })
+    await expect(cardAction).toHaveCount(0)
+    username = "analyst"
+    generation = 1
+    await page.goForward()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
 
     await page.getByRole("button", { name: "Из Loginom" }).click()
@@ -239,7 +257,9 @@ for (const viewport of [
       .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     await expect(page.getByRole("heading", { name: "Копия.lgp" })).toBeVisible()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toHaveCount(0)
-    await expect(page.getByText("Нет установленных действий с пакетом.")).toHaveCount(0)
+    const packageAction = page.getByRole("button", { name: "Example package action" })
+
+    await expect(packageAction).toHaveCount(0)
     await page.getByRole("button", { name: "С компьютера" }).click()
     const upload = page.getByRole("dialog", { name: "С компьютера" })
     await upload
@@ -247,37 +267,128 @@ for (const viewport of [
       .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     const uploadRoute = /\/api\/rpc\/loginom\.package-upload\/upload(?:\?|$)/
     const uploadButton = upload.getByRole("button", { name: "Загрузить копию и открыть" })
+    const uncertainUpload = "Не удалось подтвердить загрузку или удаление временного файла."
+    const changed = "Подключение изменилось. Обновите его перед новой попыткой."
 
     for (const [type, message] of [
       ["name_taken", "В «Моей папке» уже есть пакет с таким именем."],
       ["session_limit", "Сейчас заняты все сессии Loginom вашей организации."],
+      ["uncertain", uncertainUpload],
     ]) {
       await page.route(uploadRoute, (route) => route.fulfill({ status: 400, json: RpcError.make({ type, message }) }), { times: 1 })
       await uploadButton.click()
       await expect(upload.getByRole("alert")).toContainText(message)
     }
 
+    const pendingUpload = await holdRoute(page, uploadRoute)
+
+    await uploadButton.click()
+    await pendingUpload.arrived
+    await upload.getByRole("button", { name: "Отмена" }).click()
+    await expect(upload).toBeHidden()
+    await expect(page.getByText(uncertainUpload, { exact: false })).toBeVisible()
+    pendingUpload.release()
+    await page.getByRole("button", { name: "С компьютера" }).click()
+    await upload
+      .locator('input[type="file"]')
+      .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
+    await expect(uploadButton).toBeEnabled()
+    generation = 2
+    await uploadButton.click()
+    await expect(upload.getByRole("alert")).toHaveText(changed)
+    await expect(uploadButton).toHaveCount(0)
+    await upload.getByRole("button", { name: "Повторить" }).click()
     await uploadButton.click()
     await expect(page.getByRole("heading", { name: "Копия.lgp" })).toBeVisible()
     expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 1 })
-    const statusResponse = Promise.withResolvers<void>()
-    holdStatus = statusResponse.promise
+    expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 2 })
+    const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
+    const listRoute = /\/api\/rpc\/loginom\.packages\/list(?:\?|$)/
+    const statusResponse = await holdRoute(page, statusRoute)
+    const folderResponse = await holdRoute(page, listRoute)
+
+    await page.clock.install()
     await page.reload()
     await page.getByRole("button", { name: "Из Loginom" }).click()
     const recents = picker.getByRole("region", { name: "Недавние" })
     const recentCopy = recents.getByRole("button", { name: /Копия\.lgp/ })
-    await expect(recents.getByRole("button")).toHaveText([/Копия\.lgp/, /Архив\.lgp/])
-    await expect(recentCopy).toBeDisabled()
-    statusResponse.resolve()
-    await expect(recentCopy).toBeEnabled()
-    await expect(rows.first()).toBeVisible()
-    generation = 2
-    await picker.getByRole("button", { name: "Общие папки" }).click()
-    await expect(picker.getByRole("alert")).toHaveText("Подключение изменилось. Обновите его перед новой попыткой.")
+
+    await statusResponse.arrived
     await expect(recents).toHaveCount(0)
+    statusResponse.release()
+    await folderResponse.arrived
+    await expect(recents.getByRole("button")).toHaveText([/Копия\.lgp/, /Архив\.lgp/])
+    const searchBox = await search.boundingBox()
+    const recentBox = await recents.boundingBox()
+
+    expect(searchBox?.y ?? Infinity).toBeLessThan(recentBox?.y ?? -Infinity)
+    await page.screenshot({ path: testInfo.outputPath("picker-recents.png") })
+    folderResponse.release()
+    await recentCopy.click()
+    const oldPackage = page.getByRole("heading", { name: "Копия.lgp" })
+
+    await expect(oldPackage).toBeVisible()
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
+    await expect(recentCopy).toBeVisible()
+    const previousRead = await holdRoute(page, listRoute)
+
+    await picker.getByRole("button", { name: "Общие папки" }).click()
+    await previousRead.arrived
+    username = "another-user"
+    generation = 3
+    await page.clock.fastForward(5_000)
+    await expect(picker.getByRole("alert")).toHaveText(changed)
+    await expect(recents).toHaveCount(0)
+    await expect(rows).toHaveCount(0)
+    previousRead.release()
+    const newAccountStatus = await holdRoute(page, statusRoute)
+
     await picker.getByRole("button", { name: "Повторить" }).click()
+    await newAccountStatus.arrived
+    await expect(recents).toHaveCount(0)
+    newAccountStatus.release()
     await expect(rows).toHaveText([/Другой аккаунт\.lgp/])
     await expect(recents).toHaveCount(0)
+    await picker.getByRole("button", { name: "Закрыть" }).click()
+    await expect(picker).toBeHidden()
+    await expect(page.getByRole("heading", { name: "Пакеты", exact: true })).toBeVisible()
+    await expect(oldPackage).toHaveCount(0)
+    await expect(page.getByText("Откройте пакет из Loginom или загрузите копию с компьютера.")).toBeVisible()
+    await expect(packageAction).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await rows.getByText("Другой аккаунт.lgp").click()
+    await packageAction.click()
+    await expect(page.getByText("Package action 1: /user/Другой аккаунт.lgp")).toBeVisible()
+
+    const actionStatus = Promise.withResolvers<void>()
+    holdStatus = actionStatus.promise
+    generation = 4
+    await packageAction.click()
+    actionStatus.resolve()
+    await expect(packageAction).toHaveCount(0)
+    await expect(page.getByText("Package action 2: /user/Другой аккаунт.lgp")).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await expect(recents.getByRole("button")).toHaveText([/Другой аккаунт\.lgp/])
+    nextSearchPage = Promise.withResolvers<void>()
+    await search.fill("Другой")
+    await picker.getByRole("button", { name: "Искать и во вложенных папках" }).click()
+    await expect(rows).toHaveText([/Другой аккаунт\.lgp/])
+    await expect.poll(() => calls).toContainEqual({
+      folder: "/user", text: "Другой", recursive: true, cursor: searchCursor, generation: 4,
+    })
+    username = "analyst"
+    generation = 5
+    await page.clock.fastForward(5_000)
+    await expect(picker.getByRole("alert")).toHaveText(changed)
+    await expect(rows).toHaveCount(0)
+    await expect(recents).toHaveCount(0)
+    nextSearchPage.resolve()
+    await picker.getByRole("button", { name: "Повторить" }).click()
+    await expect(recents.getByRole("button")).toHaveText([/Копия\.lgp/, /Архив\.lgp/])
+    await expect(rows).toHaveText(["Архив", /Продажи\.lgp/, /Баланс\.lgp/])
     await picker.getByRole("button", { name: "Закрыть" }).click()
     await expect(picker).toBeHidden()
 

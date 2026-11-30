@@ -3,6 +3,37 @@ import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
 import type { Package } from "./package-model"
 
+export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
+
+/** A package for an action: from Loginom, a file picked on this computer, or an `.lgp` attached to the composer by its server path. */
+export type PackageInput =
+  | { kind: "loginom"; package: Package }
+  | { kind: "file"; file: File }
+  | { kind: "path"; name: string; path: string }
+
+export type RemotePackageSelection = Extract<PackageInput, { kind: "loginom" }> & {
+  connection: PackageConnectionIdentity
+}
+
+export type PackageSelection = Extract<PackageInput, { kind: "file" }> | RemotePackageSelection
+
+export type PackageAction = {
+  readonly id: string
+  readonly title: string
+  readonly description?: string
+  readonly acceptsFile?: boolean
+  run(input: PackageInput): void
+}
+
+export const PackagePicker = Contract.define<
+  {
+    open(action: PackageAction): void
+    pick(select: (input: PackageInput) => void, showPage: () => void): void
+    register(action: PackageAction): () => void
+  },
+  "loginom-gui.package-picker"
+>("loginom-gui.package-picker")
+
 const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 
 export const WindowTarget = Schema.Struct({ sessionID: Session, location: Location.Ref })
@@ -60,26 +91,3 @@ export const DashboardPreview = Ipc.define({
     },
   },
 })
-
-export type PackageInput = { kind: "loginom"; package: Package } | { kind: "file"; file: File }
-
-export type PackageSelection =
-  | Extract<PackageInput, { kind: "file" }>
-  | (Extract<PackageInput, { kind: "loginom" }> & { connection: string })
-
-export type PackageAction = {
-  readonly id: string
-  readonly title: string
-  readonly description?: string
-  readonly acceptsFile?: boolean
-  run(input: PackageInput): void
-}
-
-export const PackagePicker = Contract.define<
-  {
-    open(action: PackageAction): void
-    pick(select: (input: PackageInput) => void, showPage: () => void): void
-    register(action: PackageAction): () => void
-  },
-  "loginom-gui.package-picker"
->("loginom-gui.package-picker")

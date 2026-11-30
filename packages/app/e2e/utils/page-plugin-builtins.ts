@@ -5,6 +5,8 @@ const enabled = localStorage.getItem("opencode.e2e.disable-loginom-gui")
   ? builtins.filter((item) => item.id !== "loginom-gui")
   : builtins
 
-const fixtureBuiltins = localStorage.getItem("opencode.e2e.page-plugin") ? [...enabled, pagePlugin()] : enabled
+const fixture = localStorage.getItem("opencode.e2e.page-plugin")
+
+const fixtureBuiltins = fixture ? [...enabled, pagePlugin({ packageAction: fixture === "packages" })] : enabled
 
 export { fixtureBuiltins as builtins }

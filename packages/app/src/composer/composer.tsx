@@ -15,7 +15,7 @@ import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useOptionalPluginHost } from "@/runtime/plugin/host"
-import { Contribution, PluginSlot } from "@/runtime/plugin/render"
+import { PluginSlot } from "@/runtime/plugin/render"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
 import {
@@ -48,8 +48,7 @@ export function Composer(props: {
 
     return (host?.items(ComposerAddItem) ?? []).flatMap((entry) => {
       const actions: ComposerAddInput = {
-        draft: model.draft,
-        draftKey: input.draftKey,
+        draft: input.draft,
         isNewSession: input.isNewSession,
         attach: input.attach,
         openPage: (id) => input.openPage(entry.plugin, id),
@@ -99,13 +98,8 @@ export function Composer(props: {
 
   return (
     <div class="flex flex-col gap-3">
-      <For each={addItems().filter(({ entry }) => entry.value.renderSelection)}>
-        {({ entry, actions }) => (
-          <Contribution plugin={entry.plugin}>{() => entry.value.renderSelection?.(actions)}</Contribution>
-        )}
-      </For>
-      <Show when={!props.readOnly && props.model.mode() === "normal" && props.model.extension}>
-        {(extension) => <PluginSlot at="composer.above" input={extension().input} />}
+      <Show when={!props.readOnly && props.model.mode() === "normal" && props.model.extension} keyed>
+        {(extension) => <PluginSlot at="composer.above" input={extension.input} />}
       </Show>
       <Show when={props.model.modelStatus}>
         {(status) => (

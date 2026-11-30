@@ -17,8 +17,9 @@ type Continuation = {
 const normalize = (text: string) => text.normalize("NFC").toLocaleLowerCase("ru")
 const isCode = (error: unknown, code: string) => error instanceof Error && error.message === code
 
-function readError(cause: unknown) {
-  if (isCode(cause, "LOGINOM_GENERATION_UNAVAILABLE")) return ["connection_changed", ru.connectionChanged] as const
+function readError(cause: unknown, pinned: boolean) {
+  if (pinned && isCode(cause, "LOGINOM_GENERATION_UNAVAILABLE"))
+    return ["connection_changed", ru.connectionChanged] as const
   if (isCode(cause, "LOGINOM_SESSION_LIMIT")) return ["session_limit", ru.sessionLimit] as const
   if (isCode(cause, "LOGINOM_CONFIG_REQUIRED")) return ["not_connected", ru.notConnected] as const
   if (isCode(cause, "LOGINOM_RECOVERY_REQUIRED")) return ["recovering", ru.recovering] as const
@@ -33,18 +34,25 @@ function readError(cause: unknown) {
 
 export function packageListHandlers(host = ServiceHost.packageFolders): RpcHandlers<typeof Definition> {
   const continuations = new Map<string, Continuation>()
+  async function checkGeneration(signal: AbortSignal, expected?: number) {
+    signal.throwIfAborted()
+    const generation = await host.generation()
+    signal.throwIfAborted()
+    if (expected !== undefined && expected !== generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+    return generation
+  }
 
   return {
     async list({ folder, generation: expected }, { signal, error }) {
       try {
-        const generation = await host.generation()
-        if (expected !== undefined && generation !== expected) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+        const generation = await checkGeneration(signal, expected)
         const { listings: [listing] } = await host.read({ folder, generation }, signal)
+        if (expected !== undefined) await checkGeneration(signal, expected)
         if (!listing) throw Error("LOGINOM_REPLY_INVALID")
         return listing
       } catch (cause) {
         signal.throwIfAborted()
-        const [type, message] = readError(cause)
+        const [type, message] = readError(cause, expected !== undefined)
         return error(type, message)
       }
     },
@@ -55,12 +63,10 @@ export function packageListHandlers(host = ServiceHost.packageFolders): RpcHandl
         continuation.expires <= Date.now())) return error("search_expired", ru.searchExpired)
       if (cursor) continuations.delete(cursor)
       try {
-        signal.throwIfAborted()
-        const generation = await host.generation()
-        signal.throwIfAborted()
-        if (expected !== undefined && generation !== expected) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+        const generation = await checkGeneration(signal, expected)
         if (continuation && continuation.generation !== generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
         const read = continuation?.read ?? await host.read({ folder, generation, ...(recursive ? { query: text } : {}) }, signal)
+        if (!continuation && expected !== undefined) await checkGeneration(signal, expected)
         signal.throwIfAborted()
         const index = continuation?.index ?? 0
         const result = read.listings[index]
@@ -84,7 +90,7 @@ export function packageListHandlers(host = ServiceHost.packageFolders): RpcHandl
         signal.throwIfAborted()
         if (expected === undefined && continuation && isCode(cause, "LOGINOM_GENERATION_UNAVAILABLE"))
           return error("search_expired", ru.searchExpired)
-        const [type, message] = readError(cause)
+        const [type, message] = readError(cause, expected !== undefined)
         return error(type, message)
       }
     },

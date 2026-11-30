@@ -13,12 +13,14 @@ const errors = {
   unavailable: Schema.toStandardSchemaV1(Schema.Undefined),
 }
 
+const generation = Schema.optionalKey(ReadFolder.fields.generation)
+
 export const Search = Schema.Struct({
   folder: Folder,
-  generation: Schema.optionalKey(ReadFolder.fields.generation),
   text: Schema.String.check(Schema.isMaxLength(1024)),
   recursive: Schema.Boolean,
   cursor: Schema.optional(Schema.String.check(Schema.isUUID())),
+  generation,
 })
 export type Search = typeof Search.Type
 
@@ -26,9 +28,7 @@ export const Definition = Rpc.define({
   id: "loginom.packages",
   methods: {
     list: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({
-        folder: Folder, generation: Schema.optionalKey(ReadFolder.fields.generation),
-      })),
+      input: Schema.toStandardSchemaV1(Schema.Struct({ folder: Folder, generation })),
       output: Schema.toStandardSchemaV1(FolderListing),
       errors,
     },

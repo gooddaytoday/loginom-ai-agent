@@ -12,13 +12,22 @@ import {
 import { Option, Schema } from "effect"
 import { createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { unwrap } from "solid-js/store"
-import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
+import { registerComposer } from "./composer"
+import {
+  DashboardLink,
+  PackagePicker,
+  type PackageAction,
+  type PackageInput,
+  type PackageSelection,
+  type RemotePackageSelection,
+} from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type definition from "./index"
-import { registerComposer } from "./composer"
 import { remember } from "./package-model"
+import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerStartScreen } from "./start-screen"
+import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
 
@@ -28,100 +37,8 @@ function packageInput(selection: PackageSelection): PackageInput {
   return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
 }
 
-const registerPackages: Plugin.Setup<typeof definition> = (ctx) => {
-  const Picker = lazy(() => import("./package-picker"))
-  const Packages = lazy(() => import("./packages-page"))
-  const history = ctx.stores.recent
-  const [selected, setSelected] = createSignal<PackageSelection>()
-  const [actions, setActions] = createSignal<readonly PackageAction[]>([])
-
-  function open(options: {
-    action?: PackageAction
-    showPage?: () => void
-    upload?: true
-    file?: File
-    select?: (input: PackageSelection) => void
-  }) {
-    ctx.dialogs.open((dialog) => (
-      <Suspense>
-        <Picker
-          title={
-            options.action
-              ? ctx.t("packages.actionTitle", { action: options.action.title })
-              : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
-          }
-          upload={!!options.upload}
-          initialFile={options.file}
-          acceptsFile={options.action?.acceptsFile ?? !options.action}
-          recent={() => history.value}
-          close={dialog.close}
-          showPage={options.showPage}
-          select={(input) => {
-            if (input.kind === "loginom") {
-              history.update((draft) => {
-                const usage = { package: input.package, usedAt: Date.now() }
-                const recent = options.action ? { ...usage, action: options.action.title } : usage
-                draft.items = remember(draft.connection === input.connection ? draft.items : [], recent)
-                draft.connection = input.connection
-              })
-            }
-
-            dialog.close()
-            options.action?.run(packageInput(input))
-            options.select?.(input)
-          }}
-        />
-      </Suspense>
-    ))
-  }
-
-  ctx.provide(PackagePicker, {
-    open: (action) => open({ action }),
-    pick: (select, showPage) => open({ select: (selection) => select(packageInput(selection)), showPage }),
-    register(action) {
-      setActions((list) => [...list.filter((item) => item.id !== action.id), action])
-
-      return () => setActions((list) => list.filter((item) => item !== action))
-    },
-  })
-
-  ctx.add(Page, {
-    id: "packages",
-    get title() {
-      return ctx.t("packages.title")
-    },
-    render: () => (
-      <Suspense>
-        <Packages
-          selected={selected()}
-          actions={actions()}
-          choose={() => open({ select: setSelected })}
-          upload={(file) => open({ upload: true, file, select: setSelected })}
-          run={(action, selection) => {
-            const saved = history.value
-            const entry = selection.package
-
-            if (saved?.connection === selection.connection && saved.items.some((item) => item.package.path === entry.path)) {
-              history.update((draft) => {
-                if (draft.connection === selection.connection) {
-                  draft.items = remember(draft.items, { package: entry, usedAt: Date.now(), action: action.title })
-                }
-              })
-            }
-
-            action.run(packageInput(selection))
-          }}
-        />
-      </Suspense>
-    ),
-  })
-
-  registerComposer(ctx, { pick: (select, showPage) => open({ select, showPage }), showDiagram: setSelected })
-}
-
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  registerPackages(ctx)
-  registerStartScreen(ctx)
+  setupSteps(ctx)
   windowSetup(ctx)
 
   const ModelServer = lazy(() => import("./model-server"))
@@ -224,7 +141,119 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     )),
   })
 
+  const Settings = lazy(() => import("./page"))
   const Catalog = lazy(() => import("./catalog-page"))
+  const Picker = lazy(() => import("./package-picker"))
+  const Packages = lazy(() => import("./packages-page"))
+  const history = ctx.stores.recent
+  const [connectionCheck, setConnectionCheck] = createSignal(0)
+  const [selected, setSelected] = createSignal<PackageSelection>()
+  const [actions, setActions] = createSignal<readonly PackageAction[]>([])
+
+  function open(options: {
+    action?: PackageAction
+    showPage?: () => void
+    upload?: true
+    file?: File
+    select?: (input: PackageSelection) => void
+  }) {
+    ctx.dialogs.open((dialog) => (
+      <Suspense>
+        <Picker
+          title={
+            options.action
+              ? ctx.t("packages.actionTitle", { action: options.action.title })
+              : ctx.t(options.upload ? "packages.fromComputer" : "packages.fromLoginom")
+          }
+          upload={!!options.upload}
+          initialFile={options.file}
+          acceptsFile={options.action?.acceptsFile ?? !options.action}
+          recent={(account) => history.value.accounts[account] ?? []}
+          refreshSelection={() => setConnectionCheck((value) => value + 1)}
+          close={dialog.close}
+          showPage={options.showPage}
+          select={(input) => {
+            if (input.kind === "loginom") {
+              history.update((draft) => {
+                const usage = {
+                  package: input.package,
+                  usedAt: Date.now(),
+                }
+
+                const recent = options.action ? { ...usage, action: options.action.title } : usage
+                const account = input.connection.key
+                draft.accounts[account] = remember(draft.accounts[account] ?? [], recent)
+              })
+            }
+
+            dialog.close()
+            options.action?.run(packageInput(input))
+            options.select?.(input)
+          }}
+        />
+      </Suspense>
+    ))
+  }
+
+  const upload = (file?: File) => open({ upload: true, file, select: setSelected })
+
+  const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
+    open({ select: (selection) => select(packageInput(selection)), showPage })
+
+  ctx.provide(PackagePicker, {
+    open: (action) => open({ action }),
+    pick,
+    register(action) {
+      setActions((list) => [...list.filter((item) => item.id !== action.id), action])
+
+      return () => setActions((list) => list.filter((item) => item !== action))
+    },
+  })
+
+  const run = (action: PackageAction, selection: RemotePackageSelection) => {
+    const { package: entry, connection } = selection
+    history.update((draft) => {
+      const items = draft.accounts[connection.key]
+
+      if (items?.some((item) => item.package.path === entry.path))
+        draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+    })
+
+    action.run(packageInput(selection))
+  }
+
+  registerComposer(ctx, {
+    actions,
+    refresh: connectionCheck,
+    choose: (select, showPage) => open({ select, showPage }),
+    showDiagram: setSelected,
+    run,
+  })
+  registerStartScreen(ctx)
+
+  ctx.add(Page, {
+    id: "packages",
+    get title() {
+      return ctx.t("packages.title")
+    },
+    render: () => {
+      const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
+
+      return (
+        <Suspense>
+          <Packages
+            selected={guard.visible()}
+            actions={actions()}
+            choose={() => open({ select: setSelected })}
+            upload={upload}
+            run={async (action, selection) => {
+              if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
+            }}
+          />
+        </Suspense>
+      )
+    },
+  })
 
   ctx.add(Page, {
     id: "catalog",
@@ -239,7 +268,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
-  const Settings = lazy(() => import("./page"))
+  const Instructions = lazy(() => import("./instructions"))
 
   ctx.add(SettingsPage, {
     id: "loginom",
@@ -250,6 +279,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: () => (
       <Suspense>
         <Settings />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(SettingsPage, {
+    id: "instructions",
+    icon: "file-document",
+    get title() {
+      return ctx.t("instructionsTitle")
+    },
+    render: () => (
+      <Suspense>
+        <Instructions />
       </Suspense>
     ),
   })

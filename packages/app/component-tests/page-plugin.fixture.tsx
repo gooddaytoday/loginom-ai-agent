@@ -1,12 +1,30 @@
-import { usePlugin, type Context } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type Context } from "@opencode/plugin/gui"
 import { Page } from "@opencode/plugin/gui/builtin"
 import type { Entry } from "@opencode/plugin/gui/host"
+import { onCleanup } from "solid-js"
+import { PackagePicker } from "@opencode/gui-plugins/loginom-gui/contract"
 
-export function pagePlugin({ failRender = false } = {}): Entry {
+export function pagePlugin({ failRender = false, packageAction = false } = {}): Entry {
   return {
     id: "@acme/opencode-gui",
     windowEntry: async () => ({
       default(ctx: Context) {
+        if (packageAction) {
+          let runs = 0
+          createKeyed(ctx.use(PackagePicker), (picker) => {
+            onCleanup(picker.register({
+              id: "example",
+              title: "Example package action",
+              acceptsFile: true,
+              run(input) {
+                if (input.kind === "file") return
+                runs += 1
+                ctx.toast.show({ title: `Package action ${runs}: ${input.kind === "loginom" ? input.package.path : input.path}` })
+              },
+            }))
+          })
+        }
+
         ctx.add(Page, {
           id: "overview",
           title: "Example plugin page",

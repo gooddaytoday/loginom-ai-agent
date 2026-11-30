@@ -9,12 +9,9 @@ import { usePluginHost } from "./host"
 import { Contribution } from "./render"
 
 export function usePluginPageNavigation() {
-  const host = usePluginHost()
   const navigate = useNavigate()
 
   return {
-    hasPage: (plugin: string, page: string) =>
-      host.items(Page).some((entry) => entry.plugin === plugin && entry.value.id === page),
     openPage(plugin: string, page: string, query?: URLSearchParams) {
       const path = `/page/${encodeURIComponent(plugin)}/${encodeURIComponent(page)}`
       navigate(query?.size ? `${path}?${query}` : path)

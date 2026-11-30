@@ -576,11 +576,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
           if (queue?.undoing()) return
 
-          // Confirming an edit re-admits the queued prompt instead of sending
-          // the composer value as a new prompt. Enter keeps it queued in
-          // place; the alternate action sends it as a steer.
           if (queue?.editing()) {
-            if (!modelLimited()) queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue")
+            if (!modelLimited()) queue.confirmEdit()
 
             return
           }
@@ -606,13 +603,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   const extension: NonNullable<ComposerModel["extension"]> = {
     customFile: (file) => referenceMime(file.filename) === file.mime,
     input: {
-      get draftKey() {
-        return JSON.stringify([
-          server.key,
-          adapter.kind,
-          adapter.kind === "new-session" ? adapter.draftID : adapter.session().id,
-        ])
-      },
+      draft: prompt.identity,
       isNewSession: adapter.kind === "new-session",
       get files() {
         return controller.attachments().filter((part) => part.type === "path")

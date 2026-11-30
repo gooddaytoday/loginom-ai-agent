@@ -31,7 +31,7 @@ Built-in features of the desktop and web app, each behind the GUI plugin SDK, `@
 
 - Host code must not name a plugin or know its internals: no plugin ids, command ids, DOM selectors, or stored key formats. When the host needs something from plugins, add a generic, documented field to the SDK (for example `PanelTab.file`, `Command.featured`, `Command.section`).
 - A plugin owns its settings: declare a store and render the toggle from your `SettingsPage`, as a page, a section on a host page (`page`), or rows in a host section (`section`). The host exposes no preferences of its own.
-- Only built-in plugins may extend the `+` menu (`ComposerAddItem`), register `ComposerFileType`, or fill `composer.above`. Use the stable `draftKey` to scope package selection in the plugin's own store. Open the Loginom package dialog through the shared `PackagePicker` contract.
+- Only built-in plugins may extend the `+` menu (`ComposerAddItem`), register `ComposerFileType`, or fill `composer.above`. The supplied `draft` is stable across editor remounts; use it as a `WeakMap` key to scope the selection to its composer. Open the Loginom package dialog through the shared `PackagePicker` contract.
 - Accepted exceptions: the built-in lists, the keybind rename map in `packages/app/src/settings/keybinds/migration.ts`, the legacy `type: "browser"` comment decode in `packages/app/src/composer/schema.ts` (drafts and message metadata written before plugin notes), and the crash page's use of the updater contract.
 
 ## Lifetimes
@@ -96,6 +96,11 @@ Read [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-a
   - Make a state change that may suspend inside `startTransition`, so the current content stays until the next is ready.
 - Return stable objects from `Panel.list` and reactive contributions, so the host never remounts a trigger or a panel.
 - Never add work to timeline rows. The session header slot is the only timeline surface, besides `CodeBlock` and `CodeBlockAction` content: the host renders it only for a complete fenced block of a language a plugin lists, and blocks of other languages cost a set lookup.
+- Built-in tool renderers can target an owned tool namespace with a `*` suffix. Use `matches(status, metadata)`
+  to opt in per call. Supply `handlesFailure(metadata)` when the decoded metadata gives a safe reason. Keep rendering
+  limited to the receipt and display options.
+- Use `BuiltinSlot` with `session.header.mobile` for narrow-header controls and `builtinContext(ctx).timeline` for the
+  shared persisted preset. The host restricts both to built-ins. Document new host seams in the README and catalog.
 
 ## Localization
 

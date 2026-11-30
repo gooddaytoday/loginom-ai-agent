@@ -1,8 +1,8 @@
 import { createMemoryHistory, MemoryRouter, useLocation } from "@solidjs/router"
 import { OpenCode, type PluginInfo, type SessionMessageInfo } from "@opencode/client/promise"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { DashboardPreview } from "@opencode/gui-plugins/loginom-gui/contract"
 import { builtins } from "@opencode/gui-plugins/renderer"
+import { DashboardPreview } from "@opencode/gui-plugins/loginom-gui/contract"
 import { DialogProvider, useDialog } from "@opencode/ui/context/dialog"
 import { Menu } from "@opencode/ui/menu"
 import { Toast } from "@opencode/ui/toast"
@@ -64,6 +64,9 @@ import { persistedHandle } from "../src/runtime/plugin/stores"
 import { LanguageProvider } from "../src/runtime/i18n/language"
 import { ExtensionPlugins } from "../src/runtime/plugin/extension-plugins"
 import { SessionPluginPills } from "../src/session/composer/plugin-pills"
+
+export { ComposerAddItem } from "@opencode/plugin/gui/builtin"
+
 import { ui } from "../src/runtime/plugin/ui"
 import { PluginPageNav, PluginPageRoute } from "../src/runtime/plugin/pages"
 import { pagePlugin } from "./page-plugin.fixture"
@@ -86,7 +89,7 @@ export {
 
 export { Schema }
 
-export { BuiltinSlot, ComposerAddItem, ComposerFileType } from "@opencode/plugin/gui/builtin"
+export { BuiltinSlot, ComposerFileType } from "@opencode/plugin/gui/builtin"
 
 type PluginHost = ReturnType<typeof usePluginHost>
 
@@ -147,6 +150,7 @@ function fakeApis(storage: (plugin: string) => Storage): HostApiFactories {
     sessions: () => ({ list: () => [], current: () => undefined }),
     screen: () => ({ current: () => undefined }),
     layout: () => layout,
+    timeline: () => ({ detail: () => "compact", setDetail() {} }),
     storage,
     system: () => ({ copy: async () => {}, save: async () => false, openExternal() {} }),
     embeds: () => ({ View: () => null, capture: async () => undefined }),
@@ -552,31 +556,31 @@ export function mountDashboard(initialLink: typeof Schema.Json.Type, preview: "r
     definitions: [definition],
     builtins: new Set([definition.id]),
     locale: "ru",
-    ipc: (token) => {
-      if (token.id !== DashboardPreview.id) return
+    // Main answers only the dashboard preview here; Loginom's window and proxy Ipcs stay unprovided.
+    ipc: (token) =>
+      token.id !== DashboardPreview.id
+        ? undefined
+        : Object.assign(
+            Object.fromEntries([
+              [
+                "open",
+                async (_input?: { url: string } | IpcCallOptions, options?: IpcCallOptions) => {
+                  opens++
 
-      return Object.assign(
-        Object.fromEntries([
-          [
-            "open",
-            async (_input?: { url: string } | IpcCallOptions, options?: IpcCallOptions) => {
-              opens++
+                  if (preview === "ready") return { id: "preview" }
 
-              if (preview === "ready") return { id: "preview" }
+                  const signal = options?.signal
+                  signal?.throwIfAborted()
 
-              const signal = options?.signal
-              signal?.throwIfAborted()
-
-              return new Promise<never>((_resolve, reject) => {
-                signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
-              })
-            },
-          ],
-          ["close", async () => undefined],
-        ]),
-        { state: () => undefined, on: () => () => undefined },
-      )
-    },
+                  return new Promise<never>((_resolve, reject) => {
+                    signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+                  })
+                },
+              ],
+              ["close", async () => undefined],
+            ]),
+            { state: () => undefined, on: () => () => undefined },
+          ),
     apiOverrides: {
       desktop: () => ({
         os: "linux",
@@ -671,6 +675,7 @@ function standIn(overrides: Partial<Interface>): Interface {
       scroll: { get: () => undefined, set() {} },
     },
     settings() {},
+    timeline: { detail: () => "compact", setDetail() {} },
     project() {},
     draft() {},
     command() {},

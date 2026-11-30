@@ -4,40 +4,57 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { For, Show } from "solid-js"
-import type { PackageSelection } from "./contract"
+import { createSignal, For, Show, type Accessor, type Signal } from "solid-js"
+import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
+import { watchPackageSelection } from "./package-selection"
 
 const packageFile = {
   mime: "application/vnd.loginom.package",
   matches: (filename: string) => filename.toLowerCase().endsWith(".lgp"),
 } satisfies ComposerFileType
 
+const check = { label: "composerCheck", skill: "package-linter", prompt: "composerCheckPrompt" } as const
+
+const catalogActions = ["composerImprove", "composerCompare"] as const
+
 export function registerComposer(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   packages: {
-    pick(select: (selection: PackageSelection) => void, showPage: () => void): void
-    showDiagram(selection: PackageSelection): void
+    actions: Accessor<readonly PackageAction[]>
+    refresh: Accessor<number>
+    choose(select: (selection: PackageSelection) => void, showPage: () => void): void
+    showDiagram(selection: RemotePackageSelection): void
+    run(action: PackageAction, selection: RemotePackageSelection): void
   },
 ) {
-  const selections = ctx.stores.composerPackages
+  // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
+  const drafts = new WeakMap<object, Signal<RemotePackageSelection | undefined>>()
 
-  const catalog = (input: ComposerSlotInput) => input.openPage("loginom-gui", "catalog")
+  const draftPackage = (draft: ComposerSlotInput["draft"]) => {
+    const existing = drafts.get(draft)
 
-  const builtInActions = [
-    { label: "composerDocument", skill: "package-docs", prompt: "composerDocumentPrompt" },
-    { label: "composerCheck", skill: "package-linter", prompt: "composerCheckPrompt" },
-  ] as const
+    if (existing) return existing
+    const selection = createSignal<RemotePackageSelection>()
+    drafts.set(draft, selection)
 
-  const catalogActions = ["composerImprove", "composerCompare"] as const
+    return selection
+  }
+
+  const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
 
   function PackageCard(props: {
     input: ComposerSlotInput
     name: string
     source: "file" | "loginom"
+    actions: readonly PackageAction[]
+    run(action: PackageAction): void
     diagram?(): void
     remove(): void
   }) {
+    const available = () => props.input.hasSkill(check.skill)
+    const hint = () => ctx.t("composerSkillUnavailable", { skill: check.skill })
+
     return (
       <div class="flex min-w-0 flex-col gap-2 text-v2-text-text-base">
         <div class="flex min-w-0 items-center gap-2 rounded-lg border border-v2-border-border-base px-2 py-1">
@@ -50,15 +67,12 @@ export function registerComposer(
               {ctx.t(props.source === "file" ? "composerFile" : "title")}
             </div>
           </div>
-          <Show when={props.diagram && props.input.hasPage("loginom-gui", "packages")}>
-            <Button
-              type="button"
-              variant="ghost-muted"
-              size="small"
-              onClick={props.diagram}
-            >
-              {ctx.t("packages.diagram")}
-            </Button>
+          <Show when={props.diagram}>
+            {(diagram) => (
+              <Button type="button" variant="ghost-muted" size="small" onClick={() => diagram()()}>
+                {ctx.t("packages.diagram")}
+              </Button>
+            )}
           </Show>
           <IconButton
             type="button"
@@ -68,29 +82,35 @@ export function registerComposer(
             onClick={props.remove}
           />
         </div>
-        <div role="group" aria-label={ctx.t("composerActions")} class="flex flex-wrap items-center gap-1">
-          <span class="text-xs text-v2-text-text-muted">{ctx.t("composerActions")}:</span>
-          <For each={props.source === "file" ? builtInActions : undefined}>
-            {(action) => {
-              const available = () => props.input.hasSkill(action.skill)
-              const hint = () => ctx.t("composerSkillUnavailable", { skill: action.skill })
-
-              return (
-                <Tooltip value={hint()} inactive={available()} triggerTabIndex={0}>
-                  <Button
-                    type="button"
-                    variant="ghost-muted"
-                    size="small"
-                    disabled={!available()}
-                    aria-description={available() ? undefined : hint()}
-                    onClick={() => props.input.appendSkillPrompt(action.skill, ctx.t(action.prompt, { name: props.name }))}
-                  >
-                    {ctx.t(action.label)}
-                  </Button>
-                </Tooltip>
-              )
-            }}
+        <div role="group" aria-label={ctx.t("packages.actions")} class="flex flex-wrap items-center gap-1">
+          <span class="text-xs text-v2-text-text-muted">{ctx.t("packages.actions")}:</span>
+          <For each={props.actions}>
+            {(action) => (
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="small"
+                title={action.description}
+                onClick={() => props.run(action)}
+              >
+                {action.title}
+              </Button>
+            )}
           </For>
+          <Show when={props.source === "file"}>
+            <Tooltip value={hint()} inactive={available()} triggerTabIndex={0}>
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="small"
+                disabled={!available()}
+                aria-description={available() ? undefined : hint()}
+                onClick={() => props.input.appendSkillPrompt(check.skill, ctx.t(check.prompt, { name: props.name }))}
+              >
+                {ctx.t(check.label)}
+              </Button>
+            </Tooltip>
+          </Show>
           <For each={catalogActions}>
             {(action) => (
               <Button
@@ -124,17 +144,18 @@ export function registerComposer(
   ctx.add(ComposerFileType, packageFile)
   ctx.add(ComposerAddItem, {
     get title() {
-      return ctx.t("composerLoginom")
+      return ctx.t("packages.pickFromLoginom")
     },
     icon: "folder",
     run(input) {
-      packages.pick((selection) => {
-        if (selection.kind === "file") return input.attach(selection.file)
+      packages.choose(
+        (selection) => {
+          if (selection.kind === "file") return input.attach(selection.file)
 
-        selections.update((draft) => {
-          draft[input.draftKey] = selection
-        })
-      }, () => input.openPage("packages"))
+          draftPackage(input.draft)[1](selection)
+        },
+        () => input.openPage("packages"),
+      )
     },
   })
   ctx.add(ComposerAddItem, {
@@ -156,37 +177,53 @@ export function registerComposer(
   })
   ctx.add(BuiltinSlot, {
     at: "composer.above",
-    render: (input) => (
-      <>
-        <Show when={selections.value[input.draftKey]}>
-          {(item) => (
-            <PackageCard
-              input={input}
-              name={item().package.name}
-              source="loginom"
-              diagram={() => {
-                packages.showDiagram(item())
-                input.openPage("loginom-gui", "packages")
-              }}
-              remove={() =>
-                selections.update((draft) => {
-                  delete draft[input.draftKey]
-                })
-              }
-            />
-          )}
-        </Show>
-        <For each={input.files.filter((file) => file.mime === packageFile.mime)}>
-          {(file) => (
-            <PackageCard
-              input={input}
-              name={file.filename}
-              source="file"
-              remove={() => input.removeFile(file.id)}
-            />
-          )}
-        </For>
-      </>
-    ),
+    render: (input) => {
+      const [selection, setSelection] = draftPackage(input.draft)
+      // The guard shows a Loginom package only after the current connection confirms it and drops it on another one.
+      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh)
+
+      const remote = () => {
+        const entry = guard.visible()
+
+        return entry?.kind === "loginom" ? entry : undefined
+      }
+
+      return (
+        <>
+          <Show when={remote()}>
+            {(item) => (
+              <PackageCard
+                input={input}
+                name={item().package.name}
+                source="loginom"
+                actions={packages.actions()}
+                run={async (action) => {
+                  const entry = item()
+
+                  if ((await guard.verify(entry)) && selection() === entry) packages.run(action, entry)
+                }}
+                diagram={() => {
+                  packages.showDiagram(item())
+                  input.openPage(ctx.id, "packages")
+                }}
+                remove={() => setSelection(undefined)}
+              />
+            )}
+          </Show>
+          <For each={input.files.filter((file) => file.mime === packageFile.mime)}>
+            {(file) => (
+              <PackageCard
+                input={input}
+                name={file.filename}
+                source="file"
+                actions={packages.actions().filter((action) => action.acceptsFile)}
+                run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
+                remove={() => input.removeFile(file.id)}
+              />
+            )}
+          </For>
+        </>
+      )
+    },
   })
 }
