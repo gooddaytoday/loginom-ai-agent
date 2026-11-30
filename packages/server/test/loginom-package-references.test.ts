@@ -27,6 +27,7 @@ it.live("only reads package references for a conversation in the caller's Locati
       status: "scanned",
       complete: true,
       timedOut: false,
+      replacementFingerprint: "a".repeat(64),
       packages: [{ path: "/common/Consumer.lgp", name: "Consumer", references: [] }],
       packagesScanned: 1,
       foldersWithoutAccess: 0,

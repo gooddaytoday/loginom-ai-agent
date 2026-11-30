@@ -24,7 +24,8 @@ const Counters = {
   notChecked: Schema.Array(Schema.Literals(unchecked)),
 }
 export const ReferenceResult = Schema.Union([
-  Schema.Struct({ ...Counters, status: Schema.Literal("scanned"), complete: Schema.Boolean, timedOut: Schema.Boolean }),
+  Schema.Struct({ ...Counters, status: Schema.Literal("scanned"), complete: Schema.Boolean, timedOut: Schema.Boolean,
+    replacementFingerprint: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)) }),
   Schema.Struct({ ...Counters, status: Schema.Literal("not_checked"), complete: Schema.Literal(false),
     reason: Schema.Literals(["not_connected", "no_copy", "unavailable", "time_limit"]) }),
 ])

@@ -74,8 +74,13 @@ async function fixture() {
 test("reports cross-package links by GUID, including removed nodes and changed output GUIDs", async () => {
   const sample = await fixture()
   const result = await scanPackageReferences(target, sample.using, new AbortController().signal)
+  const hash = async (path: string) => createHash("sha256")
+    .update(await sample.storage.read(path, new AbortController().signal)).digest("hex")
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([originalPath, copyPath, await hash(originalPath), await hash(copyPath)])).digest("hex")
   expect(result).toEqual({
     status: "scanned", complete: true, timedOut: false, packagesScanned: 2, foldersWithoutAccess: 0,
+    replacementFingerprint: fingerprint,
     notChecked: ["inaccessible_folders", "version_compatibility", "schedules", "open_users"],
     packages: [{ path: dependentPath, name: "Отчёт.lgp", references: [
       { node: { guid: guid(41), label: "Первая ссылка" }, target: { guid: guid(10), label: "Сохранённый" },
@@ -130,18 +135,25 @@ afterEach(async () => {
   await Promise.all(scratch.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-test("reads only the current generation's session copy and rejects a pending transaction", async () => {
+test("reads the working copy before discard and only the bound account and session journal", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-references-"))
   scratch.push(root)
   const sessionID = SessionID.create()
   const chat = createHash("sha256").update(sessionID).digest("hex")
-  const file = join(root, "runtime", "generations", "7", "chats", chat, "package-copy.json")
+  const connection = { url: "https://app.loginom.ai/app", username: "analyst" }
+  const scope = createHash("sha256").update(JSON.stringify(["https://app.loginom.ai", "/app/", "analyst"])).digest("hex")
+  const file = join(root, "runtime", "package-copies", scope, chat, "package-copy.json")
   const signal = new AbortController().signal
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, JSON.stringify({ copy: { original: originalPath, path: copyPath } }))
-  expect(await readReferenceTarget(root, { sessionID, generation: 7 }, signal)).toEqual({ originalPath, copyPath })
-  expect(await readReferenceTarget(root, { sessionID, generation: 8 }, signal)).toBeUndefined()
-  expect(await readReferenceTarget(root, { sessionID: SessionID.create(), generation: 7 }, signal)).toBeUndefined()
+  const version = "/analyst/Version2.lgp"
+  await writeFile(file, JSON.stringify({ copy: { original: originalPath, path: copyPath, version } }))
+  expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath })
+  await writeFile(file, JSON.stringify({ copy: { original: originalPath, path: copyPath, version, discarded: true } }))
+  expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://app.loginom.ai/app/?testable=true" }, signal))
+    .toEqual({ originalPath, copyPath: version })
+  expect(await readReferenceTarget(root, sessionID, { ...connection, username: "other" }, signal)).toBeUndefined()
+  expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://other.example/app/" }, signal)).toBeUndefined()
+  expect(await readReferenceTarget(root, SessionID.create(), connection, signal)).toBeUndefined()
   await writeFile(file, JSON.stringify({ pending: { action: "replace-original" }, copy: { original: originalPath, path: copyPath } }))
-  await expect(readReferenceTarget(root, { sessionID, generation: 7 }, signal)).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
+  await expect(readReferenceTarget(root, sessionID, connection, signal)).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
 })

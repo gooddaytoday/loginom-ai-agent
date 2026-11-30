@@ -686,6 +686,7 @@ export async function createLoginomHost(options: {
   const packageState = join(root, "package-list")
   let packageRead: AbortController | undefined
   let packageTail: Promise<unknown> | undefined
+  let packageScanCleanupFailed = false
   const packageOperations = new Set<AbortController>()
 
   function enqueuePackageStorage<Result>(
@@ -704,6 +705,7 @@ export async function createLoginomHost(options: {
     const pending = (async () => {
       await previous?.catch(() => undefined)
       operation.throwIfAborted()
+      if (packageScanCleanupFailed) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
       const ready = await work(operation)
       operation.throwIfAborted()
       return ready
@@ -762,6 +764,13 @@ export async function createLoginomHost(options: {
       } finally {
         await runtime.close()
       }
+    } catch (error) {
+      if (purpose === "packageScan" && error instanceof Error &&
+        ["LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED"].includes(error.message)) {
+        packageScanCleanupFailed = true
+        throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED", { cause: error })
+      }
+      throw error
     } finally {
       lease.release()
       await retainPackageDiagnostics().catch(() => undefined)
@@ -849,7 +858,7 @@ export async function createLoginomHost(options: {
       if (!Schema.is(ReadReferences)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const current = generations.get(input.generation)
       if (!current) return referencesNotChecked("unavailable")
-      const target = await readReferenceTarget(root, input, signal)
+      const target = await readReferenceTarget(root, input.sessionID, current.connection, signal)
       if (!target) return referencesNotChecked("no_copy")
       return enqueuePackageStorage(true, (reading) => scanPackageReferences(
         { ...target, homeFolder: `/${current.connection.username}` },
@@ -934,6 +943,7 @@ export async function createLoginomHost(options: {
       if (startupCleanup.failed || shutdown.failed || validationCache.failed) throw new Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
       await rm(validationCache.directory, { recursive: true, force: true }).catch(() => { throw new Error("LOGINOM_RUNTIME_CLEANUP_FAILED") })
       await references.close()
+      if (packageScanCleanupFailed) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
     },
     api: {
       ...service.api,

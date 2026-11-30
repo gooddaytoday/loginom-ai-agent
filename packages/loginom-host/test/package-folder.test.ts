@@ -9,10 +9,12 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-for (const failure of ["none", "starting", "ready", "logout", "scan"]) test(
+for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
   failure === "none"
     ? "package reads and uploads share one worker slot, leaving the conversation running"
-    : failure === "scan"
+    : failure === "scan-logout"
+      ? "unconfirmed logout after a cancelled scan blocks another login and fails Host shutdown"
+      : failure === "scan"
       ? "picker waits for a cancelled reference scan to exit and removes its profile"
       : `picker removes the profile after worker exit, preserving the ${failure} failure for that read`,
   async () => {
@@ -85,7 +87,8 @@ for (const failure of ["none", "starting", "ready", "logout", "scan"]) test(
             appendFileSync(join(process.cwd(), "reads"), "close " + label + "\\n");
             const startError = failure === "logout" ? "LOGINOM_LOGOUT_UNCONFIRMED" : "LOGINOM_PACKAGE_FOLDER_CANCELLED";
             if (startMessage) process.send({ id: startMessage.id, error: startError });
-            const response = folder === "/user" && (failure === "starting" || failure === "ready")
+            const response = (folder === "/user" && (failure === "starting" || failure === "ready")
+              || folder === "scan" && failure === "scan-logout")
               ? { error: "LOGINOM_RUNTIME_CLEANUP_FAILED" } : { result: { closed: true } };
             process.send({ id: message.id, ...response }, () => process.disconnect());
           }, 120);
@@ -108,11 +111,12 @@ for (const failure of ["none", "starting", "ready", "logout", "scan"]) test(
     try {
       await waitForKnowledge(host)
       const conversation = await host.runtime(1, "conversation")
-      const scan = failure === "scan"
+      const scan = failure === "scan" || failure === "scan-logout"
       const sessionID = SessionID.create()
       const chat = createHash("sha256").update(sessionID).digest("hex")
       if (scan) {
-        await Bun.write(join(root, "runtime", "generations", "1", "chats", chat, "package-copy.json"),
+        const scope = createHash("sha256").update(JSON.stringify(["http://example.test", "/", "fixture"])).digest("hex")
+        await Bun.write(join(root, "runtime", "package-copies", scope, chat, "package-copy.json"),
           JSON.stringify({ copy: { original: "/fixture/original.lgp", path: "/fixture/copy.lgp" } }))
       }
       const first = scan ? host.readPackageReferences({ sessionID, generation: 1 })
@@ -125,6 +129,16 @@ for (const failure of ["none", "starting", "ready", "logout", "scan"]) test(
       }
       expect(await readFile(trace, "utf8")).toBe(admitted)
       const chats = join(state, "generations", "1", "chats")
+      if (failure === "scan-logout") {
+        await expect(host.readPackageFolders({ folder: "/common", generation: 1 }))
+          .rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+        expect(await cancelled).toMatchObject({ message: "LOGINOM_PACKAGE_FOLDER_CANCELLED" })
+        await expect(host.readPackageFolders({ folder: "/common/later", generation: 1 }))
+          .rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+        expect(await readFile(trace, "utf8")).toBe(admitted + "close scan\n")
+        expect(await readdir(chats)).toEqual([])
+        return
+      }
       if (failure === "ready") {
         expect(await cancelled).toMatchObject({ message: "LOGINOM_RUNTIME_CLEANUP_FAILED" })
         expect(await readdir(chats)).toEqual([])
@@ -164,8 +178,7 @@ for (const failure of ["none", "starting", "ready", "logout", "scan"]) test(
       const rootPhases = await readFile(join(root, "startup-phases.jsonl"), "utf8")
       for (const chat of pickerChats) expect(rootPhases).not.toContain(chat)
       expect(await readdir(chats)).toEqual([])
-      expect((await readdir(join(root, "runtime", "generations", "1", "chats"))).sort())
-        .toEqual(scan ? [chat, "conversation"].sort() : ["conversation"])
+      expect(await readdir(join(root, "runtime", "generations", "1", "chats"))).toEqual(["conversation"])
       expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
       if (failure === "none") {
         const input = { generation: 1, name: "Copy.lgp", content: "ZGVtbw==" }
@@ -194,7 +207,8 @@ for (const failure of ["none", "starting", "ready", "logout", "scan"]) test(
         expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
       }
     } finally {
-      await host.close()
+      if (failure === "scan-logout") await expect(host.close()).rejects.toThrow("LOGINOM_RUNTIME_CLEANUP_FAILED")
+      else await host.close()
     }
   } finally {
     await rm(directory, { recursive: true, force: true })

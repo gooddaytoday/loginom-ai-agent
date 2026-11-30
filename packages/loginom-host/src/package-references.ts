@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join, posix } from "node:path"
 import { Schema } from "effect"
+import { packageCopyJournal, replacementFingerprint, replacementSource } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { extractPackageReferences } from "./package-docs/extract"
 import { StoragePackagePath, type FolderListing } from "./package-folder"
 import {
@@ -24,9 +25,14 @@ const CopyState = Schema.Struct({
   })),
 })
 
-export async function readReferenceTarget(root: string, input: ReadReferences, signal?: AbortSignal) {
-  const chat = createHash("sha256").update(input.sessionID).digest("hex")
-  const file = join(root, "runtime", "generations", String(input.generation), "chats", chat, "package-copy.json")
+export async function readReferenceTarget(
+  root: string,
+  sessionID: ReadReferences["sessionID"],
+  connection: Parameters<typeof packageCopyJournal>[1],
+  signal?: AbortSignal,
+) {
+  const chat = createHash("sha256").update(sessionID).digest("hex")
+  const file = packageCopyJournal(join(root, "runtime"), connection, chat)
   const content = await readFile(file, { encoding: "utf8", signal }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
     throw error
@@ -34,8 +40,9 @@ export async function readReferenceTarget(root: string, input: ReadReferences, s
   if (content === undefined) return undefined
   const { pending, copy } = Schema.decodeUnknownSync(CopyState)(JSON.parse(content))
   if (pending !== undefined) throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
-  if (!copy || copy.replacement !== undefined || (copy.discarded && !copy.version)) return undefined
-  return { originalPath: copy.original, copyPath: copy.version ?? copy.path }
+  if (!copy || copy.replacement !== undefined) return undefined
+  const copyPath = replacementSource(copy)
+  if (copyPath) return { originalPath: copy.original, copyPath }
 }
 
 type Storage = {
@@ -58,18 +65,24 @@ export async function scanPackageReferences(
   let packagesScanned = 0
   let foldersWithoutAccess = 0
   let complete = true
-  let started = false
+  let fingerprint: string | undefined
   let finished = false
   try {
     await withStorage(async (storage) => {
       const read = async (path: string) => extractPackageReferences(await storage.read(path, stop), stop)
-      const original = await read(target.originalPath)
-      const copy = await read(target.copyPath)
+      const originalBytes = await storage.read(target.originalPath, stop)
+      const original = await extractPackageReferences(originalBytes, stop)
+      const copyBytes = await storage.read(target.copyPath, stop)
+      const copy = await extractPackageReferences(copyBytes, stop)
       stop.throwIfAborted()
       const targets = new Map(original.nodes.flatMap((node) => [node.guid, node.globalID].flatMap((guid) =>
         guid ? [[guid, node] as const] : [])))
       const inCopy = new Map(copy.nodes.map((node) => [node.guid, node]))
-      started = true
+      fingerprint = replacementFingerprint({
+        ...target,
+        originalHash: createHash("sha256").update(originalBytes).digest("hex"),
+        copyHash: createHash("sha256").update(copyBytes).digest("hex"),
+      })
       const folders = new Set([target.homeFolder, "/common"])
       for (const folder of folders) {
         stop.throwIfAborted()
@@ -122,11 +135,11 @@ export async function scanPackageReferences(
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof Error && error.message === "LOGINOM_RUNTIME_CLEANUP_FAILED") throw error
-    if (!started) return referencesNotChecked(timer.aborted ? "time_limit" : "unavailable")
     complete = false
   }
   signal.throwIfAborted()
+  if (!fingerprint) return referencesNotChecked(timer.aborted ? "time_limit" : "unavailable")
   const timedOut = timer.aborted && !finished
-  return { status: "scanned", complete: complete && !timedOut, timedOut, packages,
+  return { status: "scanned", complete: complete && !timedOut, timedOut, packages, replacementFingerprint: fingerprint,
     packagesScanned, foldersWithoutAccess, notChecked: referenceChecksExcluded }
 }
