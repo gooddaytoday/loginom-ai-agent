@@ -14,6 +14,7 @@ export const dict = {
   "detail.more": "Показать детали шага",
   "step.label": "Шаг Loginom",
   "step.running": "Работаю в Loginom…",
+  "step.stopped": "Шаг остановлен",
   "step.done": "Выполнил шаг в Loginom",
   "step.pending": "Получил промежуточный результат Loginom",
   "step.import": "Прочитал таблицу",
