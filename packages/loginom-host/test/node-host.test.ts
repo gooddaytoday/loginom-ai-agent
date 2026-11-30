@@ -337,6 +337,7 @@ test("package recheck finds another conversation and reports incomplete observat
           if (writer && !admitted) return process.send({id:m.id,error:'LOGINOM_INPUT_INVALID'});
           return send({result:{content:[],_meta:{existing:true,loginomFields:{verificationStale:true,agentCopy:{originalPath:'/original.lgp',path:packagePath}}}}, recoveryPending:false,
             ...(!writer && {packagePath})});
+        case 'admit': admitted = true; return send([]);
         case 'packageCopy': {
           if (m.input.action === 'discard') return send({ failure: { code:'not_applied', data:{} } });
           if (m.input.action === 'save-version') return send({ failure: { code:'state_check_required', data:{} } });
@@ -349,7 +350,6 @@ test("package recheck finds another conversation and reports incomplete observat
             return send({ failure: { code:'copy_missing', data:{} } });
           return send({ failure: { code:'package_busy', data:{packagePath,kind:'other_loginom_session'} } });
         }
-        case 'admit': admitted = true; return send([]);
         case 'packageAccess': {
           const state = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
           if (writer && state.silent) return;
@@ -409,7 +409,7 @@ test("package recheck finds another conversation and reports incomplete observat
         .toEqual({ failure: { code: "not_applied", data: {} } })
       expect(await host.request("packageCopy", { run: reader, action: "save-version", revision }))
         .toEqual({ failure: { code: "state_check_required", data: {} } })
-      expect(await host.request("packageCopy", {run:reader, action:"replace-original", confirmed:true, revision}))
+      expect(await host.request("packageCopy", {run:reader, action:"replace-original", confirmed:true, sourcePath:"/user/shared/edit.lgp"}))
         .toEqual({failure:{code:"package_busy", data:{packagePath, kind:"other_conversation", sessionID:writer}}})
     } finally {
       await host.request("release", { run: reader })

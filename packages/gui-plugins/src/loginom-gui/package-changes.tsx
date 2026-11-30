@@ -1,43 +1,67 @@
-import { usePlugin } from "@opencode/plugin/gui"
+import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
-import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js"
+import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
 import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
-import { comparisonRows, nodeRows, packageChangesTools, type PackageChanges } from "./package-changes-data"
+import { comparisonRows, nodeRows, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
 import {
   decodeEmpty,
   decodeReplaced,
   decodeRestored,
   decodeSaved,
+  decodeStatus,
   packageCopy,
   rpcFailure,
 } from "./package-changes-rpc"
 
-export function PackageChangesCard(props: { changes: PackageChanges }) {
+export function PackageChangesCard(props: { changes: PackageChanges; session: MountedSession }) {
   const ctx = usePlugin<typeof definition>()
   const card = () => props.changes
-
-  const [memory, update] = ctx.storage.memory(
-    `package-changes:${ctx.sessions.current()?.key ?? card().sessionID}:${card().revision}`,
-    {
-      initial: { state: initial },
-    },
-  )
-
-  const state = () => memory.state
-
-  const send = (event: Parameters<typeof transition>[1]) =>
-    update((draft) => {
-      draft.state = transition(draft.state, event)
-    })
+  const [state, setState] = createSignal(initial)
+  const send = (event: Parameters<typeof transition>[1]) => setState((value) => transition(value, event))
+  const [loading, setLoading] = createSignal(true)
 
   const session = () => {
     const current = ctx.sessions.current()
 
-    if (current?.id === card().sessionID && !current.pending) return current
+    if (current?.key === props.session.key && !current.pending) return current
   }
 
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  onMount(async () => {
+    const owner = props.session
+
+    try {
+      const { copyPath, revision } = card()
+
+      const reply = await owner.server.client.rpc(packageCopy).status(
+        { sessionID: owner.id, copyPath, revision },
+        {
+          signal: controller.signal,
+          location: { directory: owner.directory },
+        },
+      )
+
+      if (controller.signal.aborted) return
+      const known = decodeStatus(reply)
+
+      const loaded: Outcome =
+        known.kind === "saved" || known.kind === "replaced" || known.kind === "restored"
+          ? known
+          : {
+              kind:
+                known.kind === "pending" ? (known.action === "discard" ? "pendingDiscard" : "unavailable") : known.kind,
+            }
+
+      send({ kind: "loaded", outcome: loaded })
+    } catch {
+      if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  })
   const rows = createMemo(() => nodeRows(card(), ctx.t))
   const comparison = createMemo(() => comparisonRows(card().comparison))
   const outcome = () => state().outcome
@@ -58,7 +82,12 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
   const [openFailed, setOpenFailed] = createSignal(false)
 
   const disabled = () =>
-    !session() || opening() || state().kind === "working" || failure() === "stale" || failure() === "unconfirmed"
+    !session() ||
+    loading() ||
+    opening() ||
+    state().kind === "working" ||
+    failure() === "stale" ||
+    failure() === "unconfirmed"
 
   async function openPackage(path: string) {
     const current = session()
@@ -108,7 +137,12 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
       const client = current.server.client
       const sessionID = current.id
       const revision = card().revision
-      const mutatesCopy = action === "save" || action === "replace" || action === "discard"
+
+      const mutatesCopy =
+        action === "save" ||
+        (action === "replace" && working.outcome.kind === "draft") ||
+        (action === "discard" && working.outcome.kind !== "pendingDiscard")
+
       const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
       const boundary = latest.data.findIndex((message) => message.type === "user")
 
@@ -120,7 +154,6 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
             message.content.some(
               (part) =>
                 part.type === "tool" &&
-                packageChangesTools.includes(part.name) &&
                 part.state.status === "completed" &&
                 Boolean(part.state.metadata?.loginomPackageChanges),
             ),
@@ -152,11 +185,28 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
             decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
 
             return { kind: "draft" }
-          case "replace":
+          case "replace": {
+            const published = working.outcome.kind === "saved" ? working.outcome : undefined
+            const fingerprint = published ? published.fingerprint : revision
+
+            if (!fingerprint) return working.outcome
+
             return {
               kind: "replaced",
-              ...decodeReplaced(await rpc["replace-original"]({ sessionID, revision, confirmed: true }, options)),
+              ...decodeReplaced(
+                await rpc["replace-original"](
+                  {
+                    sessionID,
+                    sourcePath: published?.path ?? card().copyPath,
+                    fingerprint,
+                    confirmed: true,
+                  },
+                  options,
+                ),
+              ),
             }
+          }
+
           case "restore":
             if (working.outcome.kind !== "replaced") return working.outcome
 
@@ -193,6 +243,12 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
         return ctx.t("changes.restored")
       case "discarded":
         return ctx.t("changes.discarded")
+      case "stale":
+        return ctx.t("changes.error.stale")
+      case "unavailable":
+        return ctx.t(loading() ? "changes.loading" : "changes.unavailable")
+      case "pendingDiscard":
+        return ctx.t("changes.pendingDiscard")
     }
   }
 
@@ -207,7 +263,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
   return (
     <section
       aria-label={ctx.t("changes.title")}
-      aria-busy={state().kind === "working"}
+      aria-busy={loading() || state().kind === "working"}
       class="grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular"
     >
       <header class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -262,7 +318,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
           {ctx.t("changes.openFailed")}
         </p>
       </Show>
-      <Show when={outcome().kind !== "discarded"}>
+      <Show when={outcome().kind !== "discarded" && outcome().kind !== "stale" && outcome().kind !== "unavailable"}>
         <div class="flex flex-wrap items-center gap-2">
           <Switch>
             <Match when={outcome().kind === "draft"}>
@@ -287,7 +343,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
               </Button>
             )}
           </Show>
-          <Show when={outcome().kind !== "saved"}>
+          <Show when={outcome().kind !== "saved" && outcome().kind !== "pendingDiscard"}>
             <Button
               size="small"
               disabled={!session() || opening() || state().kind === "working"}
@@ -296,12 +352,17 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
               {ctx.t("changes.loginom")}
             </Button>
           </Show>
-          <Show when={outcome().kind === "draft" || outcome().kind === "saved"}>
+          <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
             <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("replace")}>
               {ctx.t("changes.replace")}
             </Button>
           </Show>
           <Switch>
+            <Match when={outcome().kind === "pendingDiscard"}>
+              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("discard")}>
+                {ctx.t("changes.resumeDiscard")}
+              </Button>
+            </Match>
             <Match when={outcome().kind === "draft"}>
               <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("discard")}>
                 {ctx.t("changes.discard")}
@@ -353,7 +414,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
                     </span>
                     <details class="mt-1">
                       <summary class="w-fit cursor-pointer text-text-interactive-base">{ctx.t("facts.title")}</summary>
-                      <FactsTable facts={row.facts} />
+                      <FactsTable facts={row.facts} component={row.component} />
                     </details>
                   </div>
                 </li>
@@ -366,7 +427,7 @@ export function PackageChangesCard(props: { changes: PackageChanges }) {
   )
 }
 
-function FactsTable(props: { facts: FactRow[] }) {
+function FactsTable(props: { facts: FactRow[]; component?: string }) {
   const { t } = usePlugin<typeof definition>()
 
   return (
@@ -375,6 +436,13 @@ function FactsTable(props: { facts: FactRow[] }) {
       aria-label={t("facts.title")}
       class="mt-1 w-full table-fixed border-collapse text-left max-[560px]:block"
     >
+      <Show when={props.component}>
+        {(component) => (
+          <caption class="pb-1 text-left text-text-weak max-[560px]:block">
+            {t("facts.component", { name: component() })}
+          </caption>
+        )}
+      </Show>
       <thead class="max-[560px]:sr-only">
         <tr>
           <th scope="col" class="w-1/3 px-2 py-1 font-medium text-text-weak">

@@ -6,7 +6,10 @@ import {
   CopyReply,
   CopyRestore,
   CopyRevision,
+  CopyStatus,
+  CopyStatusRequest,
   CopyVersion,
+  ReplacementSelection,
   type CopyRequest,
 } from "@loginom-ai-agent/loginom-host/package-copy"
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
@@ -36,11 +39,12 @@ const errors = {
 const rpc = {
   id: "loginom.package-copy",
   methods: {
+    status: { input: standard(CopyStatusRequest), output: standard(CopyStatus), errors },
     "save-version": { input: session, output: standard(CopyVersion), errors },
     open: { input: standard(Schema.Struct({ ...target, path: PackagePath })), output: standard(CopyRestore), errors },
     "undo-save": { input: standard(Schema.Struct({ sessionID: SessionID, path: PackagePath })), output: empty, errors },
     "replace-original": {
-      input: standard(Schema.Struct({ ...reviewed, confirmed: Schema.Literal(true) })),
+      input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true), ...ReplacementSelection })),
       output: standard(CopyReplacement),
       errors,
     },
@@ -56,19 +60,17 @@ const rpc = {
 
 const unknownState = "Нужно проверить состояние пакета перед повтором операции."
 
-export function registerPackageCopy(ctx: Plugin.Context, permitted: (sessionID: SessionID) => Promise<boolean>) {
+export function registerPackageCopy(ctx: Plugin.Context, access: {
+  owns: (sessionID: SessionID) => Promise<boolean>
+  save: (sessionID: SessionID) => Promise<boolean>
+}) {
   async function execute<S extends typeof CopyVersion | typeof CopyEmpty | typeof CopyReplacement | typeof CopyRestore>(
     sessionID: SessionID,
     request: CopyRequest,
     schema: S,
     call: RpcCallContext<typeof rpc.methods.discard>,
   ) {
-    const session = await ctx.session.get({ sessionID })
-    if (
-      session.location.directory !== ctx.location.directory ||
-      session.projectID !== ctx.location.project.id ||
-      (request.action !== "open" && !(await permitted(sessionID)))
-    )
+    if (!(await access.owns(sessionID)) || (request.action !== "open" && !(await access.save(sessionID))))
       return call.error("access_denied", "Нет прав для доступа к пакету.", {})
     if (call.signal.aborted) return call.error("not_applied", "Операция отменена до запуска.", {})
     const lease = await ServiceHost.acquire(sessionID).catch(() => undefined)
@@ -120,17 +122,19 @@ export function registerPackageCopy(ctx: Plugin.Context, permitted: (sessionID: 
     }
   }
   return ctx.rpc.register(rpc, {
+    status: async (input, call) => await access.owns(input.sessionID)
+      ? ServiceHost.packageCopyStatus(input, call.signal)
+      : call.error("access_denied", "Нет прав для доступа к пакету.", {}),
     "save-version": ({ sessionID, revision }, call) =>
       execute(sessionID, { action: "save-version", revision }, CopyVersion, call),
     open: ({ sessionID, path }, call) => execute(sessionID, { action: "open", path }, CopyRestore, call),
     "undo-save": ({ sessionID, path }, call) => execute(sessionID, { action: "undo-save", path }, CopyEmpty, call),
-    "replace-original": ({ sessionID, confirmed, revision }, call) =>
+    "replace-original": ({ sessionID, ...selection }, call) =>
       execute(
         sessionID,
         {
           action: "replace-original",
-          confirmed,
-          revision,
+          ...selection,
         },
         CopyReplacement,
         call,

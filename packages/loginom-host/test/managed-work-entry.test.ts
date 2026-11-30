@@ -52,8 +52,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       new URL("../../loginom-runtime/src/dashboard-storage.mjs", import.meta.url),
       "utf8",
     ),
-    "runtime/src/protected-operation.mjs": await readFile(
-      new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
+    "runtime/src/package-copy-source.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-copy-source.mjs", import.meta.url),
+      "utf8",
     ),
     "runtime/src/package-copy-storage.mjs": await readFile(
       new URL("../../loginom-runtime/src/package-copy-storage.mjs", import.meta.url),
@@ -62,6 +63,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     "runtime/client/lib/package-copy.mjs": await readFile(
       new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url),
       "utf8",
+    ),
+    "runtime/src/protected-operation.mjs": await readFile(
+      new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
     ),
     "runtime/src/browser-window.mjs": await readFile(
       new URL("../../loginom-runtime/src/browser-window.mjs", import.meta.url),
@@ -121,7 +125,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         };
         context.newCDPSession = async () => cdp;
         const page = Object.assign(new EventEmitter(), {
-          isClosed: () => false, context: () => context, evaluate: async (_fn, { packagePath }) => packagePath ? ({ packages: [{ path: packagePath, readOnly: true }] }) : true,
+          isClosed: () => false, context: () => context, evaluate: async (_fn, input) => input.mode === "exists" ? true : ({ packages: [{ path: input.packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
         await onWindowPage?.(page);
@@ -188,7 +192,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         async packageCopy(action, input, signal) {
           signal.throwIfAborted();
           if (action === 'save-version') return JSON.parse(await readFile(packageCopy.file, 'utf8'));
-          if (action !== 'replace-original' || input.confirmed !== true) throw Error('unexpected copy action');
+          if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
           if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
           const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp' };
           await mkdir(dirname(packageCopy.file), { recursive:true });
@@ -326,7 +330,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     })
     await expect(runtime.request("packageCopy", { action: "replace-original", confirmed: true }))
       .rejects.toThrow("LOGINOM_REQUEST_INVALID")
-    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, revision: "a".repeat(64) })).toEqual({
+    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp" })).toEqual({
       output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
     })
     const receipt = {

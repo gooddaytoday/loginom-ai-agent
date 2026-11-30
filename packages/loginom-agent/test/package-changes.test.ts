@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
 import { publishReviewFixture, reviewPackageFile } from "./fixture/package-review"
 
@@ -31,7 +32,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   const reply = await dockToolResult(
     {
       content: [{ type: "text", text: "Save complete" }],
-      _meta: { packageCopyReview },
+      _meta: { packageCopyReview: await projectPackageReview(packageCopyReview) },
     },
     1,
     context,
@@ -71,7 +72,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   const unchanged = await dockToolResult(
     {
       content: [{ type: "text", text: "Saved again" }],
-      _meta: { packageCopyReview: { ...packageCopyReview, copy: original } },
+      _meta: { packageCopyReview: await projectPackageReview({ ...packageCopyReview, copy: original }) },
     },
     1,
     context,
@@ -79,33 +80,99 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   expect(unchanged.metadata?.loginomPackageChanges).toBeUndefined()
 })
 
-test("publishes settings-only changes with sanitized before and after values in history", async () => {
-  const reply = await publishReviewFixture("setting", "ses_sales", "msg_save")
-  const packageChanges = reply.metadata?.loginomPackageChanges
+test("publishes the review for the pair of archives that exceeded the MCP response budget", async () => {
+  const [original, copy] = await Promise.all(
+    ["analytic-detailed/weighted-latency-quantiles-detailed", "analytic/zscore-anomaly-check"].map(async (task) => {
+      const file = Bun.file(new URL(`../../../evals/tasks/${task}/reference.lgp`, import.meta.url))
+      return Buffer.from(await file.arrayBuffer()).toString("base64")
+    }),
+  )
+  const revision = "a".repeat(64)
+  const diff = await projectPackageReview({
+    original,
+    copy,
+    revision,
+    originalPath: "/user/original.lgp",
+    copyPath: "/user/agent/copy.lgp",
+  })
+  const reply = await dockToolResult(
+    { content: [{ type: "text", text: "Save complete" }], _meta: { packageCopyReview: diff } },
+    1,
+    { toolCallId: "call_save", packageReview: { sessionID: "ses_review", turnID: "msg_save" } },
+  )
+
   expect(reply.content).toBe("Save complete")
-  expect(packageChanges?.edits).toEqual([{ kind: "node_configured", guid: "import", label: "Импорт продаж" }])
+  expect(reply.metadata?.loginomPackageChanges).toMatchObject({ revision })
+  expect(diff?.edits.length).toBeGreaterThan(50)
+  expect(Buffer.byteLength(JSON.stringify(diff?.edits))).toBeLessThan(32 * 1024)
+})
+
+test("publishes only the changed import and its connected port from a large saved package", async () => {
+  const reply = await publishReviewFixture("setting", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(reply.content).toBe("Save complete")
+  expect(review?.edits).toEqual([{ kind: "node_configured", guid: "import", label: "Импорт продаж" }])
+
   for (const [side, separator] of [
     ["before", ";"],
     ["after", ","],
   ] as const) {
-    expect(packageChanges?.schemas?.[side]).toMatchObject({
-      workflows: [
+    expect(review?.schemas?.[side]).toMatchObject({
+      nodes: [
         {
-          nodes: expect.arrayContaining([
-            expect.objectContaining({
-              guid: "import",
-              text_import: {
-                file_or_url: "https://example.test/sales.csv|продажи.csv",
-                column_separator: separator,
-              },
-            }),
-          ]),
+          guid: "import",
+          text_import: { file_or_url: "продажи.csv|https://example.test/sales.csv", column_separator: separator },
         },
+        { guid: "filter", label: "Фильтр по дате", ports: [{ guid: "filter-in", name: "Входной источник данных" }] },
       ],
     })
+    expect(review?.schemas?.[side].nodes).toHaveLength(2)
   }
-  const recorded = JSON.stringify(reply.metadata)
-  for (const value of ["demoUser", "examplePass", "stubQueryValue", "stubFragment"]) {
-    expect(recorded).not.toContain(value)
-  }
+
+  const history = JSON.stringify(reply.metadata)
+  for (const value of [
+    "demoUser",
+    "examplePass",
+    "stubQueryValue",
+    "stubQueryTail",
+    "stubFragment",
+    "stubFragmentTail",
+  ])
+    expect(history).not.toContain(value)
+})
+
+test("marks a hidden URL change without recording the old or new hidden text", async () => {
+  const reply = await publishReviewFixture("hidden", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toEqual([{ kind: "node_configured", guid: "import", label: "Импорт продаж" }])
+  expect(review?.schemas?.before.nodes[0]?.text_import).toEqual({
+    file_or_url: "продажи.csv|https://example.test/sales.csv",
+    column_separator: ";",
+  })
+  expect(review?.schemas?.after.nodes[0]?.text_import).toEqual({
+    file_or_url: "продажи.csv|https://example.test/sales.csv",
+    column_separator: ";",
+    hidden_source_changed: true,
+  })
+  const history = JSON.stringify(reply.metadata)
+  for (const value of ["stubQueryValue", "stubChangedValue", "stubQueryTail"]) expect(history).not.toContain(value)
+})
+
+test("omits a source whose authority crosses an ambiguous pipe", async () => {
+  const file = (separator: string) =>
+    reviewPackageFile(
+      `<Item Guid="import" DisplayName="Импорт"><Component><Engine xsi:type="TBGImportTextFile" FileName="https://stubPrefix|fragment@stubTail" DelimiterChar="${separator}"/></Component></Item>`,
+      "",
+    )
+  const review = await projectPackageReview({
+    original: await file(";"),
+    copy: await file(","),
+    revision: "a".repeat(64),
+    originalPath: "/user/original.lgp",
+    copyPath: "/user/copy.lgp",
+  })
+  expect(review?.schemas?.before.nodes[0]?.text_import).toEqual({ file_or_url: "", column_separator: ";" })
+  expect(review?.schemas?.after.nodes[0]?.text_import).toEqual({ file_or_url: "", column_separator: "," })
+  const history = JSON.stringify(review)
+  for (const value of ["stubPrefix", "fragment", "stubTail"]) expect(history).not.toContain(value)
 })

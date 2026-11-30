@@ -1,9 +1,12 @@
 export type Outcome =
   | { kind: "draft" }
-  | { kind: "saved"; path: string; name: string }
+  | { kind: "saved"; path: string; name: string; fingerprint?: string }
   | { kind: "replaced"; path: string; backupPath: string }
   | { kind: "restored"; path: string }
   | { kind: "discarded" }
+  | { kind: "stale" }
+  | { kind: "unavailable" }
+  | { kind: "pendingDiscard" }
 
 export type Action = "save" | "undo" | "replace" | "restore" | "discard"
 type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
@@ -16,16 +19,19 @@ type Event =
   | { kind: "cancel" }
   | { kind: "failure"; failure: Failure }
   | { kind: "success"; outcome: Outcome }
+  | { kind: "loaded"; outcome: Outcome }
 
-export const initial: State = { kind: "ready", outcome: { kind: "draft" } }
+export const initial: State = { kind: "ready", outcome: { kind: "unavailable" } }
 
 export function transition(state: State, event: Event): State {
+  if (event.kind === "loaded") return { kind: "ready", outcome: event.outcome }
   if (event.kind === "start") {
     if (state.kind !== "ready" || state.failure === "stale" || state.failure === "unconfirmed") return state
     const outcome = state.outcome.kind
     const allowed =
       (outcome === "draft" && ["save", "replace", "discard"].includes(event.action)) ||
       (outcome === "saved" && ["undo", "replace"].includes(event.action)) ||
+      (outcome === "pendingDiscard" && event.action === "discard") ||
       (outcome === "replaced" && event.action === "restore")
     return allowed ? { kind: "working", outcome: state.outcome, action: event.action } : state
   }

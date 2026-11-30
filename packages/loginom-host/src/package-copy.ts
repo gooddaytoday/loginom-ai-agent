@@ -3,11 +3,18 @@ import { Schema } from "effect"
 import { PackagePath } from "./package-access"
 
 export const CopyRevision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+export const ReplacementSelection = {
+  sourcePath: PackagePath,
+  fingerprint: Schema.optionalKey(CopyRevision),
+}
+export const CopyCard = Schema.Struct({ copyPath: PackagePath, revision: CopyRevision })
+export const CopyStatusRequest = Schema.Struct({ sessionID: SessionID, ...CopyCard.fields })
+
 export const CopyRequest = Schema.Union([
   Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), revision: CopyRevision }),
   Schema.Struct({ action: Schema.Literal("open"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("undo-save"), path: PackagePath }),
-  Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), revision: CopyRevision }),
+  Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), ...ReplacementSelection }),
   Schema.Struct({ action: Schema.Literal("restore-previous"), backupPath: PackagePath }),
 ])
 export type CopyRequest = typeof CopyRequest.Type
@@ -34,6 +41,15 @@ export const CopyReply = Schema.Union([
   Schema.Struct({ failure: CopyFailures }),
 ])
 
-export const CopyVersion = Schema.Struct({ path: PackagePath, name: Schema.NonEmptyString })
+export const CopyVersion = Schema.Struct({
+  path: PackagePath, name: Schema.NonEmptyString, fingerprint: Schema.optionalKey(CopyRevision),
+})
 export const CopyReplacement = Schema.Struct({ path: PackagePath, backupPath: PackagePath })
 export const CopyRestore = Schema.Struct({ path: PackagePath })
+export const CopyStatus = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(["draft", "discarded", "stale", "unavailable"]) }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literals(["discard", "save-version", "undo-save", "replace-original", "restore-previous"]) }),
+  Schema.Struct({ kind: Schema.Literal("saved"), ...CopyVersion.fields }),
+  Schema.Struct({ kind: Schema.Literal("replaced"), ...CopyReplacement.fields }),
+  Schema.Struct({ kind: Schema.Literal("restored"), ...CopyRestore.fields }),
+])

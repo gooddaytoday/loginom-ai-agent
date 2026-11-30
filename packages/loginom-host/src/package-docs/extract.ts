@@ -3,6 +3,7 @@ import { DOMParser } from "@xmldom/xmldom"
 import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { basename, extname } from "node:path"
+import type { PackageReviewSchemas } from "../package-review"
 
 const portNames: Record<string, string> = {
   "58f7e6c3-511e-39d7-8853-036e0a1a7612": "DataSet",
@@ -18,9 +19,20 @@ const portNames: Record<string, string> = {
 
 export type PackageStructure = Awaited<ReturnType<typeof extractPackage>>
 
+type ReviewNodeFacts = Omit<PackageReviewSchemas["before"]["nodes"][number], "guid" | "label">
+type ReviewNode = {
+  guid: string
+  label: string
+  x: number
+  y: number
+  settings: string
+  fileFingerprint?: string
+  facts: ReviewNodeFacts
+}
+
 export function reviewGraph(bytes: Uint8Array) {
   return withPackageXml(bytes, async (xml, entries) => {
-    const nodes = new Map<string, { guid: string; label: string; x: number; y: number; settings: string; facts: ReturnType<typeof reviewNodeFacts> }>()
+    const nodes = new Map<string, ReviewNode>()
     const links = new Map<string, ReturnType<typeof linkEndpoints>[number]>()
 
     function visit(root: Element | undefined, depth: number) {
@@ -36,13 +48,15 @@ export function reviewGraph(bytes: Uint8Array) {
 
         if (!guid || nodes.has(guid) || nodes.size >= 200 || !Number.isFinite(x) || !Number.isFinite(y))
           throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
-        const facts = reviewNodeFacts(raw, component, engine, engine_type)
+        const file = engine_type === "TBGImportTextFile" ? engine?.getAttribute("FileName") : undefined
+        const fileFingerprint = file == null ? undefined : createHash("sha256").update(file).digest("hex")
+        const facts = reviewNodeFacts(raw, component, engine, engine_type, file)
         const settings = createHash("sha256")
           .update(Array.from(engine?.attributes ?? []).map(({ name, value }) => [name, value]).sort().flat().join("\0"))
           .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
           .update(JSON.stringify([facts.grouping_fields, facts.ports]))
           .digest("hex")
-        nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, facts })
+        nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, facts })
 
         if (engine_type === "TBGModelGenericComponentEngine")
           visit(child(child(engine, "ModelUnit"), "WorkFlow"), depth + 1)
@@ -70,7 +84,13 @@ export function reviewGraph(bytes: Uint8Array) {
 }
 
 // Only settings that the card can show belong in the saved history projection.
-function reviewNodeFacts(node: Element, component: Element | undefined, engine: Element | undefined, type: string) {
+function reviewNodeFacts(
+  node: Element,
+  component: Element | undefined,
+  engine: Element | undefined,
+  type: string,
+  file: string | null | undefined,
+): ReviewNodeFacts {
   const filter = type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
   const filter_conditions = filter && items(filter).map((item) => ({
     field: item.getAttribute("Name") ?? "",
@@ -78,7 +98,7 @@ function reviewNodeFacts(node: Element, component: Element | undefined, engine: 
     join: item.getAttribute("ConcatenationType") || null,
     value: child(item, "CompareValue")?.textContent ?? item.getAttribute("CompareValue"),
   }))
-  const grouping_fields = type === "TBGGroupDataEngine"
+  const grouping_fields: ReviewNodeFacts["grouping_fields"] = type === "TBGGroupDataEngine"
     ? items(child(component, "InputSockets")).flatMap((input) =>
         items(child(child(child(input, "Socket"), "DataSource"), "ColumnDefs")).flatMap((column) => {
           const usage = column.getAttribute("UsageType")
@@ -90,19 +110,16 @@ function reviewNodeFacts(node: Element, component: Element | undefined, engine: 
         }),
       )
     : undefined
-  const file = type === "TBGImportTextFile" ? engine?.getAttribute("FileName") : undefined
   const separator = type === "TBGImportTextFile" ? engine?.getAttribute("DelimiterChar") : undefined
   const text_import: { file_or_url?: string; column_separator?: string } = {}
   if (file != null) text_import.file_or_url = reviewImportSource(file)
   if (separator != null) text_import.column_separator = separator
-  const ports = [
-    ...nodePorts(node, "InputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "input" })),
-    ...nodePorts(node, "OutputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "output" })),
-    ...nodePorts(node, "ServiceInputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "input" })),
-    ...nodePorts(node, "ServiceOutputPorts").map(({ guid, display_name }) => ({ guid, name: display_name, direction: "output" })),
-  ]
+  const ports = (section: string, direction: "input" | "output") =>
+    nodePorts(node, section).map(({ guid, display_name }) => ({ guid, name: display_name, direction }))
   return {
-    ports,
+    ...(type && { component: type }),
+    ports: [...ports("InputPorts", "input"), ...ports("OutputPorts", "output"),
+      ...ports("ServiceInputPorts", "input"), ...ports("ServiceOutputPorts", "output")],
     ...(filter_conditions && { filter_conditions }),
     ...(grouping_fields && { grouping_fields }),
     ...(Object.keys(text_import).length && { text_import }),
@@ -110,18 +127,22 @@ function reviewNodeFacts(node: Element, component: Element | undefined, engine: 
 }
 
 function reviewImportSource(file: string) {
-  return file.split("|").map((source) => {
-    const value = source.trim()
-    const relative = value.startsWith("//")
-    if (!relative && !/^(?:https?:|[a-z][a-z\d+.-]*:\/\/)/i.test(value)) return source
-    const url = relative ? URL.parse(`https:${value}`) : URL.parse(value)
-    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return ""
-    url.username = ""
-    url.password = ""
-    url.search = ""
-    url.hash = ""
-    return relative ? url.href.slice("https:".length) : url.href
-  }).join("|")
+  const entries = file.replace(/[\t\r\n]/g, "").split("|")
+  const firstUrl = entries.findIndex((entry) => /^(?:\/\/|https?:|[a-z][a-z\d+.-]*:\/\/)/i.test(entry.trim()))
+  if (firstUrl < 0) return file
+
+  // A pipe after a URL starts can also belong to its credentials, query, or fragment.
+  const local = entries.slice(0, firstUrl)
+  const value = entries[firstUrl].trim()
+  const hasRemainder = firstUrl + 1 < entries.length
+  const authorityEndsBeforePipe = /^(?:https?:)?\/{2}[^/\\?#]+[/\\?#]/i.test(value)
+  if (hasRemainder && !authorityEndsBeforePipe) return local.join("|")
+  const protocolRelative = value.startsWith("//")
+  const url = URL.parse(value, protocolRelative ? "https://example.invalid" : undefined)
+  if (url && (url.protocol === "http:" || url.protocol === "https:")) {
+    local.push(`${protocolRelative ? `//${url.host}` : url.origin}${url.pathname}`)
+  }
+  return local.join("|")
 }
 
 export async function extractPackage(path: string) {

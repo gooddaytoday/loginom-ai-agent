@@ -1,85 +1,22 @@
-import {
-  compareFacts,
-  packageChangeSchemas,
-  portFact,
-  snapshotFacts,
-  type Direction,
-  type TranslateFacts,
-} from "./package-changes-facts"
+import { compareFacts, portFact, snapshotFacts, type Direction, type TranslateFacts } from "./package-changes-facts"
 
 import { Schema } from "effect"
-import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
-import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
-
-export const packageChangesTools = ["loginom_dock_action_run", "loginom_dock_operation_inspect"]
-
-const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
-
-const node = Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String })
-
-const link = Schema.Struct({
-  source: node.fields.guid,
-  target: node.fields.guid,
-  output: Schema.NonEmptyString,
-  input: Schema.NonEmptyString,
-})
-
-const edit = Schema.Union([
-  Schema.Struct({ kind: Schema.Literals(["node_added", "node_removed"]), node }),
-  Schema.Struct({
-    kind: Schema.Literal("node_renamed"),
-    guid: node.fields.guid,
-    from: Schema.String,
-    to: Schema.String,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("node_moved"),
-    guid: node.fields.guid,
-    label: node.fields.label,
-    from: position,
-    to: position,
-  }),
-  Schema.Struct({ kind: Schema.Literal("node_configured"), guid: node.fields.guid, label: node.fields.label }),
-  Schema.Struct({
-    kind: Schema.Literals(["link_added", "link_removed"]),
-    link,
-    sourceLabel: node.fields.label,
-    targetLabel: node.fields.label,
-  }),
-])
-
-const run = Schema.Struct({
-  run: Schema.Struct({
-    kind: Schema.Literal("executed"),
-    executionId: Schema.NonEmptyString,
-    scope: Schema.Literal("workspace"),
-  }),
-  table: Schema.Struct({
-    kind: Schema.Literal("tableRead"),
-    executionId: Schema.NonEmptyString,
-    rowCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  }),
-})
+import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 const metadata = Schema.Struct({
   loginomPackageChanges: Schema.Struct({
     v: Schema.Literal(1),
     sessionID: Schema.NonEmptyString,
     turnID: Schema.NonEmptyString,
-    packageName: Schema.NonEmptyString,
-    copyPath: PackagePath,
-    originalPath: PackagePath,
-    revision: CopyRevision,
-    schemaUrl: Schema.optionalKey(Schema.String),
-    edits: Schema.Array(edit).check(Schema.isMinLength(1), Schema.isMaxLength(1600)),
-    schemas: Schema.optionalKey(packageChangeSchemas),
-    comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
+    ...PackageReview.fields,
   }),
 })
 
 export type PackageChanges = typeof metadata.Type.loginomPackageChanges
 
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
+
+type Position = { x: number; y: number }
 
 type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "configured" }
 
@@ -90,7 +27,7 @@ type NodeRow = {
   kind: "added" | "changed" | "removed"
   reasons: Reason[]
   rename?: { from: string; to: string }
-  move?: { from: typeof position.Type; to: typeof position.Type }
+  move?: { from: Position; to: Position }
   before: Map<string, LinkPort>
   after: Map<string, LinkPort>
 }
@@ -163,7 +100,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
   const editPorts = (ports: Map<string, LinkPort>) =>
     new Map([...ports].map(([id, port]) => [id, portFact(port.direction, port.peers, t)]))
 
-  const coords = ({ x, y }: typeof position.Type) => `${x}, ${y}`
+  const coords = ({ x, y }: Position) => `${x}, ${y}`
 
   return [...rows].map(([guid, row]) => {
     const before = snapshots?.before.get(guid)
@@ -193,7 +130,13 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
       facts.unshift({ label: t("facts.name"), before: beforeName, after: afterName, same: beforeName === afterName })
     }
 
-    return { label: row.label, kind: row.kind, reasons: row.reasons, facts }
+    return {
+      label: row.label,
+      kind: row.kind,
+      reasons: row.reasons,
+      component: after?.component ?? before?.component,
+      facts,
+    }
   })
 }
 

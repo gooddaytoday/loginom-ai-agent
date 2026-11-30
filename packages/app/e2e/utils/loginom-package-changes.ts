@@ -25,6 +25,8 @@ const backup = "/analyst/Продажи — до правки.lgp"
 
 const revision = "9".repeat(64)
 
+const savedFingerprint = "a".repeat(64)
+
 const schemaUrl = "https://loginom.example/agent-copy/schema"
 
 const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({ input: Schema.Json }))
@@ -38,10 +40,20 @@ const evidence = (executionId: string, rowCount: number) => ({
 
 const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture/package-review.ts", import.meta.url))
 
-type Case = "changes" | "setting" | "unchanged" | "snapshot-only"
+type Case = "changes" | "setting" | "hidden" | "ports" | "snapshot-only"
+
+type CopyOutcome =
+  | { kind: "draft" | "discarded" }
+  | { kind: "saved"; path: string; name: string; fingerprint: string }
+  | { kind: "replaced"; path: string; backupPath: string }
+  | { kind: "restored"; path: string }
 
 function publishedReview(scenario: Case) {
-  type Publication = { metadata: { loginomPackageChanges?: { schemas?: { before: JsonValue; after: JsonValue } } } }
+  type Publication = {
+    metadata: {
+      loginomPackageChanges?: { schemas?: { scope: string; before: JsonValue; after: JsonValue } }
+    }
+  }
 
   const fixture = scenario === "snapshot-only" ? "setting" : scenario
 
@@ -55,7 +67,7 @@ function publishedReview(scenario: Case) {
 
   if (!changes?.schemas) throw Error("Expected review snapshots")
 
-  return { ...changes, edits: [], schemas: { before: changes.schemas.before, after: changes.schemas.before } }
+  return { ...changes, edits: [], schemas: { ...changes.schemas, after: changes.schemas.before } }
 }
 
 export async function setupPackageChanges(
@@ -63,6 +75,9 @@ export async function setupPackageChanges(
   options: { width?: number; busy?: boolean; stale?: boolean; changed?: boolean; schema?: boolean; review?: Case } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
+
+  let outcome: CopyOutcome = { kind: "draft" }
+
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
 
   const edits: JsonValue[] = [
@@ -129,6 +144,8 @@ export async function setupPackageChanges(
     onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = Option.getOrUndefined(decodeRequest(body))?.input
+
+      if (method === "status") return { output: outcome }
       calls.push({ method, input })
 
       if (method === "replace-original" && options.busy)
@@ -147,13 +164,31 @@ export async function setupPackageChanges(
         if (path) return { output: path }
       }
 
-      if (method === "save-version") return { output: { path: version, name: "Продажи — v2.lgp" } }
+      if (method === "save-version") {
+        const output = { path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint }
+        outcome = { kind: "saved", ...output }
 
-      if (method === "replace-original") return { output: { path: original, backupPath: backup } }
+        return { output }
+      }
 
-      if (method === "restore-previous") return { output: { path: original } }
+      if (method === "replace-original") {
+        const output = { path: original, backupPath: backup }
+        outcome = { kind: "replaced", ...output }
 
-      if (method === "undo-save" || method === "discard") return { output: {} }
+        return { output }
+      }
+
+      if (method === "restore-previous") {
+        outcome = { kind: "restored", path: original }
+
+        return { output: { path: original } }
+      }
+
+      if (method === "undo-save" || method === "discard") {
+        outcome = { kind: method === "undo-save" ? "draft" : "discarded" }
+
+        return { output: {} }
+      }
     },
   })
 
@@ -165,6 +200,7 @@ export async function setupPackageChanges(
     backup,
     copy,
     revision,
+    savedFingerprint,
     schemaUrl,
   }
 }

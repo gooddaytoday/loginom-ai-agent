@@ -29,7 +29,7 @@ import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { visiblePackageAccess } from "./package-access"
-import { packageChanges } from "./package-changes"
+import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 type Lease = ServiceHost.Lease
 type Files = Awaited<ReturnType<typeof localFiles>>
@@ -53,6 +53,7 @@ const Reply = Schema.Struct({
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(Reply)
 const decodeStep = Schema.decodeUnknownOption(StepMetadata)
+const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
 const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
@@ -379,8 +380,8 @@ export async function dockToolResult(
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
-  const changes = feed?.packageReview && state !== "pending"
-    ? await packageChanges(result._meta?.packageCopyReview, feed.packageReview.sessionID, feed.packageReview.turnID)
+  const review = feed?.packageReview && state !== "pending"
+    ? Option.getOrUndefined(decodePackageReview(result._meta?.packageCopyReview))
     : undefined
   const images = result.content.flatMap((block) =>
     block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string"
@@ -391,7 +392,7 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
-      ...(changes ? { loginomPackageChanges: changes } : {}),
+      ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
       // A reply within OpenCode's limits is left to it; a larger one with a control summary was shortened here.
       ...(outputPath ? { truncated: true, outputPath } : {}),

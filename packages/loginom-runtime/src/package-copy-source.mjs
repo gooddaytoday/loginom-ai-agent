@@ -1,0 +1,40 @@
+import { createHash } from "node:crypto"
+import { join } from "node:path"
+import { posix } from "node:path"
+import { readFile } from "node:fs/promises"
+import { loginomAddress } from "./connection-check.mjs"
+
+export function packageCopyJournal(stateDir, { url, username }, chat) {
+  const { origin, pathname } = new URL(loginomAddress(url))
+  const scope = createHash("sha256").update(JSON.stringify([origin, pathname, username])).digest("hex")
+  return join(stateDir, "package-copies", scope, chat, "package-copy.json")
+}
+
+export function replacementSource(copy) {
+  return copy.version ?? (copy.discarded ? undefined : copy.path)
+}
+
+export function replacementFingerprint({ originalPath, copyPath, originalHash, copyHash }) {
+  return createHash("sha256").update(JSON.stringify([originalPath, copyPath, originalHash, copyHash])).digest("hex")
+}
+
+export async function readPackageCopyStatus(file, { copyPath, revision }) {
+  const state = await readFile(file, "utf8").then(JSON.parse, error => {
+    if (error.code !== "ENOENT") throw error
+  })
+  if (!state) return { kind: "stale" }
+  const { copy, pending } = state
+  const pendingVersion = pending?.action === "undo-save" && state.versions[pending.paths[0]]
+  const pendingBackup = pending?.action === "restore-previous" && state.backups[pending.nativeSave?.backupPath]
+  if (pending && (pending.review === revision || pendingVersion?.review === revision || pendingBackup?.review === revision))
+    return { kind: "pending", action: pending.action }
+  const backup = Object.entries(state.backups).find(([, value]) => value.review === revision)
+  if (backup) return backup[1].restored
+    ? { kind: "restored", path: backup[1].original }
+    : { kind: "replaced", path: backup[1].original, backupPath: backup[0] }
+  const version = Object.entries(state.versions).find(([, value]) => value.review === revision && !value.undone)
+  if (version) return { kind: "saved", path: version[0], name: posix.basename(version[0]), fingerprint: version[1].fingerprint }
+  if (copy?.path !== copyPath || copy?.version || copy?.replacement || pending) return { kind: "stale" }
+  if (copy?.discarded) return { kind: copy.discardedReview === revision ? "discarded" : "stale" }
+  return { kind: "draft" }
+}
