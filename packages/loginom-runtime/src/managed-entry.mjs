@@ -325,7 +325,7 @@ async function handle(message) {
           let result = reply
           try {
             const receipt = project({ outputFiles, knownSecrets })
-            result = withLoginomMetadata(reply, { receipt })
+            result = withLoginomMetadata(reply, { receipt, evidence: receipt?.evidence, receiptWindow: receipt?.receiptWindow })
             const busy = state.protectedOperation.snapshot()
             if (busy && busy.operationId === receipt?.operationId) {
               result = { ...result, _meta: {
