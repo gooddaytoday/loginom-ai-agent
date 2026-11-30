@@ -175,6 +175,9 @@ for (const [message, expected] of [
     'Driver: Password= [redacted];UID=reader\r\nPASSWORD= [redacted]\nNext line'],
   ['Driver: Password={fixture part;other part}}tail};UID=reader', 'Driver: Password= [redacted];UID=reader'],
   ['Driver: Password="fixture part;escaped \\" quote and tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ["Driver: PWD='fixture single'';masked tail';UID=reader", 'Driver: [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail\\\nNext line', 'Driver: Password= [redacted]\nNext line'],
   [`Файлы «${win32.join('C:\\', 'Users', 'Example Name', 'input.csv')}» и “${win32.join('D:\\', 'Users', 'Second Name', 'output.csv')}” недоступны`,
     'Файлы «[путь скрыт]» и “[путь скрыт]” недоступны'],
 ]) test(`v1 metadata sanitizes native diagnostics: ${expected}`, () => {

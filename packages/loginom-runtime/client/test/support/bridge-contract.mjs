@@ -142,9 +142,11 @@ test('MCP application refusals remain typed normal content and the same connecti
     const odbc='ODBC: PWD={sample-first;sample-second,sample-third}}sample-last};UID=reader';
     const unbraced='ODBC: pWd=sample phrase, second part;UID=reader\nPWD=sample tail with spaces';
     const driverPassword='Driver: Password=fixture several words;UID=reader\nPASSWORD=fixture last words';
+    const doubledQuotes=['Password="fixture double"";masked double tail";UID=reader',
+      "PWD='fixture single'';masked single tail';UID=reader"].join('\n');
     const profile=`Файл «${win32.join('C:\\','Users','Example Name','input.csv')}» недоступен`;
     await recordExecution({operation_id:'journal-native-error',phase:'node_execution_error_toast_observed',
-      failure:{message:'Safe failure',native:{message:driverPassword}},
+      failure:{message:'Safe failure',native:{message:driverPassword+'\n'+doubledQuotes}},
       native_processes:{processes:[{error_details:'Console: '+connectionValue+'; https://example.test/private-path'},
         {error_details:'Short: '+shortValue},{error_details:odbc},{error_details:unbraced}]},
       outcome:{output:{ui:{dialogs:[{error_toast:{kind:'error',message:`Toast: ${connectionValue}; ${odbc}; ${profile}\n${unbraced}`}}]}}}});
@@ -152,7 +154,8 @@ test('MCP application refusals remain typed normal content and the same connecti
     const evidence=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.operation_id==='journal-native-error');
     assert.ok(evidence,'the native observation must be durable');
     assert.equal(evidence.failure.message,'Safe failure');
-    assert.equal(evidence.failure.native.message,'Driver: Password= [redacted];UID=reader\nPASSWORD= [redacted]');
+    assert.equal(evidence.failure.native.message,
+      'Driver: Password= [redacted];UID=reader\nPASSWORD= [redacted]\nPassword= [redacted];UID=reader\n[redacted];UID=reader');
     assert.equal(evidence.native_processes.processes[0].error_details,'Console: [redacted]; [URL скрыт]');
     assert.equal(evidence.native_processes.processes[1].error_details,'[сообщение скрыто]');
     assert.equal(evidence.native_processes.processes[2].error_details,'ODBC: [redacted];UID=reader');
@@ -161,6 +164,7 @@ test('MCP application refusals remain typed normal content and the same connecti
       'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
     assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);
     assert.doesNotMatch(journal,/fixture (?:several|last)|several words|last words/);
+    assert.doesNotMatch(journal,/fixture (?:double|single)|masked (?:double|single) tail/);
     assert.ok(!journal.includes(connectionValue));
     assert.ok(!journal.includes(shortValue));
     if (fault) { assert.equal(failures, 1); assert.equal(diagnostics.length, 1); assert.equal(diagnostics[0].retry, true); }

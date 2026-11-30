@@ -4,14 +4,20 @@ const marker = '[redacted]';
 const usageCounters = new Set(['input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens', 'total_tokens',
   'cache_read_tokens', 'cache_write_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'cached_tokens', 'reasoning_tokens']);
 const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
+const driverPassword = new RegExp([
+  String.raw`(?:\bpwd\b["']?[^\S\r\n]*[:=]|(?<![?&#])(\bpassword\b["']?[^\S\r\n]*=))[^\S\r\n]*`,
+  String.raw`(?:\{(?:[^}]|}})*(?:}(?!})|$)`,
+  String.raw`|"(?:\\[^\r\n]|""|[^"\\\r\n])*\\?(?:"(?!")[^;\r\n]*|(?=[\r\n]|$))`,
+  String.raw`|'(?:\\[^\r\n]|''|[^'\\\r\n])*\\?(?:'(?!')[^;\r\n]*|(?=[\r\n]|$))`,
+  String.raw`|[^;\r\n]*)`,
+].join(''), 'gi');
 
 export function createRedactor(knownValues = [], { sanitizeNativeErrors = false } = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   function text(raw) {
-    let value = raw.replace(
-      /(?:\bpwd\b["']?[^\S\r\n]*[:=]|(?<![?&#])(\bpassword\b["']?[^\S\r\n]*=))[^\S\r\n]*(?:\{(?:[^}]|}})*(?:}(?!})|$)|(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')?[^;\r\n]*)/gi,
+    let value = raw.replace(driverPassword,
       (_match, passwordAssignment) => passwordAssignment ? passwordAssignment + ' ' + marker : marker);
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
