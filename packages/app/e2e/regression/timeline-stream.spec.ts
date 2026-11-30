@@ -3564,7 +3564,7 @@ for (const width of [1280, 390]) {
   })
 }
 
-test("Loginom shows an aborted step as stopped in the new timeline", async ({ page }, testInfo) => {
+test("Loginom shows aborted steps as stopped and preserves tool failures", async ({ page }, testInfo) => {
   await setupTimeline(page, {
     locale: "ru",
     viewport: { width: 1280, height: 900 },
@@ -3598,10 +3598,24 @@ test("Loginom shows an aborted step as stopped in the new timeline", async ({ pa
               metadata: { loginomStep: receipts.waiting },
             },
           },
+          {
+            id: "failed-with-cancellation-message",
+            type: "tool",
+            name: "loginom_dock_node_wait",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-3" },
+              error: { type: "tool.execution", message: "Command cancelled" },
+              metadata: { loginom: receipts.failure },
+            },
+          },
         ],
       },
     ],
   })
+
+  const failure = page.locator('[data-timeline-part-id="failed-with-cancellation-message"]')
 
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
@@ -3611,6 +3625,10 @@ test("Loginom shows an aborted step as stopped in the new timeline", async ({ pa
       await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
     }
 
+    await expect(failure).toContainText(
+      "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+    )
+    await expect(failure.getByText("Шаг остановлен", { exact: true })).toHaveCount(0)
     await expect(page.getByText("Tool execution interrupted")).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-stopped-${width}.png`), animations: "disabled" })
   }

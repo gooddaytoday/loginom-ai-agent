@@ -93,7 +93,10 @@ export function toolFailed(tool: SessionMessageAssistantTool) {
 export function toolStopped(tool: SessionMessageAssistantTool) {
   if (tool.state.status !== "error") return false
 
-  return isInterruptedError(tool.state.error) || tool.state.error.message === "Command cancelled"
+  return (
+    isInterruptedError(tool.state.error) ||
+    (tool.state.error.message === "Command cancelled" && toolRule(tool).name === "shell")
+  )
 }
 
 /** Whether a part of an assistant message shows. A failure shows only where its category does. */
