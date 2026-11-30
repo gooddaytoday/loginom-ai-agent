@@ -1,6 +1,7 @@
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts, nodeRows } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
+import { Collapsible } from "@opencode/ui/collapsible"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
 import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
@@ -244,49 +245,6 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       <p role="status" class="break-words text-text-weak">
         {status()}
       </p>
-      <Show when={outcome().kind !== "discarded"}>
-        <ul aria-label={ctx.t("changes.nodes")} class="grid gap-1 border-t border-border-weak-base pt-3">
-          <For each={rows()}>
-            {(row) => (
-              <li class="flex min-w-0 gap-2 break-words">
-                <span aria-hidden="true" class="w-3 shrink-0">
-                  {{ added: "+", changed: "~", removed: "−" }[row.kind]}
-                </span>
-                <span class="min-w-0">
-                  <Show when={row.kind === "removed"} fallback={row.label}>
-                    <del>{row.label}</del>
-                  </Show>
-                  <Show when={row.reasons.length > 0}>
-                    <span class="text-text-weak">
-                      {" "}
-                      —{" "}
-                      {row.reasons
-                        .map((reason) =>
-                          reason.kind === "renamed"
-                            ? ctx.t("changes.renamed", { name: reason.from })
-                            : ctx.t(`changes.${reason.kind}`),
-                        )
-                        .join("; ")}
-                    </span>
-                  </Show>
-                </span>
-              </li>
-            )}
-          </For>
-        </ul>
-        <Show when={card().summary}>
-          <p class="text-text-weak">{ctx.t("changes.partialDetails")}</p>
-        </Show>
-        <Show when={comparison()}>
-          {(values) => (
-            <p class="text-text-weak">
-              {values().original === values().copy
-                ? ctx.t("changes.sameRows", { rows: String(values().copy) })
-                : ctx.t("changes.differentRows", { before: String(values().original), after: String(values().copy) })}
-            </p>
-          )}
-        </Show>
-      </Show>
       <Show when={failure()}>
         {(issue) => (
           <p role="alert" class="text-text-danger-base">
@@ -366,6 +324,57 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             </Match>
           </Switch>
         </div>
+      </Show>
+      <Show when={outcome().kind !== "discarded"}>
+        <Collapsible variant="ghost">
+          <Collapsible.Trigger class="gap-1">
+            <Collapsible.Arrow class="!opacity-100" />
+            {ctx.t("changes.nodeList", { count: String(counts().added + counts().changed + counts().removed) })}
+          </Collapsible.Trigger>
+          <Collapsible.Content>
+            <ul aria-label={ctx.t("changes.nodes")} class="grid gap-1 border-t border-border-weak-base pt-3">
+              <For each={rows()}>
+                {(row) => (
+                  <li class="flex min-w-0 gap-2 break-words">
+                    <span aria-hidden="true" class="w-3 shrink-0">
+                      {{ added: "+", changed: "~", removed: "−" }[row.kind]}
+                    </span>
+                    <span class="min-w-0">
+                      <Show when={row.kind === "removed"} fallback={row.label}>
+                        <del>{row.label}</del>
+                      </Show>
+                      <Show when={row.reasons.length > 0}>
+                        <span class="text-text-weak">
+                          {" "}
+                          —{" "}
+                          {row.reasons
+                            .map((reason) =>
+                              reason.kind === "renamed"
+                                ? ctx.t("changes.renamed", { name: reason.from })
+                                : ctx.t(`changes.${reason.kind}`),
+                            )
+                            .join("; ")}
+                        </span>
+                      </Show>
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={card().summary}>
+              <p class="text-text-weak">{ctx.t("changes.partialDetails")}</p>
+            </Show>
+          </Collapsible.Content>
+        </Collapsible>
+        <Show when={comparison()}>
+          {(values) => (
+            <p class="text-text-weak">
+              {values().original === values().copy
+                ? ctx.t("changes.sameRows", { rows: String(values().copy) })
+                : ctx.t("changes.differentRows", { before: String(values().original), after: String(values().copy) })}
+            </p>
+          )}
+        </Show>
       </Show>
     </section>
   )

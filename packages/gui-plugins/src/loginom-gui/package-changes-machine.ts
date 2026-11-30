@@ -40,6 +40,11 @@ export function transition(state: State, event: Event): State {
   }
   if (state.kind === "ready") return state
   if (event.kind === "success") return { kind: "ready", outcome: event.outcome }
-  if (event.kind === "failure") return { kind: "ready", outcome: state.outcome, failure: event.failure }
+  if (event.kind === "failure") {
+    const outcome: Outcome = state.action === "save" && event.failure === "unconfirmed"
+      ? { kind: "pendingSave" }
+      : state.outcome
+    return { kind: "ready", outcome, failure: event.failure }
+  }
   return { kind: "ready", outcome: state.outcome }
 }

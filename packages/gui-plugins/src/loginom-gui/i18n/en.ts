@@ -330,6 +330,7 @@ export default {
   "changes.copy": "Agent copy",
   "changes.counts": "Change counts",
   "changes.nodes": "Changed nodes",
+  "changes.nodeList": "Changed nodes ({{count}})",
   "changes.added": "added",
   "changes.changed": "changed",
   "changes.removed": "removed",

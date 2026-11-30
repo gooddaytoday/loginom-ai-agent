@@ -104,18 +104,21 @@ test("shows a package changes result and saves and undoes a version", async ({ p
     "~3 изменено",
     "−1 удалено",
   ])
+  await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
+  const loginom = card.getByRole("button", { name: "Посмотреть в Loginom" })
+  await expect(loginom).toBeVisible()
+  await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
+  const disclosure = card.getByRole("button", { name: "Изменённые узлы (5)", exact: true })
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false")
+  await card.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("package-changes-1280.png"), animations: "disabled" })
+  await disclosure.click()
   const nodes = card.getByRole("list", { name: "Изменённые узлы" })
   await expect(nodes.getByRole("listitem")).toHaveCount(5)
   await expect(nodes.getByText("Импорт продаж — изменены связи", { exact: true })).toBeVisible()
   await expect(nodes.getByText(/Фильтр по дате — .*изменены связи/)).toBeVisible()
   await expect(nodes.getByText(/Итоги продаж — переименован из «Группировка»/)).toBeVisible()
   await expect(nodes.locator("del")).toHaveText("Промежуточная выгрузка")
-  await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
-  const loginom = card.getByRole("button", { name: "Посмотреть в Loginom" })
-  await expect(loginom).toBeVisible()
-  await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
-  await card.scrollIntoViewIfNeeded()
-  await page.screenshot({ path: testInfo.outputPath("package-changes-1280.png"), animations: "disabled" })
   await loginom.click()
   await expect.poll(() => calls.slice()).toEqual([{ method: "open", input: { sessionID, path: copy } }])
 
@@ -176,20 +179,37 @@ test("confirms replacement on a narrow screen and restores the previous version"
   ])
 })
 
-test("checks an interrupted save after reloading and opens the confirmed version", async ({ page }) => {
-  const { card, calls, copy, revision, sessionID, version } = await setupPackageChanges(page, { interrupted: true })
-  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
-  await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
-  await page.reload()
-  await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
+for (const reload of [false, true]) {
+  test(`checks an interrupted save ${reload ? "after reloading" : "in the current card"} and opens the confirmed version`, async ({ page }) => {
+    const { card, calls, copy, revision, sessionID, statusReads, version } =
+      await setupPackageChanges(page, { interrupted: "saved" })
+    await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+    await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
+    if (reload) await page.reload()
+    await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
+    await card.getByRole("button", { name: "Проверить сохранение" }).click()
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
+    await card.getByRole("button", { name: "Открыть", exact: true }).click()
+    await expect.poll(() => calls).toEqual([
+      { method: "save-version", input: { sessionID, revision } },
+      { method: "check-save", input: { sessionID, revision, copyPath: copy } },
+      { method: "open", input: { sessionID, path: version } },
+    ])
+    expect(statusReads()).toBe(reload ? 2 : 1)
+  })
+}
+
+test("returns to the draft when the interrupted save was not applied", async ({ page }) => {
+  const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, { interrupted: "draft" })
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  await save.click()
   await card.getByRole("button", { name: "Проверить сохранение" }).click()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
-  await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
-  await card.getByRole("button", { name: "Открыть", exact: true }).click()
-  await expect.poll(() => calls).toEqual([
+  await expect(save).toBeEnabled()
+  await expect(card.getByRole("alert")).toHaveCount(0)
+  expect(calls).toEqual([
     { method: "save-version", input: { sessionID, revision } },
     { method: "check-save", input: { sessionID, revision, copyPath: copy } },
-    { method: "open", input: { sessionID, path: version } },
   ])
 })
 
@@ -216,6 +236,7 @@ for (const newTimeline of [false, true]) {
 test("keeps the full counters and actions when the diff has partial details", async ({ page }) => {
   const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, { truncated: true })
   await expect(card.getByRole("list", { name: "Счётчики изменений" })).toContainText("~148 изменено")
+  await card.getByRole("button", { name: "Изменённые узлы (150)", exact: true }).click()
   await expect(card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")).toHaveCount(5)
   await expect(card.getByText("Показана часть деталей. Счётчики учитывают все изменения.")).toBeVisible()
   await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
@@ -226,6 +247,27 @@ test("keeps the full counters and actions when the diff has partial details", as
     { method: "open", input: { sessionID, path: copy } },
     { method: "save-version", input: { sessionID, revision } },
   ])
+})
+
+test("keeps actions above all 150 changed node rows on a narrow screen", async ({ page }, testInfo) => {
+  const { card } = await setupPackageChanges(page, { width: 390, renames: 150 })
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  const disclosure = card.getByRole("button", { name: "Изменённые узлы (150)", exact: true })
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false")
+  await expect(save).toBeInViewport()
+  await expect(card.getByRole("list", { name: "Изменённые узлы" })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("package-changes-390-long.png"), animations: "disabled" })
+  await disclosure.click()
+  const nodes = card.getByRole("list", { name: "Изменённые узлы" })
+  await expect(nodes.getByRole("listitem")).toHaveCount(150)
+  await expect(nodes.getByRole("listitem").last()).toContainText("Узел 150")
+  await expect.poll(() => save.evaluate((button) => {
+    const list = button.closest("section")?.querySelector('ul[aria-label="Изменённые узлы"]')
+    return !!list && Boolean(button.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)
+  })).toBe(true)
+  await disclosure.click()
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false")
+  await expect(save).toBeInViewport()
 })
 
 test("keeps the draft when Loginom says the package is busy", async ({ page }) => {

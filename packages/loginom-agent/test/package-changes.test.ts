@@ -126,20 +126,32 @@ test("publishes a settings change when only the export variable binding differs"
   expect(JSON.stringify(diff)).not.toContain("privatePath")
 })
 
-test.each([100, 150])("keeps the review and full counters for %i renames within the payload limit", async (count) => {
+test.each([100, 150, 1601])("publishes every row for %i renames", async (count) => {
   const file = (label: string) => packageFile(Array.from({ length: count }, (_, index) =>
     `<Item Guid="node-${index}" DisplayName="${label.repeat(110)} ${index}"/>`,
   ).join(""))
   const [original, copy] = await Promise.all([file("a"), file("b")])
   const diff = await projectPackageReview({ ...reviewTarget, original, copy })
+  const reply = await dockToolResult(
+    { content: [{ type: "text", text: "Save complete" }], _meta: { packageCopyReview: diff } },
+    1,
+    { toolCallId: "call_save", packageReview: { sessionID: "ses_review", turnID: "msg_save" } },
+  )
+
+  expect(reply.content).toBe("Save complete")
+  expect(reply.metadata?.loginomPackageChanges).toMatchObject(reviewTarget)
+  expect(diff?.edits).toHaveLength(count)
+  expect(diff?.edits.at(-1)).toMatchObject({ kind: "node_renamed", guid: `node-${count - 1}` })
+  expect(diff).not.toHaveProperty("summary")
+})
+
+test.each([200, 201])("publishes a single rename in a graph of %i nodes", async (count) => {
+  const file = (label: string) => packageFile(Array.from({ length: count }, (_, index) =>
+    `<Item Guid="node-${index}" DisplayName="${index === count - 1 ? label : `Узел ${index}`}"/>`,
+  ).join(""))
+  const [original, copy] = await Promise.all([file("До"), file("После")])
+  const diff = await projectPackageReview({ ...reviewTarget, original, copy })
+
   expect(diff).toMatchObject(reviewTarget)
-  expect(diff?.edits.length).toBeGreaterThan(0)
-  expect(Buffer.byteLength(JSON.stringify(diff?.edits))).toBeLessThanOrEqual(32 * 1024)
-  if (count === 100) {
-    expect(diff?.edits).toHaveLength(count)
-    expect(diff?.summary).toBeUndefined()
-  } else {
-    expect(diff?.edits.length).toBeLessThan(count)
-    expect(diff?.summary).toEqual({ added: 0, changed: count, removed: 0 })
-  }
+  expect(diff?.edits).toEqual([{ kind: "node_renamed", guid: `node-${count - 1}`, from: "До", to: "После" }])
 })

@@ -34,8 +34,9 @@ export async function setupPackageChanges(
     stale?: boolean
     changed?: boolean
     schema?: boolean
-    interrupted?: boolean
+    interrupted?: "saved" | "draft"
     truncated?: boolean
+    renames?: number
     newTimeline?: boolean
   } = {},
 ) {
@@ -64,7 +65,12 @@ export async function setupPackageChanges(
               revision,
               ...(options.schema ? { schemaUrl } : {}),
               ...(options.truncated ? { summary: { added: 1, changed: 148, removed: 1 } } : {}),
-              edits: [
+              edits: options.renames ? Array.from({ length: options.renames }, (_, index) => ({
+                kind: "node_renamed",
+                guid: `node-${index + 1}`,
+                from: `Старое имя ${index + 1} ${"a".repeat(110)}`,
+                to: `Узел ${index + 1} ${"b".repeat(110)}`,
+              })) : [
                 { kind: "node_added", node: { guid: "missing", label: "Проверка пустых значений" } },
                 { kind: "node_removed", node: { guid: "old", label: "Промежуточная выгрузка" } },
                 {
@@ -123,6 +129,10 @@ export async function setupPackageChanges(
       if (method === "save-version" && options.interrupted) {
         outcome = { kind: "pending", action: "save-version" }
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
+      if (method === "check-save" && options.interrupted === "draft") {
+        outcome = { kind: "draft" }
+        return { output: outcome }
       }
       if (method === "save-version" || method === "check-save") {
         const output = { path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint }

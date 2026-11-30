@@ -53,7 +53,7 @@ export const PackageReview = Schema.Struct({
   originalPath: PackagePath,
   revision: CopyRevision,
   schemaUrl: Schema.optionalKey(Schema.String),
-  edits: Schema.Array(edit).check(Schema.isMaxLength(1600)),
+  edits: Schema.Array(edit),
   summary: Schema.optionalKey(Schema.Struct({
     added: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     changed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

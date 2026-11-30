@@ -337,6 +337,7 @@ export default {
   "changes.copy": "копия агента",
   "changes.counts": "Счётчики изменений",
   "changes.nodes": "Изменённые узлы",
+  "changes.nodeList": "Изменённые узлы ({{count}})",
   "changes.added": "добавлено",
   "changes.changed": "изменено",
   "changes.removed": "удалено",

@@ -34,7 +34,7 @@ export function reviewGraph(bytes: Uint8Array) {
         const x = Number(position?.getAttribute("Left") ?? 0)
         const y = Number(position?.getAttribute("Top") ?? 0)
 
-        if (!guid || nodes.has(guid) || nodes.size >= 200 || !Number.isFinite(x) || !Number.isFinite(y))
+        if (!guid || nodes.has(guid) || !Number.isFinite(x) || !Number.isFinite(y))
           throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
         const settings = createHash("sha256")
           .update(Array.from(engine?.attributes ?? []).map(({ name, value }) => [name, value]).sort().flat().join("\0"))
@@ -51,7 +51,7 @@ export function reviewGraph(bytes: Uint8Array) {
         const key = JSON.stringify([link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid])
 
         if (!link.source_node_guid || !link.target_node_guid || !link.source_port_guid || !link.target_port_guid ||
-            links.size >= 400 || links.has(key)) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+            links.has(key)) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
         links.set(key, link)
       }
     }
