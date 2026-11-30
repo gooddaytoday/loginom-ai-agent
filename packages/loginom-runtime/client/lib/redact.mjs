@@ -5,15 +5,12 @@ const usageCounters = new Set(['input_tokens', 'output_tokens', 'prompt_tokens',
   'cache_read_tokens', 'cache_write_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'cached_tokens', 'reasoning_tokens']);
 const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
 const quotedBoundary = String.raw`(?=[^\S\r\n]*(?:[;\r\n]|$))`;
-const driverPassword = [
-  String.raw`(\bpwd\b["']?[^\S\r\n]*[:=]|(?<![?&#])\bpassword\b["']?[^\S\r\n]*=)[^\S\r\n]*`,
-  String.raw`(?:\{(?:[^}]|}})*(?:}(?!})|$)`,
-  String.raw`|"(?:[^"]|"")*"(?!")` + quotedBoundary,
-  String.raw`|'(?:[^']|'')*'(?!')` + quotedBoundary,
-  String.raw`|"(?:\\[^\r\n]|""|[^"\\\r\n])*"(?!")` + quotedBoundary,
-  String.raw`|'(?:\\[^\r\n]|''|[^'\\\r\n])*'(?!')` + quotedBoundary,
-  String.raw`|["'][\s\S]*$|[^;\r\n]*)`,
-].join('');
+const driverAssignment = String.raw`(\bpwd\b["']?[^\S\r\n]*[:=]|(?<![?&#])\bpassword\b["']?[^\S\r\n]*=)[^\S\r\n]*`;
+const quotedDriverValues = [
+  new RegExp(String.raw`(?:"(?:[^"]|"")*"(?!")|'(?:[^']|'')*'(?!'))` + quotedBoundary, 'y'),
+  new RegExp(String.raw`(?:"(?:\\[^\r\n]|""|[^"\\\r\n])*"(?!")|'(?:\\[^\r\n]|''|[^'\\\r\n])*'(?!'))` + quotedBoundary, 'y'),
+];
+const otherDriverValue = /\{(?:[^}]|}})*(?:}(?!})|$)|[^;\r\n]*/y;
 
 const oauthField = (value, key) => /^(?:access|refresh)$/i.test(key) &&
   (value.type === 'oauth' || ('access' in value && 'refresh' in value));
@@ -36,18 +33,38 @@ const fields = [
   /\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|api[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/,
 ];
 const bareQuery = /[?&][\w%.-]+=[^\s<>"'`]+/;
-const driverFieldPattern = new RegExp([fields[0].source, driverPassword].join('|'), 'gi');
-const logDriverFieldPattern = new RegExp([fields[0].source, bareQuery.source, driverPassword].join('|'), 'gi');
+const driverFieldPattern = new RegExp([fields[0].source, driverAssignment].join('|'), 'gi');
+const logDriverFieldPattern = new RegExp([fields[0].source, bareQuery.source, driverAssignment].join('|'), 'gi');
 const fieldPattern = new RegExp(fields.map(field => field.source).join('|'), 'gi');
 const logFieldPattern = new RegExp([fields[0], bareQuery, ...fields.slice(1)].map(field => field.source).join('|'), 'gi');
+
+function redactDriverPasswords(raw, logQueries) {
+  const search = logQueries ? logDriverFieldPattern : driverFieldPattern;
+  search.lastIndex = 0;
+  let output = '', copiedUntil = 0, match;
+  while ((match = search.exec(raw))) {
+    const assignment = match[1];
+    if (!assignment) continue;
+    const start = search.lastIndex;
+    const quoted = raw[start] === '"' || raw[start] === "'";
+    let longestEnd = -1;
+    for (const parser of quoted ? quotedDriverValues : [otherDriverValue]) {
+      parser.lastIndex = start;
+      if (parser.test(raw)) longestEnd = Math.max(longestEnd, parser.lastIndex);
+    }
+    search.lastIndex = longestEnd < 0 ? raw.length : longestEnd;
+    output += raw.slice(copiedUntil, match.index) + (/^pwd\b/i.test(assignment) ? marker : assignment + ' ' + marker);
+    copiedUntil = search.lastIndex;
+  }
+  return output + raw.slice(copiedUntil);
+}
 
 export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false} = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   function text(raw) {
-    let value = raw.replace(logQueries ? logDriverFieldPattern : driverFieldPattern, (part, assignment) =>
-      !assignment ? part : /^pwd\b/i.test(assignment) ? marker : assignment + ' ' + marker);
+    let value = redactDriverPasswords(raw, logQueries);
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
         value = value.replaceAll(variant, marker);
@@ -77,10 +94,10 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       return '[сообщение скрыто]';
     return text(raw)
       .replace(/\b[a-z][a-z0-9+.-]*(?::\/\/|%3a%2f%2f)[^\s<>"'`]+/gi,'[URL скрыт]')
-      .replace(/(["'`])(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n]*?\1/gi,'$1[путь скрыт]$1')
-      .replace(/«(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n»]*»/gi,'«[путь скрыт]»')
-      .replace(/“(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n”]*”/gi,'“[путь скрыт]”')
-      .replace(/(^|[\s'"`«“(=:\[])(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n<>"`»”|;\]]+/gi,'$1[путь скрыт]')
+      .replace(/(["'`])(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n]*\1(?=$|[\s,;.:)\]}])/gi,'$1[путь скрыт]$1')
+      .replace(/«(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n]*»(?=$|[\s,;.:)\]}])/gi,'«[путь скрыт]»')
+      .replace(/“(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n]*”(?=$|[\s,;.:)\]}])/gi,'“[путь скрыт]”')
+      .replace(/(^|[\s'"`«“(=:\[])(?:[a-z]:[\\/]|\\\\|~?\/)[^\r\n]*/gi,'$1[путь скрыт]')
       .replace(/\b(?:token|secret|sessionid|signature)\b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}&]+)/gi,'[секрет скрыт]')
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[секрет скрыт]')
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'')

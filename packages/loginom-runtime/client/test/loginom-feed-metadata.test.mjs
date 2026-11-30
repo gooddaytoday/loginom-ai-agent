@@ -4,7 +4,7 @@ import test from 'node:test';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata, loginomSaveMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
-import {driverPasswordCases} from './support/driver-password-cases.mjs';
+import {nativeErrorRedactionCases} from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
@@ -257,7 +257,7 @@ for (const [message, expected] of [
   assert.equal(metadata.error.node, undefined);
 });
 
-for (const [label, message, expected] of driverPasswordCases) test('v1 redacts driver password: '+label, () => {
+for (const [label, message, expected] of nativeErrorRedactionCases) test('v1 redacts native diagnostic: '+label, () => {
   const tool = 'dock_node_wait';
   const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
   const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
