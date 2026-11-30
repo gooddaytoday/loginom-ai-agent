@@ -578,7 +578,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     })
     await ctx.session.hook("fork", (event) => binding.fork(event.sessionID))
 
-    await registerPackageSchema(ctx, files)
+    await registerPackageSchema(ctx, files, ownsSession)
     await ctx.rpc.register(runner, {
       start: async (value) => {
         // The RPC host validates the call against the JSON Schema above before the handler runs.

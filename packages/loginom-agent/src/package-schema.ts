@@ -61,13 +61,17 @@ export async function rememberSavedPackage(
 export async function registerPackageSchema(
   ctx: Pick<Plugin.Context, "location" | "rpc" | "session" | "storage">,
   files: Pick<Awaited<ReturnType<typeof localFiles>>, "attachedPackage" | "checkPackagePath">,
+  ownsSession: (sessionID: string) => Promise<boolean>,
 ) {
   await ctx.rpc.register(rpc, {
     async schema(value, { signal }) {
       const input = Schema.decodeUnknownSync(Request)(value)
       const owns = async () => {
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
-        return session?.location.directory === ctx.location.directory && session.projectID === ctx.location.project.id
+        return (
+          session?.projectID === ctx.location.project.id &&
+          (await ownsSession(input.sessionID).catch(() => false))
+        )
       }
       if (!(await owns())) return { snapshot: null }
       signal.throwIfAborted()
