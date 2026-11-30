@@ -89,3 +89,18 @@ test("the Loginom window snapshot shows only the active workflow", async ({ page
   await expect(page.getByText("Содержимое видно после сохранения пакета", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Войти в подмодель" })).toHaveCount(0)
 })
+
+test("selecting a node on a short phone brings its details into view", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 560 })
+  await openLoginomSchemaConversation(page, "saved")
+  await page.getByRole("button", { name: "Показать на схеме" }).click()
+  const initialDetails = page.getByRole("heading", { name: "Фильтр продаж" })
+  await expect(initialDetails).toBeVisible()
+  await expect(initialDetails).not.toBeInViewport()
+  const graph = page.getByRole("region", { name: "Схема пакета", exact: true })
+
+  await graph.getByRole("button", { name: "CSV продаж" }).click()
+  await expect(page.getByRole("heading", { name: "CSV продаж" })).toBeInViewport({ ratio: 1 })
+  await expect(page.getByText("Имя файла/URL", { exact: true })).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: testInfo.outputPath("loginom-schema-390-inspector.png") })
+})

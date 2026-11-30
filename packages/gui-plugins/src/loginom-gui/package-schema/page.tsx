@@ -1,12 +1,13 @@
+import type { Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
 import type { Node, Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, nativePortKey, type Diagram } from "./graph"
-import type en from "../i18n/en"
+import type definition from "../index"
 import type { Event, State } from "./machine"
 
-type Translate = (key: keyof typeof en, args?: { number: number }) => string
+type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
 
 type Ready = Extract<State, { status: "ready" }>
 
@@ -157,6 +158,8 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
 }
 
 function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t: Translate }) {
+  let details: HTMLDivElement | undefined
+
   const snapshot = () => props.state.snapshot
 
   const savedSnapshot = () => {
@@ -369,7 +372,10 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                         aria-label={title}
                         aria-pressed={props.state.selected === index}
                         style={style}
-                        onClick={() => props.dispatch({ type: "select", index })}
+                        onClick={() => {
+                          props.dispatch({ type: "select", index })
+                          queueMicrotask(() => details?.scrollIntoView({ block: "nearest", inline: "nearest" }))
+                        }}
                       >
                         {content}
                       </button>
@@ -391,7 +397,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
           </p>
         )}
       </Show>
-      <div class="loginom-schema-section">
+      <div class="loginom-schema-section" ref={details}>
         <Show when={selection() && diagram()} fallback={props.t("select")}>
           {(current) => <NodeDetails diagram={current()} index={props.state.selected ?? -1} t={props.t} />}
         </Show>
