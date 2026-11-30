@@ -11,10 +11,12 @@ import {
   InstructionsDefinition,
   instructionsBytes,
   instructionsMaxBytes,
+  TerminalPolicyRpc,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
@@ -53,6 +55,7 @@ import {
   refusalMetadata,
   settle,
   table,
+  terminalClosedText,
   withDefaults,
   type Kind,
 } from "./permissions"
@@ -153,8 +156,9 @@ const marker = "loginom.permission.probe"
 // «Разрешать в этом разговоре» (B2.6a): the answer to one open request that also allows its kind for the rest of the
 // session. The button is stage C.
 const permission = {
-  id: "loginom.permission",
+  ...TerminalPolicyRpc,
   methods: {
+    ...TerminalPolicyRpc.methods,
     conversation: {
       input: {
         type: "object",
@@ -169,12 +173,11 @@ const permission = {
       },
     },
   },
-  events: {},
 } as const
 
 export const pluginID = "loginom.product"
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+export default (ownsSession: (sessionID: string) => Promise<boolean>, profileDirectory: string) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
     const readInstructions = async () => {
@@ -325,6 +328,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     // cannot express. It is registered before `localFiles`, whose rules-only check then still turns a remaining `ask`
     // into `allow`. Conversation grants are memory only, keyed by the exact session ID, like access grants: a restart
     // asks again, and a subagent's or a fork's session holds none.
+    const terminalDisabled = (await NetworkMode.read(profileDirectory)) === "device"
     const subagents = new Set<string>()
     const conversation = new Map<string, Set<Kind>>()
     // The product's own directories outside the project, which the agent reads without the «outside the project»
@@ -379,6 +383,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (terminalDisabled && event.action === "shell" && event.effect !== "deny") {
+        event.effect = "deny"
+        event.message = terminalClosedText
+        return
+      }
       if (event.metadata?.[marker] === probe) {
         // The policy's deny arrives from OpenCode's hook, which runs before this one (B2.6c).
         if (event.effect !== "deny") event.effect = "allow"
@@ -486,6 +495,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
+      if (terminalDisabled) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -692,6 +702,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(permission, {
+      terminalPolicy: async () => ({ disabled: terminalDisabled }),
       conversation: async (value, call) => {
         const input = value as { sessionID: string; requestID: string }
         const request = await ctx.permission.get(input)

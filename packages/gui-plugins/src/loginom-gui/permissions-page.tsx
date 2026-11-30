@@ -1,3 +1,4 @@
+import { TerminalPolicyRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { permissionDefaults, permissionKinds, type Kind } from "@loginom-ai-agent/product/permissions"
 import { createKeyed, usePlugin, type SettingsPage } from "@opencode/plugin/gui"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from "solid-js"
@@ -59,7 +60,13 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
         })
 
       const entries = await target.client.config.get({ location }, { signal })
-      dispatch({ type: "loaded", attempt: next.attempt, entries })
+
+      const terminalDisabled =
+        next.type === "saving"
+          ? next.settings.terminalDisabled
+          : (await target.client.rpc(TerminalPolicyRpc).terminalPolicy({}, { location, signal })).disabled
+
+      dispatch({ type: "loaded", attempt: next.attempt, entries, terminalDisabled })
     } catch {
       dispatch({ type: "failed", attempt: next.attempt })
     }
@@ -71,6 +78,8 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
   const current = (kind: Kind) => permissionView(state(), kind).value
   const label = (effect: ReturnType<typeof current>) => ctx.t(`permission_${effect}`)
   const disabled = () => state().type !== "ready"
+
+  const terminal = createMemo(() => permissionView(state(), "terminal"))
   const descriptionPrefix = createUniqueId()
 
   const description = (kind: Kind) =>
@@ -177,14 +186,17 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
           </For>
         </ui.SettingsSection>
         <ui.SettingsSection title={ctx.t("permission_terminal")}>
-          <ui.SettingsRow title={ctx.t("permissionTerminalToggle")} description={ctx.t("permission_terminal_hint")}>
+          <ui.SettingsRow
+            title={ctx.t("permissionTerminalToggle")}
+            description={terminal().disabled ? undefined : ctx.t("permission_terminal_hint")}
+          >
             <div class="flex min-w-0 flex-col items-start gap-1 [&>[data-component=switch]]:flex-col-reverse [&>[data-component=switch]]:items-start">
               <ui.Switch
                 label={ctx.t("permissionTerminalToggle")}
-                description={description("terminal")}
+                description={terminal().disabled ? ctx.t("permissionTerminalClosedNetwork") : description("terminal")}
                 hideLabel
-                disabled={disabled()}
-                checked={current("terminal") === "ask"}
+                disabled={disabled() || terminal().disabled}
+                checked={terminal().value === "ask"}
                 onChange={(checked) =>
                   dispatch({ type: "save", selected: [{ kind: "terminal", effect: checked ? "ask" : "deny" }] })
                 }

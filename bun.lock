@@ -680,6 +680,9 @@
     "packages/product": {
       "name": "@loginom-ai-agent/product",
       "version": "0.1.0",
+      "dependencies": {
+        "jsonc-parser": "3.3.1",
+      },
       "devDependencies": {
         "@tsconfig/node22": "catalog:",
         "@types/bun": "catalog:",

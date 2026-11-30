@@ -15,6 +15,7 @@ import createLoginomAgent, {
 } from "@loginom-ai-agent/loginom-agent"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
@@ -64,13 +65,14 @@ export const plugins: readonly InternalPlugin[] = [
       Effect.gen(function* () {
         const sessions = yield* Session.Service
         const formatter = yield* Formatter.Service
+        const global = yield* Global.Service
         const dashboard = Dashboard.latch(ctx.location.directory)
         yield* formatter.transform((editor) => {
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
-        const product = createLoginomAgent((id) =>
+        const ownsSession = (id: string) =>
           Effect.runPromise(
             decodeSessionID(id).pipe(
               Effect.flatMap(sessions.get),
@@ -79,8 +81,8 @@ export const plugins: readonly InternalPlugin[] = [
               ),
               Effect.orElseSucceed(() => false),
             ),
-          ),
-        )
+          )
+        const product = createLoginomAgent(ownsSession, global.config)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service
