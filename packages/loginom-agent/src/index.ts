@@ -173,6 +173,14 @@ const permission = {
 
 export const pluginID = "loginom.product"
 
+export function usesSessionRpcLocation(rpcID: string, method: string) {
+  return (
+    (rpcID === packageStateRpc.id && method === "snapshot") ||
+    (rpcID === packageAccessRpc.id && method === "recheck") ||
+    (rpcID === work.id && method === "busy")
+  )
+}
+
 export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {

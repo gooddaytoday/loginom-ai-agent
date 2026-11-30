@@ -62,7 +62,7 @@ export function registerWindowRpc(ctx: Pick<Plugin.Context, "location" | "sessio
             call.error("invalid_session", "The conversation is unavailable in this location", {}),
           )
         const result = yield* Effect.promise(() =>
-          ServiceHost.windowRequest("window.place", { sessionID: input.sessionID, bounds: input.bounds, generation: input.generation }),
+          ServiceHost.windowRequest("window.place", { sessionID: input.sessionID, bounds: input.bounds, identity: input.identity }),
         )
         return Schema.is(PlacementStatus)(result) ? result : "no-window"
       }),
@@ -74,7 +74,7 @@ export function registerWindowRpc(ctx: Pick<Plugin.Context, "location" | "sessio
           return yield* Effect.fail(
             call.error("invalid_session", "The conversation is unavailable in this location", {}),
           )
-        return yield* Effect.promise(() => showWindow({ sessionID: input.sessionID, generation: input.generation }))
+        return yield* Effect.promise(() => showWindow({ sessionID: input.sessionID, identity: input.identity }))
       }),
   })
 }

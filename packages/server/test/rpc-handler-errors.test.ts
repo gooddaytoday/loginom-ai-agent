@@ -32,10 +32,9 @@ const Broken = Rpc.define({
   events: {},
 })
 
-it.live("a conversation-scoped RPC uses the workspace owning the conversation", () =>
+it.live("the Loginom session header does not route third-party RPCs to a workspace", () =>
   Effect.gen(function* () {
     const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
-    const foreign = AbsolutePath.make((yield* tmpdirScoped()).path)
     const workspaceID = WorkspaceID.create()
     const location = Location.Ref.make({ directory, workspaceID })
     const routes = yield* serveRoutes({ models: { fetch: false }, fs: { filewatcher: false } })
@@ -72,10 +71,9 @@ it.live("a conversation-scoped RPC uses the workspace owning the conversation", 
       })
 
     expect(yield* read(directory)).toEqual({ status: 200, body: { output: null } })
-    expect(yield* read(directory, session.id)).toEqual({ status: 200, body: { output: workspaceID } })
-    expect(yield* read(directory, session.id, workspaceID)).toEqual({ status: 200, body: { output: workspaceID } })
-    expect(yield* read(directory, session.id, WorkspaceID.create())).toMatchObject({ status: 400 })
-    expect(yield* read(foreign, session.id)).toMatchObject({ status: 400 })
+    expect(yield* read(directory, session.id)).toEqual({ status: 200, body: { output: null } })
+    expect(yield* read(directory, session.id, workspaceID)).toEqual({ status: 200, body: { output: null } })
+    expect(yield* read(directory, session.id, WorkspaceID.create())).toEqual({ status: 200, body: { output: null } })
   }),
 )
 

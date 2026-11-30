@@ -261,6 +261,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     environment: {},
   })
   try {
+    expect(runtime.ready).toMatchObject({ windowOpenedAt: expect.any(Number) })
     const windowBounds = { x: 1200, y: 0, width: 800, height: 900 }
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),

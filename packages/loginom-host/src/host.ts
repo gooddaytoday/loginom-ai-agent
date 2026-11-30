@@ -26,6 +26,7 @@ import { decodeBusy } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
+import type { WindowIdentity } from "./window-identity"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
 export async function verifyInstallationResources(options: {
@@ -761,14 +762,18 @@ export async function createLoginomHost(options: {
   async function windowRequest(target: WindowChat, operation: "placeWindow" | "showWindow", bounds?: WindowBounds) {
     if (options.headless) return "no-window"
     const { generation } = await service.api.status()
-    if (target.generation !== undefined && target.generation !== generation) return "no-window"
+    const identity = target.identity
+    if (identity && identity.generation !== generation) return "no-window"
     const current = generations.get(generation)
     const chat = createHash("sha256").update(target.sessionID).digest("hex")
     const child = current?.children.get(chat)
     if (!child || stale.has(chat) || lost.has(chat)) return "no-window"
     const runtime = await Promise.race([child.catch(() => undefined), setTimeout(250, "starting" as const, { ref: false })])
+    if (identity && (await service.api.status()).generation !== generation) return "no-window"
     if (current?.children.get(chat) !== child || stale.has(chat) || lost.has(chat) || !runtime) return "no-window"
-    if (runtime === "starting") return runtime
+    if (runtime === "starting") return identity ? "no-window" : runtime
+    if (identity && (!("windowOpenedAt" in runtime.ready) || runtime.ready.windowOpenedAt !== identity.openedAt))
+      return "no-window"
     return runtime.request(operation, bounds, 2700).catch(() => operation === "placeWindow" ? "layout-unavailable" : "manual")
   }
 
@@ -1102,8 +1107,8 @@ export async function createLoginomHost(options: {
     placeWindow(input: WindowPlacement) {
       return windowRequest(input, "placeWindow", input.bounds)
     },
-    showWindow(sessionID: string, generation?: number) {
-      return windowRequest({ sessionID, generation }, "showWindow")
+    showWindow(sessionID: string, identity?: WindowIdentity) {
+      return windowRequest({ sessionID, identity }, "showWindow")
     },
     checkStepState,
     async workState(generation: number, chat: string) {

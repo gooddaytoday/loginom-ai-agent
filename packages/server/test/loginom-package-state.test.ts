@@ -102,6 +102,11 @@ it.live("serves package state only for a conversation in the requested Location"
       const target = { sessionID: workspaceSession.id }
       const read = () => client.rpc(packageStateRpc).snapshot(target, requests)
       expect(await read()).toEqual(snapshot)
+      await expect(client.rpc(packageStateRpc).snapshot({ sessionID: foreignWorkspaceSession.id }, requests))
+        .rejects.toMatchObject({ type: "rpc.invalid_input" })
+      const wrongWorkspace = { ...requests, location: { directory, workspaceID: otherWorkspace.workspaceID } }
+      await expect(client.rpc(packageStateRpc).snapshot(target, wrongWorkspace))
+        .rejects.toMatchObject({ type: "rpc.invalid_input" })
 
       response = {
         ...snapshot,

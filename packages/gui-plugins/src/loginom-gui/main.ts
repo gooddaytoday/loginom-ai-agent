@@ -172,15 +172,16 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
       else tracked.set(window.id, session === false ? false : chatKey(session))
     },
     show(input, caller): typeof WindowFeedback.Type | Promise<typeof WindowFeedback.Type> {
-      const { sessionID, location, generation } = input
-      const request = { sessionID, location, generation }
+      const { sessionID, location, identity } = input
+      if (input.fromSessionID !== undefined && !identity) return { focus: "no-window" }
+      const request = { sessionID, location, identity }
       const endpoint = ctx.serverEndpoints.get("sidecar")
       const window = ctx.windows.get(caller.window)
       const chat = chatKey(input.fromSessionID ?? sessionID)
 
       if (!endpoint?.sameMachine || !window || tracked.get(window.id) !== chat) return { focus: "no-window" }
       const pending = showing.get(window)
-      const target = JSON.stringify([sessionID, location.directory, location.workspaceID, generation])
+      const target = JSON.stringify([sessionID, location.directory, location.workspaceID, identity])
 
       if (pending) return pending.target === target ? pending.result : { focus: "manual" }
 

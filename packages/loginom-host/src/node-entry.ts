@@ -164,7 +164,7 @@ async function dispatch(message: unknown) {
     }
     if (message.method === "window.show") {
       const target = Schema.decodeUnknownSync(WindowChat)(input)
-      reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.generation) })
+      reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.identity) })
       return
     }
     if (message.method === "dashboard.read") {

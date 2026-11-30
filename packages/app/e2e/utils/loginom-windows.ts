@@ -1,9 +1,11 @@
 import type { Page } from "@playwright/test"
 import type { OpenCodeEvent } from "@opencode/client/promise"
+import { Predicate } from "effect"
 import { pageMessagesFrom, seed, SERVER, sessionHref, T0 } from "./app"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
 const path = "/demo/Продажи.lgp"
+const peerPath = "/demo/Импорт.lgp"
 const currentWindow = {
   sessionID: fixture.targetID,
   generation: 7,
@@ -18,16 +20,27 @@ const otherWindow = {
   state: "minimized",
 }
 
-export async function openLoginomWindowFixture(page: Page, messageCount = 1) {
+export async function openLoginomWindowFixture(
+  page: Page,
+  messageCount = 1,
+  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number } = {},
+) {
   let open = true
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
-  let windows = [currentWindow, otherWindow]
+  let windows = [
+    currentWindow,
+    options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
+  ]
   let busy = false
+  let busyUnavailable = false
   let unavailable = false
+  let peerStale = false
   let sequence = 0
   const snapshotRequests: { directory: string | null; body: unknown }[] = []
+  const peerSnapshotRequests: typeof snapshotRequests = []
+  const accessRequests: unknown[] = []
   await seed(page, { locale: "ru", theme: { id: "oc-2", scheme: "light" } })
 
   const server = await mockStressTimeline(page, {
@@ -55,6 +68,23 @@ export async function openLoginomWindowFixture(page: Page, messageCount = 1) {
     }),
     onRpc({ rpcID, method, directory, body }) {
       if (rpcID === "loginom.package-state" && method === "snapshot") {
+        if (
+          Predicate.hasProperty(body, "input") &&
+          Predicate.hasProperty(body.input, "sessionID") &&
+          body.input.sessionID === fixture.sourceID
+        ) {
+          peerSnapshotRequests.push({ directory, body })
+          return {
+            output: {
+              open: true,
+              path: peerPath,
+              modified: false,
+              modifiedDetectedAt: null,
+              lastSave: null,
+              staleForSeconds: peerStale ? 10 : null,
+            },
+          }
+        }
         snapshotRequests.push({ directory, body })
         return unavailable
           ? {
@@ -72,16 +102,22 @@ export async function openLoginomWindowFixture(page: Page, messageCount = 1) {
             }
       }
       if (rpcID === "loginom.work" && method === "busy")
-        return {
-          output: {
-            busy: busy
-              ? { version: 1, windowId: "a9792315-63e8-4a69-b674-c0581366ed02", operationId: "edit", active: true }
-              : null,
-          },
-        }
-      if (rpcID === "loginom.package-access" && method === "recheck")
+        return busyUnavailable
+          ? { unavailable: true }
+          : {
+              output: {
+                busy: busy
+                  ? { version: 1, windowId: "a9792315-63e8-4a69-b674-c0581366ed02", operationId: "edit", active: true }
+                  : null,
+              },
+            }
+      if (rpcID === "loginom.package-access" && method === "recheck") {
+        accessRequests.push(body)
+        if (accessRequests.length <= (options.accessFailures ?? 0))
+          return { output: { packagePath: path, kind: "unavailable" } }
         return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
-      if (rpcID === "loginom.windows" && method === "list") return { output: windows }
+      }
+      if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
     },
   })
 
@@ -103,6 +139,8 @@ export async function openLoginomWindowFixture(page: Page, messageCount = 1) {
 
   return {
     snapshotRequests,
+    peerSnapshotRequests,
+    accessRequests,
     showRequest: () => page.getByLabel("Loginom actions").textContent(),
     save() {
       modified = false
@@ -112,11 +150,18 @@ export async function openLoginomWindowFixture(page: Page, messageCount = 1) {
     setBusy() {
       busy = true
     },
+    setBusyUnavailable(value: boolean) {
+      busyUnavailable = value
+    },
+    async stalePeer() {
+      peerStale = true
+      await notify()
+    },
     setUnavailable(value: boolean) {
       unavailable = value
     },
     replaceOther() {
-      windows = [currentWindow, { ...otherWindow, generation: 8 }]
+      windows = [currentWindow, { ...otherWindow, openedAt: T0 + 1 }]
     },
     async closePackage() {
       open = false

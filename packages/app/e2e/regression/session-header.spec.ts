@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { REMOTE_SERVER, seed, sessionHref } from "../utils/app"
+import { REMOTE_SERVER, seed, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu } from "../utils/timeline"
@@ -894,9 +894,9 @@ for (const width of [1280, 390]) {
   test(`Loginom package state and window menu at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await page.clock.install()
-    const loginom = await openLoginomWindowFixture(page)
+    const loginom = await openLoginomWindowFixture(page, 1, { accessFailures: 1 })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
-    await expect(row).toBeInViewport()
+    await expect(row).toBeInViewport({ timeout: 30_000 })
     await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
     await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
@@ -912,13 +912,20 @@ for (const width of [1280, 390]) {
     await expect(row.getByText("не сохранено", { exact: true })).toHaveCount(0)
     await expect(row.getByText(/Сохранение подтверждено: .+/)).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
+    expect(loginom.accessRequests).toEqual([
+      { input: { sessionID: fixture.targetID, packagePath: "/demo/Продажи.lgp" } },
+      { input: { sessionID: fixture.targetID, packagePath: "/demo/Продажи.lgp" } },
+    ])
 
     loginom.setBusy()
     await expect(row.getByText("Агент работает в окне", { exact: true })).toBeVisible()
+    loginom.setBusyUnavailable(true)
     loginom.setUnavailable(true)
     await expect(row.getByText(/данные устарели/)).toBeVisible()
     await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toHaveCount(0)
+    await expect(row.getByText("Агент работает в окне", { exact: true })).toBeVisible()
+    loginom.setBusyUnavailable(false)
     loginom.setUnavailable(false)
     await expect(row.getByText(/данные устарели/)).toHaveCount(0)
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
@@ -945,7 +952,7 @@ for (const width of [1280, 390]) {
     expect(JSON.parse((await loginom.showRequest()) ?? "")).toEqual({
       sessionID: fixture.sourceID,
       location: { directory: fixture.directory },
-      generation: 7,
+      identity: { generation: 7, openedAt: T0 },
       fromSessionID: fixture.targetID,
     })
 
@@ -955,7 +962,7 @@ for (const width of [1280, 390]) {
     await other.click()
     await expect(page.getByText("Для этого разговора пока нет окна Loginom.", { exact: true })).toBeVisible()
     await expect(menu).toBeHidden()
-    expect(JSON.parse((await loginom.showRequest()) ?? "").generation).toBe(7)
+    expect(JSON.parse((await loginom.showRequest()) ?? "").identity).toEqual({ generation: 7, openedAt: T0 })
     await trigger.press("Enter")
     await expect(menu).toBeVisible()
     await loginom.closePackage()
@@ -976,6 +983,40 @@ for (const width of [1280, 390]) {
     }
   })
 }
+
+test("Loginom package state leaves the menu hidden without the windows RPC", async ({ page }) => {
+  await page.clock.install()
+  const reply = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/rpc/loginom.windows/list",
+  )
+  const loginom = await openLoginomWindowFixture(page, 1, { noWindowList: true, accessFailures: 10 })
+  expect((await reply).ok()).toBe(false)
+  await expect(page.getByRole("status", { name: "Рабочий пакет" }).getByText("Продажи.lgp", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Loginom", exact: true })).toHaveCount(0)
+  await expect.poll(() => loginom.accessRequests.length).toBe(3)
+  await page.clock.fastForward(10_000)
+  expect(loginom.accessRequests).toHaveLength(3)
+})
+
+test("Loginom package state reads the other window's save status only from its fresh snapshot", async ({ page }) => {
+  const loginom = await openLoginomWindowFixture(page, 1, { peerPackage: true })
+  const trigger = page.getByRole("button", { name: "Loginom", exact: true })
+  await expect(trigger).toBeVisible()
+  expect(loginom.peerSnapshotRequests).toHaveLength(0)
+  await trigger.click()
+  const other = page.getByRole("menuitem", { name: /Проверка импорта.*Показать окно/ })
+  await expect(other).toContainText("Импорт.lgp")
+  await expect(other).toContainText("сохранено")
+  expect(loginom.peerSnapshotRequests[0]).toEqual({
+    directory: fixture.directory,
+    body: { input: { sessionID: fixture.sourceID } },
+  })
+
+  await loginom.stalePeer()
+  await expect.poll(() => loginom.peerSnapshotRequests.length).toBeGreaterThan(1)
+  await expect(other).toContainText("состояние сохранения неизвестно")
+  await expect(other).not.toContainText("сохранено")
+})
 
 test("Loginom package state stays in the header at the newest message of a long conversation", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })

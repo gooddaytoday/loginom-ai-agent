@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import { readFile } from "node:fs/promises"
 import { request } from "node:http"
 import { join } from "node:path"
+import { WindowIdentity } from "./window-identity"
 
 export const WindowBounds = Schema.Struct({
   x: Schema.Int,
@@ -14,7 +15,7 @@ export type WindowBounds = typeof WindowBounds.Type
 const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 export const WindowChat = Schema.Struct({
   sessionID: Session,
-  generation: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  identity: Schema.optionalKey(WindowIdentity),
 })
 export type WindowChat = typeof WindowChat.Type
 export const WindowPlacement = Schema.Struct({ ...WindowChat.fields, bounds: WindowBounds })

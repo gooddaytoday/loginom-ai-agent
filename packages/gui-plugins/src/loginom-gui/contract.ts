@@ -1,3 +1,4 @@
+import { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
 import { Contract, Ipc } from "@opencode/plugin/gui"
 import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
@@ -35,7 +36,7 @@ const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(25
 export const WindowTarget = Schema.Struct({
   sessionID: Session,
   location: Location.Ref,
-  generation: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  identity: Schema.optionalKey(WindowIdentity),
 })
 
 export const Focus = Schema.Literals(["focused", "no-window", "starting", "taskbar", "manual", "workspace-unavailable"])

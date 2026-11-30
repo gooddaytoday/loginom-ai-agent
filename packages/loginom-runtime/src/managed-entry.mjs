@@ -255,6 +255,7 @@ async function handle(message) {
       // Connection validation and package listing do not load the executor.
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
+      let openedAt
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onWindowPage: async (page) => {
           state.windowPage = page
@@ -262,6 +263,7 @@ async function handle(message) {
             state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
         },
         onContextCreated: context => {
+          openedAt = Date.now()
           state.browser = context
           observeLoginomReplies(context, new URL(input.connection.url).origin, () => {
             state.lastLoginomReplyAt = Date.now()
@@ -355,6 +357,7 @@ async function handle(message) {
           protocol: 1,
           generation: input.generation,
           chat: input.chat,
+          windowOpenedAt: !login.headless && state.windowPage ? openedAt : undefined,
           manifestHash: resources.manifestHash,
           browserHash: resources.browserHash,
           clientRevision: session.metadata.clientRevision,

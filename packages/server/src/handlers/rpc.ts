@@ -1,9 +1,10 @@
 import { Instance } from "@opencode/core/instance/service"
 import { LocationServiceMap } from "@opencode/core/location-services"
+import { PluginProduct } from "@opencode/core/plugin/product"
 import { Rpc } from "@opencode/core/rpc"
 import { Session } from "@opencode/core/session"
 import { RpcError, RpcInternalError } from "@opencode/protocol/errors"
-import { Effect } from "effect"
+import { Effect, Predicate } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { locationErrors, requestRef, sessionInfo } from "../location"
@@ -36,12 +37,14 @@ export const RpcHandler = HttpApiBuilder.group(Api, "server.rpc", (handlers) =>
         ),
       )
       const sessionID = request.headers["x-opencode-session"]
-      if (sessionID === undefined) return call
+      if (sessionID === undefined || !PluginProduct.usesSessionRpcLocation(params.rpcID, params.method)) return call
 
       const invalid = new RpcError({
         type: "rpc.invalid_input",
         message: "The conversation is unavailable in this location",
       })
+      if (!Predicate.hasProperty(payload.input, "sessionID") || payload.input.sessionID !== sessionID)
+        return Effect.fail(invalid)
       return Effect.gen(function* () {
         const ref = LocationServiceMap.canonical(requestRef(request))
         const session = yield* sessionInfo(sessions, sessionID).pipe(Effect.mapError(() => invalid))

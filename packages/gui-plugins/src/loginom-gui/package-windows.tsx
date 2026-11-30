@@ -7,7 +7,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { getFilename } from "@opencode/util/path"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { batch, createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import type definition from "./index"
@@ -21,6 +21,7 @@ const decodeBusy = Schema.decodeUnknownSync(BusySnapshot)
 const decodeAccess = Schema.decodeUnknownSync(PackageAccess)
 const decodeWindows = Schema.decodeUnknownSync(WindowList)
 const pollDelay = 2_000
+const accessRetryDelays = [0, 2_000, 4_000]
 
 function observe(session: MountedSession) {
   const lifetime = new AbortController()
@@ -34,9 +35,9 @@ function observe(session: MountedSession) {
   const [state, setState] = createSignal(initial)
   const [busy, setBusy] = createSignal(false)
   const target = { sessionID: session.id }
-  const request = (signal: AbortSignal) => ({
-    location: session.location,
-    headers: { "x-opencode-session": session.id },
+  const request = (signal: AbortSignal, sessionID = session.id, location = session.location) => ({
+    location,
+    headers: { "x-opencode-session": sessionID },
     signal: AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(8_000)]),
   })
 
@@ -46,9 +47,35 @@ function observe(session: MountedSession) {
   }
   const access = createLatest(freshPath, async (packagePath, signal) => {
     const input = { ...target, packagePath }
-    if (!session.location || !Schema.is(PackageRecheck)(input)) return
-    return session.server.client.rpc(packageAccessRpc).recheck(input, request(signal)).then(decodeAccess)
+    if (!Schema.is(PackageRecheck)(input)) return
+
+    for (const delay of accessRetryDelays) {
+      if (delay) await Effect.runPromise(Effect.sleep(delay), { signal })
+      if (signal.aborted || lifetime.signal.aborted || !session.location || freshPath() !== packagePath) return
+
+      const result = await session.server.client
+        .rpc(packageAccessRpc)
+        .recheck(input, request(signal))
+        .then(decodeAccess)
+        .catch(() => undefined)
+      if (result?.packagePath === packagePath && result.kind !== "unavailable") return result
+    }
   })
+
+  async function locationFor(sessionID: string, signal: AbortSignal) {
+    if (sessionID === session.id) return session.location
+    const cached = session.server.data.session.get(sessionID)
+    return (cached ?? (await session.server.client.session.get({ sessionID }, { signal }).catch(() => undefined)))
+      ?.location
+  }
+
+  function readSnapshot(sessionID: string, options: ReturnType<typeof request>) {
+    return session.server.client
+      .rpc(packageStateRpc)
+      .snapshot({ sessionID }, options)
+      .then(decodeSnapshot)
+      .catch(() => undefined)
+  }
 
   function list(signal: AbortSignal) {
     return session.server.client
@@ -92,18 +119,13 @@ function observe(session: MountedSession) {
     const location = session.location
     if (!location || !session.server.connected) {
       setState((previous) => (previous.type === "loading" ? previous : updatePackage(previous, undefined, Date.now())))
-      setBusy(false)
       return
     }
     const client = session.server.client
 
     const options = request(lifetime.signal)
     const [snapshot, work] = await Promise.all([
-      client
-        .rpc(packageStateRpc)
-        .snapshot(target, options)
-        .then(decodeSnapshot)
-        .catch(() => undefined),
+      readSnapshot(session.id, options),
       client
         .rpc(Work)
         .busy(target, options)
@@ -114,7 +136,7 @@ function observe(session: MountedSession) {
 
     batch(() => {
       setState((previous) => updatePackage(previous, snapshot, Date.now()))
-      setBusy(work?.busy?.active === true)
+      if (work) setBusy(work.busy?.active === true)
     })
   }
 
@@ -139,18 +161,21 @@ function observe(session: MountedSession) {
       )
     },
     windows: () => listed.latest,
+    async peerSaveStatus(window: ListedWindow, signal: AbortSignal) {
+      if (!window.package) return
+      const location = await locationFor(
+        window.sessionID,
+        AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(8_000)]),
+      )
+      if (!location || signal.aborted || lifetime.signal.aborted) return
+
+      const snapshot = await readSnapshot(window.sessionID, request(signal, window.sessionID, location))
+      if (snapshot?.open && snapshot.staleForSeconds === null && snapshot.path === window.package.path)
+        return savedState(snapshot)
+    },
     async targetFor(window: ListedWindow) {
       const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)])
-      const cached = session.server.data.session.get(window.sessionID)
-      const location =
-        window.sessionID === session.id
-          ? session.location
-          : (
-              cached ??
-              (await session.server.client.session
-                .get({ sessionID: window.sessionID }, { signal })
-                .catch(() => undefined))
-            )?.location
+      const location = await locationFor(window.sessionID, signal)
       const input = windowTarget({ id: window.sessionID, pending: false, location })
       if (!input) return
 
@@ -167,7 +192,12 @@ function observe(session: MountedSession) {
         return
       }
 
-      if (!lifetime.signal.aborted) return { ...input, generation: window.generation, fromSessionID: session.id }
+      if (!lifetime.signal.aborted)
+        return {
+          ...input,
+          identity: { generation: window.generation, openedAt: window.openedAt },
+          fromSessionID: session.id,
+        }
     },
     signal: lifetime.signal,
   }
@@ -307,8 +337,12 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                   <Menu.GroupLabel>{ctx.t("windows.heading")}</Menu.GroupLabel>
                   <For each={windows()} fallback={<Menu.Item disabled>{ctx.t("windows.empty")}</Menu.Item>}>
                     {(window) => {
-                      const status = () => {
-                        if (window.sessionID !== input.session.id || !window.package) return
+                      const peer = createLatest(
+                        () => (window.sessionID !== input.session.id && window.package ? current() : undefined),
+                        (observer, signal) => observer.peerSaveStatus(window, signal),
+                      )
+                      const ownSnapshot = () => {
+                        if (!window.package || window.sessionID !== input.session.id) return
                         const value = current()?.state()
                         if (
                           value &&
@@ -316,7 +350,13 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                           value.snapshot.open &&
                           value.snapshot.path === window.package.path
                         )
-                          return value.type === "stale" ? "package.stale" : savedState(value.snapshot)
+                          return value
+                      }
+                      const status = () => {
+                        if (!window.package) return
+                        const own = ownSnapshot()
+                        if (own) return own.type === "stale" ? "package.stale" : savedState(own.snapshot)
+                        return peer.latest ?? "package.unknown"
                       }
 
                       return (
@@ -340,7 +380,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                                   </>
                                 )}
                               </Show>
-                              <Show when={window.sessionID === input.session.id && status() && current()?.readOnly()}>
+                              <Show when={ownSnapshot() && current()?.readOnly()}>
                                 {" · "}
                                 {ctx.t("package.readOnly")}
                               </Show>
