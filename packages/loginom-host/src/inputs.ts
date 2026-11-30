@@ -96,6 +96,7 @@ export function inputStore(root: string) {
           return {
             sourcePath,
             name: inputName(identity, index, file.name),
+            originalName: file.name,
             bytes: file.bytes.length,
             sha256: file.sha256,
             upload: { directory: folder, overwrite: "reject" },

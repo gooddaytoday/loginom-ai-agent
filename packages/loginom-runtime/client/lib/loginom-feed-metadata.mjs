@@ -224,13 +224,14 @@ export function withUploadFeedFields(tool, reply) {
   const serverName = destination.slice(slash + 1);
   // Byte admissions prefix the server filename with their opaque identity.
   const stagedName = isPackage || proof.bytes_source !== 'native_file_store';
-  const name = stagedName ? serverName.replace(/^[a-f0-9]{64}-\d+-/, '') : serverName;
+  const name = typeof proof.source_name === 'string' ? proof.source_name
+    : stagedName ? serverName.replace(/^[a-f0-9]{64}-\d+-/, '') : serverName;
   if (!name) return reply;
   const upload = {operationId, name, folder: destination.slice(0, slash) || '/', destination};
   if (loginomMetadataBytes(upload) > LOGINOM_METADATA_FIELD_MAX_BYTES.upload) return reply;
 
   return {
     ...reply,
-    _meta: {...reply._meta, loginomFields: {...reply._meta?.loginomFields, kind: 'upload', upload}},
+    _meta: {...reply._meta, loginomFields: {...reply._meta?.loginomFields, upload}},
   };
 }

@@ -634,7 +634,6 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             structuredContent: { local_package_upload: receipt },
             _meta: {
               loginomFields: {
-                kind: "upload",
                 upload: { operationId: "package:upload", name: "Демо.lgp", folder: "/user", destination },
               },
             },
@@ -697,8 +696,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     "the data-file delivery permission identifies the granted file and exact destination",
     () =>
       Effect.gen(function* () {
-        const name = "sales.tsv"
-        const destination = `/user/${"a".repeat(64)}-0-${name}`
+        const name = "sales#2025.csv"
+        const destination = `/user/${"a".repeat(64)}-0-sales_2025.csv`
         const args = { artifact_id: "input-artifact", upload_grant_id: "input-grant", operation_id: "delivery" }
         const host = scriptedHost({
           prepared: true,

@@ -111,7 +111,9 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     startSequence: 8,
     confirmedSequence: 9,
   }
+  const upload = { operationId: "delivery:upload", name: "sales#2025.csv", folder: "/user", destination: "/user/sales_2025.csv" }
   const host = {
+    upload,
     evidence: [
       {
         kind: "savedFileRead",
@@ -121,7 +123,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
         file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
       },
     ],
-    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "unknown" },
+    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
     packageVariables: {
       source: "saved",
       definitionsCoverage: "complete",
@@ -134,13 +136,13 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
   } as const
   const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
   const updates = [
-    { busy },
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
     { kind: "save", evidence: runtimeEvidence, receiptWindow },
   ]
-  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), reply(receipt, feed))
+  const initial = { ...reply(receipt, feed), _meta: { loginom: feed, loginomFields: host } }
+  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), initial)
   const loginom = {
     ...feed,
     busy,
@@ -155,7 +157,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     agentCopy,
   }
   expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThanOrEqual(16 * 1024)
-  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host, agent: { agentCopy } })).toEqual({
+  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host: { ...host, busy }, agent: { agentCopy } })).toEqual({
     content: JSON.stringify(receipt),
     metadata: { generation: 4, loginom },
   })
@@ -164,8 +166,11 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
 test("Dock uses the explicit tool call ID for package metadata without a runtime receipt", async () => {
   const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
   const host = { packageAccess: { kind: "writable", packagePath: "/copy.lgp" } }
-  const input = { toolCallId: "call_prepare", host, agent }
-  const result = await dockToolResult({ content: [{ type: "text", text: "prepared" }] }, 4, input)
+  const result = await dockToolResult(
+    { content: [{ type: "text", text: "prepared" }], _meta: { loginomFields: host } },
+    4,
+    { toolCallId: "call_prepare", agent },
+  )
   expect(result).toEqual({
     content: "prepared",
     metadata: { generation: 4, loginom: { v: 1, operationId: "call_prepare", state: "settled", ...host, ...agent } },
@@ -294,14 +299,18 @@ test("local package preparation derives a stable wire ID from arbitrary tool cal
 
 test("confirmed upload metadata keeps the transfer identity across tools and composes with other fields", async () => {
   const upload = { operationId: "delivery:upload", name: "sales.tsv", folder: "/user", destination: "/user/sales.tsv" }
-  const host = { kind: "upload", upload }
+  const host = { upload }
   const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
   for (const toolCallId of ["delivery-call", "status-call-1", "status-call-2"]) {
     const result = await dockToolResult(reply(receipt), 4, { toolCallId, host, agent })
     expect(result.metadata?.loginom).toEqual({
-      v: 1, operationId: upload.operationId, state: "settled", status: "SUCCEEDED", ...host, ...agent,
+      v: 1, operationId: upload.operationId, state: "settled", status: "SUCCEEDED", kind: "upload", ...host, ...agent,
     })
   }
+
+  const read = { ...feed, kind: "read" }
+  const combined = await dockToolResult(reply(receipt, read), 4, { toolCallId: "status-call", host: { ...host, kind: "upload" } })
+  expect(combined.metadata?.loginom).toEqual({ ...read, upload })
 
   const limited = {
     content: [{ type: "text", text: "Response budget exceeded" }],

@@ -207,8 +207,10 @@ for(const tabs of [[null,null],[null,'tab','tab'],[null,'tab','foreign'],[null,'
  if(!safe)assert.match(result.error.message,/toolbar tab changed/);
 });
 test('delivery navigates exact authorized folders and reuses upload and byte verification once',async()=>{
- const f=fixture(),first=f.service.deliver(request),second=f.service.deliver(request);assert.equal(first,second);assert.equal(f.service.busy,true);
+ const f=fixture();f.artifact.originalName='sales#2025.csv';
+ const first=f.service.deliver(request),second=f.service.deliver(request);assert.equal(first,second);assert.equal(f.service.busy,true);
  const result=await first;assert.equal(result.outcome.status,'SUCCEEDED');assert.equal(result.outcome.destination,'/user/dock-p3/input.csv');
+ assert.equal(result.outcome.source_name,'sales#2025.csv');assert.equal(f.service.status('delivery').outcome.source_name,'sales#2025.csv');
  assert.deepEqual(f.calls,['double_click','double_click','upload','inspect','verify','inspect']);assert.equal(f.service.busy,false);
  assert.equal(f.service.deliver(request),first);assert.equal(f.events.at(-1).phase,'artifact_delivery_completed');
  result.outcome.sha256='forged';assert.equal(f.service.status('delivery').outcome.sha256,'a'.repeat(64));

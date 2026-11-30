@@ -26,7 +26,7 @@ export function nodeResultReply(result,{userProfile=false,tool}={}) {
  const retainedStructuredContent=verifiedDelivery?{
   operation_id:delivered.operation_id,state:delivered.state,status:delivered.status,output:{
    status:proof.status,upload_operation_id:proof.upload_operation_id,destination:proof.destination,
-   upload_completion_verified:true,cleanup_complete:true,bytes_source:proof.bytes_source,reused:proof.reused,
+   upload_completion_verified:true,cleanup_complete:true,bytes_source:proof.bytes_source,reused:proof.reused,source_name:proof.source_name,
   },
  }:undefined;
  return userProfile?boundedUserToolReply(reply,{retainedStructuredContent}):reply;

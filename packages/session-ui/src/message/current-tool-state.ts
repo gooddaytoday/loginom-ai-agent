@@ -1,5 +1,6 @@
-import type { SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client/promise"
+import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { Option, Predicate, Schema } from "effect"
+import type { ToolSeparation } from "../context/data"
 import type { ToolProps } from "../tools/tool-renderer"
 
 const decodeInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject))
@@ -16,6 +17,24 @@ export function currentToolMetadata(tool: SessionMessageAssistantTool) {
   if (!("metadata" in tool.state)) return empty
 
   return tool.state.metadata ?? empty
+}
+
+export function repeatedToolParts(messages: readonly SessionMessageInfo[], repeatKey: ToolSeparation["repeatKey"]) {
+  const repeated = new Set<string>()
+  if (!repeatKey) return repeated
+
+  const seen = new Set<string>()
+  for (const message of messages) {
+    if (message.type !== "assistant") continue
+    for (const tool of message.content) {
+      if (tool.type !== "tool" || (tool.state.status !== "completed" && tool.state.status !== "error")) continue
+      const key = repeatKey(tool.name, tool.state.status, currentToolMetadata(tool))
+      if (key === undefined) continue
+      if (seen.has(key)) repeated.add(tool.id)
+      else seen.add(key)
+    }
+  }
+  return repeated
 }
 
 export function currentToolOutput(tool: SessionMessageAssistantTool) {

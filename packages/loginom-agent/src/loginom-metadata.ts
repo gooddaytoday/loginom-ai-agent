@@ -1,5 +1,6 @@
-import { Step, StepOperationId, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
-import { SessionID } from "@opencode/schema/session-id"
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
+import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
+import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -10,13 +11,6 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
-const busy = Schema.Struct({
-  version: Schema.Literal(1),
-  windowId: Schema.String.check(Schema.isUUID()),
-  operationId: StepOperationId,
-  active: Schema.Boolean,
-})
-
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const graphNode = Schema.Struct({ guid: id, label: Schema.String, type: id, position })
 const graphLink = Schema.Struct({ source: id, output: id, target: id, input: id })
@@ -119,21 +113,13 @@ const packagePath = Schema.String.check(
   Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i),
   Schema.makeFilter((path) => !path.split("/").some((part) => part === "." || part === "..")),
 )
-const packageAccess = Schema.Union([
-  Schema.Struct({ packagePath, kind: Schema.Literals(["unavailable", "writable", "other_loginom_session"]) }),
-  Schema.Struct({ packagePath, kind: Schema.Literal("other_conversation"), sessionId: SessionID }),
-  Schema.Struct({
-    packagePath,
-    kind: Schema.Literal("read_only"),
-    lockMarker: Schema.Literals(["not_observed", "unknown"]),
-  }),
-])
 const coverage = Schema.Literals(["complete", "partial", "unavailable"])
-const packageVariables = Schema.Struct({
+export const LoginomPackageVariables = Schema.Struct({
   source: Schema.Literal("saved"),
   definitionsCoverage: coverage,
   defaultsCoverage: coverage,
   usagesCoverage: Schema.Literal("partial"),
+  truncated: Schema.optional(Schema.Boolean),
   definitions: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String }))),
   defaults: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String }))),
   usages: Schema.Array(
@@ -166,15 +152,15 @@ const isUpload = Schema.is(Upload)
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"]),
   upload: Upload,
-  busy,
+  busy: Busy,
   step: Step,
   manualEdits,
   verificationStale: Schema.Boolean,
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
-  packageAccess,
-  packageVariables,
+  packageAccess: PackageAccess,
+  packageVariables: LoginomPackageVariables,
   agentCopy,
 }
 const fields = {
@@ -329,11 +315,13 @@ export function decodeLoginomMetadata(
   for (const source of [input?.host, input?.agent]) {
     if (typeof source !== "object" || source === null) continue
     const { accepted, dropped, omitted } = readFields(source as Record<string, unknown>, true)
-    const upload = accepted.kind === "upload" && isUpload(accepted.upload) ? accepted.upload : undefined
-    if (accepted.kind === "upload" && !upload) delete accepted.kind
+    const upload = isUpload(accepted.upload) ? accepted.upload : undefined
     const uploadReceipt = upload && ({ operationId: upload.operationId, state: "settled", status: "SUCCEEDED" } as const)
+    // An upload can accompany another receipt. Its identity lives in upload.operationId.
+    if (accepted.kind === "upload") delete accepted.kind
     result = withLoginomMetadata(result, {
       ...accepted,
+      ...(upload && !result._meta?.loginom && accepted.kind === undefined ? { kind: "upload" } : {}),
       ...(result._meta?.loginom
         ? {}
         : uploadReceipt
