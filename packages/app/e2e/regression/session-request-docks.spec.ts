@@ -1,7 +1,7 @@
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import { Option, Schema } from "effect"
-import { RpcError } from "../../../protocol/src/errors"
+import { PermissionNotFoundError, RpcError } from "../../../protocol/src/errors"
 import { SERVER, sessionHref } from "../utils/app"
 import { installSseTransport } from "../utils/sse-transport"
 import { expectSessionTitle } from "../utils/waits"
@@ -905,4 +905,80 @@ test("explains a policy lock and lets the user retry a one-time answer", async (
   await once.click()
   await expect(dock).toHaveCount(0)
   expect(replies).toEqual([{ decision: "once", notice: "You allowed once: Fetch content from a URL" }])
+})
+
+for (const choice of ["Allow once", "Allow in this conversation"]) {
+  test(`re-enables permission actions after a stalled ${choice} reply`, async ({ page }) => {
+    await page.clock.install()
+    const permissionID = "per_hung_reply"
+    const replies: unknown[] = []
+    const stalled = Promise.withResolvers<void>()
+    await mockServer(page, {
+      onPermissionReply: (reply) => replies.push(reply.body),
+      sessionPermissions: {
+        [sessionID]: [{ id: permissionID, sessionID, action: "webfetch", resources: ["https://example.test"] }],
+      },
+    })
+    const replyURL = new RegExp(`/permission/${permissionID}/reply(\\?|$)`)
+    const stalledURL = choice === "Allow once" ? replyURL : "**/api/rpc/loginom.permission/conversation**"
+    await page.route(
+      stalledURL,
+      async (route) => {
+        await stalled.promise
+        await route.abort()
+      },
+      { times: 1 },
+    )
+
+    try {
+      await page.goto(sessionHref(sessionID))
+      await expectSessionTitle(page, title)
+      const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+      const submitted = page.waitForRequest(stalledURL)
+      const allow = dock.getByRole("button", { name: choice, exact: true })
+      const decline = dock.getByRole("button", { name: "Decline", exact: true })
+      await allow.click()
+      await submitted
+      await expect(allow).toBeDisabled()
+      await expect(decline).toBeDisabled()
+
+      await page.clock.fastForward(15_000)
+      await expect(dock.getByRole("alert")).toContainText("Could not submit the response")
+      await expect(allow).toBeEnabled()
+      await expect(decline).toBeEnabled()
+
+      await decline.click()
+      await expect(dock).toHaveCount(0)
+      expect(replies).toEqual([{ decision: "reject", notice: "You declined: Fetch content from a URL" }])
+    } finally {
+      stalled.resolve()
+    }
+  })
+}
+
+test("closes a permission request already answered elsewhere before the stream catches up", async ({ page }) => {
+  const permissionID = "per_answered_elsewhere"
+  await mockServer(page, {
+    sessionPermissions: {
+      [sessionID]: [{ id: permissionID, sessionID, action: "edit", resources: ["test.md"], save: ["test.md"] }],
+    },
+  })
+  const replyURL = new RegExp(`/permission/${permissionID}/reply(\\?|$)`)
+  await page.route(replyURL, (route) =>
+    route.fulfill({
+      status: 404,
+      json: Schema.encodeSync(Schema.toCodecJson(PermissionNotFoundError))(
+        new PermissionNotFoundError({ requestID: permissionID, message: "Permission request not found" }),
+      ),
+    }),
+  )
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const reply = page.waitForResponse(replyURL)
+  await dock.getByRole("button", { name: "Allow once", exact: true }).click()
+  expect((await reply).status()).toBe(404)
+  await expect(dock).toHaveCount(0)
+  await expect(page.locator('[data-component="composer"]')).toBeVisible()
 })

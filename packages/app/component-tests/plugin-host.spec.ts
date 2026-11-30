@@ -2560,28 +2560,39 @@ story("falls back to the native permission dock when the Loginom plugin is disab
   await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toBeVisible()
   await host.evaluate((fixture) => fixture.disable(["loginom-gui"]))
   await expect(dock.getByText("Permission required")).toBeVisible()
-  await expect(dock.getByRole("button", { name: "Allow always" })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+  await expect(dock.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
   await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
 })
 
-story("the native shell dock allows a one-time answer when a built-in renderer throws", async ({ page }) => {
-  const host = await page.evaluateHandle(async (fixture) => {
-    const { mountPermissionComposer } = await import(fixture)
-    const host = mountPermissionComposer({ broken: true, terminal: true })
-    host.release()
+for (const terminal of [false, true]) {
+  const action = terminal ? "shell" : "edit"
 
-    return host
-  }, fixture)
+  story(`the native ${action} dock allows a one-time answer when a built-in renderer throws`, async ({ page }) => {
+    const host = await page.evaluateHandle(
+      async ({ fixture, terminal }) => {
+        const { mountPermissionComposer } = await import(fixture)
+        const host = mountPermissionComposer({ broken: true, terminal })
+        host.release()
 
-  const allow = page.getByRole("button", { name: "Allow once", exact: true })
-  await expect(allow).toBeVisible()
-  await expect(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
-  await expect.poll(() => host.evaluate((fixture) => fixture.failure("broken-permission"))).toMatchObject({
-    phase: "render",
-    error: expect.stringContaining("Fixture permission renderer failed"),
+        return host
+      },
+      { fixture, terminal },
+    )
+
+    const allow = page.getByRole("button", { name: "Allow once", exact: true })
+    await expect(allow).toBeVisible()
+    await expect(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+    await expect
+      .poll(() => host.evaluate((fixture) => fixture.failure("broken-permission")))
+      .toMatchObject({
+        phase: "render",
+        error: expect.stringContaining("Fixture permission renderer failed"),
+      })
+    await allow.click()
+    expect(await host.evaluate((fixture) => fixture.decisions)).toEqual(["once"])
+    expect(await host.evaluate((fixture) => fixture.escaped())).toEqual([])
   })
-  await allow.click()
-  expect(await host.evaluate((fixture) => fixture.decisions)).toEqual(["once"])
-  expect(await host.evaluate((fixture) => fixture.escaped())).toEqual([])
-})
+}

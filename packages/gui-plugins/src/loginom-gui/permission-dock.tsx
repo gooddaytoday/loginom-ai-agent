@@ -1,11 +1,13 @@
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
+import { isPermissionNotFoundError } from "@opencode/client/promise"
 import { usePlugin } from "@opencode/plugin/gui"
 import type { PermissionDockInput } from "@opencode/plugin/gui/builtin"
 import { Permission } from "@opencode/schema/permission"
 import { Button } from "@opencode/ui/button"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
+import { abort } from "@opencode/util/abort"
 import { Option, Schema } from "effect"
-import { createSignal, For, Show } from "solid-js"
+import { createSignal, For, onCleanup, Show } from "solid-js"
 import type definition from "./index"
 import { initialPermission, permissionTransition } from "./machine"
 import { conversationScope, packageLocation, permissionDescription } from "./permission-model"
@@ -29,12 +31,19 @@ const isUnsavedGrant = Schema.is(Schema.Struct({ saved: Schema.Literal(false) })
 
 const isClosedRequest = Schema.is(Schema.Struct({ type: Schema.Literal("request_closed") }))
 
+const replyTimeoutMs = 15_000
+
 const traces = { once: "traceOnce", reject: "traceDeny", conversation: "traceConversation" } as const
 
 export default function PermissionPrompt(props: PermissionDockInput) {
   const ctx = usePlugin<typeof definition>()
   const request = props.request
   const scope = conversationScope(request)
+  const lifetime = new AbortController()
+  const lifetimeSignal = AbortSignal.any([ctx.signal, lifetime.signal])
+
+  onCleanup(() => abort(lifetime))
+
   const [feedback, setFeedback] = createSignal("")
   const [state, setState] = createSignal(initialPermission)
   const pending = () => state().type === "pending"
@@ -82,7 +91,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
     const next = permissionTransition(state(), "submit")
     const notice = message ? feedbackNotice(message) : receipt(decision)
 
-    if (next === state() || (message && !isNotice(notice))) return
+    if (lifetimeSignal.aborted || next === state() || (message && !isNotice(notice))) return
 
     setState(next)
 
@@ -92,7 +101,18 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       notice,
     }
 
-    const options = { signal: ctx.signal }
+    const attempt = new AbortController()
+    const signal = AbortSignal.any([lifetimeSignal, attempt.signal])
+
+    const timer = setTimeout(() => {
+      abort(attempt)
+      setState((current) => permissionTransition(current, "failed"))
+    }, replyTimeoutMs)
+
+    const clearDeadline = () => clearTimeout(timer)
+
+    signal.addEventListener("abort", clearDeadline, { once: true })
+    const options = { signal }
 
     try {
       if (decision === "conversation") {
@@ -103,24 +123,25 @@ export default function PermissionPrompt(props: PermissionDockInput) {
             { ...options, location: { directory: props.directory } },
           )
 
-        if (isUnsavedGrant(result) && !ctx.signal.aborted)
+        if (!signal.aborted && isUnsavedGrant(result))
           ctx.toast.show({ variant: "error", title: ctx.t("permissionConversationNotSaved") })
       } else await props.client.permission.reply({ ...target, decision, message }, options)
     } catch (error) {
-      if (ctx.signal.aborted) return
+      if (signal.aborted) return
 
       if (isClosedRequest(error)) {
         ctx.toast.show({ variant: "error", title: ctx.t("permissionRequestClosed") })
-      } else {
+      } else if (!isPermissionNotFoundError(error)) {
         setState((current) => permissionTransition(current, decodeFailure(error) ? "not_grantable" : "failed"))
 
         return
       }
+    } finally {
+      clearDeadline()
+      signal.removeEventListener("abort", clearDeadline)
     }
 
-    if (ctx.signal.aborted) return
-
-    props.confirm()
+    if (!signal.aborted) props.confirm()
   }
 
   const availableScope = () => (state().locked ? undefined : scope)
