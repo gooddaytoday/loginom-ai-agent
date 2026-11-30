@@ -96,7 +96,8 @@
       "paths": [
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
-        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-host-lease.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-schema.test.ts",
+        "packages/server/test/loginom-host-lease.test.ts",
         "packages/cli/src/server-process.ts", "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
