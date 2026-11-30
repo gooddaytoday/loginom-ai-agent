@@ -257,6 +257,17 @@ test('whole structured output overflow preserves the actual operation ID and mak
  assert.deepEqual(error.next_step.arguments,{operation_id:'retained'});assert.equal(JSON.stringify(original),before);
 });
 
+test('an oversized workspace observation does not offer operation inspection for a read-only receipt',()=>{
+ const observation=actionReply({status:'SUCCEEDED',action_key:'workspace.observe',operation_id:'workspace-receipt',
+   output:{details:'x'.repeat(50000)}},{observe:true,userProfile:true});
+ const refused=boundedUserToolReply(observation,{tool:'dock_workspace_observe'});
+ assert.equal(refused.isError,true);
+ const reason=JSON.parse(refused.content[0].text);
+ assert.equal(reason.error.code,'USER_RESPONSE_BUDGET');
+ assert.equal(reason.original_operation_id,undefined);
+ assert.equal(reason.next_step.tool,undefined);
+});
+
 test('full user node output is refused without removing rows or changing the retained checkpoint',()=>{
  // Delivery-only stress fixture; it does not attest native/UI provenance.
  const result={operation_id:'completed-js',attempt:1,state:'settled',outcome:{status:'SUCCEEDED',effect_possible:true,
