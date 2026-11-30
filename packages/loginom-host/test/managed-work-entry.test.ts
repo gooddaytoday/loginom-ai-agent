@@ -407,6 +407,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await runtime.request("work")).toMatchObject({ dispatching: true })
     expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
     expect(await reading).toBeNull()
+    const readingBeforePrepare = runtime.request("packageSchema")
+    expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    const stepArgs = { operation_id: "schema-preemption" }
+    const write = await runtime.request("write-outcome.prepare", { name: "dock_node_apply", arguments: stepArgs })
+    expect(write).toMatchObject({
+      effect: "node", operation: "dock_node_apply",
+      receipt: { operationID: stepArgs.operation_id, fresh: true },
+    })
+    expect(await readingBeforePrepare).toBeNull()
+    expect(await runtime.request("call", { name: "dock_node_apply", arguments: stepArgs })).toMatchObject({
+      result: { content: [] },
+    })
     const stalled = runtime.request("placeWindow", windowBounds, 2500)
     const tool = runtime.request("call", { name: "fixture", arguments: {} }, 2500)
     expect(await Promise.all([stalled, tool])).toEqual([
