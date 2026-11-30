@@ -4,6 +4,7 @@ import type {
   ConfigEntry,
   OpenCodeEvent,
   PermissionRequest,
+  PermissionRule,
   SessionMessageInfo,
   WorktreeDirectory,
 } from "@opencode/client/promise"
@@ -563,6 +564,7 @@ for (const width of [1280, 390]) {
     let reads = 0
     let ready = false
     let acknowledged = false
+
     const current = {
       revision: 1,
       generation: 1,
@@ -571,30 +573,29 @@ for (const width of [1280, 390]) {
       folder: "/analyst",
       hasPassword: true,
     }
+
     const { push } = await mockWorkspace(page, {
       directory, name: "Loginom demo", provider: NO_PROVIDER,
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID !== "loginom.connection") return
+
         if (method === "acknowledgePendingNotice") {
           expect(body).toMatchObject({ input: { id: "notice" } })
           acknowledged = true
         }
+
         if (method !== "status" && method !== "acknowledgePendingNotice") return
+
         if (method === "status" && ++reads === 2) return { unavailable: true }
-        return {
-          output: {
-            ok: true,
-            value: {
-              ...current,
-              state: ready ? "ready" : "starting",
-              failed: !acknowledged,
-              ...(acknowledged ? {} : { pendingOutcome: "pendingNotApplied", pendingNotice: "notice" }),
-            },
-          },
-        }
+
+        const status = { ...current, state: ready ? "ready" : "starting", failed: !acknowledged }
+        const value = acknowledged ? status : { ...status, pendingOutcome: "pendingNotApplied", pendingNotice: "notice" }
+
+        return { output: { ok: true, value } }
       },
     })
+
     const now = new Date()
     await page.clock.install({ time: now })
     await page.clock.pauseAt(now)
@@ -664,6 +665,76 @@ test("a settings page survives refresh", async ({ page }) => {
   await expect(appearance).toHaveAttribute("aria-selected", "true")
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
+
+for (const width of [1280, 390]) {
+  test(`permissions show the persisted result when other profile rules win (${width}px)`, async ({ page }) => {
+    const exception: PermissionRule = { action: "edit", resource: "docs/*", effect: "allow" }
+    const fallback: PermissionRule = { action: "*", resource: "*", effect: "ask" }
+    const profile = [exception, fallback]
+
+    const configEntries: ConfigEntry[] = [
+      { type: "document", path: "/profile/loginom-ai-agent.jsonc", profile: true, info: { permissions: profile } },
+      {
+        type: "document",
+        path: `${directory}/loginom-ai-agent.jsonc`,
+        info: {
+          permissions: [
+            { action: "webfetch", resource: "*", effect: "deny" },
+            { action: "websearch", resource: "*", effect: "deny" },
+          ],
+        },
+      },
+    ]
+
+    await page.setViewportSize({ width, height: 844 })
+    await openSession(page, {
+      name: "Permissions demo",
+      directory,
+      configEntries,
+      onConfigUpdate(patch) {
+        const edit = patch.permissions?.find((rule) => rule.action === "edit" && rule.resource === "*")
+
+        if (edit) profile.unshift(edit)
+
+        if (patch.removePermissions?.some((rule) => rule.action === "edit" && rule.resource === "*")) {
+          profile.splice(0, profile.length, exception, fallback)
+        }
+      },
+    })
+    await page.keyboard.press("Control+,")
+    const settings = page.getByTestId("settings-screen")
+
+    if (width === 390) {
+      await settings.getByRole("button", { name: "Preferences", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: "Permissions", exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: "Permissions", exact: true }).click()
+    }
+
+    const writeControl = { name: "Create and change project files", exact: true }
+    const write = settings.getByRole("combobox", writeControl)
+    const writeRow = settings.locator('[data-component="settings-row"]').filter({ has: page.getByRole("combobox", writeControl) })
+    const overridden = writeRow.getByText("Other profile rules override your choice: Ask.", { exact: true })
+    await expect(write).toHaveValue("ask")
+    await expect(write).toHaveAccessibleDescription("Default")
+    await expect(settings.getByRole("combobox", { name: "Read project files", exact: true })).toHaveAccessibleDescription(
+      "You changed this · default: “Allowed”",
+    )
+    await expect(
+      settings.getByRole("switch", { name: "Allow the agent to use the terminal", exact: true }),
+    ).toHaveAccessibleDescription("You changed this · default: “Off”")
+    await expect(settings.getByText("In this workspace: Denied", { exact: true })).toBeVisible()
+    await write.selectOption("deny")
+    await expect(overridden).toBeVisible()
+    await expect(write).toHaveValue("ask")
+    await settings.getByRole("button", { name: "Reset to defaults", exact: true }).click()
+    await expect(write).toBeEnabled()
+    await expect(overridden).toHaveCount(0)
+    await expect(write).toHaveValue("ask")
+    await expect(write).toHaveAccessibleDescription("Default")
+    expect(profile).toEqual([exception, fallback])
+  })
+}
 
 // The Arabic dictionary chunks: built (`_assets/ar-<hash>.js`) and dev (`.../i18n/ar.ts`), for the app and the UI.
 const arabic = /\/(?:_assets\/ar-[\w-]+\.js|i18n\/ar\.ts)(?:\?|$)/
@@ -773,6 +844,7 @@ test("decision notifications share a setting and open the conversation with the 
   const decision = settings.getByRole("switch", { name: "Your decision is needed" })
   await expect(decision).toBeChecked()
   const privatePath = "/private/demo-package.lgp"
+
   const permission = (index: number): PermissionRequest => ({
     id: `per_request_${index}`,
     sessionID: workspace.session.id,

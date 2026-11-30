@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Permission } from "@opencode/schema/permission"
+import type { Patch as ConfigPatch } from "@opencode/schema/config"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { Model } from "@opencode/schema/model"
 import { Worktree } from "@opencode/schema/worktree"
@@ -75,6 +76,7 @@ export interface MockServerConfig {
   // Without it, writes answer 501 MockUnsupported.
   onFileWrite?: (input: { path: string; directory: string; body: string }) => void
   configEntries?: unknown[]
+  onConfigUpdate?: (patch: ConfigPatch) => void
   directory: string
   project: unknown
   // Replaces the `/api/project` inventory, which defaults to `[project]`. A location inside a listed project
@@ -956,7 +958,7 @@ function mockHandlers(
             canonical: projectSeed(config)?.canonical ?? config.directory,
           }),
         configShells: () => Effect.succeed(config.shells ?? []),
-        configUpdate: () => noContent,
+        configUpdate: ({ payload }) => Effect.sync(() => config.onConfigUpdate?.(payload)).pipe(Effect.andThen(noContent)),
         websearchProviders: () =>
           Effect.sync(() => ({ location: location(config), data: resolve(config.websearchProviders ?? []) })),
         // No scenario signs in to an OpenCode Console workspace, so none has usage limits.
@@ -1259,6 +1261,7 @@ function mockHandlers(
         rpcCall: (ctx) =>
           Effect.gen(function* () {
             const url = new URL(ctx.request.url, config.server ?? SERVER)
+
             const response = yield* Effect.promise(async () =>
               config.onRpc?.({
                 ...ctx.params,
@@ -1266,9 +1269,12 @@ function mockHandlers(
                 body: ctx.payload,
               }),
             )
+
             if (response && "unavailable" in response)
               return yield* Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
+
             if (response) return response
+
             if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return { output: null }
             return yield* Effect.fail(
               new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
