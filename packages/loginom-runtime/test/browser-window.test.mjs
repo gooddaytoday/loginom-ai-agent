@@ -79,8 +79,9 @@ const split = { x: 800, y: 0, width: 800, height: 900 }
 const splitBounds = { left: 800, top: 0, width: 800, height: 900 }
 const restoreBounds = { windowState: "normal" }
 
-function restoreFixture({ loseReply = false, loseReadback = false } = {}) {
+function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay = 0 } = {}) {
   let bounds = { windowState: "maximized", left: 0, top: 0, width: 1600, height: 900 }
+  const restored = Promise.withResolvers()
   const state = {}
   const writes = []
   const cdp = {
@@ -96,7 +97,12 @@ function restoreFixture({ loseReply = false, loseReadback = false } = {}) {
       assert.equal(method, "Browser.setWindowBounds")
       writes.push(payload.bounds)
       if (payload.bounds.windowState === "normal") {
-        bounds = { windowState: "normal", left: 50, top: 100, width: 700, height: 600 }
+        const restore = () => {
+          bounds = { windowState: "normal", left: 50, top: 100, width: 700, height: 600 }
+          restored.resolve()
+        }
+        if (restoreDelay) setTimeout(restore, restoreDelay)
+        else restore()
         if (loseReply) throw Error("restore reply lost")
         return
       }
@@ -106,16 +112,39 @@ function restoreFixture({ loseReply = false, loseReadback = false } = {}) {
   }
   const page = { isClosed: () => false, context: () => ({ async newCDPSession() { return cdp } }) }
   return {
+    restored: restored.promise,
     writes,
     move: () => { bounds = { ...bounds, left: 200 } },
-    place: () => placeBrowserWindow(page, split, {
+    place: shutdown => placeBrowserWindow(page, split, {
       ...state,
+      shutdown,
       onBaseline: observed => { state.baseline = observed },
       onRestore: transition => { state.restoring = transition },
       onAttempt: expected => { state.attempted = expected },
     }),
   }
 }
+
+test("placement waits for Chromium to unmaximize more than 350 ms after acknowledging", async () => {
+  const window = restoreFixture({ restoreDelay: 550 })
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+})
+
+test("placement can retry when a delayed unmaximize is observed after lost replies", async () => {
+  const window = restoreFixture({ loseReply: true, loseReadback: true, restoreDelay: 550 })
+  assert.equal(await window.place(), "layout-unavailable")
+  await window.restored
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(window.writes, [restoreBounds, splitBounds])
+})
+
+test("unmaximize observed after the deadline without a reply remains unconfirmed", async () => {
+  const window = restoreFixture({ loseReply: true, restoreDelay: 550 })
+  assert.equal(await window.place(AbortSignal.timeout(100)), "layout-unavailable")
+  await window.restored
+  assert.equal(await window.place(), "layout-unavailable")
+  assert.deepEqual(window.writes, [restoreBounds])
+})
 
 test("a lost restore reply never overwrites a manual move between placement calls", async () => {
   for (const loseReadback of [true, false]) {
@@ -135,9 +164,8 @@ test("placement retries after a lost restore reply when the observed bounds are 
   assert.deepEqual(window.writes, [restoreBounds, splitBounds])
 })
 
-test("placement retries when readback fails after Chromium acknowledges the restore", async () => {
+test("placement recovers after losing the first readback of an acknowledged restore", async () => {
   const window = restoreFixture({ loseReadback: true })
-  assert.equal(await window.place(), "layout-unavailable")
   assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
   assert.deepEqual(window.writes, [restoreBounds, splitBounds])
 })

@@ -1,8 +1,10 @@
 import { addAbortListener } from 'node:events';
 import { setTimeout } from 'node:timers/promises';
 
-function deadline(shutdown) {
-  const timeout = AbortSignal.timeout(1800);
+const placementTimeoutMs = 2200; // Leave time for the host's 2700 ms IPC timeout.
+
+function deadline(shutdown, timeoutMs = 1800) {
+  const timeout = AbortSignal.timeout(timeoutMs);
   return shutdown ? AbortSignal.any([shutdown, timeout]) : timeout;
 }
 
@@ -86,7 +88,7 @@ export function readWindowBounds(page, signal = deadline()) {
 }
 
 export async function prepareBrowserWindow(page, rect, shutdown) {
-  const signal = deadline(shutdown);
+  const signal = deadline(shutdown, placementTimeoutMs);
   const initial = await readWindowBounds(page, signal);
   if (!rect || (initial?.windowState === 'normal' && initial.width > rect.width &&
       initial.left + initial.width === rect.x + rect.width && initial.top === rect.y && initial.height === rect.height)) return initial;
@@ -96,7 +98,7 @@ export async function prepareBrowserWindow(page, rect, shutdown) {
 
 export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted, restoring, onBaseline, onAttempt, onRestore, mayPlace, shutdown } = {}) {
   if (!validWindowBounds(rect)) return 'layout-unavailable';
-  const signal = deadline(shutdown);
+  const signal = deadline(shutdown, placementTimeoutMs);
   return withWindow(page, 'layout-unavailable', async (send, windowId, bounds) => {
     const requested = {left:rect.x, top:rect.y, width:rect.width, height:rect.height};
     const expected = {...requested, windowState:'normal'};
@@ -106,18 +108,19 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     const recovered = !confirmed && attempted && matches(bounds, attempted);
     const restored = restoring === 'acknowledged' && bounds.windowState === 'normal';
     if (!recovered && !restored) {
-      if (restoring === 'requested' && bounds.windowState === 'normal') return 'moved';
+      // A late unmaximize can look like a manual move until the restore is confirmed.
+      if (restoring === 'requested' && bounds.windowState === 'normal') return 'layout-unavailable';
       if (previous && !matches(bounds, previous, 0)) return 'moved';
     }
     if (restored) onRestore?.(bounds);
     if (mayPlace && !mayPlace()) return 'unchanged';
     if (matches(bounds, expected)) return bounds;
     if (confirmed || recovered) return 'unchanged';
-    const waitForBounds = async (matches) => {
-      for (let attempt = 0; attempt < 10; attempt++) {
-        const reply = await send('Browser.getWindowBounds', {windowId});
-        if (matches(reply.bounds)) return reply.bounds;
-        await setTimeout(35, undefined, {signal});
+    const waitForBounds = async (matches, pollingSignal = signal) => {
+      while (true) {
+        const reply = await send('Browser.getWindowBounds', {windowId}).catch(() => undefined);
+        if (reply && matches(reply.bounds)) return reply.bounds;
+        await setTimeout(35, undefined, {signal: pollingSignal});
       }
     };
     if (bounds.windowState !== 'normal') {
@@ -128,15 +131,14 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
         send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}),
         waitForBounds(bounds => bounds.windowState === 'normal'),
       ]);
-      if (readback.status === 'fulfilled' && readback.value) onRestore?.(readback.value);
+      if (readback.status === 'fulfilled') onRestore?.(readback.value);
       else if (reply.status === 'fulfilled') onRestore?.('acknowledged');
       if (reply.status === 'rejected') throw reply.reason;
       if (readback.status === 'rejected') throw readback.reason;
-      if (!readback.value) return 'layout-unavailable';
     }
     signal.throwIfAborted();
     onAttempt?.(expected);
     await send('Browser.setWindowBounds', {windowId, bounds:requested});
-    return await waitForBounds(observed => matches(observed, expected)) ?? 'layout-unavailable';
+    return waitForBounds(observed => matches(observed, expected), deadline(signal, 350));
   }, signal);
 }
