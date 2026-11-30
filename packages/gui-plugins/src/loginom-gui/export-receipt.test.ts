@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test"
-import type { SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client/promise"
+import type {
+  SessionMessageAssistant,
+  SessionMessageAssistantTool,
+  SessionMessageToolStateError,
+} from "@opencode/client/promise"
 import { isExportRequest } from "./export-receipt"
 
-function tool(name: string, input: SessionMessageAssistantTool["state"]["input"]): SessionMessageAssistantTool {
+function tool(name: string, input: SessionMessageToolStateError["input"]): SessionMessageAssistantTool {
   return {
     id: name,
     type: "tool",
