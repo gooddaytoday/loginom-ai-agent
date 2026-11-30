@@ -310,9 +310,11 @@ test('the block budget also applies to results without previews', () => {
 test('Save receipt identifies the action without claiming a successful write after uncertainty', () => {
   const reply={content:[{type:'text',text:'original Save receipt'}]};
   const save={action_key:'package.save_checkpoint',operation_id:'save-id',status:'AMBIGUOUS'};
-  assert.deepEqual(loginomFeedMetadata(reply,{tool:'dock_action_run',save}),
-    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save'});
-  assert.deepEqual(reply.content,[{type:'text',text:'original Save receipt'}]);
+  const verificationRequest={kind:'save',original:true,runtimeId:'runtime',documentId:'document',startSequence:1};
+  const result=withLoginomMetadata(reply,{receipt:loginomSaveMetadata(save,{verificationRequest})});
+  assert.deepEqual(result._meta.loginom,
+    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save',verificationRequest});
+  assert.deepEqual(result.content,reply.content);
 });
 
 test('saved package graph accompanies verified Save evidence and fits its own budget', () => {
