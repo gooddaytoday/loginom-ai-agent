@@ -528,7 +528,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     const loginStarted = performance.now()
     await phase({ phase: "login", status: "starting", attempt: attempt + 1 })
     const page = context.pages()[0] ?? (await context.newPage())
-    if (!headless) await onWindowPage?.(page)
+    await onWindowPage?.(page)
     let rejected = false, result
     try {
       try {
@@ -552,7 +552,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       return result
     }
     // MCP receives this same live context through its public contextGetter API.
-    return { ...result, context }
+    return { ...result, context, page }
   } catch (error) {
     await close().catch(() => { throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED", error?.cause?.login ? { cause: error.cause } : undefined) })
     if (error?.message === "LOGINOM_LOGOUT_UNCONFIRMED" || error?.message === "LOGINOM_RUNTIME_CLEANUP_FAILED") throw error

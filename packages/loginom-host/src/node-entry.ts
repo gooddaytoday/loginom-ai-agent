@@ -14,6 +14,8 @@ import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
 
+import { PackageRecheck } from "./package-access"
+
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
 
 if (!process.send) throw new Error("LOGINOM_PRIVATE_IPC_REQUIRED")
@@ -151,6 +153,11 @@ async function dispatch(message: unknown) {
       return
     }
     if (!state.host) throw new Error("LOGINOM_HOST_NOT_READY")
+    if (message.method === "package.recheck") {
+      const result = await state.host.packageAccess(Schema.decodeUnknownSync(PackageRecheck)(input))
+      reply({ id: message.id, result })
+      return
+    }
     if (message.method === "window.place") {
       reply({ id: message.id, result: await state.host.placeWindow(Schema.decodeUnknownSync(WindowPlacement)(input)) })
       return
