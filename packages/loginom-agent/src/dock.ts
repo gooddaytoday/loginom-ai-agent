@@ -26,7 +26,7 @@ import { local, type Profile } from "./access"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
-import { decodeLoginomMetadata, type LoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
+import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { manualEditNotice } from "./manual-edits"
 import { visiblePackageAccess } from "./package-access"
@@ -277,7 +277,6 @@ export async function dockTools(input: {
     const signal = call.signal
     let publishing = Promise.resolve()
     let progressMetadata: Tool.Metadata = {}
-    let busy: LoginomMetadata["busy"]
     let editFields: LoginomMetadataInput["agent"]
     const operationId = typeof forwarded.operation_id === "string" && stepOperationIdPattern.test(forwarded.operation_id)
       ? forwarded.operation_id
@@ -294,14 +293,11 @@ export async function dockTools(input: {
         scanReceipt,
         (update) => {
           if ("loginomFields" in update) editFields = update.loginomFields
-          else {
-            if ("loginom" in update) busy = update.loginom.busy
-            progressMetadata = { ...progressMetadata, ...update }
-          }
-          const loginom = editFields && decodeLoginomMetadata(undefined, {
+          else progressMetadata = { ...progressMetadata, ...update }
+          const loginom = editFields && decodeLoginomMetadata(progressMetadata.loginom, {
             toolCallId: call.id,
-            operation: { operationId: busy?.operationId ?? operationId, state: "running" },
-            host: { ...editFields, busy },
+            operation: { operationId, state: "running" },
+            host: editFields,
           })
           const metadata = loginom ? { ...progressMetadata, loginom } : progressMetadata
           publishing = publishing

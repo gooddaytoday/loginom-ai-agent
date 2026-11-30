@@ -141,6 +141,7 @@
     {
       "id": "CAT-25",
       "title": "Durable next-turn queue, atomic edits and composer controls (C3.15)",
+      "note": "LAB-2383: reuse the composer's model-limit gate and warning for queue-row Send/Steer. A steer that waited behind another queue operation while the limit started returns its row without the generic toast (quiet failure). The file-admission regression checks that active-prompt reads do not grow with the task's tool calls.",
       "paths": [
         "packages/core/src/session.ts", "packages/core/src/session/session.ts",
         "packages/core/src/session/execution.ts", "packages/core/src/session/run-coordinator.ts",
@@ -160,7 +161,9 @@
         "packages/server/test/loginom-local-file.test.ts", "packages/server/test/loginom-access.test.ts",
         "packages/app/src/composer/editor/editor.tsx", "packages/app/src/composer/model.ts",
         "packages/app/src/composer/adapter.ts", "packages/app/src/composer/composer-touch.stories.tsx",
+        "packages/app/src/session/composer/controller.ts",
         "packages/app/src/session/composer/queue*.ts", "packages/app/src/session/composer/queue-panel.tsx",
+        "packages/app/test-browser/session-queue-limit.test.ts",
         "packages/app/src/runtime/i18n/en.ts", "packages/app/src/runtime/i18n/ru.ts",
         "packages/ui/src/i18n/en.ts", "packages/ui/src/i18n/ru.ts",
         "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/mock-api.ts",
@@ -220,13 +223,17 @@
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",
         "packages/app/e2e/regression/timeline-stream.spec.ts",
-        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
-        "packages/app/test-browser/builtin-plugins.test.ts",
-        "packages/gui-plugins/src/main.ts",
-        "packages/gui-plugins/src/renderer.ts"
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts"
       ],
       "notes": {
-        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream.",
+        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
+        "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",
+        "packages/session-ui/src/context/data.tsx": "LAB-2394: carry the stopped flag through renderer lookup and separation.",
+        "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2394: forward the timeline's stopped flag to renderer lookup.",
+        "packages/session-ui/src/timeline-next/tools/tool-display.tsx": "LAB-2394: use the stopped flag declared in shared tool props.",
+        "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
+        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching.",
+        "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
     },
@@ -342,7 +349,8 @@
       "notes": {
         "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form.",
         "packages/app/src/providers/connect/dialog.tsx": "C2.6: pass the reconnecting server event stream to built-in provider setup priority.",
-        "packages/app/src/runtime/i18n/ru.ts": "C2.6 (В-90): Russian label for the remaining providers group."
+        "packages/app/src/runtime/i18n/ru.ts": "C2.6 (В-90): Russian label for the remaining providers group.",
+        "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10."
       }
     },
     {

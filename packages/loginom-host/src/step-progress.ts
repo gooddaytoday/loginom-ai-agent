@@ -29,5 +29,5 @@ export const decodeManualEditProgress = Schema.decodeUnknownOption(ManualEditPro
 
 export type DockProgress =
   | { loginomStep: StepProgress }
-  | { loginom: { busy: typeof Busy.Type } }
+  | { loginom: unknown }
   | { loginomFields: typeof ManualEditProgress.Type }
