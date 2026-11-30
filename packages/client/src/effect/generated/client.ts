@@ -213,6 +213,8 @@ import type {
   SkillListOutput,
   RpcCallInput,
   RpcCallOutput,
+  RpcCallSessionInput,
+  RpcCallSessionOutput,
   EventSubscribeInput,
   EventSubscribeOutput,
   PtyListInput,
@@ -1431,7 +1433,18 @@ const EndpointRpcCall = (raw: RawClient["server.rpc"]) => (input: RpcCallInput) 
     }).pipe(Effect.mapError(mapClientError)),
   )
 
-const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({ call: EndpointRpcCall(raw) })
+const EndpointRpcCallSession = (raw: RawClient["server.rpc"]) => (input: RpcCallSessionInput) =>
+  preserveEffect<RpcCallSessionOutput>()(
+    raw["rpc.callSession"]({
+      params: { sessionID: input["sessionID"], rpcID: input["rpcID"], method: input["method"] },
+      payload: { input: input["input"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({
+  call: EndpointRpcCall(raw),
+  callSession: EndpointRpcCallSession(raw),
+})
 
 const EndpointEventSubscribe = (raw: RawClient["server.event"]) => (input?: EventSubscribeInput) =>
   preserveStream<EventSubscribeOutput>()(

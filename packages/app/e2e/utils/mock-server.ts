@@ -1270,6 +1270,8 @@ function mockHandlers(
             new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
           )
         },
+        rpcCallSession: ({ params }) =>
+          Effect.fail(new MockUnsupported({ message: `The mock server has no ${params.rpcID}.${params.method} session RPC` })),
         sessionActive: () => {
           const status = resolve(config.sessionStatus ?? {})
 

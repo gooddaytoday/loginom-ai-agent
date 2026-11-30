@@ -214,7 +214,7 @@ for (const [width, newTimeline] of [
 
     const step = page.locator('[data-timeline-part-id="prt_loginom_read"]')
 
-    await expect(summary).toHaveText("Работал 37 с · прочитал таблицу «Импорт продаж», добавил узел «Расчёт ABC»")
+    await expect(summary).toHaveText("Работал 37 с · прочитал таблицу, добавил узел «Расчёт ABC»")
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
     await expect(answer).toBeVisible()

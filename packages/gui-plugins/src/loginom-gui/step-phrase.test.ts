@@ -1,58 +1,86 @@
 import { expect, test } from "bun:test"
-import dict from "./i18n/step-ru"
-import { decodeFacts, failureTitle, loginomStepPhrase } from "./step-phrase"
 import { Option } from "effect"
+import { dict } from "./i18n/ru"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
 
-  return {
-    t: (key: string, params?: Record<string, string | number | boolean>) =>
-      (messages.get(key) ?? key).replace(/{{(\w+)}}/g, (_, name: string) => String(params?.[name] ?? "")),
-  }
+  const t = (key: string, params?: Record<string, string | number | boolean>) =>
+    (messages.get(key) ?? key).replace(/{{(\w+)}}/g, (_, name: string) => String(params?.[name] ?? ""))
+
+  return { t }
 }
 
-const settled = { v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED" }
+const settled = {
+  v: 1,
+  operationId: "operation",
+  state: "settled",
+  status: "SUCCEEDED",
+}
+
+const saved = {
+  ...settled,
+  kind: "save",
+  evidence: [
+    { kind: "saved", path: "/user/ABC-анализ.lgp" },
+    { kind: "reopenedGraphRead", nodeCount: 4, scope: "activeWorkflow" },
+  ],
+}
 
 test.each([
-  { facts: { kind: "save" }, title: "Сохранил пакет в Loginom" },
   {
-    facts: { kind: "add", node: { guid: "node", type: "transform.calculator", label: "Расчёт" } },
-    title: "Добавил узел «Расчёт»",
+    facts: {
+      kind: "execute",
+      node: { guid: "node", label: "Импорт CSV", type: "imports.text" },
+      ports: [{ guid: "output", index: 0, rowCount: 2400, columnCount: 6 }],
+    },
+    title: "Прочитал таблицу",
   },
-  { facts: { kind: "unrecognized" }, title: "Выполнил шаг в Loginom" },
-])("formats $title from the receipt", ({ facts, title }) => {
+  {
+    facts: {
+      kind: "add",
+      node: { guid: "node", label: "Фильтр", type: "transform.filter_data" },
+    },
+    title: "Добавил узел «Фильтр»",
+  },
+  { facts: saved, title: "Сохранил «ABC-анализ.lgp» в /user" },
+  { facts: { kind: "build", nodeCount: 4 }, title: "Выполнил шаг в Loginom" },
+])("formats $title from confirmed receipt fields", ({ facts, title }) => {
   expect(loginomStepPhrase(russianCopy(), decodeFacts({ ...settled, ...facts }))).toBe(title)
 })
 
-test("uses the reported node label for an import whose result has a table", () => {
-  const facts = decodeFacts({
-    ...settled,
-    kind: "execute",
-    node: { guid: "node", type: "imports.text", label: "CSV Sales" },
-    ports: [{ guid: "output", index: 0, rowCount: 2400, columnCount: 6 }],
-  })
-
-  expect(loginomStepPhrase(russianCopy(), facts, { lowercase: true })).toBe("прочитал таблицу «CSV Sales»")
+test("uses the same phrase inline and preserves the filename's case", () => {
+  expect(loginomStepPhrase(russianCopy(), decodeFacts(saved), { lowercase: true })).toBe(
+    "сохранил «ABC-анализ.lgp» в /user",
+  )
 })
 
 test("falls back for an older receipt and distinguishes pending work", () => {
   expect(loginomStepPhrase(russianCopy(), decodeFacts(undefined))).toBe("Выполнил шаг в Loginom")
-  expect(loginomStepPhrase(russianCopy(), decodeFacts({ v: 1, operationId: "operation", state: "running" }))).toBe(
+  expect(loginomStepPhrase(russianCopy(), decodeFacts({ ...settled, state: "running" }))).toBe(
     "Получил промежуточный результат Loginom",
   )
 })
 
-test("uses the failure message and attempt from the v1 receipt", () => {
-  const facts = decodeFacts({
-    ...settled,
-    status: "FAILED",
-    kind: "execute",
-    attempt: 1,
-    error: { code: "NODE_EXECUTION_FAILED", message: "Выполнение остановлено", source: "loginom" },
-  })
-
-  expect(failureTitle(russianCopy(), Option.getOrUndefined(facts))).toBe(
-    "Не удалось выполнить узел в Loginom · Выполнение остановлено · попытка 1",
+test("uses the confirmed error code and short reason without inferring a retry limit", () => {
+  const facts = Option.getOrUndefined(
+    decodeFacts({
+      ...settled,
+      kind: "execute",
+      status: "FAILED",
+      ports: "invalid legacy value",
+      attempt: 1,
+      error: {
+        code: "NODE_EXECUTION_FAILED",
+        message: 'Loginom не ответил\n{"private":"raw"}',
+        source: "loginom",
+      },
+    }),
   )
+
+  expect(failureTitle(russianCopy(), facts)).toBe(
+    "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+  )
+  expect(failureReason(russianCopy(), undefined)).toBeUndefined()
 })

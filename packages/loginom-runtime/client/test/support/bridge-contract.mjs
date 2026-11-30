@@ -344,6 +344,13 @@ test('MCP application refusals remain typed normal content and the same connecti
     assert.deepEqual(compactPreparation,prepareSchema);
     const compactPrepare=await client.callTool({name:'dock_prepare',arguments:{}});
     assert.equal(JSON.parse(compactPrepare.content[0].text).prepared,true);
+    const graphReply=await client.callTool({name:'dock_workspace_observe',arguments:{scope:'graph'}});
+    const graphReceipt=JSON.parse(graphReply.content[0].text);
+    assert.equal(graphReceipt.status,'SUCCEEDED');
+    assert.equal(graphReceipt.action_key,'workspace.observe');
+    assert.match(graphReceipt.operation_id,/^[0-9a-f-]{36}$/);
+    assert.notEqual(graphReceipt.operation_id,graphReceipt.output.observation_id);
+    assert.deepEqual(graphReply.structuredContent,{operation_id:graphReceipt.operation_id});
     const compactRequest={...sourceRequest,operation_id:'bridge-compact-source',
       workflow_ref:{workflow_id:'fixture-workflow'}};
     const beforeCompact=browserCalls;

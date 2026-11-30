@@ -12,7 +12,7 @@ import {
 // Captured from loginomFeedMetadata, dockToolResult and the #1510 export producer and turn store.
 import receipts from "./fixtures/loginom-export-receipts.json" with { type: "json" }
 
-const exportRequest = { finish: "execute", target: { kind: "existing", type: "exports.text" } }
+const exportRequest = { operation_id: "sales", finish: "execute", target: { kind: "existing", type: "exports.text" } }
 
 const report = receipts.first.loginom.export
 
@@ -22,30 +22,34 @@ const [localFile] = receipts.first.outputFiles
 
 const repeatID = "msg_2000_timeline_user"
 
-const turnPath = /\/api\/rpc\/loginom\.exports\/turn(?:\?|$)/u
+const turnPath = `**/api/session/${sessionID}/rpc/loginom.exports/turn`
 
 async function setupExportTimeline(
   page: Page,
   input: NonNullable<Parameters<typeof setupTimeline>[1]>,
   first = receipts.single,
+  delay?: (turn: string) => Promise<void>,
 ) {
   await setupTimeline(page, {
     ...input,
-    beforeNavigate: () =>
-      page.route(turnPath, (route) => {
+    async beforeNavigate() {
+      await page.route(turnPath, async (route) => {
         if (route.request().method() !== "POST") return route.fallback()
 
         const body = route.request().postDataJSON()
+        await delay?.(body.input.messageID)
+
         const output = body.input.sessionID === sessionID && body.input.messageID === userID ? first : receipts.empty
 
         return route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: { output } })
-      }),
+      })
+    },
   })
 }
 
 function confirmed(
   id: string,
-  metadata: typeof receipts.first | typeof receipts.second = receipts.first,
+  metadata: Omit<typeof receipts.resumed, "loginom"> & { loginom: { operationId: string } } = receipts.first,
   tool = "loginom_dock_node_apply",
 ) {
   const input = tool === "loginom_dock_node_apply" ? exportRequest : { operation_id: metadata.loginom.operationId }
@@ -139,7 +143,7 @@ test("shows two confirmed export cards at 390 px", async ({ page }, testInfo) =>
 test("reads files for the owning turn even when only a later status call is loaded", async ({ page }) => {
   const repeated = page.waitForResponse(
     (response) =>
-      response.url().includes("/api/rpc/loginom.exports/turn") &&
+      response.url().endsWith(`/api/session/${sessionID}/rpc/loginom.exports/turn`) &&
       response.request().postDataJSON().input.messageID === repeatID,
   )
 
@@ -172,6 +176,117 @@ test("reads files for the owning turn even when only a later status call is load
   const second = page.locator(`[data-message-id="${repeatID}"][data-timeline-row="TurnPresentation"]`)
   await expect(first.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
   await expect(second.getByText(/Файлы этого хода|Файлы не создавались/)).toHaveCount(0)
+})
+
+test("shows a verified resume card and opens its UNC copy", async ({ page }) => {
+  const local = { ...localFile, path: `\\\\storage\\profiles\\${report.name}` }
+  const revealed: string[] = []
+  await page.route("**/e2e/reveal-path", async (route) => {
+    const input = route.request().postDataJSON()
+
+    if (!input.checkOnly) revealed.push(input.path)
+    await route.fulfill({ status: input.path === local.path ? 204 : 404 })
+  })
+  await setupExportTimeline(page, {
+    desktopReveal: true,
+    locale: "ru",
+    messages: [
+      userMessage(),
+      assistantMessage([
+        confirmed("prt_export_resume", { ...receipts.resumed, outputFiles: [local] }, "loginom_dock_node_resume"),
+        answer(),
+      ]),
+    ],
+  })
+
+  await showActivity(page)
+  const card = page.getByRole("group", { name: report.name })
+  await expect(card.getByText("Узел «Выгрузка продаж»")).toBeVisible()
+  const open = card.getByRole("button", { name: "Открыть папку" })
+  await expect(open).toBeEnabled()
+  await open.click()
+  await expect.poll(() => revealed).toEqual([local.path])
+})
+
+test("reports a failed resume of a known export using only its operation ID", async ({ page }) => {
+  await setupExportTimeline(
+    page,
+    {
+      locale: "ru",
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_export_initial", "loginom_dock_node_apply", "error", exportRequest),
+          textPart("prt_continue", "Экспорт нужно возобновить."),
+        ]),
+        userMessage([userText("Продолжи выгрузку.")], { id: repeatID, created: 1700000003000 }),
+        assistantMessage(
+          [
+            toolPart("prt_export_resume_failed", "loginom_dock_node_resume", "error", { operation_id: "sales" }),
+            textPart("prt_resume_failed", "Возобновить экспорт не удалось."),
+          ],
+          { id: "msg_2001_timeline_assistant", parentID: repeatID, created: 1700000004000 },
+        ),
+      ],
+    },
+    receipts.empty,
+  )
+
+  const resumed = page.locator(`[data-message-id="${repeatID}"][data-timeline-row="TurnPresentation"]`)
+  await expect(resumed.getByText("Файлы не создавались", { exact: true })).toBeVisible()
+})
+
+test("a stalled old request releases its slot and does not block a newer summary", async ({ page }) => {
+  const oldest = "msg_0500_timeline_user"
+  const release = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  let expired = false
+
+  const deadline = page
+    .waitForEvent("requestfailed", {
+      predicate: (request) =>
+        request.url().endsWith(`/api/session/${sessionID}/rpc/loginom.exports/turn`) &&
+        request.postDataJSON().input.messageID === oldest,
+    })
+    .then(() => {
+      expired = true
+    })
+
+  try {
+    await setupExportTimeline(
+      page,
+      {
+        locale: "ru",
+        messages: [
+          userMessage([userText("Предыдущий обычный вопрос.")], { id: oldest, created: 1699999998000 }),
+          assistantMessage([textPart("prt_old_answer", "Обычный ответ.")], {
+            id: "msg_0501_timeline_assistant",
+            parentID: oldest,
+            created: 1699999999000,
+          }),
+          userMessage(),
+          assistantMessage([confirmed("prt_export"), answer()]),
+        ],
+      },
+      receipts.single,
+      async (turn) => {
+        if (turn !== oldest) {
+          await started.promise
+          expect(expired).toBe(false)
+
+          return
+        }
+
+        started.resolve()
+        await release.promise
+      },
+    )
+    await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+    await deadline
+    await expect(page.getByText("Файлы не создавались", { exact: true })).toHaveCount(0)
+  } finally {
+    release.resolve()
+  }
 })
 
 test("prints the empty file summary when the export failed", async ({ page }) => {
@@ -211,6 +326,7 @@ test("omits the file summary and card for a table sample", async ({ page }) => {
               metadata: { outputFiles: [localFile] },
             },
           ),
+          toolPart("prt_other_resume", "loginom_dock_node_resume", "error", { operation_id: "unrelated" }),
           textPart("prt_sample_answer", "Прочитал образец."),
         ]),
       ],

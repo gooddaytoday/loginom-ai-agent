@@ -12,7 +12,7 @@ const decodeFiles = Schema.decodeUnknownOption(
 )
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  const requests = Semaphore.makeUnsafe(1)
+  const requests = Semaphore.makeUnsafe(2)
 
   function ExportFooter(props: TurnPresentationFooterProps) {
     const exports = createLatest(
@@ -26,18 +26,17 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           serverID: props.serverID,
           sessionID: props.sessionID,
           messageID: props.messageID,
-          directory: props.directory,
         }
       },
-      ({ client, serverID, sessionID, messageID, directory }, signal) =>
+      ({ client, serverID, sessionID, messageID }, signal) =>
         Effect.runPromise(
           requests.withPermit(
             Effect.tryPromise(async (requestSignal) => {
-              const { output } = await client.rpc.call(
+              const { output } = await client.rpc.callSession(
                 {
                   rpcID: "loginom.exports",
                   method: "turn",
-                  location: { directory },
+                  sessionID,
                   input: { sessionID, messageID },
                 },
                 { signal: requestSignal },
@@ -47,10 +46,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
                 serverID,
                 sessionID,
                 messageID,
-                directory,
                 files: Option.getOrUndefined(decodeFiles(output))?.files,
               }
-            }),
+            }).pipe(Effect.timeout("5 seconds")),
           ),
           { signal },
         ),
@@ -63,8 +61,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         !result?.files ||
         result.serverID !== props.serverID ||
         result.sessionID !== props.sessionID ||
-        result.messageID !== props.messageID ||
-        result.directory !== props.directory
+        result.messageID !== props.messageID
       )
         return
 
@@ -74,8 +71,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         return ctx.t("export.turnFiles", { names: new Intl.ListFormat(ctx.locale.locale()).format(names) })
       }
 
+      const history = () => ctx.servers.get(props.serverID)?.data.session.message.list(props.sessionID) ?? []
+
       if (
-        props.messages.some((message) => message.content.some((part) => part.type === "tool" && isExportRequest(part)))
+        props.messages.some((message) =>
+          message.content.some((part) => part.type === "tool" && isExportRequest(part, history)),
+        )
       )
         return ctx.t("export.noFiles")
     }
@@ -132,6 +133,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         ),
       ]
 
+      // A loaded turn can be missing the tool calls that created its files.
       if (!actions.length) return { kind: "summary", footer: ExportFooter }
 
       const seconds = Math.round(input.durationMs / 1000)

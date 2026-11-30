@@ -1,9 +1,9 @@
-import type { SessionMessageAssistantTool } from "@opencode/client/promise"
+import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
-import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
+import { decodeFacts } from "./step-phrase"
 
 const text = Schema.NonEmptyString
 
@@ -16,26 +16,40 @@ const receipt = Schema.Struct({
   node: Schema.Struct({ nodeId: text }),
 })
 
-const { v, operationId, state, status } = LoginomMetadata.fields
-
-const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ v, operationId, state, status, export: receipt }))
+const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ export: receipt }))
 
 const decodeOutputFiles = Schema.decodeUnknownOption(
   Schema.Array(
     Schema.Struct({
       artifact_id: text,
-      path: Schema.String.check(Schema.isPattern(/^(?:\/(?!\/)|[A-Za-z]:[/\\])/u)),
+      path: Schema.String.check(
+        Schema.isPattern(/^(?:\/(?![/\\])|[A-Za-z]:[/\\]|(?:\\\\|\/\/)(?![?.][/\\])[^/\\?]+[/\\][^/\\]+[/\\])/u),
+      ),
       name: text,
     }),
   ),
 )
 
+const exportNode = Schema.Literals(["exports.text", "exports.excel", "exports.lgd"])
+
+const isExportNode = Schema.is(exportNode)
+
 const decodeExportRequest = Schema.decodeUnknownOption(
   Schema.Struct({
+    operation_id: Schema.optionalKey(text),
     finish: Schema.Literal("execute"),
-    target: Schema.Struct({ type: Schema.Literals(["exports.text", "exports.excel", "exports.lgd"]) }),
+    target: Schema.Struct({ type: exportNode }),
   }),
 )
+
+const decodeOperation = Schema.decodeUnknownOption(Schema.Struct({ operation_id: text }))
+
+const exportTools = new Set([
+  "loginom_dock_node_apply",
+  "loginom_dock_node_wait",
+  "loginom_dock_node_status",
+  "loginom_dock_node_resume",
+])
 
 export type ExportReceipt = typeof receipt.Type
 
@@ -44,12 +58,12 @@ type ToolMetadata = ToolRendererProps["metadata"]
 export function confirmedExport(tool: string, status: string | undefined, metadata?: ToolMetadata) {
   if (status !== "completed" || metadata?.isError === true || metadata?.loginomPending === true) return
 
-  if (tool !== "loginom_dock_node_apply" && tool !== "loginom_dock_node_wait" && tool !== "loginom_dock_node_status")
-    return
+  if (!exportTools.has(tool)) return
 
-  const facts = Option.getOrUndefined(decodeReceipt(metadata?.loginom))
+  const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
 
-  if (facts?.state === "settled" && facts.status === "SUCCEEDED") return facts.export
+  if (facts?.state === "settled" && facts.status === "SUCCEEDED")
+    return Option.getOrUndefined(decodeReceipt(metadata?.loginom))?.export
 }
 
 export function localExportPath(receipt: ExportReceipt, metadata: ToolMetadata) {
@@ -62,9 +76,31 @@ export function localExportPath(receipt: ExportReceipt, metadata: ToolMetadata) 
   )?.path
 }
 
-export function isExportRequest(call: SessionMessageAssistantTool) {
-  return (
-    (call.name === "loginom_dock_node_apply" || call.name === "loginom_dock_node_resume") &&
-    Option.isSome(decodeExportRequest(call.state.input))
+export function isExportRequest(call: SessionMessageAssistantTool, history: () => readonly SessionMessageInfo[]) {
+  if (call.name !== "loginom_dock_node_apply" && call.name !== "loginom_dock_node_resume") return false
+
+  if (Option.isSome(decodeExportRequest(call.state.input))) return true
+
+  if (call.name !== "loginom_dock_node_resume") return false
+
+  const metadata = call.state.status === "streaming" ? undefined : call.state.metadata
+  const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
+
+  if (facts?.kind === "export" || isExportNode(facts?.node?.type)) return true
+
+  const operation = Option.getOrUndefined(decodeOperation(call.state.input))
+
+  if (!operation) return false
+
+  return history().some(
+    (message) =>
+      message.type === "assistant" &&
+      message.content.some((part) => {
+        if (part.type !== "tool" || part.name !== "loginom_dock_node_apply") return false
+
+        const request = Option.getOrUndefined(decodeExportRequest(part.state.input))
+
+        return request?.operation_id === operation.operation_id
+      }),
   )
 }

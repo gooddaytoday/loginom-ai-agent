@@ -730,9 +730,6 @@ function MessageTimelineView(
                       value={value()}
                       turn={{
                         serverID: server.key,
-                        get directory() {
-                          return sessionDirectory()
-                        },
                         get sessionID() {
                           return sessionID() ?? ""
                         },

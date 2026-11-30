@@ -204,21 +204,25 @@ It then falls back to the quote's composer tile without closing the editor or di
 
 Built-in window plugins can import `ToolRenderer` from `@opencode/plugin/gui/builtin` and call
 `ctx.add(ToolRenderer, { tool, title, separate, render })` in setup for a tool they own. The host rejects native or
-already registered tool names and withdraws the renderer when the plugin unloads. A namespace such as `example_*`
-covers tools under that prefix. An exact name wins over prefixes. The longest prefix wins among matching prefixes.
-`separate: true` gives visible calls their own row in grouped timelines. The renderer receives live data, including
-partial input. Set `handlesFailure: true` to draw failures. The timeline shows a tool error card if rendering throws
-and retries rendering at the next call status.
+already registered tool names and withdraws the renderer when the plugin unloads. `separate: true` gives visible calls
+their own row in grouped timelines. The renderer receives live data, including partial input. The timeline shows a tool
+error card if rendering throws and retries rendering at the next call status. An exact tool name takes priority over
+namespace prefixes ending in `*`. Use `matches(status, metadata)` to restrict rendering, labels and separation to
+the calls the contribution can present. A renderer can provide `handlesFailure(metadata)` to render failures with the
+facts it understands. The host keeps the standard error card for other failures.
 
-`builtinContext(ctx).timeline` reads and sets the app's saved Compact and Detailed presets. A built-in can use
-`session.header.mobile` to put a control beside the session location on narrow screens.
+Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
+`session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
+compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+built-in plugins.
 
 Built-ins can also register a `TurnPresentation` with `ctx.add(TurnPresentation, { describe })`. The callback
 receives the turn's assistant messages, plus its todos while working or its duration once completed. Returning
 `undefined` leaves the turn's presentation in place. A completed summary lets the reader disclose the activity;
 the answer and rows that carry results stay in view. A summary can also supply a `footer` component after the answer.
-The footer receives the owning server, directory, session and user message IDs, and the loaded assistant messages.
+The footer receives the owning server, session and user message IDs, and the loaded assistant messages.
 Use `createLatest` for a footer that reads server data so the timeline stays mounted while the request runs.
+Use `client.rpc.callSession` when the method belongs to the instance that owns the session.
 The host accepts `Page` and `TurnPresentation` registrations only from built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
@@ -365,6 +369,7 @@ Call `reveal(path)` on the user's action. Use `createLatest` for checks that ref
 | `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
 | `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
 | `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
+| `ComposerAddItem`                                       | A menu item under the composer `+`, optionally with content above the current draft           |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
 | `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
@@ -375,6 +380,14 @@ Registry tokens that extend a public registry share its id, so the host reads ev
 ```ts
 i18n: builtinCatalog({ en, de: () => import("./i18n/de") }),
 ```
+
+For example, open a contributed page from the composer menu:
+
+```ts
+ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
+```
+
+Use `ComposerAddItem` to extend the `+` menu. The opaque `draft` identity passed to `run` and `renderSelection` survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI provides one `PackagePicker` contract for opening the package dialog.
 
 ## Ipc: main ↔ window
 

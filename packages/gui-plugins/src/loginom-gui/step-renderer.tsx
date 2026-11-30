@@ -8,7 +8,7 @@ import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } fro
 import { ExportCard } from "./export-card"
 import { confirmedExport, localExportPath } from "./export-receipt"
 import type definition from "./index"
-import { decodeFacts, decodeProgress, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
 
 const modes = ["compact", "detailed"] as const
 
@@ -43,10 +43,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(ToolRenderer, {
     tool: "loginom_*",
     get title() {
-      return ctx.t("step.done")
+      return ctx.t("step.label")
     },
     separate: true,
-    handlesFailure: true,
+    matches: (status, metadata) =>
+      Option.isSome(decodeFacts(metadata.loginom)) ||
+      ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),
+    handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
     render: (props) => <Step {...props} />,
   })
 }
@@ -97,7 +100,10 @@ function Step(props: ToolRendererProps) {
 
     if (receipt()) return ctx.t("export.step")
 
-    if (!running()) return loginomStepPhrase(ctx, outcome(), { pending: props.metadata.loginomPending === true })
+    if (!running())
+      return loginomStepPhrase(ctx, outcome(), {
+        pending: props.metadata.loginomPending === true,
+      })
     const step = progress()
 
     if (!step) return ctx.t("step.running")

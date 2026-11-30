@@ -211,6 +211,8 @@ import type {
   SkillListOutput,
   RpcCallInput,
   RpcCallOutput,
+  RpcCallSessionInput,
+  RpcCallSessionOutput,
   EventSubscribeInput,
   EventSubscribeOutput,
   PtyListInput,
@@ -2291,6 +2293,18 @@ export function make(options: ClientOptions) {
             method: "POST",
             path: `/api/rpc/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}`,
             query: { location: input["location"] },
+            body: { input: input["input"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 500],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      callSession: (input: RpcCallSessionInput, requestOptions?: RequestOptions) =>
+        request<RpcCallSessionOutput>(
+          {
+            method: "POST",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/rpc/${encodeURIComponent(input.rpcID)}/${encodeURIComponent(input.method)}`,
             body: { input: input["input"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 500],

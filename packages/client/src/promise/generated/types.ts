@@ -2401,6 +2401,7 @@ export type SessionCreated = {
     model?: ModelRef
     metadata?: SessionMetadata
     permissions?: PermissionRuleset
+    instructionEntries?: InstructionEntrySnapshot
     version: string
   }
 }
@@ -4436,6 +4437,15 @@ export type RpcCallInput = {
 }
 
 export type RpcCallOutput = RpcOutput
+
+export type RpcCallSessionInput = {
+  readonly sessionID: string
+  readonly rpcID: string
+  readonly method: string
+  readonly input?: JsonValue | undefined
+}
+
+export type RpcCallSessionOutput = RpcOutput
 
 export type EventSubscribeInput = {
   readonly types?:
