@@ -13,7 +13,8 @@ const RecordSchema = Schema.Struct({
   activationStarted: Schema.optional(Schema.Literal(true)),
   username: Schema.String,
   secrets: Schema.Union([
-    Schema.Struct({ retired: Schema.Literal(true) }),
+    // When Linux Desktop erased them (`retireOlderGenerations`); absent on records retired before it was kept.
+    Schema.Struct({ retired: Schema.Literal(true), at: Schema.optional(Schema.Number) }),
     Schema.Struct({ apiKey: Schema.String, password: Schema.String }),
     Schema.Struct({ encrypted: Schema.String }),
     Schema.Struct({
@@ -176,28 +177,34 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
     const names = await readdir(join(directory, "generations"))
     return names.filter((name) => /^\d+\.json$/.test(name)).map((name) => join(directory, "generations", name))
   }
+  // A record that cannot be read or decoded stays as it is: startup then restores what it can and reports the rest
+  // exactly as without Desktop's protection (`connection-service.ts`). Encoding still fails without Secret Service.
+  function readable(file: string) {
+    return read(file).catch(() => undefined)
+  }
   async function retireOlderGenerations(active: number, files: string[]) {
     for (const file of files) {
-      const record = await read(file)
+      const record = await readable(file)
       if (record && record.generation < active && !("retired" in record.secrets))
-        await write(file, { ...record, secrets: { retired: true } }, true)
+        await write(file, { ...record, secrets: { retired: true, at: Date.now() } }, true)
     }
   }
   async function protectDesktopCredentials() {
     if (!codec.retireDesktopSecrets) return
     const activeFile = join(directory, "connection.json")
     const files = await generations()
-    const active = await read(activeFile)
+    const active = await readable(activeFile)
     if (active) await retireOlderGenerations(active.generation, files)
-    const pending = await read(pendingPath)
+    const pending = await readable(pendingPath)
     if (active && pending && !pending.activationStarted && pending.generation <= active.generation)
       await removeRecords(pendingPath)
     for (const file of [activeFile, pendingPath, ...files]) {
-      const record = await read(file)
-      if (!record) continue
-      const { secrets } = record
-      if ("format" in secrets && secrets.protection === "plaintext")
-        await write(file, { ...record, secrets: await codec.encode(await codec.decode(secrets)) }, true)
+      const record = await readable(file)
+      if (!record || !("format" in record.secrets) || record.secrets.protection !== "plaintext") continue
+      const secrets = await Promise.resolve(record.secrets)
+        .then((value) => codec.decode(value))
+        .catch(() => undefined)
+      if (secrets) await write(file, { ...record, secrets: await codec.encode(secrets) }, true)
     }
     for (const parent of [directory, join(directory, "generations")]) {
       for (const name of await readdir(parent)) {
@@ -286,6 +293,20 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
     async staged(generation: number) {
       const record = await read(generationPath(generation))
       return record && !("retired" in record.secrets) ? decodeRecord(record) : undefined
+    },
+    // The last time Linux Desktop erased the secrets of a generation, or nothing: diagnostics no longer know them and
+    // must not export what may have been written before (LOG-01). A record retired without the time has not been
+    // written since, so its file's time stands for it.
+    async retiredAt() {
+      await protectDirectory()
+      const times = await Promise.all(
+        (await generations()).map(async (file) => {
+          const record = await readable(file)
+          if (!record || !("retired" in record.secrets)) return 0
+          return record.secrets.at ?? (await lstat(file)).mtimeMs
+        }),
+      )
+      return Math.max(0, ...times) || undefined
     },
     async latestGeneration() {
       await protectDirectory()

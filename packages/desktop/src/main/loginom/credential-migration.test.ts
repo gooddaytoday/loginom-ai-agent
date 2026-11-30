@@ -9,6 +9,7 @@ import { credentials, type CredentialCodec } from "@loginom-ai-agent/loginom-hos
 import release from "../../../../product/loginom-release.json"
 import { writeHelp } from "../../../../loginom-runtime/client/test/support/help-fixture.mjs"
 import { resourceInventory } from "../../../../loginom-runtime/src/resource-inventory.mjs"
+import { secretTool } from "../../../../loginom-host/test/fixtures/secret-tool"
 import { CredentialMigration } from "./credential-migration"
 
 // Contract (B4.13, decision В-97 п. 4, SEC-01): before the service starts, Desktop moves the connection Desktop 0.4 saved
@@ -16,7 +17,9 @@ import { CredentialMigration } from "./credential-migration"
 // the service's Host reads it with `cliCredentials`: once, as a new generation, with the 0.4.0 marker, leaving the 0.4
 // store as it was. A connection that cannot move leaves the service without one and names a code, never the secret.
 // The 0.4 profiles are written by 0.4's own store and codec (`loginom-host/src/connection`, unchanged since v0.4.0). The
-// service's data directory comes from the environment, as the service's does, so each case sets XDG_DATA_HOME.
+// service's data directory comes from the environment, as the service's does, so each case sets XDG_DATA_HOME. On Linux
+// the service's record is sealed with the Host's Secret Service key (SEC-01) before anything reaches its profile; a
+// stand-in `secret-tool` on PATH keeps every case away from the user's keyring.
 const cli = path.resolve(import.meta.dir, "../../../../cli")
 
 // Fictional values: no stand has them.
@@ -35,12 +38,18 @@ function safeStorage(available: boolean) {
 
 const cleanup: Array<() => Promise<void>> = []
 
-const environment = { XDG_DATA_HOME: process.env.XDG_DATA_HOME }
+const environment = {
+  XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+  PATH: process.env.PATH,
+  DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+}
 
 afterEach(async () => {
-  if (environment.XDG_DATA_HOME === undefined) delete process.env.XDG_DATA_HOME
+  for (const [key, value] of Object.entries(environment)) {
+    if (value === undefined) delete process.env[key]
 
-  if (environment.XDG_DATA_HOME !== undefined) process.env.XDG_DATA_HOME = environment.XDG_DATA_HOME
+    if (value !== undefined) process.env[key] = value
+  }
   // In order: a server stops before its directory goes.
   await cleanup.splice(0).reduce((done, run) => done.then(run), Promise.resolve())
 })
@@ -55,6 +64,8 @@ type Row = {
   service?: (f: Fixture) => Promise<void>
   // safeStorage now; available when not given.
   protection?: ReturnType<typeof safeStorage>
+  // Secret Service for the service's record on Linux; available when not given.
+  keyring?: false
   outcome: CredentialMigration.Outcome
   // A runner whose platform lacks what the row relies on.
   skip?: NodeJS.Platform
@@ -102,6 +113,13 @@ describe("Desktop 0.4 connection for the service", () => {
         profile: (f) => desktop04(f, linux),
         service: (f) => save(connectionStore(f.target, cliCredentials("linux")), 3, false),
         outcome: { state: "moved", generation: 4 },
+      },
+      {
+        name: "linux: without Secret Service the service gets no record and no copy of the password",
+        platform: "linux",
+        profile: (f) => desktop04(f, linux),
+        keyring: false,
+        outcome: { state: "failed", step: "write", reason: "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE" },
       },
       {
         name: "linux: a record that is not one is not moved",
@@ -159,12 +177,18 @@ describe("Desktop 0.4 connection for the service", () => {
           outcome: { state: "failed", step: "write", reason: "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE" },
         },
       ]),
-    ].filter((row) => row.skip !== process.platform),
+    ].filter(
+      (row) =>
+        row.skip !== process.platform &&
+        // Secret Service, which seals the Linux service's record, exists only on a Linux runner.
+        !(row.platform === "linux" && row.outcome.state === "moved" && process.platform !== "linux"),
+    ),
   )("$name; a second start changes nothing", async (row) => {
     const f = await fixture()
+    await keyring(row.keyring !== false)
     await row.profile(f)
     await row.service?.(f)
-    const before = { source: await tree(f.userData), target: await tree(f.target) }
+    const before = { source: await tree(f.userData), target: await tree(f.target), exposed: await exposed(f) }
 
     const migrate = () =>
       CredentialMigration.migrate({
@@ -187,6 +211,10 @@ describe("Desktop 0.4 connection for the service", () => {
 
     if (row.outcome.state === "none") expect(await tree(path.dirname(f.userData))).toEqual([])
 
+    // SEC-01: the move adds no readable copy of a 0.4 password anywhere in the service's data, temporary files
+    // included. A service that already had a connection keeps it as it was; its Host protects it when it starts.
+    expect(await exposed(f)).toEqual(outcome.state === "current" ? before.exposed : [])
+
     // Otherwise the service gets no record: at most the marker its store writes before it encodes one.
     if (outcome.state !== "moved") return expect(records(after)).toEqual(records(before.target))
 
@@ -202,9 +230,15 @@ describe("Desktop 0.4 connection for the service", () => {
       url: JSON.parse(await fs.readFile(path.join(f.source, "connection.json"), "utf8")).url,
       urlSource: "explicit",
       username: stand.username,
-      secrets: { format: "loginom-cli-secrets-v1", protection: "plaintext" },
+      secrets: { format: "loginom-cli-secrets-v1", protection: "secret-service" },
     })
-    expect(await cliCredentials("linux").decode(saved.secrets)).toEqual({ apiKey: "", password: stand.password })
+    // The service's Host reads it with its own codec and key.
+    const host = cliCredentials("linux", {
+      root: path.dirname(f.target),
+      resources: path.join(f.userData, "resources"),
+      desktop: true,
+    })
+    expect(await host.decode(saved.secrets)).toEqual({ apiKey: "", password: stand.password })
     expect(await fs.readdir(path.join(f.target, "generations"))).toContain(`${outcome.generation}.json`)
   })
 })
@@ -239,6 +273,7 @@ describe.skipIf(process.platform !== "linux")("the service after the move", () =
     const f = await fixture()
     const root = path.dirname(f.userData)
     const resources = await fixtureResources(await temporary("desktop-credentials-resources-"), root, built.host)
+    await keyring(true)
     await desktop04(f, linux)
     expect(
       await CredentialMigration.migrate({ platform: "linux", protection: undefined, userData: f.userData, resources }),
@@ -251,6 +286,8 @@ describe.skipIf(process.platform !== "linux")("the service after the move", () =
       env: {
         ...process.env,
         BUN_RUNTIME_TRANSPILER_CACHE_PATH: path.join(os.tmpdir(), "opencode-test-transpiler-cache"),
+        // As Desktop's service: its Host keeps the connection with the Secret Service key (SEC-01).
+        LOGINOM_AI_AGENT_SERVICE_IDENTITY: "desktop",
         HOME: root,
         USERPROFILE: root,
         XDG_CACHE_HOME: path.join(root, "cache"),
@@ -296,18 +333,36 @@ describe.skipIf(process.platform !== "linux")("the service after the move", () =
     server.kill("SIGTERM")
     await server.exited
 
-    // Only the two connection stores hold it: not the output, logs, database or Host files of the service.
+    // Only the 0.4 store, which the move only reads, holds it: not the service's connection store, output, logs,
+    // database or Host files.
     const files = (await tree(root)).filter(
-      (entry) =>
-        entry.content !== undefined &&
-        !entry.path.startsWith("desktop/loginom/connection/") &&
-        !entry.path.startsWith("data/loginom-ai-agent-dev/loginom/connection/"),
+      (entry) => entry.content !== undefined && !entry.path.startsWith("desktop/loginom/connection/"),
     )
 
     expect(files.map((entry) => entry.path)).toContain("server.out")
     expect(files.filter((entry) => Buffer.from(entry.content ?? "", "base64").includes(secret()))).toEqual([])
   }, 90_000)
 })
+
+// Files of the service's data that hold a 0.4 password readably.
+async function exposed(f: Fixture) {
+  const files = await tree(path.dirname(path.dirname(path.dirname(f.target))))
+
+  return files
+    .filter((entry) => {
+      const content = Buffer.from(entry.content ?? "", "base64")
+
+      return [stand.password, previous].some((value) => content.includes(value))
+    })
+    .map((entry) => entry.path)
+}
+
+// The Secret Service of the service's Host: a stand-in `secret-tool` on PATH, or no D-Bus session at all.
+async function keyring(available: boolean) {
+  if (!available) return delete process.env.DBUS_SESSION_BUS_ADDRESS
+
+  Object.assign(process.env, (await secretTool(await temporary("desktop-credentials-keyring-"))).environment)
+}
 
 async function fixture() {
   const root = await fs.realpath(await temporary("desktop-credentials-"))

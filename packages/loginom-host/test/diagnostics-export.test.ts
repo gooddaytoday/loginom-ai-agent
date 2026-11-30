@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
+import { cliCredentials } from "../src/connection/cli-credentials"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { DIAGNOSTICS_LIMITS, buildDiagnosticsArchive, profileSecrets } from "../src/diagnostics-export"
+import { secretTool } from "./fixtures/secret-tool"
 
 const roots: string[] = []
 afterEach(() => {
@@ -193,10 +195,57 @@ test("masks a login only as a whole token and keeps generic logins and chat role
   expect(text).toContain("upload /[user]/input.csv by [user] for ivanov, users list")
 })
 
+// LAB-2380 п. 2: Linux Desktop erases the secrets of older generations (SEC-01), so they no longer prime redaction. A
+// source that may have been written before then is omitted instead of exported with them unmasked. The Desktop codec
+// reaches Secret Service through a stand-in `secret-tool`, never the user's keyring; Secret Service exists only on Linux.
+test.skipIf(process.platform !== "linux")("LOG-01: logs from before older generations lost their secrets stay out of the archive", async () => {
+  const p = profile()
+  const directory = join(p.loginom, "connection")
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  Object.assign(process.env, (await secretTool(join(p.root, "keyring"))).environment)
+  try {
+    // A profile of an earlier Desktop: plaintext generations, the first with the previous password.
+    const legacy = connectionStore(directory, cliCredentials("linux"))
+    for (const [generation, password] of [[1, "fixture-previous-pass"], [2, "fixture-current-pass"]] as const) {
+      await legacy.stage({ generation, revision: generation, url: "https://app.loginom.ai", username: "fixture-person", apiKey: "", password })
+      await legacy.activate(generation)
+    }
+    put(join(p.logs, "run-1", "main.log"), "signed in with fixture-previous-pass, then fixture-current-pass\n")
+    const codec = cliCredentials("linux", { root: p.loginom, resources: p.root, desktop: true })
+    expect((await profileSecrets({ loginom: p.loginom, codec })).secrets).toContain("fixture-previous-pass")
+
+    await connectionStore(directory, codec).protectDesktopCredentials()
+    await Bun.sleep(20)
+    put(join(p.logs, "run-2", "main.log"), "signed in with fixture-current-pass\n")
+    const known = await profileSecrets({ loginom: p.loginom, codec })
+    expect(known.status).toBe("ok")
+    expect(known.secrets).toEqual(["fixture-current-pass"])
+
+    const { zip, manifest } = await buildDiagnosticsArchive({
+      logs: [{ dir: p.logs, prefix: "desktop" }],
+      knownSecrets: known.secrets,
+      users: known.users,
+      secretsRetiredAt: known.retiredAt,
+    })
+    const archive = await unpack(zip)
+    const bytes = Buffer.concat([...archive.files].flatMap(([name, data]) => [Buffer.from(name), Buffer.from(data)]))
+    for (const value of ["fixture-previous-pass", "fixture-current-pass"]) expect(bytes.includes(Buffer.from(value))).toBe(false)
+    expect(manifest.files).toContainEqual(expect.objectContaining({ name: "desktop/run-1/main.log", status: "omitted", reason: "retired-secret" }))
+    // A log begun afterwards is exported masked where the filesystem records when a file was created.
+    if (statSync(join(p.logs, "run-2", "main.log")).birthtimeMs > 0)
+      expect(archive.text("desktop/run-2/main.log")).toBe("signed in with [redacted]\n")
+  } finally {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      if (value !== undefined) process.env[key] = value
+    }
+  }
+})
+
 test("reading profile secrets creates nothing in a missing profile", async () => {
   const p = profile()
   const known = await profileSecrets({ loginom: p.loginom, data: p.data, codec: credentials("linux") })
-  expect(known).toEqual({ secrets: [], users: [], status: "ok" })
+  expect(known).toEqual({ secrets: [], users: [], status: "ok", retiredAt: undefined })
   expect(existsSync(p.loginom)).toBe(false)
   expect(existsSync(p.data)).toBe(false)
 })

@@ -66,7 +66,12 @@ export async function migrate(input: {
 
   return Promise.resolve()
     .then(async () => {
-      const to = connectionStore(target, cliCredentials(input.platform, { root, resources: input.resources }))
+      // The codec of Desktop's service Host (SEC-01): on Linux it seals the record with the Host's Secret Service key
+      // before the first write, and without Secret Service nothing with the secrets reaches the service's profile.
+      const to = connectionStore(
+        target,
+        cliCredentials(input.platform, { root, resources: input.resources, desktop: true }),
+      )
       // Newer than every 0.4 generation and than a generation an interrupted move left unactivated.
       const generation = Math.max(latest, active.generation, await to.latestGeneration()) + 1
       await to.stage({ ...active, generation })
