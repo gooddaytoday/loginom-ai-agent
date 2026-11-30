@@ -42,14 +42,16 @@ const decodeExportRequest = Schema.decodeUnknownOption(
   }),
 )
 
-const decodeOperation = Schema.decodeUnknownOption(Schema.Struct({ operation_id: text }))
+const decodeOperation = Schema.decodeUnknownOption(Schema.Struct({ operation_id: text }), { onExcessProperty: "error" })
 
-const exportTools = new Set([
-  "loginom_dock_node_apply",
-  "loginom_dock_node_wait",
-  "loginom_dock_node_status",
-  "loginom_dock_node_resume",
-])
+const isExportTool = Schema.is(
+  Schema.Literals([
+    "loginom_dock_node_apply",
+    "loginom_dock_node_wait",
+    "loginom_dock_node_status",
+    "loginom_dock_node_resume",
+  ]),
+)
 
 export type ExportReceipt = typeof receipt.Type
 
@@ -58,7 +60,7 @@ type ToolMetadata = ToolRendererProps["metadata"]
 export function confirmedExport(tool: string, status: string | undefined, metadata?: ToolMetadata) {
   if (status !== "completed" || metadata?.isError === true || metadata?.loginomPending === true) return
 
-  if (!exportTools.has(tool)) return
+  if (!isExportTool(tool)) return
 
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
 
@@ -83,14 +85,14 @@ export function isExportRequest(call: SessionMessageAssistantTool, history: () =
 
   if (call.name !== "loginom_dock_node_resume") return false
 
+  const operation = Option.getOrUndefined(decodeOperation(call.state.input))
+
+  if (!operation) return false
+
   const metadata = call.state.status === "streaming" ? undefined : call.state.metadata
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
 
   if (facts?.kind === "export" || isExportNode(facts?.node?.type)) return true
-
-  const operation = Option.getOrUndefined(decodeOperation(call.state.input))
-
-  if (!operation) return false
 
   return history().some(
     (message) =>
