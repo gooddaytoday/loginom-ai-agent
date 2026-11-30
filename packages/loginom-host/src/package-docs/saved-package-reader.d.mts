@@ -20,6 +20,7 @@ export function withSavedPackage<T>(
     xml: (name: string) => Promise<XmlElement | undefined>
     units: () => Promise<string[]>
   }) => Promise<T>,
+  limitError?: string,
 ): Promise<T>
 
 export type SavedNode = { element: XmlElement; guid: string; name: string; display_name: string; label: string }
