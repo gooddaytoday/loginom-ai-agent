@@ -228,48 +228,39 @@ test('the block budget reduces preview rows before dropping limitations', () => 
   assert.ok(Buffer.byteLength(JSON.stringify({...rest, ports, limitations})) <= 16 * 1024);
 });
 
-test('the block budget retains the matching busy snapshot even without previews', () => {
+test('the block budget also applies to results without previews', () => {
   const tool = 'dock_node_apply';
   const warnings = Array.from({length:20}, (_, index) => index < 8 ? index+'Ж'.repeat(800)+'😀'.repeat(196) : 'Limitation '+index);
   const reply = nodeResultReply(receipt({warnings}), {userProfile:true, tool});
-  const busy = {version:1, windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f', operationId:'operation', active:false};
-  const metadata = loginomFeedMetadata(reply, {tool, facts, busy});
+  const metadata = loginomFeedMetadata(reply, {tool, facts});
   assert.equal(metadata.operationId, 'operation');
   assert.equal(metadata.status, 'SUCCEEDED');
-  assert.deepEqual(metadata.busy, busy);
-  assert.equal(loginomFeedMetadata(reply, {tool, facts, busy:{...busy, operationId:'other'}}).busy, undefined);
   assert.deepEqual(metadata.limitations, warnings.slice(0, metadata.limitations.length));
   assert.ok(metadata.limitations.length > 0 && metadata.limitations.length < 8);
   assert.equal(metadata.omitted.limitations, warnings.length - metadata.limitations.length);
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
 });
 
-test('Save publishes only the matching bounded busy snapshot, without changing its reply', () => {
+test('Save receipt identifies the action without claiming a successful write after uncertainty', () => {
   const reply={content:[{type:'text',text:'original Save receipt'}]};
   const save={action_key:'package.save_checkpoint',operation_id:'save-id',status:'AMBIGUOUS'};
-  const busy={version:1,windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',operationId:'save-id',active:true};
-  const tool='dock_action_run';
-  assert.deepEqual(loginomFeedMetadata(reply,{tool,save,busy:{...busy,internalData:'not for the feed'}}),
-    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save',busy});
-  assert.equal(loginomFeedMetadata(reply,{tool,save,busy:{...busy,operationId:'old-save'}}).busy,undefined);
-  assert.equal(loginomFeedMetadata(reply,{tool,save}).evidence,undefined);
+  assert.deepEqual(loginomFeedMetadata(reply,{tool:'dock_action_run',save}),
+    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save'});
   assert.deepEqual(reply.content,[{type:'text',text:'original Save receipt'}]);
 });
 
-test('saved package graph shares v1 with busy, redacts labels and fits its own budget', () => {
+test('saved package graph accompanies verified Save evidence and fits its own budget', () => {
   const reply={content:[{type:'text',text:'Save succeeded'}]};
   const packagePath='/account/result.lgp', operationId='save-id';
   const save={action_key:'package.save_checkpoint',operation_id:operationId,status:'SUCCEEDED', output:{save_completed:true,package_ref:{path:packagePath}}};
-  const busy={version:1,windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',operationId,active:false};
   const saved_labels=Array.from({length:200},(_,index)=>({node_id:'node-'+index,label:index===199?'Левое':'credential-example'+'Ж'.repeat(200)}));
   const savedPackageGraph={status:'compared',package_path:packagePath,save_operation_id:operationId,rename_attribution:'observed_during_save',
     unchecked_sorting:[],saved_labels,changes:[{kind:'node_renamed',node_id:'node-199',before:'Слияние',saved:'Левое',
       observed_before_save:'Слияние',repair:{label:'Попросить исправить',prompt:'Проверить узел node-199'}}]};
-  const metadata=loginomFeedMetadata(reply,{tool:'dock_action_run',save,busy,savedPackageGraph,knownSecrets:['credential-example']});
+  const metadata=loginomFeedMetadata(reply,{tool:'dock_action_run',save,savedPackageGraph,knownSecrets:['credential-example']});
   assert.equal(metadata.v,1);
   assert.equal(metadata.kind,'save');
   assert.deepEqual(metadata.evidence,[{kind:'saved',path:packagePath}]);
-  assert.deepEqual(metadata.busy,busy);
   const graph=metadata.savedPackageGraph;
   assert.equal(graph.scope,'activeWorkflow');
   assert.equal(metadata.omitted['savedPackageGraph.savedLabels'],saved_labels.length-graph.savedLabels.length);
@@ -279,7 +270,7 @@ test('saved package graph shares v1 with busy, redacts labels and fits its own b
   assert.doesNotMatch(JSON.stringify(graph),/credential-example/);
   assert.ok(Buffer.byteLength(JSON.stringify(graph))<=8*1024);
   assert.ok(Buffer.byteLength(JSON.stringify(metadata))<=16*1024);
-  assert.equal(loginomFeedMetadata(reply,{tool:'dock_action_run',save,busy,
+  assert.equal(loginomFeedMetadata(reply,{tool:'dock_action_run',save,
     savedPackageGraph:{...savedPackageGraph,save_operation_id:'other'}}).savedPackageGraph,undefined);
 });
 

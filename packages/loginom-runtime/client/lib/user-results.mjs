@@ -236,14 +236,8 @@ function projectSavedPackageGraph(graph, knownSecrets) {
   return {graph:result, omitted};
 }
 
-export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, busy, save, savedPackageGraph}) {
-  const busyFor = operationId => busy?.version === 1 && busy.operationId === operationId
-    && /^[A-Za-z0-9_.:-]{1,128}$/.test(busy.operationId)
-    && typeof busy.active === 'boolean' && typeof busy.windowId === 'string'
-    && /^[0-9a-f-]{36}$/.test(busy.windowId)
-    ? {version:1, windowId:busy.windowId, operationId:busy.operationId, active:busy.active} : undefined;
+export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, save, savedPackageGraph}) {
   if (['dock_action_run', 'dock_operation_inspect'].includes(tool) && SAVE_ACTIONS.includes(save?.action_key)) {
-    const signal = tool === 'dock_action_run' ? busyFor(save.operation_id) : undefined;
     const graph = save.status === 'SUCCEEDED' && savedPackageGraph?.save_operation_id === save.operation_id
       && savedPackageGraph.package_path === save.output?.package_ref?.path
       ? projectSavedPackageGraph(savedPackageGraph, knownSecrets) : undefined;
@@ -252,7 +246,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     const savedPath = typeof path === 'string' && path ? createRedactor(knownSecrets).text(path) : undefined;
     return {v:1, operationId:save.operation_id, state:'settled', status:save.status, kind:'save',
       ...(savedPath ? {evidence:[{kind:'saved',path:savedPath}]} : {}),
-      ...(signal ? {busy:signal} : {}), ...(bounded ? {savedPackageGraph:bounded.graph, ...(bounded.omitted && {omitted:bounded.omitted})} : {})};
+      ...(bounded ? {savedPackageGraph:bounded.graph, ...(bounded.omitted && {omitted:bounded.omitted})} : {})};
   }
   const receipt = reply.structuredContent;
   if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
@@ -271,10 +265,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const execution = receipt.execution ?? receipt.progress?.execution;
   const state = receipt.state;
   const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
-  const signal = busyFor(receipt.operation_id);
   const result = {
     v: 1, operationId: receipt.operation_id, state,
-    ...(signal && {busy:signal}),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,

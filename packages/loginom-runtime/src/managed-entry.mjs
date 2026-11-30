@@ -164,6 +164,8 @@ async function handle(message) {
       const packageReader = input.packageFolder === undefined ? undefined : await import("./package-folder.mjs")
       if (input.packageQuery !== undefined && (!packageReader || typeof input.packageQuery !== "string" || input.packageQuery.length > 1024))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packageUpload !== undefined && (!packageReader || input.packageFolder !== "/user" || input.packageQuery !== undefined))
+        throw Error("LOGINOM_START_INVALID")
       if (packageReader && (!packageReader.isPackageFolder(input.packageFolder) || input.validation === true
           || acceptanceCleanupPackage || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
       if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"
@@ -227,6 +229,16 @@ async function handle(message) {
       }
       if (packageReader) {
         const owner = { origin: new URL(input.connection.url).origin, username: input.connection.username }
+        if (input.packageUpload) {
+          const uploaded = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
+            readAuthenticated: (page, readDeadline) => packageReader.uploadPackage(page, {
+              ...owner, upload: input.packageUpload, temporary: input.chat,
+              signal: state.startupController.signal, deadline: readDeadline,
+            }),
+          })
+          send({ id: message.id, result: { uploaded, protocol: 1, generation: input.generation } })
+          return
+        }
         const { readResult, readMs } = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
           readAuthenticated: async (page, readDeadline) => {
             const started = performance.now()
@@ -244,10 +256,11 @@ async function handle(message) {
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
-        onWindowPage: input.desktopWindow ? async (page) => {
+        onWindowPage: async (page) => {
           state.windowPage = page
-          state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
-        } : undefined,
+          if (input.desktopWindow && !login.headless)
+            state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
+        },
         onContextCreated: context => {
           state.browser = context
           observeLoginomReplies(context, new URL(input.connection.url).origin, () => {
@@ -255,11 +268,15 @@ async function handle(message) {
           })
         } })
       state.browser = authenticated.context
-      state.owner.origin = new URL(input.connection.url).origin
+      const loginomUrl = loginomAddress(input.connection.url)
+      const address = new URL(loginomUrl)
+      state.owner.origin = address.origin
+      state.owner.pathname = address.pathname
+      state.owner.account = input.connection.username
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
-        loginomUrl: loginomAddress(input.connection.url),
+        loginomUrl,
         stateDir: input.stateDir,
         agent: "loginom-ai-agent",
         adapterRevision: "1",
@@ -298,7 +315,8 @@ async function handle(message) {
       )
       const [browserClientTransport, browserServerTransport] = InMemoryTransport.createLinkedPair()
       await state.browserServer.connect(browserServerTransport)
-      state.protectedOperation = createProtectedOperation(authenticated.context, new URL(input.connection.url).origin)
+      state.windowPage ??= authenticated.page
+      state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         protectOperation: state.protectedOperation.begin,
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
@@ -306,10 +324,14 @@ async function handle(message) {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
           let result = reply
           try {
-            const projection = project({ outputFiles, knownSecrets, busy: state.protectedOperation.snapshot() })
-            if (projection) {
-              const { busy, savedPackageGraph, ...receipt } = projection
-              result = withLoginomMetadata(reply, { receipt, busy, savedPackageGraph })
+            const receipt = project({ outputFiles, knownSecrets })
+            result = withLoginomMetadata(reply, { receipt })
+            const busy = state.protectedOperation.snapshot()
+            if (busy && busy.operationId === receipt?.operationId) {
+              result = { ...result, _meta: {
+                ...result._meta,
+                loginomFields: { ...result._meta?.loginomFields, busy },
+              } }
             }
           } catch (error) {
             await login.onRetry({ phase: "feed_projection_failed", error: startupDiagnostic(error, knownSecrets) })
@@ -347,6 +369,14 @@ async function handle(message) {
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     if (!state.client) throw Error("LOGINOM_NOT_READY")
+    if (message.operation === "packageAccess") {
+      const { observePackages } = await import("./package-access.mjs")
+      const page = state.windowPage
+      const binding = { origin: state.owner.origin, pathname: state.owner.pathname, account: state.owner.account }
+      const result = page ? await observePackages(page, binding, message.input?.packagePath) : null
+      send({ id: message.id, result })
+      return
+    }
     if (message.operation === "showWindow") {
       send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
       return
@@ -441,6 +471,16 @@ async function handle(message) {
       }
       return
     }
+    if (message.operation === "packageState") {
+      if (state.controller || state.bridge.hasActiveWork()) {
+        send({ id: message.id, result: await state.bridge.packageState(state.browser, true) })
+        return
+      }
+      const read = state.packageStateRead ??= state.bridge.packageState(state.browser, false)
+        .finally(() => { state.packageStateRead = undefined })
+      send({ id: message.id, result: await read })
+      return
+    }
     if (message.operation === "work") {
       send({
         id: message.id,
@@ -525,7 +565,12 @@ async function handle(message) {
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
-      const dispatch = () => {
+      const result = await withStepProgress({
+        name,
+        signal: controller.signal,
+        lastReply: () => state.lastLoginomReplyAt,
+        send: message.input.stepProgress === true ? progress => send({ id: message.id, progress }) : undefined,
+      }, () => state.bridge.trackedStep(name, args, () => {
         if (packageArtifact !== undefined)
           return state.bridge.prepareLocalPackage(args, packageArtifact, {
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
@@ -533,20 +578,19 @@ async function handle(message) {
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }
-      const result = await withStepProgress({
-        name,
-        signal: controller.signal,
-        lastReply: () => state.lastLoginomReplyAt,
-        send: message.input.stepProgress === true ? progress => send({ id: message.id, progress }) : undefined,
-      }, () => state.bridge.trackedStep(name, args, dispatch, controller.signal))
+      }, controller.signal))
       const outputFiles = result._meta?.loginom && Array.isArray(result._meta.outputFiles)
         ? result._meta.outputFiles : await state.session.artifactStore.outputFiles(result.structuredContent)
+      const pkg = state.session.metadata.workspacePreparation?.state?.package_ref
+      const packagePath = message.input.name === "dock_prepare" && result.isError !== true
+        && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
+        ? pkg.path : undefined
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
       send({
         id: message.id,
         result: {
           result: outputFiles.length ? { ...result, _meta: { ...result._meta, outputFiles } } : result,
+          ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending: state.bridge.hasUnsettledWork(),
           activeWork: state.bridge.hasActiveWork(),
           ...(writeVerdict ? { writeVerdict } : {}),

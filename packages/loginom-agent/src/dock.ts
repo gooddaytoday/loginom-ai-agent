@@ -18,6 +18,7 @@ import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import type { Model } from "@opencode/schema/model"
+import type { SessionID } from "@opencode/schema/session-id"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
@@ -27,6 +28,7 @@ import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
+import { visiblePackageAccess } from "./package-access"
 
 type Lease = ServiceHost.Lease
 type Files = Awaited<ReturnType<typeof localFiles>>
@@ -68,7 +70,7 @@ export async function dockTools(input: {
     tool: Pick<Plugin.Context["tool"], "transform" | "reload">
     location: Pick<Plugin.Context["location"], "directory">
     model: Pick<Plugin.Context["model"], "list">
-    session: Pick<Plugin.Context["session"], "context">
+    session: Pick<Plugin.Context["session"], "context" | "get">
   }
   files: Pick<Files, "ask" | "snapshot">
   profiles: string
@@ -97,7 +99,7 @@ export async function dockTools(input: {
   // A run serves one task with one profile (`loginom-host/src/host-port.ts`). Its first binding may name the task's
   // profile, as 0.4 bound the profile it derived from history; a later task binds as `default` and then requests and
   // applies its grant, as 0.4 did for a command or a loaded skill. An unchanged binding asks the Host nothing.
-  const bind = async (lease: Lease, task: string, profile: Profile, eager: boolean) => {
+  const bind = async (lease: Lease, task: string, profile: Profile) => {
     const scope = (value: Profile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
     const current = bound.get(lease)
     if (!current) {
@@ -106,8 +108,6 @@ export async function dockTools(input: {
       return
     }
     if (current.task === task && current.profile === profile) return
-    // Outside a step boundary a call of the same run may be in flight, and the Host refuses to rebind then.
-    if (eager && current.task !== task) return
     if (current.task !== task) {
       await lease.scope("bind", scope("default"))
       bound.set(lease, { task, profile: "default" })
@@ -119,12 +119,10 @@ export async function dockTools(input: {
   }
 
   /**
-   * Binds the session's Host run to its task and reads its catalog, as 0.4 did before each turn. The `context` hook does
-   * it at every step boundary; a failure there leaves the session without Dock tools and tells the model why. `eager`
-   * refreshes (an admitted prompt, a completed tool) only prepare the registry for the next step's tool snapshot and
-   * fail silently.
+   * Binds the session's Host run to its task and reads its catalog before each step's tool snapshot.
+   * A failure leaves the session without Dock tools and tells the model why.
    */
-  const refresh = async (sessionID: string, profile: Profile, model: Model.Ref | undefined, eager = false) => {
+  const refresh = async (sessionID: string, profile: Profile, model?: Model.Ref, task?: string) => {
     // A Host still starting holds up no session: until its handshake the session has no Dock tools, as in 0.4.
     const lease = input.ready() ? await input.lease(sessionID) : undefined
     if (!lease) {
@@ -134,12 +132,11 @@ export async function dockTools(input: {
       return
     }
     const failed = (phase: string) => (error: unknown) => {
-      if (!eager) catalogs.set(sessionID, { names: new Set(), failure: phase + ": " + hostErrorText(error) })
+      catalogs.set(sessionID, { names: new Set(), failure: phase + ": " + hostErrorText(error) })
       return undefined
     }
-    const scoped = await input
-      .task(sessionID)
-      .then((task) => bind(lease, task, profile, eager))
+    const scoped = await Promise.resolve(task ?? input.task(sessionID))
+      .then((taskID) => bind(lease, taskID, profile))
       .then(() => true, failed("scope"))
     if (!scoped) return
     const catalog = await lease.tools().then(decodeCatalog).catch(failed("catalog"))
@@ -186,7 +183,7 @@ export async function dockTools(input: {
 
   const forget = (sessionID: string) => catalogs.delete(sessionID)
 
-  return { refresh, hide, system, forget, registered: (name: string) => registered.has(name) }
+  return { refresh, hide, system, forget }
 
   async function images(model: Model.Ref | undefined) {
     if (!model) return false
@@ -290,7 +287,8 @@ export async function dockTools(input: {
         packageInput,
         scanReceipt,
         (update) => {
-          const metadata = progressMetadata = { ...progressMetadata, ...update }
+          const metadata = { ...progressMetadata, ...update }
+          progressMetadata = metadata
           publishing = publishing
             .then(async () => {
               if (!signal.aborted) await call.progress(metadata)
@@ -309,7 +307,10 @@ export async function dockTools(input: {
         })
         throw Error(message)
       })
-    return dockToolResult(result, lease.generation, { toolCallId: call.id })
+    return dockToolResult(result, lease.generation, {
+      toolCallId: call.id,
+      hasSession: (sessionID) => plugin.session.get({ sessionID }),
+    })
   }
 
   // Inline attachments of the session's user messages reach a Dock call as eager admissions, as 0.4 admitted `data:`
@@ -331,6 +332,10 @@ export async function dockTools(input: {
   }
 }
 
+type DockMetadataInput = LoginomMetadataInput & {
+  hasSession?: (id: SessionID) => Promise<unknown>
+}
+
 export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
 }
@@ -338,7 +343,7 @@ export function prepareOperationId(callId: string) {
 export async function dockToolResult(
   result: typeof Reply.Type,
   generation: Lease["generation"],
-  feed?: LoginomMetadataInput,
+  feed?: DockMetadataInput,
 ): Promise<Tool.Result> {
   const text = result.content
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
@@ -352,11 +357,18 @@ export async function dockToolResult(
     summary && outputPath
       ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
       : text
-  const fields = result._meta?.loginomFields
+  const fields = feed?.host ?? result._meta?.loginomFields
+  const host =
+    typeof fields === "object" && fields !== null && "packageAccess" in fields
+      ? {
+          ...fields,
+          packageAccess: (await visiblePackageAccess(fields.packageAccess, feed?.hasSession)) ?? fields.packageAccess,
+        }
+      : fields
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
-    feed && { ...feed, host: feed.host ?? fields },
-    Option.getOrUndefined(decodeStep(fields)),
+    feed && { toolCallId: feed.toolCallId, agent: feed.agent, host },
+    Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")

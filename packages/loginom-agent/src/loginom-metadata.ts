@@ -1,5 +1,6 @@
-import { Step, StepOperationId, type StepFields } from "@loginom-ai-agent/loginom-host/step-state"
-import { SessionID } from "@opencode/schema/session-id"
+import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
+import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
+import { Step, type StepFields } from "@loginom-ai-agent/loginom-host/step-state"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -10,13 +11,6 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
-const busy = Schema.Struct({
-  version: Schema.Literal(1),
-  windowId: Schema.String.check(Schema.isUUID()),
-  operationId: StepOperationId,
-  active: Schema.Boolean,
-})
-
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const graphNode = Schema.Struct({ guid: id, label: Schema.String, type: id, position })
 const graphLink = Schema.Struct({ source: id, output: id, target: id, input: id })
@@ -119,21 +113,13 @@ const packagePath = Schema.String.check(
   Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i),
   Schema.makeFilter((path) => !path.split("/").some((part) => part === "." || part === "..")),
 )
-const packageAccess = Schema.Union([
-  Schema.Struct({ packagePath, kind: Schema.Literals(["unavailable", "writable", "other_loginom_session"]) }),
-  Schema.Struct({ packagePath, kind: Schema.Literal("other_conversation"), sessionId: SessionID }),
-  Schema.Struct({
-    packagePath,
-    kind: Schema.Literal("read_only"),
-    lockMarker: Schema.Literals(["not_observed", "unknown"]),
-  }),
-])
 const coverage = Schema.Literals(["complete", "partial", "unavailable"])
-const packageVariables = Schema.Struct({
+export const LoginomPackageVariables = Schema.Struct({
   source: Schema.Literal("saved"),
   definitionsCoverage: coverage,
   defaultsCoverage: coverage,
   usagesCoverage: Schema.Literal("partial"),
+  truncated: Schema.optional(Schema.Boolean),
   definitions: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, type: Schema.String }))),
   defaults: Schema.NullOr(Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String }))),
   usages: Schema.Array(
@@ -158,15 +144,15 @@ const identity = Schema.Struct({
 })
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save"]),
-  busy,
+  busy: Busy,
   step: Step,
   manualEdits,
   verificationStale: Schema.Boolean,
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
-  packageAccess,
-  packageVariables,
+  packageAccess: PackageAccess,
+  packageVariables: LoginomPackageVariables,
   agentCopy,
 }
 const fields = {
