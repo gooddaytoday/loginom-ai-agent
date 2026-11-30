@@ -122,7 +122,7 @@ test("headed conversation windows are listed and invalidated when the window clo
   try {
     expect(await f.host.listWindows()).toEqual([])
     const firstOpened = nextChange()
-    const first = await f.host.runtime(1, chat("ses_one"), undefined, "ses_one")
+    const first = await f.host.runtime(1, chat("ses_one"), "ses_one")
     await firstOpened
     const firstRow = {
       sessionID: "ses_one", generation: 1, openedAt: 123, state: "open",
@@ -131,7 +131,7 @@ test("headed conversation windows are listed and invalidated when the window clo
     expect(await f.host.listWindows()).toEqual([firstRow])
 
     const secondOpened = nextChange()
-    await f.host.runtime(1, chat("ses_two"), undefined, "ses_two")
+    await f.host.runtime(1, chat("ses_two"), "ses_two")
     await secondOpened
     const secondRow = { ...firstRow, sessionID: "ses_two" }
     expect(await f.host.listWindows()).toEqual([firstRow, secondRow])
