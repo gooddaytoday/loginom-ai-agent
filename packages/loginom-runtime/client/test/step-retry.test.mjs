@@ -6,7 +6,7 @@ import {createStepRetry} from '../lib/step-retry.mjs';
 const apply='dock_node_apply';
 const save='dock_action_run';
 const signal=new AbortController().signal;
-function fixture() {
+function fixture({beforeObserve} = {}) {
   const graph={document_id:'page',workflow_ref:{workflow_id:'workflow'},complete:true,interaction_ready:true,
     nodes:[{locked:false,label:'Импорт'}],links:[],foreign_links:[]};
   const window={status:'READY',document_id:'page',workflow_ref:graph.workflow_ref,graph,
@@ -14,7 +14,10 @@ function fixture() {
   const receipts=new Map(),saves=new Map();
   let canProveNoWrite=false,doneVerified=false;
   const retry=createStepRetry({
-    workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async()=>structuredClone(window),receipt:id=>receipts.get(id),
+    workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async()=>{
+      beforeObserve?.(window);
+      return structuredClone(window);
+    },receipt:id=>receipts.get(id),
     checkContinuation:async id=>{
       const result=receipts.get(id);
       if(doneVerified||result?.error?.code==='NODE_PHASE_RECOVERED'&&result.cleanup_complete)return {receipt:result,expiresAt:Infinity};
@@ -113,6 +116,56 @@ test('a lost reply later confirmed successful cannot be replayed',async()=>{
   const replay=await f.retry.finish(apply,{operation_id:'write'},{content:[]},undefined,signal);
   assert.equal(replay._meta.loginomFields.step.outcome,'completed');
   assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
+});
+
+const recoveryArgs={operation_id:'write',strategy:'abandon_operation',recovery_operation_id:'release-write'};
+const checkpoint={operation_id:'save',action_key:'package.save_checkpoint'};
+const recoverReply=original=>({content:[{type:'text',text:JSON.stringify({
+  status:'SUCCEEDED',action_key:'operation.recover',operation_id:original.operation_id,phase:'resolved',
+  recovery_operation_id:recoveryArgs.recovery_operation_id,output:{resolution:'released_after_proof',original_outcome:original},
+})}]});
+
+for(const variant of ['released','direct','without_cleanup','mismatching_save','refused'])test('CLI recovery before Save: '+variant,async()=>{
+  const f=fixture();
+  await f.finish(variant==='mismatching_save'?save:apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:variant!=='without_cleanup',
+    ...(variant==='mismatching_save'&&{error:{code:'SAVE_RESULT_MISMATCH'}})};
+  f.receipts.set('write',original);
+  const reply=variant==='direct'
+    ?{content:[{type:'text',text:JSON.stringify({...original,recovery_operation_id:recoveryArgs.recovery_operation_id})}]}
+    :variant==='refused'
+      ?{content:[{type:'text',text:JSON.stringify({action_key:'operation.recover',operation_id:'write',
+        recovery_operation_id:recoveryArgs.recovery_operation_id,status:'AMBIGUOUS',phase:'release_refused'})}]}
+      :recoverReply(original);
+  const finished=await f.retry.finish('dock_operation_recover',recoveryArgs,reply,undefined,signal);
+  const status=finished._meta.loginomFields.step;
+  assert.equal(status.retryAvailable,false);
+  assert.equal(status.persistence,'unknown');
+  const saveAttempt=f.retry.admit(save,checkpoint);
+  if(variant==='released'||variant==='direct'){
+    assert.ok(saveAttempt?.step);
+    assert.equal(status.reason,'partial_effect');
+  }else{
+    assert.equal(saveAttempt?.blocked.operationId,'write');
+  }
+});
+
+test('CLI recovery waits for a stable window and can recheck it through inspection',async()=>{
+  let drift=true;
+  const f=fixture({beforeObserve:window=>{if(drift)window.modified=!window.modified;}});
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true};
+  f.receipts.set('write',original);
+  await f.retry.finish('dock_operation_recover',recoveryArgs,recoverReply(original),undefined,signal);
+  assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+  drift=false;
+  const inspected={content:[{type:'text',text:JSON.stringify({
+    status:'SUCCEEDED',action_key:'operation.inspect',operation_id:'write',
+    output:{state:'resolved',cleanup_confirmed:true,outcome:original},
+  })}]};
+  await f.retry.finish('dock_operation_inspect',{operation_id:'write'},inspected,undefined,signal);
+  assert.ok(f.retry.admit(save,checkpoint)?.step);
 });
 
 test('a completed read opens one continuation only for the reconciled original phase',async()=>{

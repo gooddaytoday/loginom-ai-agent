@@ -24,8 +24,18 @@ export function withStepFields(reply, fields) {
 }
 
 const saveMismatch=receipt=>receipt?.error?.code==='SAVE_RESULT_MISMATCH';
+const failedWithCleanup=receipt=>receipt?.status==='FAILED'&&receipt.cleanup_complete===true&&!saveMismatch(receipt);
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
+
+function recoveredFailure(reply,args) {
+  const result=replyReceipt(reply,args.operation_id);
+  if(!result||result.recovery_operation_id!==args.recovery_operation_id)return false;
+  const original=result.action_key==='operation.recover'
+    ?result.status==='SUCCEEDED'&&result.phase==='resolved'&&result.output?.original_outcome
+    :result;
+  return original?.operation_id===args.operation_id&&failedWithCleanup(original);
+}
 
 export function createStepRetry({workspace,observe,receipt,checkContinuation,settleUnapplied,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
@@ -107,10 +117,17 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
         step.reason='unknown_write';
       }
       if(step.outcome==='check_required'){
-        if(current?.status==='FAILED'&&!saveMismatch(current)&&current.cleanup_complete===true&&!unsettled()&&step.reason!=='graph_conflict')
+        if(failedWithCleanup(current)&&!unsettled()&&step.reason!=='graph_conflict')
           step.reason='partial_effect';
         else blocked=step;
       }
+    }
+    if(blocked===step&&reply&&!reply.isError){
+      const released=name==='dock_operation_recover'&&failedWithCleanup(current)&&recoveredFailure(reply,args);
+      if(released)step.releasedReceipt=current;
+      // Inspection can recheck a window that was changing after a confirmed release.
+      if(released||name==='dock_operation_inspect'&&step.releasedReceipt===current&&current)
+        await check(id,signal);
     }
     return reply?withStepFields(reply,facts(step)):reply;
   }
@@ -123,20 +140,34 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
     if(busy())return {state:'busy',retryAvailable:false};
     const first=await observe(scope,signal).catch(()=>null);
     if(!quiet(first)||!sameScope(scope,first)||signal.aborted)return unavailable;
-    let completedReceipt,clean,confirmed;
+    let completedReceipt,clean,confirmed,released;
     if(step.outcome==='check_required'){
       const current=receipt(id);
       completedReceipt=step.save?confirmedSave(id):current?.status==='SUCCEEDED'&&current.cleanup_complete===true;
       if(!completedReceipt&&blocked===step){
-        clean=!saveMismatch(current)&&(!unsettled()&&(step.unapplied||noEffect(current))
-          ||await settleUnapplied(id,first.graph,signal).catch(()=>false));
-        if(!clean)confirmed=await checkContinuation(id,signal,first.graph).catch(()=>null);
+        if(step.releasedReceipt&&step.releasedReceipt===current)released=current;
+        else{
+          clean=!saveMismatch(current)&&(!unsettled()&&(step.unapplied||noEffect(current))
+            ||await settleUnapplied(id,first.graph,signal).catch(()=>false));
+          if(!clean)confirmed=await checkContinuation(id,signal,first.graph).catch(()=>null);
+        }
       }
     }
     // A user can edit in the native window during receipt reconciliation.
     // Grant permission only while the whole observed window still agrees.
     const second=await observe(scope,signal).catch(()=>null);
     if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
+    if(released){
+      if(blocked!==step||receipt(id)!==released||unsettled()||busy())return unavailable;
+      delete step.releasedReceipt;
+      if(noEffect(released)){
+        clean=true;
+        delete step.reason;
+      }else{
+        step.reason='partial_effect';
+        blocked=undefined;
+      }
+    }
     if(completedReceipt)await finish('dock_operation_inspect',{operation_id:id},null,undefined,signal,second);
     else if(clean)step.outcome='not_applied';
     else if(confirmed&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))step.continuation=confirmed;

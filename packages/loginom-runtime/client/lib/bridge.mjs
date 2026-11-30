@@ -1084,7 +1084,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         if(!stepRetry)return dispatch();
         const admitted=stepRetry.admit(name,args);
         if(admitted?.blocked)return withStepFields({isError:true,content:[{type:'text',text:
-          'Check the state of the original Loginom operation before another mutation: '+admitted.blocked.operationId}]},
+          'Call dock_operation_inspect with operation_id '+admitted.blocked.operationId
+          +' and follow the offered dock_operation_recover step with a new recovery_operation_id. '
+          +'After confirmed cleanup, inspect the original operation again if the window was still changing. Wait for release before another mutation, including Save.'}]},
           admitted.blocked);
         let reply;
         try{reply=await dispatch();}
