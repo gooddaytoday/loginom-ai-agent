@@ -15,9 +15,11 @@ const decodeInfo = Schema.decodeUnknownEffect(infoJson)
 // Separate from the registration write lock, which onListen takes while this lease is held.
 export const lockStartup = Effect.fnUntraced(function* (file: string) {
   const scope = yield* Scope.fork(yield* Scope.Scope)
+  const fileName = path.basename(file)
+  const name = process.platform === "win32" ? fileName.toLowerCase() : fileName
   yield* Effect.acquireRelease(
     Effect.tryPromise(() =>
-      Flock.acquire(`service-startup:${path.basename(file).toLowerCase()}`, {
+      Flock.acquire(`service-startup:${name}`, {
         dir: path.dirname(file),
         timeoutMs: 65_000,
         baseDelayMs: 10,

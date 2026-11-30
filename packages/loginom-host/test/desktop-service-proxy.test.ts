@@ -138,13 +138,19 @@ test("Desktop does not resolve system routes when the imported preference is off
   expect(result.environment.HTTPS_PROXY).toBeUndefined()
 })
 
-test("Desktop exposes SOCKS-only as an unsupported route", async () => {
+test("Desktop reports SOCKS-only as a direct service route", async () => {
   const result = await desktopServiceProxy({
     platform: "win32",
     windows: { ...windows, proxy: "socks=proxy.example:1080" },
     probe: async () => "other",
   })
+  expect(result.state).toBe("direct")
   expect(result.notices).toContain("socks-only")
+  expect(serviceProxyStatus(result.environment)).toEqual({ source: "none", hosts: [] })
+  expect(serviceProxyStatus({ LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: "windows" })).toEqual({
+    source: "none",
+    hosts: [],
+  })
   expect(result.environment.HTTPS_PROXY).toBeUndefined()
 })
 

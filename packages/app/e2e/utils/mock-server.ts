@@ -31,6 +31,8 @@ type Resolvable<T> = T | (() => T)
 // A hook's replacement response.
 export type MockAnswer = { status: number; body: unknown }
 
+type MockRpcAnswer = { output: unknown } | { unavailable: true } | undefined
+
 // The legacy `/provider` catalog: `all` lists providers with `id`, `name` and `models` keyed by model ID.
 export type MockProviderCatalog = {
   all?: readonly unknown[]
@@ -111,7 +113,7 @@ export interface MockServerConfig {
     method: string
     directory: string | null
     body: unknown
-  }) => { output: unknown } | { unavailable: true } | undefined
+  }) => MockRpcAnswer | Promise<MockRpcAnswer>
   events?: () => OpenCodeEvent[]
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
@@ -1254,22 +1256,24 @@ function mockHandlers(
           })
         },
         // The goal plugin's pill reads each routed session's goal; no scenario sets one.
-        rpcCall: (ctx) => {
-          const url = new URL(ctx.request.url, config.server ?? SERVER)
-          const response = config.onRpc?.({
-            ...ctx.params,
-            directory: url.searchParams.get("location[directory]"),
-            body: ctx.payload,
-          })
-          if (response && "unavailable" in response)
-            return Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
-          if (response) return Effect.succeed(response)
-          if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get")
-            return Effect.succeed({ output: null })
-          return Effect.fail(
-            new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
-          )
-        },
+        rpcCall: (ctx) =>
+          Effect.gen(function* () {
+            const url = new URL(ctx.request.url, config.server ?? SERVER)
+            const response = yield* Effect.promise(async () =>
+              config.onRpc?.({
+                ...ctx.params,
+                directory: url.searchParams.get("location[directory]"),
+                body: ctx.payload,
+              }),
+            )
+            if (response && "unavailable" in response)
+              return yield* Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
+            if (response) return response
+            if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return { output: null }
+            return yield* Effect.fail(
+              new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
+            )
+          }),
         sessionActive: () => {
           const status = resolve(config.sessionStatus ?? {})
 

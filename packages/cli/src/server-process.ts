@@ -76,22 +76,22 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
     Effect.gen(function* () {
       const foreground = options.mode === "default"
       const serviceOptions = options.mode === "service" ? yield* ServiceConfig.options() : undefined
-      const releaseStartup =
-        serviceOptions !== undefined && platform === "win32"
-          ? yield* ServiceRegistration.lockStartup(serviceOptions.file)
-          : undefined
+      const releaseStartup = serviceOptions ? yield* ServiceRegistration.lockStartup(serviceOptions.file) : undefined
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
       const defaultPort = options.mode === "service" ? ServiceConfig.defaultPort(LOGINOM_AI_AGENT_CHANNEL, platform) : undefined
       const port = options.port ?? config.port ?? defaultPort
       const fallbackPort =
         platform === "win32" && options.port === undefined && port !== defaultPort ? defaultPort : undefined
-      const findIncumbent = (candidate: number | undefined) =>
-        serviceOptions !== undefined && candidate !== undefined
-          ? Service.incumbent(
-              releaseStartup === undefined ? { ...serviceOptions, url: serviceURL(hostname, candidate) } : serviceOptions,
-            )
-          : Effect.succeed(undefined)
+      const findIncumbent = Effect.fnUntraced(function* (candidate: number | undefined) {
+        if (!serviceOptions) return undefined
+
+        // Saving a port does not move an already running service.
+        const registered = yield* Service.incumbent(serviceOptions)
+        if (registered || platform === "win32" || candidate === undefined) return registered
+
+        return yield* Service.incumbent({ ...serviceOptions, url: serviceURL(hostname, candidate) })
+      })
       if ((yield* findIncumbent(port)) !== undefined) return
       // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor
       // its Host.

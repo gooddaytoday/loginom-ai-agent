@@ -17,20 +17,13 @@ const history = createMemoryHistory()
 
 history.set({ value: "/settings", replace: true, scroll: false })
 
-const desktop = query.get("platform") !== "web"
-const server: ServerConnection.Any = desktop
-  ? { type: "sidecar", variant: "base", displayName: "Loginom AI Agent", http: { url } }
-  : { type: "http", http: { url } }
+const server: ServerConnection.Sidecar = { type: "sidecar", variant: "base", displayName: "Loginom AI Agent", http: { url } }
 
 const platform: Platform = {
-  ...(desktop
-    ? {
-        platform: "desktop",
-        os: "windows",
-        windowID: "settings-network-test",
-        openDirectoryPickerDialog: async () => null,
-      }
-    : { platform: "web" }),
+  platform: "desktop",
+  os: "windows",
+  windowID: "settings-network-test",
+  openDirectoryPickerDialog: async () => null,
   openExternal: () => undefined,
   notify: async () => undefined,
   restart: async () => undefined,
@@ -43,7 +36,6 @@ render(
     <PlatformProvider value={platform}>
       <AppBaseProviders locale={locale}>
         <AppInterface
-          canonicalLocalServer={desktop ? undefined : ServerConnection.key(server)}
           servers={[server]}
           router={(props) => <MemoryRouter {...props} history={history} />}
         />

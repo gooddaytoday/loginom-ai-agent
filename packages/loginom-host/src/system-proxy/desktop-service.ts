@@ -14,7 +14,14 @@ export async function desktopServiceProxy(input: ResolveSystemProxyInput, timeou
   ).finally(() => clearTimeout(timer))
   const noProxy = mergeNoProxy(LOOPBACK, input.environment ?? {}).join(",")
   const applied = result.environment
-  const source = result.state === "off" ? "disabled" : result.state === "failed" ? "unavailable" : result.summary.source
+  const source =
+    result.state === "off"
+      ? "disabled"
+      : result.state === "failed"
+        ? "unavailable"
+        : result.state === "direct"
+          ? "none"
+          : result.summary.source
   const environment: Record<string, string> = {
     ...(applied
       ? {

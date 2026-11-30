@@ -103,6 +103,50 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
   }
 }, 60_000)
 
+test("starting the same managed service after saving a different port keeps the registered owner", async () => {
+  const root = await temporary("cli-network-single-owner-")
+  const [activePort, nextPort] = await Promise.all([listen(), listen()])
+  const current = boundPort(activePort)
+  const saved = boundPort(nextPort)
+  await Promise.all([close(activePort), close(nextPort)])
+
+  const name = "network-single-owner"
+  const file = ServiceConfig.filename("local", { name, port: undefined })
+  const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+  const env = {
+    LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+    LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+    LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+    LOGINOM_AI_AGENT_PASSWORD: password,
+    NO_PROXY: "*",
+    no_proxy: "*",
+  }
+  await Bun.write(path.join(root, "config", file), JSON.stringify({ port: current, password }))
+
+  await serve(root, async (call, client) => {
+    await active(call, root)
+    const owner = await waitForServiceInfo(current, 5_000)
+    expect(owner).toEqual({ status: 200, pid: expect.any(Number) })
+    expect(await client.rpc(Definition).savePort({ port: saved }, { location: { directory: root } })).toBe("saved")
+
+    const second = Bun.spawn([process.execPath, path.join(cli, "src/index.ts"), "serve", "--service"], {
+      cwd: cli,
+      env: isolatedEnv(root, env),
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    try {
+      expect(await waitForServiceInfo(saved, 4_000)).toBeUndefined()
+      expect(await Promise.race([second.exited, Bun.sleep(5_000).then(() => undefined)])).toBe(0)
+      expect(await Bun.file(registration).json()).toMatchObject({ pid: owner?.pid, url: `http://127.0.0.1:${current}` })
+      expect(await waitForServiceInfo(current, 1_000)).toEqual(owner)
+    } finally {
+      second.kill("SIGTERM")
+      await second.exited
+    }
+  }, env, ["--service"])
+}, 30_000)
+
 test("Windows accepts configured ports only below 0x8000", () => {
   expect(ServiceConfig.maximumPort("win32")).toBe(0x7fff)
   expect(ServiceConfig.maximumPort("linux")).toBe(65_535)

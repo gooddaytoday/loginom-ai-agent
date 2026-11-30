@@ -36,7 +36,9 @@ export function serviceProxyStatus(environment: NodeJS.ProcessEnv, configured: N
       hosts,
     }
   }
-  return { source: source ?? (systemProxyDisabled(environment) ? "disabled" : "none"), hosts }
+  if (source === "disabled" || source === "unavailable") return { source, hosts }
+
+  return { source: systemProxyDisabled(environment) ? "disabled" : "none", hosts }
 }
 
 function proxyValue(
