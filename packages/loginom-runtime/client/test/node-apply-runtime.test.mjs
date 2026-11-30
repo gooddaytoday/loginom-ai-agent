@@ -182,8 +182,10 @@ for(const variant of ['independent','add_only','upstream','verified','reverted_t
  assert.equal(f.calls.filter(call=>call==='create').length,1);
 });
 
-for(const variant of ['before_create','expired_before_check','expires_during_check','expires_before_resume'])test('step check after a reverted edit before creation: '+variant,async()=>{
+for(const variant of ['before_create','expired_before_check','expires_during_check','expires_before_resume',
+ 'retained_edit','retained_edit_workflow_changed','retained_edit_during_check'])test('step check after a manual edit before creation: '+variant,async()=>{
  let time=1000,edited=false,reads=0;
+ const retained=variant.startsWith('retained_edit');
  const ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
  const f=fixture({now:()=>time,record:async event=>{
   if(!edited&&event.phase==='node_target_checkpoint'&&event.target_state.baseline){
@@ -195,8 +197,16 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
  f.graph.nodes.push({ref:ref('neighbour'),type:'imports.text',label:'Neighbour',position:{x:80,y:80},inputs:[],outputs:[0],locked:false});
  const verifiedWorkflow={status:'SUCCEEDED',verified:true,cleanup_complete:true,document_id:'doc',workflow_ref:workflow};
  f.adapter.activateWorkflow=async()=>({...verifiedWorkflow,effect_possible:true});
- f.adapter.verifyWorkflow=async()=>({...verifiedWorkflow,effect_possible:false});
+ f.adapter.verifyWorkflow=async()=>({...verifiedWorkflow,effect_possible:false,
+  document_id:variant==='retained_edit_workflow_changed'?'other-doc':'doc'});
  const r=request(),signal=AbortSignal.timeout(2000),scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ if(variant==='retained_edit_during_check'){
+  const observe=f.adapter.observe;
+  f.adapter.observe=async(...args)=>{
+   if(reads===1)f.graph.nodes[0].label='Second manual change';
+   return observe(...args);
+  };
+ }
  const deadline=time+r.budgets.configure_ms;
  const step=createStepRetry({
   workspace:()=>scope,now:()=>time,
@@ -206,7 +216,8 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
   },
   busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
   receipt:id=>f.runtime.stepReceipt(id),checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
-  settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label,
+  settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:time+6000}),
+  confirmedSave:()=>null,label:()=>r.target.label,
  });
  const apply='dock_node_apply',resume='dock_node_resume',args={operation_id:r.operation_id};
  const admitted=step.admit(apply,r);
@@ -214,9 +225,32 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
  assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
  assert.ok(stopped.output.phases.some(phase=>phase.phase==='workflow'));
  await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
- f.graph.nodes[0].label='Neighbour';
+ if(!retained)f.graph.nodes[0].label='Neighbour';
  if(variant==='expired_before_check')time=deadline;
  const checked=await step.check(r.operation_id,signal);
+ if(retained){
+  const canRetry=variant==='retained_edit';
+  assert.equal(checked.state,variant==='retained_edit_during_check'?'unavailable':'observed');
+  assert.equal(checked.retryAvailable,canRetry);
+  assert.equal(checked.resumeAvailable,undefined);
+  assert.ok(!f.calls.includes('create'));
+  const retry={...r,operation_id:'retry'};
+  if(!canRetry){
+   assert.ok(step.admit(apply,retry)?.blocked);
+   assert.equal(f.runtime.hasUnsettledWork(),true);
+   return;
+  }
+  assert.equal(f.runtime.stepReceipt(r.operation_id).status,'NOT_APPLIED');
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.ok(step.admit(apply,retry)?.step);
+  const result=await f.runtime.runNodeApply(retry);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.operation_id,'retry');
+  assert.deepEqual(result.output.node,ref('new'));
+  assert.equal(f.graph.nodes[0].label,'Manual change');
+  assert.equal(f.calls.filter(call=>call==='create').length,1);
+  return;
+ }
  assert.equal(checked.state,'observed');
  assert.equal(checked.retryAvailable,false);
  assert.equal(checked.resumeAvailable,time<deadline?true:undefined);

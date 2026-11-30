@@ -11,7 +11,7 @@ import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
 import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
-import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, normalizeGraphRefusal } from './node-target.mjs';
+import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
@@ -5105,21 +5105,38 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const operation=pending;
       if(operation?.id!==id||running||nodeJobs.busy||operation.transportUncertain)return false;
       const target=operation.targetPhase,effect=target?.pending,state=operation.nodeApply;
-      if(!effect||target.receipts.length||state&&(state.pending?.phase!=='target'||state.phases.some(p=>p.effect_possible!==false))
-        ||!sameDomainGraph(effect.before,graph))return false;
-      // Inspect the exact native receipt. An equal graph alone cannot disprove a write.
+      // The workflow activation can have an acknowledged UI effect. Here the
+      // target stopped before preparing any graph gesture, with its cleanup proved.
+      const preCreateConflict=operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT'
+        &&state?.pending?.phase==='target'&&state.cleanup_complete===true&&state.request.target.kind==='new'
+        &&state.phases.every(phase=>phase.effect_possible===false||phase.phase==='workflow')
+        &&target?.baseline&&!target.effect_possible&&!effect&&!target.targetId&&!target.receipts.length
+        &&!sameObservedNodeGraph(graph,target.baseline);
+      if(!preCreateConflict&&(!effect||target.receipts.length
+        ||state&&(state.pending?.phase!=='target'||state.phases.some(p=>p.effect_possible!==false))
+        ||!sameDomainGraph(effect.before,graph)))return false;
       running=true;
       try{
-        const result=await operation.nodeTargetAdapter.reconcile(effect,graph,deadline,signal);
-        const receipt=normalizeGraphRefusal(effect,result?.receipt);
-        if(result?.completed!==true||result.cleanup_complete!==true||receipt?.status!=='NOT_APPLIED'
-          ||receipt.effect_possible!==false)return false;
-        const request=state?validateNodeApplyRequest(state.request,nodeApplyHandlers).graph:operation.parameters;
-        const after=await operation.nodeTargetAdapter.observe(request,deadline,signal);
-        signal?.throwIfAborted();
-        if(!after.interaction_ready||!sameDomainGraph(graph,after))return false;
+        let after;
+        if(preCreateConflict){
+          const proof=await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
+            record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref),deadline,signal,now,checkedPreCreateGraph:graph});
+          if(proof.target_state!=='not_created')return false;
+          after=proof.graph;
+        }else{
+          // Inspect the exact native receipt. An equal graph alone cannot disprove a write.
+          const result=await operation.nodeTargetAdapter.reconcile(effect,graph,deadline,signal);
+          const receipt=normalizeGraphRefusal(effect,result?.receipt);
+          if(result?.completed!==true||result.cleanup_complete!==true||receipt?.status!=='NOT_APPLIED'
+            ||receipt.effect_possible!==false)return false;
+          const request=state?validateNodeApplyRequest(state.request,nodeApplyHandlers).graph:operation.parameters;
+          after=await operation.nodeTargetAdapter.observe(request,deadline,signal);
+          signal?.throwIfAborted();
+          if(!after.interaction_ready||!sameDomainGraph(graph,after))return false;
+        }
         const outcome={...operation.outcome,status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,phase:'checked',
-          error:{code:'NODE_WRITE_NOT_APPLIED',message:'The original graph gesture was confirmed not applied.'}};
+          error:{code:'NODE_WRITE_NOT_APPLIED',message:preCreateConflict
+            ?'The original step stopped before creating the node.':'The original graph gesture was confirmed not applied.'}};
         if(state)outcome.output={...outcome.output,status:outcome.status,effect_possible:false,cleanup_complete:true,pending_phase:null,error:outcome.error};
         await remember(operation,'reconciled_without_effect',outcome);
         target.pending=null;target.effect_possible=false;target.last_graph=after;

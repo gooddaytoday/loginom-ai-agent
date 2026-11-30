@@ -710,18 +710,20 @@ function canKeepCreatedTarget(request,state,checkpoint,graph) {
     {...graph,...connectionsTouching(graph,bound),nodes});
 }
 
+export function sameObservedNodeGraph(observed,graph) {
+  // Add-only additionally tracks native link GUIDs in its private receipts.
+  const publicGraph={...graph};
+  for(const key of connectionKeys)if(graph[key])publicGraph[key]=graph[key].map(({native_link_guid,...link})=>link);
+  return sameDomainGraph(observed,publicGraph);
+}
+
 // Read-only reconciliation: inspect must never continue the remaining gestures.
 export async function inspectNodeTarget({request,operation,adapter,record,deadline,signal,graphConflict=false,checkedGraph}) {
   const state=structuredClone(operation.targetPhase);
   if(!state)throw new Error('Node target has no checkpoint');
   const graph=await adapter.observe(request,deadline,signal);
   signal?.throwIfAborted();
-  if(checkedGraph){
-    // Add-only additionally tracks native link GUIDs in its private receipts.
-    const publicGraph={...graph};
-    for(const key of connectionKeys)if(graph[key])publicGraph[key]=graph[key].map(({native_link_guid,...link})=>link);
-    if(!sameDomainGraph(checkedGraph,publicGraph))throw Error('Graph changed since step state observation');
-  }
+  if(checkedGraph&&!sameObservedNodeGraph(checkedGraph,graph))throw Error('Graph changed since step state observation');
   if(state.pending){
     const effect=state.pending;
     const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline,signal);
@@ -765,7 +767,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
 
 // A pre-target release observes only. In particular, it cannot finish creation,
 // repair links, cancel a foreign draft or infer a target from its label.
-export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now}) {
+export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now,checkedPreCreateGraph}) {
   const state=operation.nodeApply,request=state.request;
   const phase=state.pending?.phase??(state.target_reconciled?'target':null);
   if(state.node||state.result||!['source','workflow','target'].includes(phase)||operation.transportUncertain)
@@ -811,7 +813,8 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     &&new Set(g.nodes.map(n=>n.ref.node_id)).size===g.nodes.length;
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
   const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph;
-  if(baseline&&!sameDomainGraph(baseline,first))throw Error('Pre-target graph differs from its settled checkpoint');
+  if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
+    throw Error('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))
     throw Error('Target effects have no settled graph checkpoint');
   const id=target?.targetId??(request.target.kind==='existing'?request.target.ref.node_id:null);
