@@ -35,7 +35,7 @@ import "./queue-panel.css"
 // Pullout above the composer listing the prompts queued behind the current
 // turn. The panel slides under the composer card (negative margin, opaque
 // composer background) so the two read as one attached surface.
-export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boolean }) {
+export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boolean; sendLimit?: { text?: string } }) {
   const language = useLanguage()
 
   let current = createQueuePanelState(
@@ -156,7 +156,13 @@ export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boo
                     fade
                     onClosed={() => dispatch({ type: "row.closed", id })}
                   >
-                    <SessionQueueRow queue={props.queue} id={id} row={entry()?.row} index={live().indexOf(id)} />
+                    <SessionQueueRow
+                      queue={props.queue}
+                      id={id}
+                      row={entry()?.row}
+                      index={live().indexOf(id)}
+                      sendLimit={props.sendLimit}
+                    />
                   </Grow>
                 )
               }}
@@ -174,7 +180,13 @@ function sameIDs(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((id, index) => id === b[index])
 }
 
-function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: QueueRow | undefined; index: number }) {
+function SessionQueueRow(props: {
+  queue: SessionQueueView
+  id: string
+  row: QueueRow | undefined
+  index: number
+  sendLimit?: { text?: string }
+}) {
   const language = useLanguage()
   const leaving = () => props.index < 0
   const editing = () => props.queue.editing() === props.id
@@ -266,14 +278,17 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
             <Show when={!editing() && !entry().pending}>
               <Tooltip
                 placement="top"
-                inactive={!props.queue.working()}
+                inactive={props.sendLimit ? !props.sendLimit.text : !props.queue.working()}
+                triggerTabIndex={props.sendLimit?.text ? 0 : undefined}
                 value={
-                  <div class="flex items-center gap-4">
-                    <span>{language.t("session.queue.steerTooltip")}</span>
-                    <Show when={props.index === 0}>
-                      <Keybind keys={[formatKeybind("mod", language.t), "↵"]} variant="neutral" />
-                    </Show>
-                  </div>
+                  props.sendLimit?.text ?? (
+                    <div class="flex items-center gap-4">
+                      <span>{language.t("session.queue.steerTooltip")}</span>
+                      <Show when={props.index === 0}>
+                        <Keybind keys={[formatKeybind("mod", language.t), "↵"]} variant="neutral" />
+                      </Show>
+                    </div>
+                  )
                 }
               >
                 <Button
@@ -282,7 +297,7 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                   size="small"
                   variant="ghost-faint"
                   icon="arrow-up"
-                  disabled={props.queue.busy()}
+                  disabled={props.queue.busy() || !!props.sendLimit}
                   class="gap-0.5 ps-1 ![font-weight:530] [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted"
                   onClick={() => void props.queue.steer(props.id)}
                 >

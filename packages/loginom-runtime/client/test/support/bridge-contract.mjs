@@ -14,6 +14,7 @@ import * as workspace from '../../lib/workspace.mjs';
 import { Page, nodeParameters } from './executor-fixture.mjs';
 import { createBundledSkillFixture } from './bundled-skill-fixture.mjs';
 import { createActionCatalogFixture } from './action-catalog-fixture.mjs';
+import {driverPasswordCases} from './driver-password-cases.mjs';
 import {createActionRuntime,executorTools,makeArtifactUploadCode,makeNativeOutputDownloadCode,makeArtifactDownloadCode,
   rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult} from '../../lib/executor.mjs';
 
@@ -148,7 +149,8 @@ test('MCP application refusals remain typed normal content and the same connecti
     await recordExecution({operation_id:'journal-native-error',phase:'node_execution_error_toast_observed',
       failure:{message:'Safe failure',native:{message:driverPassword+'\n'+doubledQuotes}},
       native_processes:{processes:[{error_details:'Console: '+connectionValue+'; https://example.test/private-path'},
-        {error_details:'Short: '+shortValue},{error_details:odbc},{error_details:unbraced}]},
+        {error_details:'Short: '+shortValue},{error_details:odbc},{error_details:unbraced},
+        ...driverPasswordCases.map(([,message])=>({error_details:message}))]},
       outcome:{output:{ui:{dialogs:[{error_toast:{kind:'error',message:`Toast: ${connectionValue}; ${odbc}; ${profile}\n${unbraced}`}}]}}}});
     const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
     const evidence=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.operation_id==='journal-native-error');
@@ -160,6 +162,8 @@ test('MCP application refusals remain typed normal content and the same connecti
     assert.equal(evidence.native_processes.processes[1].error_details,'[сообщение скрыто]');
     assert.equal(evidence.native_processes.processes[2].error_details,'ODBC: [redacted];UID=reader');
     assert.equal(evidence.native_processes.processes[3].error_details,'ODBC: [redacted];UID=reader\n[redacted]');
+    assert.deepEqual(evidence.native_processes.processes.slice(4).map(process=>process.error_details),
+      driverPasswordCases.map(([, ,expected])=>expected));
     assert.equal(evidence.outcome.output.ui.dialogs[0].error_toast.message,
       'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
     assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);
@@ -377,6 +381,13 @@ test('MCP application refusals remain typed normal content and the same connecti
     assert.deepEqual(compactPreparation,prepareSchema);
     const compactPrepare=await client.callTool({name:'dock_prepare',arguments:{}});
     assert.equal(JSON.parse(compactPrepare.content[0].text).prepared,true);
+    const graphReply=await client.callTool({name:'dock_workspace_observe',arguments:{scope:'graph'}});
+    const graphReceipt=JSON.parse(graphReply.content[0].text);
+    assert.equal(graphReceipt.status,'SUCCEEDED');
+    assert.equal(graphReceipt.action_key,'workspace.observe');
+    assert.match(graphReceipt.operation_id,/^[0-9a-f-]{36}$/);
+    assert.notEqual(graphReceipt.operation_id,graphReceipt.output.observation_id);
+    assert.deepEqual(graphReply.structuredContent,{operation_id:graphReceipt.operation_id});
     const compactRequest={...sourceRequest,operation_id:'bridge-compact-source',
       workflow_ref:{workflow_id:'fixture-workflow'}};
     const beforeCompact=browserCalls;

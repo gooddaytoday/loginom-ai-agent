@@ -16,13 +16,14 @@ import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
-import type { SessionContext } from "@opencode/plugin/promise/session"
+import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
 import { grants, next, permits, type Grant, type Profile } from "./access"
+import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
 import { Dashboard } from "./dashboard"
@@ -40,10 +41,10 @@ import { packageStateRpc } from "./package-state-contract"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import {
   classify,
+  conversationGrantable,
   declinedText,
   deniedKinds,
   deniedKindsText,
-  grantable,
   isDecline,
   kinds,
   ownRead,
@@ -198,14 +199,35 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
     await ctx.skill.transform((editor) => apply(editor, catalog, hub))
-    const activePrompt = (sessionID: string) => ctx.session.experimental.activePrompt({ sessionID })
-    const task = async (sessionID: string) => (await activePrompt(sessionID)).user?.id ?? ""
+    // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
+    // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
+    // completed calls change only at a step boundary, and after a step that called a tool only a steer is delivered there.
+    // So `experimental.tools.prepare` reads again at the first step, after a step without tool calls (where a queued
+    // prompt is delivered), after a skill call and while a steer waits. A steer revokes the grant once admitted: its
+    // prompt and each inbox change drop the read, so the next check sees it.
+    const turns = new Map<string, Promise<{ task: string; profile: Profile; steering: boolean }>>()
+    const turn = (sessionID: string) => {
+      const cached = turns.get(sessionID)
+      if (cached) return cached
+      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active) => ({
+        task: active.user?.id ?? "",
+        profile: await deliveredProfile(sessionID, active),
+        steering: active.steering,
+      }))
+      turns.set(sessionID, read)
+      // A failed read is not kept, so the next check reads again.
+      read.catch(() => turns.get(sessionID) === read && turns.delete(sessionID))
+      return read
+    }
+    const task = async (sessionID: string) => (await turn(sessionID)).task
+    // What each session's current step has called since its boundary: a tool continues the turn, a skill call also changes
+    // the task's profile.
+    const steps = new Map<string, "tool" | "skill">()
+    // The task each session's Dock and repeat guard last prepared a step for.
+    const tasks = new Map<string, string>()
     const attached = (current: Profile, id: unknown) =>
       catalog.some((entry) => entry.id === id) ? next(current, id) : current
-    const deliveredProfile = async (
-      sessionID: string,
-      active: Awaited<ReturnType<typeof activePrompt>>,
-    ): Promise<Profile> => {
+    const deliveredProfile = async (sessionID: string, active: SessionActivePrompt): Promise<Profile> => {
       const user = active.user
       if (!user || active.inherited) return "default"
       const wizard = user.metadata?.[token] === true ? await ctx.storage.get(wizardKey(sessionID, user.id)) : undefined
@@ -216,8 +238,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     }
     const profile = async (sessionID: string): Promise<Profile> => {
       if (dashboard()) return "loginom-dashboard"
-      const active = await activePrompt(sessionID)
-      return active.steering ? "default" : deliveredProfile(sessionID, active)
+      const current = await turn(sessionID)
+      return current.steering ? "default" : current.profile
     }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
@@ -268,21 +290,24 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       const lease = dashboard()
         ? Promise.resolve(undefined)
         : ServiceHost.acquire(sessionID).then(
-          (lease) => {
-            refused.delete(sessionID)
-            return lease
-          },
-          (error) => {
-            refused.set(sessionID, "acquire: " + hostErrorText(error))
-            return undefined
-          },
-        )
+            (lease) => {
+              refused.delete(sessionID)
+              return lease
+            },
+            (error) => {
+              refused.set(sessionID, "acquire: " + hostErrorText(error))
+              return undefined
+            },
+          )
       runs.set(sessionID, { lease, endTurn })
       return lease
     }
     const drop = async (sessionID: string) => {
       const current = runs.get(sessionID)
       runs.delete(sessionID)
+      turns.delete(sessionID)
+      steps.delete(sessionID)
+      tasks.delete(sessionID)
       refused.delete(sessionID)
       offered.delete(sessionID)
       deleted.delete(sessionID)
@@ -340,6 +365,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     const offered = new Map<string, Set<string>>()
     // The product's defaults and settings: the rules of the default agent `build`, which has none of its own (B2.6b2).
     const settings: Permission.Rule[] = []
+    const eligible = (entry: ReturnType<typeof classify>) => conversationGrantable(entry, settings)
     await ctx.agent.transform((editor) => {
       subagents.clear()
       editor.list().forEach((agent) => {
@@ -404,6 +430,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         event.agent !== undefined && subagents.has(event.agent),
         conversation.get(event.sessionID) ?? new Set(),
         ownRead(tool, event, own),
+        eligible,
       )
       event.effect = settled.effect
       if (settled.message) event.message = settled.message
@@ -419,7 +446,6 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       ask: ctx.tool.ask,
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID }),
     })
-    const repeatTasks = new Map<string, string>()
     await ctx.tool.transform((editor) => {
       editor.add(
         repeats.wrap(
@@ -458,23 +484,44 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.execution.started") void hold(event.data.sessionID)
         else {
-          repeatTasks.delete(event.data.sessionID)
           repeats.reset(event.data.sessionID)
           await drop(event.data.sessionID)
         }
       }
     })().catch(() => undefined)
+    // An inbox change can admit, move or end a steer, or deliver the next prompt, and an execution starts or ends a task:
+    // each drops the delivered task's read at once, in a loop of its own, as the lease loop waits for each release.
+    void (async () => {
+      const types = [
+        "session.execution.started",
+        "session.execution.succeeded",
+        "session.execution.failed",
+        "session.execution.interrupted",
+        "session.inbox.enqueued",
+        "session.inbox.delivery.changed",
+        "session.inbox.cancelled",
+        "session.inbox.delivered",
+      ] as const
+      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        turns.delete(event.data.sessionID)
+        steps.delete(event.data.sessionID)
+      }
+    })().catch(() => undefined)
 
     await ctx.session.hook("experimental.tools.prepare", async (event) => {
       if (dashboard()) return
-      const active = await activePrompt(event.sessionID)
-      const taskID = active.user?.id ?? ""
-      if (repeatTasks.get(event.sessionID) !== taskID) {
-        repeatTasks.set(event.sessionID, taskID)
+      const step = steps.get(event.sessionID)
+      steps.delete(event.sessionID)
+      const cached = turns.get(event.sessionID)
+      const steady = step === "tool" && (await cached?.then((value) => !value.steering, () => false))
+      if (!steady && turns.get(event.sessionID) === cached) turns.delete(event.sessionID)
+      const current = await turn(event.sessionID)
+      if (tasks.get(event.sessionID) !== current.task) {
+        tasks.set(event.sessionID, current.task)
         repeats.reset(event.sessionID)
       }
       void hold(event.sessionID)
-      await dock.refresh(event.sessionID, await deliveredProfile(event.sessionID, active), event.model, taskID)
+      await dock.refresh(event.sessionID, current.profile, event.model, current.task)
     })
 
     // Hide what the task may not use, in every request that offers tools, and reject a call that names it anyway.
@@ -510,6 +557,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       await hide(event)
     })
     await ctx.tool.hook("execute.before", async (event) => {
+      if (steps.get(event.sessionID) !== "skill") steps.set(event.sessionID, event.tool === "skill" ? "skill" : "tool")
       repeats.before(event.sessionID, event.tool)
       await bound(event.sessionID)
       if (!permits(await profile(event.sessionID), event.tool))
@@ -566,6 +614,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       const value = event.metadata?.[token]
       if (event.metadata) delete event.metadata[token]
       if (event.operation === "edit" || event.delivery === "queue") return
+      turns.delete(event.sessionID)
       const wizard = typeof value === "string" ? pending.get(value) : undefined
       const authorized = typeof value === "string" && wizard?.sessionID === event.sessionID
       if (authorized) {
@@ -577,6 +626,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     })
     await ctx.session.hook("fork", (event) => binding.fork(event.sessionID))
 
+    await ctx.rpc.register(appVerifiedRpc, {
+      summary: appVerifiedHandler(ctx.session, ctx.location),
+    })
     await ctx.rpc.register(runner, {
       start: async (value) => {
         // The RPC host validates the call against the JSON Schema above before the handler runs.
@@ -690,7 +742,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         const input = value as { sessionID: string; requestID: string }
         const request = await ctx.permission.get(input)
         const entry = classify(request.action, request.resources)
-        if (!entry || !grantable(entry))
+        if (!entry || !eligible(entry))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -714,7 +766,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return item.id === request.id || (grantable(other) && other?.kind === entry.kind)
+              return item.id === request.id || (eligible(other) && other?.kind === entry.kind)
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )
