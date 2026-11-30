@@ -5,7 +5,7 @@ import { useNavigate } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type Accessor } from "solid-js"
 import { Option, Predicate, Schema } from "effect"
 import { notifySessionTabsRemoved } from "@/shell/titlebar/session-events"
-import { useDialog, useDialogLayer } from "@opencode/ui/context/dialog"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import { useWorkspaceLocation } from "@/workspaces/location"
@@ -17,6 +17,7 @@ import { sessionHref } from "@/shell/routes/session"
 import { sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
 import { applyTimelineMessageHandoff, timelineChildTitle, visibleTimelineMessages } from "./controller-projection"
+import { createSessionDeleteGuard } from "@/session/delete-guard"
 import {
   createSessionDeleteState,
   selectSessionDeleteView,
@@ -341,7 +342,11 @@ export function createTimelineController(input: {
       next.effects.forEach(run)
     }
 
+    const guard = createSessionDeleteGuard(dispatch)
+
     function run(effect: SessionDeleteEffect) {
+      if (effect.type === "guard.run") return guard(effect, server.ctx.beforeSessionRemove)
+
       if (effect.type === "delete.run") {
         void Promise.try(() => data.session.remove(effect.sessionID)).then(
           () => dispatch({ type: "delete.succeeded", attempt: effect.attempt, target: effect.target }),
@@ -380,28 +385,10 @@ export function createTimelineController(input: {
       )
     }
 
-    onCleanup(() => dispatch({ type: "disposed" }))
-    const layer = useDialogLayer()
-    const [checking, setChecking] = createSignal(false)
-    const busy = () => checking() || selectSessionDeleteView(deleteState()).busy
-    let disposed = false
-    onCleanup(() => (disposed = true))
-
-    const confirm = async () => {
-      if (busy()) return
-      const id = props.sessionID
-      setChecking(true)
-
-      try {
-        if ((await server.ctx.beforeSessionRemove(id)) && !disposed && !layer?.closing())
-          dispatch({ type: "confirm.requested", target: deleteTarget(id) })
-      } finally {
-        if (!disposed) setChecking(false)
-      }
-    }
+    const view = () => selectSessionDeleteView(deleteState())
 
     return (
-      <Dialog fit>
+      <Dialog fit preventEscapeDismiss={view().committing} preventBackdropDismiss={view().committing}>
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={language.t("session.delete.title")}
@@ -409,10 +396,19 @@ export function createTimelineController(input: {
           />
         </DialogHeader>
         <DialogFooter>
-          <Button variant="ghost" autofocus disabled={busy()} onClick={() => dispatch({ type: "cancel.requested" })}>
+          <Button
+            variant="ghost"
+            autofocus
+            disabled={!view().canCancel}
+            onClick={() => dispatch({ type: "cancel.requested" })}
+          >
             {language.t("common.cancel")}
           </Button>
-          <Button variant="danger" disabled={busy()} onClick={confirm}>
+          <Button
+            variant="danger"
+            disabled={view().busy}
+            onClick={() => dispatch({ type: "confirm.requested", target: deleteTarget(props.sessionID) })}
+          >
             {language.t("session.delete.button")}
           </Button>
         </DialogFooter>

@@ -1034,10 +1034,6 @@ export async function createBridge(config, session, { browserTransport: managedB
               if (packageBusy()) return false;
               const target = ownedPackage(page);
               const observed = await target?.page.evaluate(readOwnedPackage, target.owner);
-              if (close && observed?.open === false && observed.packageCount === 0) {
-                result = { status: 'clean' };
-                return false;
-              }
               if (!targetId || !target || targetId !== packageQuitTarget(runtimeId, target.owner.documentId, observed)
                 || observed.path !== path) return false;
               if (observed.modified === false) {
@@ -1065,7 +1061,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               && quitSave.outcome.operation_id !== operationId)) {
             result = {status:'unknown'};
           }
-          if (!close || !['saved','clean'].includes(result.status)) return result;
+          if (!close || result.status !== 'saved') return result;
         }
         if (!close) return result;
         return browserGate(async () => {
@@ -1073,19 +1069,17 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (packageBusy()) return blocked;
           const metadata = session.metadata;
           const target = ownedPackage(page);
-          if (!target) return !metadata.workspacePreparation ? { status: 'closed' } : blocked;
+          if (!target || !targetId) return blocked;
           const observed = await target.page.evaluate(readOwnedPackage, target.owner);
-          if (targetId !== undefined && targetId !== packageQuitTarget(runtimeId, target.owner.documentId, observed)) return blocked;
-          const alreadyClosed = close && observed?.open === false && observed.packageCount === 0;
-          if (!alreadyClosed && (observed?.open !== true || observed.path !== path || typeof observed.modified !== 'boolean')) return blocked;
-          if (decision !== 'discard' && observed?.modified) return blocked;
+          if (observed?.open !== true || observed.path !== path || typeof observed.modified !== 'boolean'
+              || targetId !== packageQuitTarget(runtimeId, target.owner.documentId, observed)) return blocked;
+          if (decision !== 'discard' && observed.modified) return blocked;
           const prepared = metadata.workspacePreparation.state;
           const packagePath = result.lastSave?.path ?? path;
           const options = { ...target.owner, loginomUrl: config.loginomUrl, loginomBuild: target.owner.build,
             packagePath, tabTid: prepared.workflow_ref?.tab_tid, unsavedDraft: packagePath === null,
-            diagnosticReadOnly: !alreadyClosed && prepared.package_ref?.read_only === true, userDecision: decision,
-            alreadyClosedOperationId: alreadyClosed ? target.owner.operationId : null,
-            packageIdentity: targetId === undefined ? null : observed.packageId };
+            diagnosticReadOnly: prepared.package_ref?.read_only === true, userDecision: decision,
+            packageIdentity: observed.packageId };
           const response = await browser.callTool({name:'browser_run_code_unsafe',
             arguments:{code:makePackageCleanupCode(options)}}, undefined, {timeout:30000});
           const receipt = parsePackageCleanupResult(response, options);

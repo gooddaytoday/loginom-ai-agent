@@ -162,16 +162,7 @@ export function recheckPackage(input: typeof PackageRecheck.Type) {
 
 export async function packageState(sessionID: string) {
   const result = await request("package.state", { sessionID }).catch(() => null)
-  return result ?? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
-}
-
-export async function packageInventory() {
-  const sessions = [...(state.current?.sessions ?? [])]
-  return sessions.length ? request("package.inventory", sessions) : []
-}
-
-export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
-  return request("package.action", input)
+  return result ?? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null }
 }
 
 export async function preparePackageQuit(attempt: string) {
@@ -254,9 +245,12 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-export const packageInventory = () => request("package.inventory", [...(state.current?.sessions ?? [])])
+export async function packageInventory() {
+  const sessions = [...(state.current?.sessions ?? [])]
+  return sessions.length ? request("package.inventory", sessions) : []
+}
 
-export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean }) {
+export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId: string }) {
   return request("package.action", input, input.close ? 90_000 : 60_000)
 }
 

@@ -1,22 +1,51 @@
 import { BeforeSessionClose, type SessionCloseTarget } from "@opencode/plugin/gui/builtin"
 import { usePluginHost } from "./host"
 
+export type SessionCloseOptions = {
+  signal?: AbortSignal
+  beginCommit?: () => boolean
+}
+
 export function useBeforeSessionClose() {
   const host = usePluginHost()
 
-  return async (targets: readonly SessionCloseTarget[]) => {
-    for (const target of targets) {
+  return async (targets: readonly SessionCloseTarget[], options?: SessionCloseOptions) => {
+    const lifetime = new AbortController()
+    const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
+    const actions: { plugin: string; run: () => Promise<boolean> }[] = []
+
+    try {
       for (const item of host.items(BeforeSessionClose)) {
+        if (signal.aborted) return false
+
         try {
-          if (!(await item.value.check(target))) return false
+          const run = await item.value.prepare({ targets, signal })
+
+          if (run === false) return false
+
+          if (run) actions.push({ plugin: item.plugin, run })
         } catch (error) {
-          host.fail(item.plugin, error)
+          if (!signal.aborted) host.fail(item.plugin, error)
 
           return false
         }
       }
-    }
 
-    return true
+      if (signal.aborted || options?.beginCommit?.() === false) return false
+
+      for (const { plugin, run } of actions) {
+        try {
+          if (signal.aborted || !(await run())) return false
+        } catch (error) {
+          if (!signal.aborted) host.fail(plugin, error)
+
+          return false
+        }
+      }
+
+      return !signal.aborted
+    } finally {
+      lifetime.abort()
+    }
   }
 }

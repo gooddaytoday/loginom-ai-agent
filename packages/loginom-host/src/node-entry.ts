@@ -197,10 +197,10 @@ async function dispatch(message: unknown) {
         || !("path" in input) || (input.path !== null && typeof input.path !== "string")
         || !("decision" in input) || (input.decision !== "save" && input.decision !== "discard" && input.decision !== "clean")
         || !("close" in input) || typeof input.close !== "boolean"
-        || ("targetId" in input && input.targetId !== undefined && typeof input.targetId !== "string")) throw new Error("LOGINOM_INPUT_INVALID")
+        || !("targetId" in input) || typeof input.targetId !== "string" || !input.targetId) throw new Error("LOGINOM_INPUT_INVALID")
       reply({ id: message.id, result: await state.host.packageAction({
         sessionID: input.sessionID, decision: input.decision, path: input.path, close: input.close,
-        targetId: "targetId" in input && typeof input.targetId === "string" ? input.targetId : undefined,
+        targetId: input.targetId,
       }) })
       return
     }

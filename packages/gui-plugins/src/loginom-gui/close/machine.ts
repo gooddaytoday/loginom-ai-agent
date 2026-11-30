@@ -4,35 +4,26 @@ export type CloseDecision = "save" | "discard"
 
 export type CloseState =
   | { readonly kind: "confirming" }
-  | { readonly kind: "pending"; readonly decision: CloseDecision }
+  | { readonly kind: "approved"; readonly decision: CloseDecision }
   | { readonly kind: "cancelled" }
-  | { readonly kind: "closed" }
-  | { readonly kind: "failed"; readonly decision: CloseDecision }
 
-export type CloseEvent =
-  | { readonly type: "choose"; readonly decision: CloseDecision }
-  | { readonly type: "cancel" }
-  | { readonly type: "disposed" }
-  | { readonly type: "completed"; readonly reply: typeof PackageActionReply.Type | undefined }
+export type CloseEvent = { readonly type: "choose"; readonly decision: CloseDecision } | { readonly type: "cancel" }
 
-export function transitionClose(state: CloseState, event: CloseEvent, path: string | null): CloseState {
-  if (state.kind !== "confirming" && state.kind !== "pending") return state
+export function transitionClose(state: CloseState, event: CloseEvent): CloseState {
+  if (state.kind !== "confirming") return state
 
-  if (event.type === "disposed") return { kind: "cancelled" }
+  return event.type === "choose" ? { kind: "approved", decision: event.decision } : { kind: "cancelled" }
+}
 
-  if (state.kind === "confirming") {
-    if (event.type === "cancel") return { kind: "cancelled" }
+export function acceptsCloseReply(
+  reply: typeof PackageActionReply.Type | undefined,
+  decision: CloseDecision | "clean",
+  path: string | null,
+) {
+  if (reply?.status !== "closed") return false
 
-    if (event.type === "choose") return { kind: "pending", decision: event.decision }
+  if (decision !== "save") return true
+  const receiptPath = reply.lastSave?.path
 
-    return state
-  }
-
-  if (event.type !== "completed") return state
-  const receiptPath = event.reply?.lastSave?.path
-  const saved = receiptPath && (path === null ? receiptPath.endsWith(".lgp") : receiptPath === path)
-
-  return event.reply?.status === "closed" && (state.decision === "discard" || saved)
-    ? { kind: "closed" }
-    : { kind: "failed", decision: state.decision }
+  return !!receiptPath && (path === null ? receiptPath.endsWith(".lgp") : receiptPath === path)
 }

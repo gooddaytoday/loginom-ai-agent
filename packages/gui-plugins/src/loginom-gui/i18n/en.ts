@@ -54,6 +54,7 @@ export default {
   "close.stateFailed": "Could not check the package in Loginom.",
   "close.failed": "Could not close the package in Loginom.",
   "close.saveFailed": "Could not confirm that the package was saved and closed in Loginom.",
+  "close.needsDestination": "Choose a destination and save the package in the Loginom window, then try closing again.",
   "close.keptOpen": "The conversation is still open.",
   "close.savedNote": "You saved “{{package}}” before closing",
   "close.discardedNote": "Closed without saving",

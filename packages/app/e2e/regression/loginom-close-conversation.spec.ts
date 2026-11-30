@@ -8,7 +8,11 @@ const conversation = { id: "ses_loginom_close", title: "Импорт прода�
 
 const other = { id: "ses_loginom_other", title: "Отчёт по продажам" }
 
+const child = { id: "ses_loginom_child", title: "Детали импорта" }
+
 const path = "/user/sales.lgp"
+
+const target = (id: string) => `package:${id}`
 
 const packageRPC = "/api/rpc/loginom.package-state"
 
@@ -19,36 +23,46 @@ async function openConversation(
   state: State,
   saveResult: "saved" | "blocked" | "no-receipt" = "saved",
   holdDiscard = false,
+  options: { batch?: "tabs" | "tree"; holdSnapshot?: boolean } = {},
 ) {
+  const records = options.batch
+    ? [conversation, other, options.batch === "tree" ? { ...child, parentID: conversation.id } : child]
+    : [conversation, other]
+
   const { sessions, directory } = await mockWorkspace(page, {
     name: "Loginom",
-    sessions: [conversation, other],
+    sessions: records,
     plugins:
-      state === "unavailable"
-        ? [
-            {
-              ...loginomProductPlugin,
-              state: { status: "failed", error: "Startup failed" },
-            },
-          ]
-        : [],
+      state === "unregistered"
+        ? []
+        : [
+            state === "unavailable"
+              ? { ...loginomProductPlugin, state: { status: "failed", error: "Startup failed" } }
+              : loginomProductPlugin,
+          ],
     seed: { locale: "ru" },
   })
 
-  const record = sessions.find((item) => item.id === conversation.id)
-
-  if (!record) throw new Error("Missing fixture conversation")
   const snapshots: string[] = []
   const decisions: string[] = []
+  const closedSessions: string[] = []
   const releaseSave = Promise.withResolvers<void>()
   const releaseClose = Promise.withResolvers<void>()
-
-  if (!holdDiscard) releaseClose.resolve()
+  const releaseSnapshot = Promise.withResolvers<void>()
+  const answeredSnapshot = Promise.withResolvers<void>()
+  const packageRequests: string[] = []
   const removeRequests: string[] = []
 
+  if (!holdDiscard) releaseClose.resolve()
+
+  if (!options.holdSnapshot) releaseSnapshot.resolve()
+
   page.on("request", (request) => {
-    if (request.method() === "DELETE" && new URL(request.url()).pathname === `/api/session/${conversation.id}`)
-      removeRequests.push(request.url())
+    const { pathname } = new URL(request.url())
+
+    if (request.method() === "POST" && pathname.startsWith(packageRPC)) packageRequests.push(pathname)
+
+    if (request.method() === "DELETE" && pathname.startsWith("/api/session/")) removeRequests.push(pathname)
   })
 
   await page.route(
@@ -64,13 +78,16 @@ async function openConversation(
       const location = new URL(request.url()).searchParams.get("location[directory]")
       expect(location).toBe(directory)
       const body = request.postDataJSON()
+      const record = sessions.find((item) => item.id === body.input?.sessionID)
       const headers = { "access-control-allow-origin": "*" }
 
-      if (method === "snapshot") {
-        expect(body).toEqual({ input: { sessionID: conversation.id } })
-        snapshots.push(conversation.id)
+      if (!record) throw new Error("Missing fixture conversation")
 
-        return route.fulfill({
+      if (method === "snapshot") {
+        expect(body).toEqual({ input: { sessionID: record.id } })
+        snapshots.push(record.id)
+        await releaseSnapshot.promise
+        await route.fulfill({
           headers,
           json: {
             output: {
@@ -80,19 +97,24 @@ async function openConversation(
               modifiedDetectedAt: state === "dirty" ? 100 : null,
               lastSave: null,
               staleForSeconds: null,
+              targetId: state === "absent" ? null : target(record.id),
             },
           },
         })
+        answeredSnapshot.resolve()
+
+        return
       }
 
       expect(method).toBe("close")
       const decision: unknown = body.input?.decision
-      expect(body).toEqual({ input: { sessionID: conversation.id, path, decision } })
+      expect(body).toEqual({ input: { sessionID: record.id, path, targetId: target(record.id), decision } })
 
       if (decision !== "save" && decision !== "discard" && decision !== "clean")
         throw new Error("Unknown package decision")
 
       decisions.push(decision)
+      closedSessions.push(record.id)
 
       if (decision === "save") {
         await releaseSave.promise
@@ -118,12 +140,29 @@ async function openConversation(
   await page.goto(sessionHref(conversation.id))
   await expectSessionTitle(page, conversation.title)
 
-  return { snapshots, decisions, releaseSave, releaseClose, removeRequests }
+  return {
+    snapshots,
+    decisions,
+    closedSessions,
+    releaseSave,
+    releaseClose,
+    releaseSnapshot,
+    answeredSnapshot,
+    removeRequests,
+    packageRequests,
+  }
 }
 
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Закрыть разговор?" })
 
-const tab = (page: Page) => page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(conversation.id)}"])`)
+const tab = (page: Page, id = conversation.id) =>
+  page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(id)}"])`)
+
+const deleteDialog = (page: Page) => page.getByRole("dialog", { name: "Удалить разговор" })
+
+const discard = (page: Page) => dialog(page).getByRole("button", { name: "Закрыть без сохранения" })
+
+const cancel = (page: Page) => dialog(page).getByRole("button", { name: "Отмена" })
 
 const closeByShortcut = (page: Page) => page.keyboard.press("Control+Alt+w")
 
@@ -251,33 +290,102 @@ for (const action of ["close", "delete"] as const) {
   test(`can ${action} a conversation on a server with no package RPC registration`, async ({ page }) => {
     const fixture = await openConversation(page, "unregistered")
 
-    const snapshot = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" && new URL(response.url()).pathname === `${packageRPC}/snapshot`,
-    )
-
     if (action === "close") await closeByShortcut(page)
     else await confirmDelete(page)
 
-    const response = await snapshot
-    expect(response.status()).toBe(400)
-    expect(await response.json()).toHaveProperty("type", "rpc.unavailable")
     await expect(page).toHaveURL(sessionHref(other.id))
     await expect(dialog(page)).toHaveCount(0)
     expect(fixture.removeRequests).toHaveLength(action === "delete" ? 1 : 0)
+    expect(fixture.packageRequests).toEqual([])
   })
 }
 
 test("a failed Loginom plugin registration keeps the conversation open", async ({ page }) => {
-  await openConversation(page, "unavailable")
+  const fixture = await openConversation(page, "unavailable")
   await closeByShortcut(page)
   await expect(page.getByText("Не удалось проверить состояние пакета в Loginom.")).toBeVisible()
+  expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
   await expect(page).toHaveURL(sessionHref(conversation.id))
   await expect(tab(page)).toBeVisible()
 })
 
+for (const outcome of ["cancel", "confirm"] as const) {
+  test(`close other tabs waits for both package decisions before it can ${outcome}`, async ({ page }) => {
+    const fixture = await openConversation(page, "dirty", "saved", false, { batch: "tabs" })
+    await tab(page, other.id).locator('[data-slot="tab-title"]').click({ button: "right" })
+    await page.getByRole("menuitem", { name: "Закрыть другие вкладки", exact: true }).click()
+
+    await expect(dialog(page)).toContainText(conversation.title)
+    await discard(page).click()
+    await expect(dialog(page)).toContainText(child.title)
+    expect(fixture.closedSessions).toEqual([])
+
+    if (outcome === "cancel") {
+      await cancel(page).click()
+      await expect(dialog(page)).toBeHidden()
+      await expect(tab(page)).toBeVisible()
+      await expect(tab(page, child.id)).toBeVisible()
+      expect(fixture.closedSessions).toEqual([])
+    } else {
+      await discard(page).click()
+      await expect(tab(page)).toHaveCount(0)
+      await expect(tab(page, child.id)).toHaveCount(0)
+      expect(fixture.closedSessions).toEqual([conversation.id, child.id])
+    }
+
+    await expect(tab(page, other.id)).toBeVisible()
+  })
+}
+
+test("cancelling the second package prompt leaves the conversation tree and its packages open", async ({ page }) => {
+  const fixture = await openConversation(page, "dirty", "saved", false, { batch: "tree" })
+  await expect(tab(page, child.id)).toBeVisible()
+  await confirmDelete(page)
+  await expect(dialog(page)).toContainText(conversation.title)
+  await discard(page).click()
+  await expect(dialog(page)).toContainText(child.title)
+  await cancel(page).click()
+
+  await expect(dialog(page)).toBeHidden()
+  await expect(deleteDialog(page)).toBeVisible()
+  await expect(tab(page)).toBeVisible()
+  await expect(tab(page, child.id)).toBeVisible()
+  expect(fixture.snapshots).toEqual([conversation.id, child.id])
+  expect(fixture.closedSessions).toEqual([])
+  expect(fixture.removeRequests).toEqual([])
+})
+
+for (const entry of ["timeline", "Home"] as const) {
+  test(`Escape while ${entry} deletion awaits a snapshot cancels the entire operation`, async ({ page }) => {
+    const fixture = await openConversation(page, "dirty", "saved", false, { holdSnapshot: true })
+    const homeRow = page.locator('[data-component="home-session-row"]').filter({ hasText: conversation.title })
+
+    if (entry === "Home") {
+      await page.goto("/")
+      await homeRow.click({ button: "right" })
+      await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
+      await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
+    } else await confirmDelete(page)
+
+    try {
+      await expect.poll(() => fixture.snapshots).toEqual([conversation.id])
+      await page.keyboard.press("Escape")
+      await expect(deleteDialog(page)).toBeHidden()
+    } finally {
+      fixture.releaseSnapshot.resolve()
+    }
+
+    await fixture.answeredSnapshot.promise
+    // A package prompt used to open after the delayed snapshot, even after the outer dialog exited.
+    await expect(dialog(page).waitFor({ state: "visible", timeout: 500 })).rejects.toThrow("Timeout")
+    await expect(entry === "Home" ? homeRow : tab(page)).toBeVisible()
+    expect(fixture.packageRequests).toEqual([`${packageRPC}/snapshot`])
+    expect(fixture.removeRequests).toEqual([])
+  })
+}
+
 async function confirmDelete(page: Page) {
   await page.getByRole("button", { name: "Дополнительные опции", exact: true }).click()
   await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
-  await page.getByRole("dialog", { name: "Удалить разговор" }).getByRole("button", { name: "Удалить разговор" }).click()
+  await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
 }

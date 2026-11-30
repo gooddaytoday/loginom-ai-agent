@@ -1,4 +1,4 @@
-import { isSessionNotFoundError, type OpenCodeClient } from "@opencode/client/promise"
+import { isSessionNotFoundError } from "@opencode/client/promise"
 import {
   PackageActionReply,
   PackageCloseRecord,
@@ -8,11 +8,16 @@ import {
 import type { Plugin } from "@opencode/plugin/gui"
 import { BeforeSessionClose, BuiltinSlot, type SessionCloseTarget } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
-import { useDialogLayer } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Option, Schema } from "effect"
 import { createSignal, onCleanup, Show } from "solid-js"
-import { transitionClose, type CloseDecision, type CloseEvent, type CloseState } from "./close/machine"
+import {
+  acceptsCloseReply,
+  transitionClose,
+  type CloseDecision,
+  type CloseEvent,
+  type CloseState,
+} from "./close/machine"
 import type definition from "./index"
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
@@ -21,90 +26,128 @@ const readSnapshot = Schema.decodeUnknownPromise(PackageSnapshot)
 
 const readReply = Schema.decodeUnknownPromise(PackageActionReply)
 
-const isMissingRpc = Schema.is(Schema.Struct({ type: Schema.Literals(["rpc.unavailable", "rpc.method_not_found"]) }))
-
 const readRecord = Schema.decodeUnknownOption(Schema.Struct({ lastClose: PackageCloseRecord }))
 
 const packageName = (path: string) => path.split(/[/\\]/).pop() ?? path
 
+type PackageClose = {
+  title: string
+  path: string | null
+  modified: boolean
+  close: (decision: CloseDecision | "clean") => Promise<typeof PackageActionReply.Type>
+}
+
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const activeRequests = new Set<string>()
-  const supported = new WeakSet<OpenCodeClient>()
-  const { signal } = ctx
 
-  const check = async (target: SessionCloseTarget) => {
+  const snapshot = async (
+    target: SessionCloseTarget,
+    signal: AbortSignal,
+  ): Promise<PackageClose | false | undefined> => {
     const server = ctx.servers.get(target.server)
 
-    if (!server) return true
-
+    if (!server) return
     const client = server.client
 
-    const session = await (server.data.session.get(target.sessionID) ??
-      client.session.get({ sessionID: target.sessionID }, { signal }))
+    try {
+      const session = await (server.data.session.get(target.sessionID) ??
+        client.session.get({ sessionID: target.sessionID }, { signal }))
 
-    if (signal.aborted) return false
-    const options = { location: session.location, signal }
-    const input = { sessionID: target.sessionID }
+      if (signal.aborted || server.client !== client) return false
+      const options = { location: session.location, signal }
+      const inventory = await client.plugin.list({ location: session.location }, { signal })
 
-    const state = await client
-      .rpc(packageStateRpc)
-      .snapshot(input, options)
-      .then(readSnapshot)
-      .catch(async (error) => {
-        if (!isMissingRpc(error) || supported.has(client)) throw error
-        const inventory = await client.plugin.list({ location: session.location }, { signal })
+      if (signal.aborted || server.client !== client) return false
 
-        if (inventory.data.some((plugin) => plugin.id === "loginom.product")) throw error
-      })
+      if (!inventory.data.some((plugin) => plugin.id === "loginom.product")) return
+      const rpc = client.rpc(packageStateRpc)
+      const input = { sessionID: target.sessionID }
+      const state = await rpc.snapshot(input, options).then(readSnapshot)
 
-    if (signal.aborted || server.client !== client) return false
+      if (signal.aborted || server.client !== client) return false
 
-    if (!state) return true
-    supported.add(client)
+      if (state.staleForSeconds === null && state.open === false) return
 
-    if (state.staleForSeconds != null) return failure(ctx, "close.stateFailed")
+      if (state.staleForSeconds !== null || state.open !== true || state.modified === null || state.targetId === null)
+        return failure(ctx)
 
-    if (state.open === false) return true
+      const { path, targetId, modified } = state
 
-    if (state.open !== true || state.modified === null) return failure(ctx, "close.stateFailed")
+      return {
+        title: session.title?.trim() || ctx.t("close.untitledConversation"),
+        path,
+        modified,
+        close: (decision) =>
+          server.client === client
+            ? rpc.close({ ...input, path, targetId, decision }, options).then(readReply)
+            : Promise.resolve({ status: "blocked" }),
+      }
+    } catch (error) {
+      if (signal.aborted) return false
 
-    const close = (decision: CloseDecision | "clean") =>
-      client
-        .rpc(packageStateRpc)
-        .close({ ...input, path: state.path, decision }, options)
-        .then(readReply)
+      if (isSessionNotFoundError(error)) return
 
-    if (!state.modified) {
-      const result = await close("clean").catch(() => undefined)
-
-      return !signal.aborted && (result?.status === "closed" || failure(ctx, "close.failed"))
+      return failure(ctx)
     }
-
-    return ask(ctx, {
-      name: state.path === null ? ctx.t("close.untitledPackage") : packageName(state.path),
-      title: session.title?.trim() || ctx.t("close.untitledConversation"),
-      path: state.path,
-      close,
-    })
   }
 
   ctx.add(BeforeSessionClose, {
-    async check(target) {
-      const key = `${target.server}\n${target.sessionID}`
+    async prepare(input) {
+      const signal = AbortSignal.any([ctx.signal, input.signal])
+      const targets = new Map(input.targets.map((target) => [`${target.server}\n${target.sessionID}`, target]))
 
-      if (activeRequests.has(key)) return false
-      activeRequests.add(key)
+      if (signal.aborted || [...targets.keys()].some((key) => activeRequests.has(key))) return false
 
-      try {
-        return await check(target)
-      } catch (error) {
-        if (signal.aborted) return false
+      for (const key of targets.keys()) activeRequests.add(key)
 
-        if (isSessionNotFoundError(error)) return true
+      signal.addEventListener(
+        "abort",
+        () => {
+          for (const key of targets.keys()) activeRequests.delete(key)
+        },
+        { once: true },
+      )
 
-        return failure(ctx, "close.stateFailed")
-      } finally {
-        activeRequests.delete(key)
+      const packages: PackageClose[] = []
+
+      for (const target of targets.values()) {
+        const candidate = await snapshot(target, signal)
+
+        if (signal.aborted || candidate === false) return false
+
+        if (candidate) packages.push(candidate)
+      }
+
+      if (!packages.length) return
+      const dirty = packages.filter((item) => item.modified)
+      const decisions = new Map<PackageClose, CloseDecision>()
+
+      for (const item of dirty) {
+        const decision = await ask(ctx, item, signal, item === dirty.at(-1))
+
+        if (signal.aborted || !decision) return false
+        decisions.set(item, decision)
+      }
+
+      return async () => {
+        for (const item of packages) {
+          if (signal.aborted) return false
+          const decision = decisions.get(item) ?? "clean"
+          const reply = await item.close(decision).catch(() => undefined)
+
+          if (signal.aborted) return false
+
+          if (acceptsCloseReply(reply, decision, item.path)) continue
+
+          void ctx.dialogs.alert({
+            title: ctx.t(decision === "save" ? "close.saveFailed" : "close.failed"),
+            description: ctx.t(reply?.status === "needs_destination" ? "close.needsDestination" : "close.keptOpen"),
+          })
+
+          return false
+        }
+
+        return true
       }
     },
   })
@@ -138,61 +181,36 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 }
 
-function failure(ctx: Context, message: "close.stateFailed" | "close.failed") {
-  ctx.toast.show({ variant: "error", title: ctx.t(message), description: ctx.t("close.keptOpen") })
+function failure(ctx: Context): false {
+  ctx.toast.show({ variant: "error", title: ctx.t("close.stateFailed"), description: ctx.t("close.keptOpen") })
 
   return false
 }
 
-function ask(
-  ctx: Context,
-  input: {
-    name: string
-    path: string | null
-    title: string
-    close: (decision: CloseDecision) => Promise<typeof PackageActionReply.Type>
-  },
-) {
-  const answer = Promise.withResolvers<boolean>()
-  const cancel = () => answer.resolve(false)
-  ctx.signal.addEventListener("abort", cancel, { once: true })
+function ask(ctx: Context, input: PackageClose, signal: AbortSignal, last: boolean) {
+  const answer = Promise.withResolvers<CloseDecision | undefined>()
+  const cancel = () => answer.resolve(undefined)
 
-  ctx.dialogs.open((dialog) => {
-    const layer = useDialogLayer()
+  if (signal.aborted) return Promise.resolve(undefined)
+
+  const handle = ctx.dialogs.open((dialog) => {
     const [state, setState] = createSignal<CloseState>({ kind: "confirming" })
-    const busy = () => state().kind === "pending"
+    const busy = () => last && state().kind === "approved"
 
     const dispatch = (event: CloseEvent) => {
       const previous = state()
-      const next = transitionClose(previous, event, input.path)
+      const next = transitionClose(previous, event)
 
       if (next === previous) return
       setState(next)
 
-      if (next.kind === "pending") {
-        void input
-          .close(next.decision)
-          .catch(() => undefined)
-          .then((reply) => {
-            dispatch(layer?.closing() || ctx.signal.aborted ? { type: "disposed" } : { type: "completed", reply })
-          })
+      if (next.kind === "approved") answer.resolve(next.decision)
+      else cancel()
 
-        return
-      }
-
-      if (next.kind === "failed") {
-        void ctx.dialogs.alert({
-          title: ctx.t(next.decision === "save" ? "close.saveFailed" : "close.failed"),
-          description: ctx.t("close.keptOpen"),
-        })
-      }
-
-      answer.resolve(next.kind === "closed")
-
-      if (event.type !== "disposed") dialog.close()
+      if (!busy()) dialog.close()
     }
 
-    onCleanup(() => dispatch({ type: "disposed" }))
+    onCleanup(cancel)
 
     return (
       <Dialog
@@ -204,7 +222,10 @@ function ask(
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={ctx.t("close.title")}
-            description={ctx.t("close.message", { package: input.name, conversation: input.title })}
+            description={ctx.t("close.message", {
+              package: input.path === null ? ctx.t("close.untitledPackage") : packageName(input.path),
+              conversation: input.title,
+            })}
           />
         </DialogHeader>
         <DialogBody>
@@ -233,7 +254,16 @@ function ask(
     )
   })
 
-  return answer.promise.finally(() => ctx.signal.removeEventListener("abort", cancel))
+  signal.addEventListener(
+    "abort",
+    () => {
+      cancel()
+      handle.close()
+    },
+    { once: true },
+  )
+
+  return answer.promise
 }
 
 export default setup

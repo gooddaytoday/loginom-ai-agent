@@ -56,6 +56,7 @@ export default {
   "close.stateFailed": "Не удалось проверить состояние пакета в Loginom.",
   "close.failed": "Не удалось закрыть пакет в Loginom.",
   "close.saveFailed": "Не удалось подтвердить сохранение и закрытие пакета в Loginom.",
+  "close.needsDestination": "Выберите путь и сохраните пакет в окне Loginom, затем повторите закрытие.",
   "close.keptOpen": "Разговор остался открыт.",
   "close.savedNote": "Вы сохранили «{{package}}» перед закрытием",
   "close.discardedNote": "Закрыто без сохранения",

@@ -53,7 +53,8 @@ export const PackageSnapshot = Schema.Struct({
   modified: Schema.NullOr(Schema.Boolean),
   modifiedDetectedAt: Schema.NullOr(Schema.Int),
   lastSave: Schema.NullOr(SaveReceipt),
-  staleForSeconds: Schema.optional(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
+  staleForSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  targetId: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))),
 })
 
 export const PackageActionReply = Schema.Struct({
@@ -87,6 +88,7 @@ export const packageStateRpc = {
           path: { type: ["string", "null"] },
           modified: { type: ["boolean", "null"] },
           modifiedDetectedAt: { type: ["integer", "null"] },
+          targetId: { type: ["string", "null"], minLength: 1, maxLength: 512 },
           staleForSeconds: { type: ["integer", "null"], minimum: 0 },
           lastSave: {
             type: ["object", "null"],
@@ -95,7 +97,7 @@ export const packageStateRpc = {
             additionalProperties: false,
           },
         },
-        required: ["open", "path", "modified", "modifiedDetectedAt", "lastSave", "staleForSeconds"],
+        required: ["open", "path", "modified", "modifiedDetectedAt", "lastSave", "staleForSeconds", "targetId"],
         additionalProperties: false,
       },
     },
@@ -122,7 +124,7 @@ export const packageStateRpc = {
       input: {
         type: "object",
         properties: { sessionID, path, targetId, decision: { enum: ["clean", "save", "discard", "cancel"] } },
-        required: ["sessionID", "path", "decision"],
+        required: ["sessionID", "path", "targetId", "decision"],
         additionalProperties: false,
       },
     },

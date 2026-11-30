@@ -1,5 +1,5 @@
 import type { SessionInfo } from "@opencode/client/promise"
-import { useDialog, useDialogLayer } from "@opencode/ui/context/dialog"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { Button } from "@opencode/ui/button"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { prefersReducedMotion } from "@opencode/ui/motion"
@@ -32,6 +32,7 @@ import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { pathKey } from "@/workspaces/path-key"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { createSessionDeleteGuard } from "@/session/delete-guard"
 import {
   createSessionDeleteState,
   selectSessionDeleteView,
@@ -436,7 +437,12 @@ export function createHomeSessionsController(home: HomeController) {
       return ctx ? { removedIDs: sessionTreeIDs(ctx.data.session.list(), props.session.id) } : undefined
     }
 
+    const guard = createSessionDeleteGuard(dispatch)
+
     function run(effect: SessionDeleteEffect) {
+      if (effect.type === "guard.run")
+        return guard(effect, (id, options) => serverContext(props.server)?.ctx.beforeSessionRemove(id, options))
+
       if (effect.type === "delete.run") {
         const target = serverContext(props.server)
 
@@ -493,30 +499,10 @@ export function createHomeSessionsController(home: HomeController) {
       )
     }
 
-    onCleanup(() => dispatch({ type: "disposed" }))
-    const layer = useDialogLayer()
-    const [checking, setChecking] = createSignal(false)
-    const busy = () => checking() || selectSessionDeleteView(deleteState()).busy
-    let disposed = false
-    onCleanup(() => (disposed = true))
-
-    const confirm = async () => {
-      if (busy()) return
-      const ctx = serverContext(props.server)?.ctx
-
-      if (!ctx) return
-      setChecking(true)
-
-      try {
-        if ((await ctx.beforeSessionRemove(props.session.id)) && !disposed && !layer?.closing())
-          dispatch({ type: "confirm.requested", target: deleteTarget() })
-      } finally {
-        if (!disposed) setChecking(false)
-      }
-    }
+    const view = () => selectSessionDeleteView(deleteState())
 
     return (
-      <Dialog fit>
+      <Dialog fit preventEscapeDismiss={view().committing} preventBackdropDismiss={view().committing}>
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={language.t("session.delete.title")}
@@ -524,10 +510,19 @@ export function createHomeSessionsController(home: HomeController) {
           />
         </DialogHeader>
         <DialogFooter>
-          <Button variant="ghost" autofocus disabled={busy()} onClick={() => dispatch({ type: "cancel.requested" })}>
+          <Button
+            variant="ghost"
+            autofocus
+            disabled={!view().canCancel}
+            onClick={() => dispatch({ type: "cancel.requested" })}
+          >
             {language.t("common.cancel")}
           </Button>
-          <Button variant="danger" disabled={busy()} onClick={confirm}>
+          <Button
+            variant="danger"
+            disabled={view().busy}
+            onClick={() => dispatch({ type: "confirm.requested", target: deleteTarget() })}
+          >
             {language.t("session.delete.button")}
           </Button>
         </DialogFooter>

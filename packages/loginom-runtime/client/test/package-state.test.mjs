@@ -61,12 +61,12 @@ function fixture() {
 test('reads the conversation draft even when another package is active', async () => {
   const { snapshot, data } = fixture();
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: false, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: false, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   });
   data.time = 200;
   data.modified = true;
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: true, modifiedDetectedAt: 200, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: true, modifiedDetectedAt: 200, lastSave: null, staleForSeconds: null, targetId: null,
   });
   data.time = 300;
   assert.equal((await snapshot()).modifiedDetectedAt, 200);
@@ -100,7 +100,7 @@ test('a confirmed Save separates edits even when polling misses the clean state'
   data.time = 3000;
   data.modified = true;
   assert.deepEqual(await snapshot(lastSave), {
-    open: true, path: lastSave.path, modified: true, modifiedDetectedAt: 3000, lastSave, staleForSeconds: null,
+    open: true, path: lastSave.path, modified: true, modifiedDetectedAt: 3000, lastSave, staleForSeconds: null, targetId: null,
   });
   data.time = 4000;
   assert.equal((await snapshot(lastSave)).modifiedDetectedAt, 3000);
@@ -111,15 +111,15 @@ test('reports confirmed Save independently of current dirty state and package cl
   owned.PackageFileName = 'user\\result.lgp';
   const lastSave = { path: '/user/result.lgp', confirmedAt: 90 };
   assert.deepEqual(await snapshot(lastSave), {
-    open: true, path: '/user/result.lgp', modified: false, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: true, path: '/user/result.lgp', modified: false, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   });
   data.modified = true;
   assert.deepEqual(await snapshot(lastSave), {
-    open: true, path: '/user/result.lgp', modified: true, modifiedDetectedAt: 100, lastSave, staleForSeconds: null,
+    open: true, path: '/user/result.lgp', modified: true, modifiedDetectedAt: 100, lastSave, staleForSeconds: null, targetId: null,
   });
   packages.shift();
   assert.deepEqual(await snapshot(lastSave), {
-    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   });
 });
 
@@ -127,12 +127,12 @@ test('keeps open state when dirty status is unavailable and rejects a changed na
   const { snapshot, data, connection } = fixture();
   data.modified = 'false';
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   });
   data.modified = false;
   data.onRead = () => { connection.Session = {}; };
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   };
   assert.deepEqual(await snapshot(), unknown);
   assert.deepEqual(await snapshot(undefined, true), unknown);
@@ -176,7 +176,7 @@ test('a busy snapshot is unknown until the current preparation has been observed
   const confirmed = await snapshot();
   const lastSave = { path: confirmed.path, confirmedAt: 150 };
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   };
   const evaluate = page.evaluate;
   page.evaluate = () => assert.fail('busy snapshot must not read the page');
@@ -227,7 +227,7 @@ test('does not attach an old dirty confirmation to a different pathless draft', 
   stepRefresh('another-workflow', packages[0]);
   data.modified = undefined;
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   });
 });
 
@@ -275,7 +275,7 @@ test('times out a stalled evaluation and does not poll again until it settles', 
     return blocked.promise;
   };
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   };
   const pending = snapshot();
   t.mock.timers.tick(4000);
@@ -320,7 +320,7 @@ test('an outer evaluation timeout retains confirmation only for the same prepara
   stepRefresh('another-workflow', packages[0]);
   t.mock.timers.tick(4000);
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   };
   assert.deepEqual(await replaced, unknown);
   assert.deepEqual(await snapshot(lastSave), unknown);

@@ -760,7 +760,7 @@ export async function createLoginomHost(options: {
     return owner && child ? { owner, child } : undefined
   }
   const chatKey = (sessionID: string) => createHash("sha256").update(sessionID).digest("hex")
-  const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+  const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null }
   type PackageQuit = {
     attempt: string
     children: Set<Runtime>
@@ -1115,14 +1115,13 @@ export async function createLoginomHost(options: {
         state: await conversationPackageState(sessionID, true),
       })))
     },
-    async packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+    async packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId: string }) {
       const chat = chatKey(input.sessionID)
       const { generation } = await service.api.status()
       const target = packageChild(generation, chat)
       const refused = { status: input.decision === "save" ? "not_attempted" : "blocked" }
       if (packageQuit) return refused
-      if (!target) return input.close && (await conversationPackageState(input.sessionID)) === emptyPackageState
-        ? { status: "closed" } : refused
+      if (!target) return refused
       if (lost.has(chat) || stale.has(chat)) return refused
       const child = readyRuntimes.get(target.child)
       if (!child) return refused

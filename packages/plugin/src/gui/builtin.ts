@@ -369,17 +369,23 @@ export interface SessionCloseTarget {
 /** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
 export interface BeforeSessionClose {
   /**
-   * Allows the action with true. False or rejection leaves the conversation open.
-   * @param target - The conversation the user is acting on, which may be outside the current route.
+   * Collects decisions without changing the conversations. False vetoes the whole action. A returned function runs
+   * only after every guard approves, and can report failure with false.
+   * @param input - The conversations and the lifetime of the close attempt.
    */
-  check(target: SessionCloseTarget): boolean | Promise<boolean>
+  prepare(input: {
+    /** All conversations affected by the action, including those outside the current route. */
+    readonly targets: readonly SessionCloseTarget[]
+    /** Aborts when the user cancels or after the attempt settles. */
+    readonly signal: AbortSignal
+  }): Promise<false | void | (() => Promise<boolean>)>
 }
 
 /**
  * Registers a guard for user-initiated conversation closes and deletes.
  * @example
  * ```ts
- * ctx.add(BeforeSessionClose, { check: (target) => canClose(target) })
+ * ctx.add(BeforeSessionClose, { prepare: ({ targets, signal }) => prepareClose(targets, signal) })
  * ```
  */
 export const BeforeSessionClose = Registry.define<BeforeSessionClose>("session.beforeClose")

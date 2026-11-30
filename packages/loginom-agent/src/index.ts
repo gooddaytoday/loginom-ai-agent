@@ -684,7 +684,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     const closePackageInput = Schema.Struct({
       ...packageActionInput.fields,
       decision: Schema.Literals(["clean", "save", "discard", "cancel"]),
-      targetId: Schema.optional(targetId),
+      targetId,
     })
     const packageConversation = async (sessionID: string) => {
       if (!(await ownsSession(sessionID).catch(() => false))) return
@@ -692,7 +692,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       return session?.location.directory === ctx.location.directory ? session : undefined
     }
     const actOnPackage = async (session: NonNullable<Awaited<ReturnType<typeof packageConversation>>>,
-      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
+      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId: string) => {
       const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
         .then(Schema.decodeUnknownPromise(PackageActionReply))
         .catch((error: unknown): typeof PackageActionReply.Type => {

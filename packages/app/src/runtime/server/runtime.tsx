@@ -1,5 +1,5 @@
 import { createSimpleContext } from "@opencode/ui/context"
-import { useBeforeSessionClose } from "@/runtime/plugin/session-close"
+import { useBeforeSessionClose, type SessionCloseOptions } from "@/runtime/plugin/session-close"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import {
   Accessor,
@@ -424,9 +424,10 @@ function createServerController(
   }
 
   return {
-    beforeSessionRemove: (sessionID: string) =>
+    beforeSessionRemove: (sessionID: string, options?: SessionCloseOptions) =>
       beforeSessionClose(
         sessionTreeIDs(data.session.list(), sessionID).map((id) => ({ server: connKey, sessionID: id })),
+        options,
       ),
     data,
     freeModelLimits,

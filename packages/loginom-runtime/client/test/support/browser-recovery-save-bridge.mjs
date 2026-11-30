@@ -45,6 +45,12 @@ class ExternalClient {
       if(f.stateReads++===0)throw Error('Read response lost');
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
         modified:f.modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
+    } else if(code.includes('async function closeOwnedPackage')){
+      const [options]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
+      f.cleanups.push(options);
+      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
+        status:'SUCCEEDED',package_closed:true,logged_out:true,unsaved_changes_discarded:true,
+        packages_before:1,packages_after:0,reason:null};
     } else throw Error('Unexpected browser code');
     return {content:[{type:'text',text:JSON.stringify(value)}]};
   }
@@ -203,5 +209,40 @@ test('closing Save dispatches only for the pinned package and publishes only a v
     f.lost=true;
     assert.deepEqual(await save(path,replacement),{status:'unknown'});
     assert.equal(f.saveCalls,3);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test('discard from a snapshot cannot close a replacement package at the same path',async t=>{
+  f.cleanups=[];
+  const directory=await mkdtemp(join(tmpdir(),'conversation-discard-bridge-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'conversation-discard',version:'1'});
+  const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,evaluate:async()=>({...observed})};
+  const discard=snapshot=>bridge.packageAction(page,{decision:'discard',path:snapshot.path,close:true,targetId:snapshot.targetId});
+  try{
+    const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+    await client.callTool({name:'dock_prepare',arguments:{}});
+    const original=await bridge.packageState(page,false);
+    assert.ok(original.targetId);
+
+    observed.packageId=2;
+    session.metadata.workspacePreparation.state.workflow_ref.tab_tid='replacement-tab';
+    assert.deepEqual(await discard(original),{status:'blocked'});
+    assert.equal(f.cleanups.length,0);
+
+    const replacement=await bridge.packageState(page,false);
+    assert.equal(replacement.path,original.path);
+    assert.notEqual(replacement.targetId,original.targetId);
+    assert.deepEqual(await discard(replacement),{status:'closed'});
+    assert.deepEqual(f.cleanups.map(({packageIdentity,tabTid})=>({packageIdentity,tabTid})),
+      [{packageIdentity:2,tabTid:'replacement-tab'}]);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });

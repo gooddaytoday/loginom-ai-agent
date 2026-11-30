@@ -26,6 +26,7 @@ it.live("serves package state only for a conversation in the requested Location"
       modifiedDetectedAt: 200,
       lastSave: { path: "/user/result.lgp", confirmedAt: 100 },
       staleForSeconds: 3,
+      targetId: "original",
     }
     const calls: unknown[] = []
     const host = scriptedHost()
@@ -59,7 +60,7 @@ it.live("serves package state only for a conversation in the requested Location"
     const foreign = yield* create({ directory: AbsolutePath.make(otherProject) })
     const workspaceSession = yield* create(workspace)
     const foreignWorkspaceSession = yield* create(otherWorkspace)
-    const request = (method: "snapshot" | "save", input: unknown) => Effect.promise(async () => {
+    const request = (method: "snapshot" | "save" | "close", input: unknown) => Effect.promise(async () => {
       const response = await routes.fetch(
         `http://opencode.local/api/rpc/loginom.package-state/${method}?location[directory]=${encodeURIComponent(project)}`,
         {
@@ -80,6 +81,11 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(yield* request("save", { ...save, targetId: "original" }))
       .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
 
+    const discard = { ...save, decision: "discard" }
+    expect((yield* request("close", discard)).status).not.toBe(200)
+    expect(yield* request("close", { ...discard, targetId: snapshot.targetId }))
+      .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
+
     const locations = Context.get(routes.context, LocationServiceMap.Service)
     yield* Effect.gen(function* () {
       yield* Plugin.awaitActivation
@@ -92,6 +98,7 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(calls).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.action", input: { ...save, decision: "save", close: false, targetId: "original" } },
+      { method: "package.action", input: { ...discard, close: true, targetId: snapshot.targetId } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
     ])
   }),
