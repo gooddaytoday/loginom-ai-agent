@@ -162,6 +162,13 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   // force another observation, or tempt clients to reuse stale references.
   const copy = structuredClone(result);
   delete copy.trace;
+  // Save inspection wraps the original receipt, including its journal diagnostics.
+  const saved = copy.action_key === 'operation.inspect' ? copy.output?.outcome : copy;
+  if (['package.save_as', 'package.save_checkpoint'].includes(saved?.action_key)) {
+    delete saved.trace;
+    delete saved.output?.expected_graph;
+    delete saved.output?.actual_graph;
+  }
   // Inspection must reconcile the same retained operation even when its table
   // could not be delivered. Preserve every effect/phase/configuration receipt.
   const node=copy.action_key==='operation.inspect'&&copy.output?.outcome?.action_key==='node.apply'

@@ -1669,8 +1669,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     value = value.replaceAll('\\', '/').replace(/\/+/g, '/');
     return value.startsWith('/') ? value : '/' + value;
   };
-  const inspectSavedContinuations = async (target) => {
-    const observed=await page.evaluate(inspectCapabilityGraph,target);
+  const inspectSavedContinuations = async (target, redrawDeadline = 0) => {
+    let observed=await page.evaluate(inspectCapabilityGraph,target);
+    // Loginom can clear the rendered diagram after Save even though its native
+    // owner and nodes still match. Every probe rechecks those identities.
+    while(observed?.graph_mismatch?.actual_native_prefix===null&&observed.graph_mismatch.expected_graph.nodes.length>0
+      &&Date.now()+100<redrawDeadline){
+      await wait(100);
+      ensureDeadline();
+      observed=await page.evaluate(inspectCapabilityGraph,target);
+    }
     if(!observed?.graph_mismatch)return observed;
     const stage=target.reopen?.mode??'publication';
     record('saved_graph_mismatch',{stage,...observed.graph_mismatch});
@@ -1678,10 +1686,18 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     throw Error(stage==='publication'?'Saved graph changed while refreshing navigation':'Saved graph changed before rebinding');
   };
   const packageContinuations = (binding, publication = null) => inspectSavedContinuations({binding,publication});
-  const bindSavedContinuations = (before, previous, mode, deferNavigationChange = false) => inspectSavedContinuations({reopen:{
+  const bindSavedContinuations = (before, previous, mode, {deferNavigationChange=false,redrawDeadline} = {}) => inspectSavedContinuations({reopen:{
     previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,deferNavigationChange,
-    graph:before.graph,nativePrefix:graphBinding?.native_prefix??null}});
+    graph:before.graph,nativePrefix:graphBinding?.native_prefix??null}},redrawDeadline);
 
+  const verifyRefreshedSavedGraph = async expectedGraph => {
+    const expectedNativePrefix=graphBinding?.native_prefix??null;
+    const actualGraph=await graphSnapshot(workflow.prefix);
+    if(same(actualGraph,expectedGraph))return;
+    record('saved_graph_mismatch',{stage:'navigation_refresh',expected_graph:expectedGraph,actual_graph:actualGraph,
+      expected_native_prefix:expectedNativePrefix,actual_native_prefix:graphBinding.native_prefix});
+    throw Error('Saved graph changed while refreshing navigation');
+  };
   const refreshSavedNavigation = async current => {
     const crumbs=current.workflow_ref.navigation_path, binding=current.workflow_ref;
     const parent=crumbs.at(-2),last=crumbs.at(-1);
@@ -1909,7 +1925,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
         await refreshSavedNavigation(continuationsAfter[0]);
         await ensureReady();
-        if(!same(await graphSnapshot(workflow.prefix),before.graph))throw Error('Saved graph changed while refreshing navigation');
+        await verifyRefreshedSavedGraph(before.graph);
       }
       const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
         {previous:continuationsBefore,path:before.path,graph:before.graph,nativePrefix:graphBinding.native_prefix});
@@ -2015,7 +2031,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     // Only our verified Save roundtrip may replace native objects behind an
     // issued logical workflow. Node GUID/type and complete graph checks above
     // preserve source ownership; subsequent operations still observe fresh links.
-    const continuations=await bindSavedContinuations(before,continuationsBefore,'rebind');
+    const continuations=await bindSavedContinuations(before,continuationsBefore,'rebind',
+      {redrawDeadline:additionalSave?Math.min(deadline,Date.now()+5000):0});
     record('save_continuations_observed',{continuations,reopened:true,native_identity_verified:true});
     if(normalizeRest)record('postcondition_verified', { proof: 'rest_package_normalized', package_path: before.path });
     return keepOpen ? result('SUCCEEDED', { ...verified.output, workflow_preserved: false, save_completed: true,
@@ -2060,14 +2077,14 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The package still has unsaved changes; no Save was repeated' });
     if (!same(await graphSnapshot(prefix), before.graph)) throw Error('Saved graph changed during reconciliation');
     const reopened = workflow.tab_tid !== before.workflow_ref.tab_tid;
-    let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile', !reopened);
+    let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile', {deferNavigationChange:!reopened});
     if (!reopened && continuations.some(c => !same(c.previous_workflow_ref.navigation_path, c.workflow_ref.navigation_path))) {
       // The saved caption can precede the native NavigationBar key rebuild.
       // Settle it through the same owned UI transition as ordinary Save before
       // a variable wizard returns to the graph and rebuilds those keys itself.
       await refreshSavedNavigation(continuations[0]);
       await ensureReady();
-      if (!same(await graphSnapshot(workflow.prefix), before.graph)) throw Error('Saved graph changed while refreshing navigation');
+      await verifyRefreshedSavedGraph(before.graph);
       continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
     }
     record('save_continuations_observed', { continuations, reopened, native_identity_verified: true });

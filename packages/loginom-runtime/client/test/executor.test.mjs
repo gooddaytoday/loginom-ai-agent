@@ -2,10 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { validateActionParameters } from '../lib/action-catalog.mjs';
 import { actions, selectors, build, Page, nodeParameters, linkPage, linkParameters, run, runtime } from './support/executor-fixture.mjs';
 import {createJavascriptPersistenceSaver, javascriptPersistenceSaveAction} from '../../tools/loginom-acceptance/javascript-persistence-save.mjs';
 import { compactActionResult } from '../lib/user-results.mjs';
+import {actionReply} from '../lib/bridge.mjs';
+import {boundedUserToolReply} from '../lib/user-response-budget.mjs';
+import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {createRestRequestNodeSupport} from '../lib/rest-request-node.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
 import {makeCapabilityCode} from '../lib/executor.mjs';
@@ -54,11 +60,21 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','first-reconcile-link','second-reconcile-link'])
-test(action+' reconciles a lost Save As response without repeating Save: '+fault,async()=>{
+for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label'])
+test(action+' reconciles a lost Save As response without repeating Save: '+fault,async t=>{
  const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
- const linkRace=['first-reconcile-link','second-reconcile-link'].includes(fault);
- page.staleSavedNavigation=['stale-navigation','second-reconcile-link'].includes(fault);
+ const checkDelivery=['inspect-large-graph','inspect-private-label'].includes(fault);
+ const linkRace=checkDelivery||['first-reconcile-link','second-reconcile-link','navigation-return-link'].includes(fault);
+ const privateLabel='fixture-private-save-label-123';
+ let journalDirectory,onRecord;
+ if(checkDelivery){
+  journalDirectory=await mkdtemp(join(tmpdir(),'save-inspect-journal-'));
+  t.after(()=>rm(journalDirectory,{recursive:true,force:true}));
+  onRecord=createExecutionJournal({directory:journalDirectory,metadata:{sessionId:'save-session'},knownSecrets:[privateLabel]});
+  if(fault==='inspect-private-label')page.addNode(privateLabel,104,220,['Output_Data-0']);
+  else for(let i=0;i<115;i++)page.addNode('Узел_'+i+'_'+ 'Данные'.repeat(14),104,220,['Output_Data-0']);
+ }
+ page.staleSavedNavigation=['stale-navigation','second-reconcile-link','navigation-return-link'].includes(fault);
  const prepared=page.context.__loginomDockPreparationV1.receipts.get('prepared'),nativePort={};
  if(linkRace)prepared.crumbs=page.elements().filter(element=>['save_crumb','save_nav_parent'].includes(element.kind))
   .map(element=>({tid:element.getAttribute('data-tid'),label:element.textContent}));
@@ -71,7 +87,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  const updates=[];
  tracker.subscribe(update=>updates.push(update.active));
  const engine=runtime(page,{getStorageBinding:()=>binding,
-  protectOperation:tracker.begin,
+  protectOperation:tracker.begin,onRecord,
   execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
  const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page),initialPath=page.packagePath;
  let restoring=fault.startsWith('recover-');
@@ -147,14 +163,17 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   assert.deepEqual(updates,[true,false]);
   return;
  }
- if(linkRace){
+ if(fault==='navigation-return-link'){
+  const returnToWorkflow=page.afterDoubleClick;
+  page.afterDoubleClick=async()=>{await returnToWorkflow();addLinkToActiveGraph(page);};
+ }else if(linkRace){
   const getCmp=page.context.Ext.getCmp;
   const afterDoubleClick=page.afterDoubleClick;
   let returned=false;
   page.afterDoubleClick=async()=>{await afterDoubleClick();returned=true;};
   page.context.Ext.getCmp=id=>{
    const component=getCmp(id);
-   if(id==='save-crumb-4'&&connection.Connected&&page.edges.length===0&&(fault==='first-reconcile-link'||returned)){
+   if(id==='save-crumb-4'&&connection.Connected&&page.edges.length===0&&(fault!=='second-reconcile-link'||returned)){
     addLinkToActiveGraph(page);
    }
    return component;
@@ -171,6 +190,41 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   assert.deepEqual(original.crumbs,crumbsBeforeInspect);
   assert.equal(original.packageNode,oldPackage);
   assert.equal(page.saveWrites,1);
+  if(fault==='navigation-return-link'){
+   const mismatch=inspected.output.outcome.trace.find(event=>event.event==='saved_graph_mismatch');
+   assert.ok(mismatch);
+   assert.equal(mismatch.stage,'navigation_refresh');
+   assert.deepEqual(mismatch.expected_graph.links,[]);
+   assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']});
+  }
+  if(checkDelivery){
+   const options={userProfile:true},tool='dock_operation_inspect',operationId='lost-save';
+   const wireSize=value=>Buffer.byteLength(JSON.stringify(actionReply(value,options)),'utf8');
+   const rawTrace=inspected.output.outcome.trace.find(event=>event.event==='saved_graph_mismatch');
+   assert.ok(rawTrace);
+   const journal=await readFile(join(journalDirectory,'execution-events.jsonl'),'utf8');
+   const savedTrace=journal.trim().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='reconciled')
+    .outcome.trace.find(event=>event.event==='saved_graph_mismatch');
+   assert.deepEqual(savedTrace.actual_graph.links,rawTrace.actual_graph.links);
+   if(fault==='inspect-large-graph'){
+    assert.equal(rawTrace.expected_graph.nodes.length,117);
+    assert.deepEqual(savedTrace,rawTrace);
+    assert.ok(wireSize(inspected)>46000);
+   }else{
+    assert.ok(rawTrace.actual_graph.nodes.includes(privateLabel));
+    assert.ok(savedTrace.actual_graph.nodes.includes('[redacted]'));
+    assert.ok(!journal.includes(privateLabel));
+   }
+   const compact=compactActionResult(inspected,{wireSize});
+   const delivered=boundedUserToolReply(actionReply(compact,options),{tool,operationId});
+   t.diagnostic('Save inspection bytes before projection '+wireSize(inspected)+', delivered '+Buffer.byteLength(JSON.stringify(delivered),'utf8'));
+   assert.ok(!delivered.isError,delivered.content[0].text);
+   assert.ok(wireSize(compact)<=46000);
+   assert.ok(!JSON.stringify(delivered).includes(privateLabel));
+   const receipt=JSON.parse(delivered.content[0].text).output;
+   const {trace,...outcome}=inspected.output.outcome;
+   assert.deepEqual(receipt,{...inspected.output,outcome});
+  }
   return;
  }
  const mismatch=['path','graph','guid','type'].includes(fault);
@@ -846,6 +900,8 @@ test('save fingerprint rejects changed port ordinal, direction, missing port and
     assert.equal(result.output.actual_path, '/user/data/packages/reindexed.lgp');
     assert.equal(result.output.path_matches, true); assert.equal(result.output.graph_matches, false);
     assert.ok(result.output.expected_graph); assert.ok(result.output.actual_graph);
+    const {expected_graph,actual_graph,...receipt}=result.output;
+    assert.deepEqual(compactActionResult(result).output,receipt);
   }
 });
 
@@ -1320,8 +1376,8 @@ test('REST reference Save normalizes once after reopen: '+action+' '+modified,as
  validateActionParameters(actions.get(action).output_schema,outcome.output);
 });
 
-for(const changed of [false,true])
-test('REST normalization waits for redraw and then '+(changed?'refuses a changed graph':'rebinds an unchanged graph'),async()=>{
+for(const [redraw,changed] of [['masked',false],['masked',true],['unmasked',false],['unmasked',true],['stalled',false]])
+test('REST normalization waits for '+redraw+' redraw and then '+(changed||redraw==='stalled'?'refuses the graph':'rebinds an unchanged graph'),async()=>{
  const page=await restSavePage([true,false]);
  const session=page.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session;
  const readModified=session.IsPackageModified;
@@ -1339,16 +1395,21 @@ test('REST normalization waits for redraw and then '+(changed?'refuses a changed
   return modified;
  };
  const match=page.match.bind(page),wait=page.waitForTimeout.bind(page);
- page.match=(query,candidates)=>query==='.bg-mask-message'&&finishRedraw?[page.element('normalization-mask')]:match(query,candidates);
- page.waitForTimeout=async ms=>{await wait(ms);finishRedraw?.();finishRedraw=undefined;};
- const outcome=await run(page,'package.save_checkpoint',{path:'/user/data/packages/rest-redraw.lgp',conflict_policy:'fail'});
- assert.equal(outcome.status,changed?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(outcome));
+ if(redraw==='masked')page.match=(query,candidates)=>query==='.bg-mask-message'&&finishRedraw?[page.element('normalization-mask')]:match(query,candidates);
+ if(redraw!=='stalled')page.waitForTimeout=async ms=>{await wait(ms);finishRedraw?.();finishRedraw=undefined;};
+ const deadline=page.clock+1500;
+ const outcome=await run(page,'package.save_checkpoint',{path:'/user/data/packages/rest-redraw.lgp',conflict_policy:'fail'},{deadline_at:deadline});
+ const refused=changed||redraw==='stalled';
+ assert.equal(outcome.status,refused?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(outcome));
  assert.equal(outcome.trace.find(e=>e.event==='rest_package_normalization').modified_after,false);
  assert.equal(page.events.filter(e=>e==='native_save').length,1);
  assert.equal(page.saveWrites,2);
- if(changed){
+ assert.ok(page.clock<=deadline);
+ if(refused){
   const mismatch=outcome.trace.find(e=>e.event==='saved_graph_mismatch');
-  assert.deepEqual(mismatch?.actual_graph.links,['Источник|Output_Data[0]|Приёмник|Input_Data[0]']);
+  assert.deepEqual(mismatch?.actual_graph,changed
+   ? {...mismatch.expected_graph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']}
+   : {nodes:[],ports:[],links:[]});
   assert.equal(outcome.trace.some(e=>e.event==='save_continuations_observed'),false);
  }else assert.equal(outcome.output.workflow_continuations[0]?.workflow_ref.workflow_id,'workflow');
 });
@@ -1853,6 +1914,26 @@ test('keep-open Save does not publish breadcrumbs if the destination changes dur
  assert.equal(result.effect_possible,true);
  assert.ok(result.trace.some(row=>row.event==='saved_navigation_workflow_returned'));
  assert.deepEqual(receipt.crumbs,originalCrumbs);
+});
+
+test('keep-open Save records both graphs if a link appears on return from navigation refresh',async()=>{
+ const {page}=await continuationPage(),receipt=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const originalCrumbs=page.elements().filter(e=>['save_crumb','save_nav_parent'].includes(e.kind))
+   .map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent}));
+ receipt.crumbs=structuredClone(originalCrumbs);
+ const returnToWorkflow=page.afterDoubleClick;
+ page.afterDoubleClick=async()=>{await returnToWorkflow();addLinkToActiveGraph(page);};
+ const path='/user/data/packages/return-graph-race.lgp';
+ const result=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'});
+ assert.equal(result.status,'AMBIGUOUS');
+ assert.equal(result.effect_possible,true);
+ assert.deepEqual(page.storage.get(path).edges,[]);
+ assert.deepEqual(receipt.crumbs,originalCrumbs);
+ const mismatch=result.trace.find(event=>event.event==='saved_graph_mismatch');
+ assert.ok(mismatch);
+ assert.equal(mismatch.stage,'navigation_refresh');
+ assert.deepEqual(mismatch.expected_graph.links,[]);
+ assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']});
 });
 
 test('keep-open Save does not publish breadcrumbs if the graph changes at publication',async()=>{
