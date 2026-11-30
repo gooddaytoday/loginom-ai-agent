@@ -15,6 +15,7 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Portal } from "solid-js/web"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { createMediaQuery } from "@solid-primitives/media"
 import { Key } from "@solid-primitives/keyed"
@@ -74,6 +75,8 @@ type ComposerMode = "normal" | "shell"
 
 const COMPOSER_SUGGESTION_MAX_HEIGHT = 320
 
+const COMPOSER_SUGGESTION_GAP = 8
+
 const COMPOSER_SUGGESTION_ROW_HEIGHT = 28
 
 const COMPOSER_SUGGESTION_ROW_PEEK = 18
@@ -91,14 +94,19 @@ export type ComposerEditorProps = {
   borderUnderlay?: boolean
   class?: string
   modelControl?: JSX.Element
+  addMenu?: { render: () => JSX.Element }
+  placeholder?: { render: () => JSX.Element }
+  toolbar?: JSX.Element
   modelControlsVisible?: boolean
   attachKeybind?: string[]
   attachShortcut?: string
+  addItems?: () => JSX.Element
   alternateKeybind?: string[]
   queueFirstKeybind?: string[]
   queueFirstLabel?: string
   exitShellKeybind?: string[]
   suggestionBoundary?: () => HTMLElement | undefined
+  suggestionViewport?: () => HTMLElement | undefined
 }
 
 export function ComposerEditor(props: ComposerEditorProps) {
@@ -181,6 +189,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
 
   const mode = createMemo(() => props.controller.mode())
 
+  const placeholder = () => (mode() === "normal" && !props.controller.value() ? props.placeholder : undefined)
+
   const buttons = createMemo(() => ({
     opacity: mode() === "normal" ? 1 : 0,
     "pointer-events": mode() === "normal" ? ("auto" as const) : ("none" as const),
@@ -236,6 +246,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           emptyLabel={i18n.t("ui.promptInput.noMatchingItems")}
           items={props.controller.suggestions()}
           boundary={props.suggestionBoundary}
+          viewport={props.suggestionViewport}
           activeID={composerPopoverActiveID(state)}
           search={search()}
           history={state.popover.type === "history" ? mode() : undefined}
@@ -302,7 +313,10 @@ export function ComposerEditor(props: ComposerEditorProps) {
             data-component="composer-scroll"
             data-scrollable
             class="relative overflow-y-auto"
-            classList={{ "max-h-[180px]": historyHeight() === undefined }}
+            classList={{
+              "max-h-[180px]": historyHeight() === undefined,
+              "grid grid-cols-[minmax(0,1fr)]": !!placeholder(),
+            }}
             onScroll={updateScroll}
             ref={viewport}
           >
@@ -325,7 +339,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
               // @ts-expect-error
               autocomplete="off"
               class="relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
-              classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell", "opacity-50": props.disabled }}
+              classList={{
+                "font-mono! tracking-[-0.04px]": mode() === "shell",
+                "opacity-50": props.disabled,
+                "col-start-1 row-start-1": !!placeholder(),
+              }}
               style={{
                 "unicode-bidi": mode() === "normal" ? "plaintext" : undefined,
                 "text-align": "start",
@@ -384,6 +402,13 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   event.preventDefault()
 
                   if (event.repeat) return
+
+                  if (view.submit.queue?.editing()) {
+                    props.controller.submit()
+
+                    return
+                  }
+
                   // On touch, Cmd+Return is the touch bar's primary action, since plain Return cannot send.
                   props.controller.submit(
                     !touch() && event.altKey && !mod
@@ -430,11 +455,16 @@ export function ComposerEditor(props: ComposerEditorProps) {
             <Show when={!props.controller.value()}>
               <div
                 dir={mode() === "normal" ? "auto" : "ltr"}
-                class="pointer-events-none absolute inset-x-0 top-0 ps-4 pe-[var(--composer-scroll-end)] pt-4 text-[13px] font-[440] leading-5 text-v2-text-text-faint"
-                classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell" }}
+                class="pointer-events-none ps-4 pe-[var(--composer-scroll-end)] pt-4 text-[13px] font-[440] leading-5 text-v2-text-text-faint"
+                classList={{
+                  "font-mono! tracking-[-0.04px]": mode() === "shell",
+                  "absolute inset-x-0 top-0": !placeholder(),
+                  "col-start-1 row-start-1 pb-2": !!placeholder(),
+                }}
                 style={{ "unicode-bidi": mode() === "normal" ? "plaintext" : undefined, "text-align": "start" }}
               >
-                {view.placeholder?.() ??
+                {placeholder()?.render() ??
+                  view.placeholder?.() ??
                   (mode() === "shell"
                     ? i18n.t("ui.promptInput.placeholder.shell")
                     : i18n.t("ui.promptInput.placeholder.normal", { slash: "/", at: "@" }))}
@@ -444,7 +474,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
         </div>
 
         <div class="flex h-11 shrink-0 items-center px-2" classList={{ hidden: touch() && mode() === "shell" }}>
-          <Show when={!touch()}>
+          <Show when={!touch() || props.addMenu}>
             <div
               class="flex shrink-0 items-center"
               aria-hidden={mode() === "shell"}
@@ -457,6 +487,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 keybind={props.attachKeybind ?? ["Mod", "U"]}
                 attachLabel={i18n.t("ui.promptInput.attachments")}
                 attachShortcut={props.attachShortcut ?? "Mod+U"}
+                addItems={props.addItems}
                 commandsLabel={i18n.t("ui.promptInput.commands")}
                 contextLabel={i18n.t("ui.promptInput.context")}
                 shellLabel={i18n.t("ui.promptInput.shell")}
@@ -464,6 +495,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 onCommands={props.controller.openCommands}
                 onContext={props.controller.openContext}
                 onShell={props.controller.openShell}
+                extra={props.addMenu?.render}
               />
             </div>
           </Show>
@@ -482,6 +514,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
             style={buttons()}
           >
             <div ref={controlsContent} class="flex h-full w-max min-w-full items-center gap-0.5">
+              {props.toolbar}
               <Show when={view.agent} keyed>
                 {(control) => (
                   <ComposerEditorConfiguredSelect
@@ -543,7 +576,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 stopping={view.submit.stopping()}
                 busy={view.submit.busy?.() ?? false}
                 disabled={!props.controller.canSubmit()}
-                sendLabel={i18n.t("ui.promptInput.send")}
+                sendLabel={composerSendLabel(view, mode(), i18n.t)}
+                labeled={
+                  mode() === "normal" &&
+                  !!(view.submit.queue?.editing() || view.submit.queue?.alternate()) &&
+                  props.controller.canSubmit()
+                }
                 stopLabel={i18n.t("ui.promptInput.stop")}
                 onSubmit={() => props.controller.submit()}
                 onStop={props.controller.stop}
@@ -553,10 +591,13 @@ export function ComposerEditor(props: ComposerEditorProps) {
         </div>
       </form>
       <Show when={touch()}>
-        <Show when={dock()} fallback={<ComposerEditorTouchBar controller={props.controller} />}>
+        <Show
+          when={dock()}
+          fallback={<ComposerEditorTouchBar controller={props.controller} addItems={props.addItems} />}
+        >
           {(mount) => (
             <Portal mount={mount()}>
-              <ComposerEditorTouchBar controller={props.controller} docked />
+              <ComposerEditorTouchBar controller={props.controller} addItems={props.addItems} docked />
             </Portal>
           )}
         </Show>
@@ -973,10 +1014,12 @@ function ComposerAttachments(props: {
 
 function ComposerEditorAddMenu(props: {
   disabled?: boolean
+  extra?: () => JSX.Element
   title: string
   keybind?: string[]
   attachLabel: string
   attachShortcut?: string
+  addItems?: () => JSX.Element
   commandsLabel: string
   contextLabel: string
   shellLabel: string
@@ -1018,6 +1061,7 @@ function ComposerEditorAddMenu(props: {
             <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
               {props.attachLabel}
             </Menu.Item>
+            {props.addItems?.()}
             <Menu.Separator />
             <Menu.Item onSelect={props.onCommands} shortcut="/">
               {props.commandsLabel}
@@ -1028,6 +1072,7 @@ function ComposerEditorAddMenu(props: {
             <Menu.Item onSelect={props.onShell} shortcut="!">
               {props.shellLabel}
             </Menu.Item>
+            {props.extra?.()}
           </Menu.Content>
         </Menu.Portal>
       </Menu>
@@ -1251,6 +1296,7 @@ function ComposerEditorPopover(props: {
     onKeyDown: (event: KeyboardEvent) => void
   }
   boundary?: () => HTMLElement | undefined
+  viewport?: () => HTMLElement | undefined
   onActiveChange: (item: ComposerSuggestion) => void
   onSelect: (item: ComposerSuggestion) => void
 }) {
@@ -1258,7 +1304,14 @@ function ComposerEditorPopover(props: {
   const listID = props.id ?? createUniqueId()
   const active = createSelector(() => props.activeID)
   let container: HTMLDivElement | undefined
-  const [store, setStore] = createStore({ maxHeight: COMPOSER_SUGGESTION_MAX_HEIGHT })
+
+  const [store, setStore] = createStore({
+    maxHeight: COMPOSER_SUGGESTION_MAX_HEIGHT,
+    spaceAbove: COMPOSER_SUGGESTION_MAX_HEIGHT,
+    spaceBelow: 0,
+  })
+
+  const opensBelow = () => store.spaceAbove < store.maxHeight && store.spaceBelow > store.spaceAbove
 
   const resize = (height: number) =>
     setStore(
@@ -1303,13 +1356,44 @@ function ComposerEditorPopover(props: {
   createEffect(() => resize(boundary()?.clientHeight ?? COMPOSER_SUGGESTION_MAX_HEIGHT * 2))
   createResizeObserver(boundary, (rect) => resize(rect.height))
 
+  createEffect(() => {
+    const viewport = props.viewport?.()
+    const anchor = container?.offsetParent
+
+    if (!viewport || !(anchor instanceof HTMLElement)) {
+      setStore({ spaceAbove: COMPOSER_SUGGESTION_MAX_HEIGHT, spaceBelow: 0 })
+
+      return
+    }
+
+    const measure = () => {
+      const panel = viewport.getBoundingClientRect()
+      const composer = anchor.getBoundingClientRect()
+      setStore({
+        spaceAbove: Math.max(0, composer.top - panel.top - COMPOSER_SUGGESTION_GAP),
+        spaceBelow: Math.max(0, panel.bottom - composer.bottom - COMPOSER_SUGGESTION_GAP),
+      })
+    }
+
+    createResizeObserver([viewport, anchor], measure)
+    makeEventListener(viewport, "scroll", measure, { passive: true })
+    measure()
+  })
+
   return (
     <div
       ref={container}
       data-component="composer-suggestions"
-      class="absolute inset-x-0 -top-2 z-40 flex -translate-y-full scroll-pb-[18px] flex-col rounded-xl bg-v2-background-bg-base p-1.5 shadow-[var(--v2-elevation-raised)] no-scrollbar"
-      classList={{ "overflow-auto": !props.history, "overflow-hidden": !!props.history }}
-      style={{ "max-height": `${store.maxHeight}px` }}
+      class="absolute inset-x-0 -top-2 z-40 flex max-h-(--suggestions-height-above) -translate-y-full scroll-pb-[18px] flex-col rounded-xl bg-v2-background-bg-base p-1.5 shadow-[var(--v2-elevation-raised)] no-scrollbar"
+      classList={{
+        "@max-xl:top-full @max-xl:mt-2 @max-xl:max-h-(--suggestions-height-below) @max-xl:translate-y-0": opensBelow(),
+        "overflow-auto": !props.history,
+        "overflow-hidden": !!props.history,
+      }}
+      style={{
+        "--suggestions-height-above": `${Math.min(store.maxHeight, store.spaceAbove)}px`,
+        "--suggestions-height-below": `${Math.min(store.maxHeight, store.spaceBelow)}px`,
+      }}
       onMouseDown={(event) => event.preventDefault()}
     >
       <Show when={props.history}>
@@ -1463,25 +1547,30 @@ function ComposerEditorAlternateDelivery(props: {
   const action = createMemo(() => {
     const queue = view.submit.queue
 
-    if (!queue || !props.controller.canSubmit()) return undefined
-
-    if (queue.editing()) return "steer" as const
+    if (!queue || queue.editing() || !props.controller.canSubmit()) return undefined
 
     return queue.alternate()
   })
 
   // Appears and leaves on the same frame as the placeholder, so typing never shows a fade.
   return (
-    <Show when={action()} keyed>
+    <Show
+      when={action()}
+      keyed
+      fallback={
+        <Show when={view.submit.queue?.editing()}>
+          <Button type="button" variant="ghost-faint" size="small" onClick={() => view.submit.queue?.cancelEdit()}>
+            {i18n.t("ui.common.cancel")}
+          </Button>
+        </Show>
+      }
+    >
       {(delivery) => (
         <Tooltip
           placement="top"
           inactive={delivery !== "steer" && !view.submit.queue?.count()}
           value={
-            <Show
-              when={view.submit.queue?.count() && !view.submit.queue?.editing() && props.firstLabel}
-              fallback={i18n.t("ui.promptInput.steerHint")}
-            >
+            <Show when={view.submit.queue?.count() && props.firstLabel} fallback={i18n.t("ui.promptInput.steerHint")}>
               <div class="flex flex-col gap-1">
                 <div class="flex items-center justify-between gap-4">
                   <span>{delivery === "steer" ? i18n.t("ui.promptInput.steer") : i18n.t("ui.promptInput.queue")}</span>
@@ -1504,7 +1593,7 @@ function ComposerEditorAlternateDelivery(props: {
             onClick={() => props.controller.submit({ alternate: true })}
           >
             {delivery === "steer" ? i18n.t("ui.promptInput.steer") : i18n.t("ui.promptInput.queue")}
-            <span class="hidden sm:block">
+            <span aria-hidden="true" class="hidden sm:block">
               <Keybind keys={props.keybind} variant="neutral" />
             </span>
           </Button>
@@ -1520,6 +1609,7 @@ function ComposerEditorSubmitButton(props: {
   busy?: boolean
   disabled: boolean
   sendLabel: string
+  labeled?: boolean
   stopLabel: string
   onSubmit: () => void
   onStop: () => void
@@ -1538,13 +1628,19 @@ function ComposerEditorSubmitButton(props: {
         icon={
           props.busy && !props.stopping ? (
             <Loader class="size-4" />
+          ) : props.labeled && !props.stopping ? (
+            props.sendLabel
           ) : (
             <Icon name={props.stopping ? "stop" : props.mode === "shell" ? "arrow-undo-down" : "arrow-up"} />
           )
         }
         aria-busy={props.busy && !props.stopping}
         variant="submit"
-        class="size-7 rounded-md p-[6px]"
+        class="h-7 rounded-md"
+        classList={{
+          "w-auto whitespace-nowrap px-2 text-[12px]": props.labeled && !props.stopping,
+          "w-7 p-[6px]": !props.labeled || props.stopping,
+        }}
         aria-label={props.stopping ? props.stopLabel : props.sendLabel}
         onClick={(event) => {
           event.preventDefault()
@@ -1563,10 +1659,30 @@ function ComposerEditorSubmitButton(props: {
   )
 }
 
+function composerSendLabel(
+  view: ComposerEditorModel["view"],
+  mode: ComposerMode,
+  translate: ReturnType<typeof useI18n>["t"],
+) {
+  const queue = view.submit.queue
+
+  if (mode !== "normal" || !queue) return translate("ui.promptInput.send")
+
+  if (queue.editing()) return translate("ui.promptInput.saveQueued")
+
+  if (!queue.alternate()) return translate("ui.promptInput.send")
+
+  return translate(queue.delivery() === "queue" ? "ui.promptInput.queue" : "ui.promptInput.steer")
+}
+
 // The composer's actions on a touch device, where Return only adds a line: this bar is the one way to send, steer,
 // queue or stop, and every target is at least 44px. Docked, it spans the bottom of the shell, which is the top of the
 // keyboard while one is open. Buttons keep the editor focused so the keyboard stays open.
-function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked?: boolean }) {
+function ComposerEditorTouchBar(props: {
+  controller: ComposerEditorModel
+  docked?: boolean
+  addItems?: () => JSX.Element
+}) {
   const i18n = useI18n()
   const view = props.controller.view
   const keep = (event: MouseEvent) => event.preventDefault()
@@ -1585,25 +1701,11 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
   const alternate = createMemo(() => {
     const queue = view.submit.queue
 
-    if (props.controller.mode() !== "normal" || !queue || !props.controller.canSubmit()) return undefined
-
-    if (queue.editing()) return "steer" as const
+    if (props.controller.mode() !== "normal" || !queue || queue.editing() || !props.controller.canSubmit())
+      return undefined
 
     return queue.alternate()
   })
-
-  const label = () => {
-    const queue = view.submit.queue
-
-    if (props.controller.mode() !== "normal" || !queue) return i18n.t("ui.promptInput.send")
-
-    // A submit while editing puts the prompt back in the queue; the alternate steers it.
-    if (queue.editing()) return i18n.t("ui.promptInput.queue")
-
-    if (!queue.alternate()) return i18n.t("ui.promptInput.send")
-
-    return queue.delivery() === "queue" ? i18n.t("ui.promptInput.queue") : i18n.t("ui.promptInput.steer")
-  }
 
   const busy = () => (view.submit.busy?.() ?? false) && !view.submit.stopping()
 
@@ -1634,16 +1736,40 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
           </Button>
         }
       >
-        <IconButton
-          data-action="composer-attach-file"
-          variant="ghost-muted"
-          class="size-11 rounded-lg"
-          icon={<Icon name="plus" />}
-          aria-label={i18n.t("ui.promptInput.add")}
-          disabled={view.draftOnly}
-          onMouseDown={keep}
-          onClick={props.controller.attach}
-        />
+        <Show
+          when={props.addItems}
+          fallback={
+            <IconButton
+              data-action="composer-attach-file"
+              variant="ghost-muted"
+              class="size-11 shrink-0 rounded-lg"
+              icon={<Icon name="plus" />}
+              aria-label={i18n.t("ui.promptInput.add")}
+              disabled={view.draftOnly}
+              onMouseDown={keep}
+              onClick={props.controller.attach}
+            />
+          }
+        >
+          <Menu gutter={6} modal={false} placement="top-start">
+            <Menu.Trigger
+              as={IconButton}
+              data-action="composer-attach-file"
+              variant="ghost-muted"
+              class="size-11 shrink-0 rounded-lg"
+              icon={<Icon name="plus" />}
+              aria-label={i18n.t("ui.promptInput.add")}
+              disabled={view.draftOnly}
+              onMouseDown={keep}
+            />
+            <Menu.Portal>
+              <Menu.Content>
+                <Menu.Item onSelect={props.controller.attach}>{i18n.t("ui.promptInput.attachments")}</Menu.Item>
+                {props.addItems?.()}
+              </Menu.Content>
+            </Menu.Portal>
+          </Menu>
+        </Show>
         <For
           each={
             [
@@ -1657,7 +1783,8 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
             <IconButton
               data-action={key.action}
               variant="ghost-muted"
-              class="size-11 rounded-lg"
+              class="size-11 shrink-0 rounded-lg"
+              classList={{ "max-[480px]:hidden": !!alternate() }}
               icon={<span class="font-mono text-[17px] leading-5">{key.glyph}</span>}
               aria-label={i18n.t(key.label)}
               disabled={view.draftOnly}
@@ -1683,12 +1810,17 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
           </Button>
         }
       >
+        <Show when={view.submit.queue?.editing()}>
+          <Button variant="neutral" class="h-11 rounded-xl px-2" onClick={() => view.submit.queue?.cancelEdit()}>
+            {i18n.t("ui.common.cancel")}
+          </Button>
+        </Show>
         <Show when={alternate()} keyed>
           {(delivery) => (
             <Button
               data-action="composer-alternate-delivery"
               variant="neutral"
-              class="h-11 rounded-xl px-4 text-[15px] leading-5"
+              class="h-11 rounded-xl px-2 text-[13px] leading-5 sm:px-4 sm:text-[15px]"
               onMouseDown={keep}
               onClick={() => props.controller.submit({ alternate: true })}
             >
@@ -1699,13 +1831,13 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
         <Button
           data-action="composer-submit"
           variant="submit"
-          class="h-11 gap-1.5 rounded-xl px-4 text-[15px] leading-5"
+          class="h-11 gap-1.5 rounded-xl px-2 text-[13px] leading-5 sm:px-4 sm:text-[15px]"
           disabled={!props.controller.canSubmit()}
           aria-busy={busy()}
           onMouseDown={keep}
           onClick={() => props.controller.submit()}
         >
-          {label()}
+          {composerSendLabel(view, props.controller.mode(), i18n.t)}
           <Show
             when={busy()}
             fallback={<Icon name={props.controller.mode() === "shell" ? "arrow-undo-down" : "arrow-up"} />}
