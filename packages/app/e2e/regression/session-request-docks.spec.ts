@@ -648,6 +648,7 @@ for (const decision of [
 
   test(name, async ({ page }, info) => {
     const id = "per_save_package"
+    const conflictPolicy = decision === "once" ? "replace" : "fail"
     const replies: unknown[] = []
 
     const history: SessionMessageInfo[] = [
@@ -674,7 +675,9 @@ for (const decision of [
             action: "loginom_dock_action_run",
             resources: ["*"],
             save: ["*"],
-            metadata: { loginom: { path: "C:\\Проекты\\ABC-анализ.lgp", operation: "package.save_as" } },
+            metadata: {
+              loginom: { path: "C:\\Проекты\\ABC-анализ.lgp", operation: "package.save_as", conflictPolicy },
+            },
           },
         ],
       },
@@ -755,7 +758,12 @@ for (const decision of [
     await expect(allowConversation).toHaveAccessibleDescription(scope)
     await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
-    const action = "Сохранить пакет в Loginom «ABC-анализ.lgp»"
+    const action =
+      conflictPolicy === "replace"
+        ? "Сохранить или заменить пакет в Loginom «ABC-анализ.lgp»"
+        : "Сохранить пакет в Loginom «ABC-анализ.lgp»"
+
+    await expect(dock.getByText(`${action}?`, { exact: true })).toBeVisible()
 
     if (decision === "once") {
       for (const [width, height] of [
@@ -774,6 +782,9 @@ for (const decision of [
       await expect(dock.getByRole("table")).toBeVisible()
       await expect(dock.getByRole("table")).toContainText("ABC-анализ.lgp")
       await expect(dock.getByRole("table")).toContainText("C:\\Проекты")
+      await expect(dock.getByRole("row", { name: /Изменится/ })).toContainText(
+        "Если пакет по этому пути уже существует, он будет заменён",
+      )
       await expect(dock.getByText(scope, { exact: true })).toBeVisible()
       await expect(allowOnce).toBeInViewport({ ratio: 1 })
       await details.click()
@@ -787,6 +798,14 @@ for (const decision of [
       decision === "conversation-save-failed" ||
       decision === "conversation-closed"
     ) {
+      if (decision === "conversation") {
+        await details.click()
+        await expect(dock.getByRole("row", { name: /Изменится/ })).toContainText(
+          "Пакет будет сохранён, если по этому пути ещё нет пакета",
+        )
+        await details.click()
+      }
+
       await allowConversation.click()
 
       if (decision === "conversation-save-failed") {

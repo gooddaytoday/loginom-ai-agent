@@ -66,7 +66,7 @@ type ActiveServerValue = {
 const ServerContext = createContext<ActiveServerValue>()
 
 export function useServer() {
-  const active = useOptionalServer()
+  const active = useContext(ServerContext)
 
   if (active) return active
 

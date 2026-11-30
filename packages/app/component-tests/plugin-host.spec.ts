@@ -2564,10 +2564,10 @@ story("falls back to the native permission dock when the Loginom plugin is disab
   await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
 })
 
-story("the native permission dock can answer when a built-in renderer throws", async ({ page }) => {
+story("the native shell dock allows a one-time answer when a built-in renderer throws", async ({ page }) => {
   const host = await page.evaluateHandle(async (fixture) => {
     const { mountPermissionComposer } = await import(fixture)
-    const host = mountPermissionComposer({ broken: true })
+    const host = mountPermissionComposer({ broken: true, terminal: true })
     host.release()
 
     return host
@@ -2575,6 +2575,8 @@ story("the native permission dock can answer when a built-in renderer throws", a
 
   const allow = page.getByRole("button", { name: "Allow once", exact: true })
   await expect(allow).toBeVisible()
+  await expect(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
   await expect.poll(() => host.evaluate((fixture) => fixture.failure("broken-permission"))).toMatchObject({
     phase: "render",
     error: expect.stringContaining("Fixture permission renderer failed"),

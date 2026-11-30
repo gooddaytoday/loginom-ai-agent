@@ -935,11 +935,16 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const path = "C:\\Работа\\Демо.lgp"
         yield* test.wizard(
           id,
-          script({ ...save, input: { ...save.input, parameters: { path } } }, { text: "end" }),
+          script(
+            { ...save, input: { ...save.input, parameters: { path, conflict_policy: "replace" } } },
+            { text: "end" },
+          ),
           false,
         )
         const pending = yield* test.question(id)
-        expect(pending.metadata).toMatchObject({ loginom: { operation: "package.save_as", path } })
+        expect(pending.metadata).toMatchObject({
+          loginom: { operation: "package.save_as", path, conflictPolicy: "replace" },
+        })
         const words = "Не сохраняй, сначала покажи итог"
         expect(
           (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, {

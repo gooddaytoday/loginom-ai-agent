@@ -254,9 +254,17 @@ export async function dockTools(input: {
     const actionInput = args.parameters
     const path = actionInput && typeof actionInput === "object" && "path" in actionInput ? actionInput.path : undefined
     const targetPath = packagePath ?? (typeof path === "string" ? path : args.package_path)
+    const operation = args.action_key
+    const savePackage =
+      name === "dock_action_run" && (operation === "package.save_as" || operation === "package.save_checkpoint")
+    const conflictPolicy =
+      savePackage && actionInput && typeof actionInput === "object" && "conflict_policy" in actionInput
+        ? actionInput.conflict_policy
+        : undefined
     const details = {
-      ...(typeof args.action_key === "string" ? { operation: args.action_key } : {}),
+      ...(typeof operation === "string" ? { operation } : {}),
       ...(typeof targetPath === "string" ? { path: targetPath } : {}),
+      ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
     }
     await input.files
       .ask(call, { action: key, resources: [resource], save: ["*"], metadata: { loginom: details } })

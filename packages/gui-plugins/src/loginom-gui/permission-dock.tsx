@@ -11,7 +11,11 @@ import { initialPermission, permissionTransition } from "./machine"
 import { conversationScope, packageLocation, permissionDescription } from "./permission-model"
 
 const decodeDetails = Schema.decodeUnknownOption(
-  Schema.Struct({ path: Schema.optional(Schema.String), operation: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    path: Schema.optional(Schema.String),
+    operation: Schema.optional(Schema.String),
+    conflictPolicy: Schema.optional(Schema.Literals(["fail", "replace"])),
+  }),
   { onExcessProperty: "ignore" },
 )
 
@@ -42,7 +46,27 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const path = details?.path
   const { name, folder } = packageLocation(path)
   const save = scope === "scopeSave" && request.action !== "dashboard_publish"
-  const operation = props.description ?? ctx.t(permissionDescription(request) ?? "permissionAction")
+
+  const savingPackage =
+    request.action === "loginom_dock_action_run" &&
+    (details?.operation === "package.save_as" || details?.operation === "package.save_checkpoint")
+
+  const conflictPolicy = savingPackage ? details.conflictPolicy : undefined
+
+  const operation =
+    conflictPolicy === "replace"
+      ? ctx.t("permissionReplace")
+      : (props.description ?? ctx.t(permissionDescription(request) ?? "permissionAction"))
+
+  const consequence =
+    conflictPolicy === "replace"
+      ? ctx.t("permissionSaveWithReplace")
+      : conflictPolicy === "fail"
+        ? ctx.t("permissionSaveWithoutReplace")
+        : savingPackage
+          ? ctx.t("permissionSaveAs")
+          : operation
+
   const description = name ? `${operation} «${name}»` : operation
   const input = Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
   const resources = request.resources.filter((resource) => !save || resource !== "*")
@@ -239,7 +263,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
                     <th scope="row" class="text-start">
                       {ctx.t("permissionChange")}
                     </th>
-                    <td>{details?.operation === "package.save_as" ? ctx.t("permissionSaveAs") : operation}</td>
+                    <td>{consequence}</td>
                   </tr>
                 </tbody>
               </table>

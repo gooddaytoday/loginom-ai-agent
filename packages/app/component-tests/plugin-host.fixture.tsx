@@ -1255,12 +1255,20 @@ export function mountHostApis(input: { definitions: readonly Entry[] }) {
   }
 }
 
-export function mountPermissionComposer(options?: { broken?: boolean }) {
+export function mountPermissionComposer(options?: { broken?: boolean; terminal?: boolean }) {
   const loginom = builtins.find((plugin) => plugin.id === "loginom-gui")
 
   if (!loginom) throw new Error("Loginom GUI plugin is unavailable")
   const client = OpenCode.make({ baseUrl: location.origin })
   const decisions: string[] = []
+
+  const request = {
+    id: "per_fixture",
+    sessionID: "ses_fixture",
+    ...(options?.terminal
+      ? { action: "shell", resources: ["pwd"], save: ["pwd"] }
+      : { action: "edit", resources: ["test.md"], save: ["test.md"] }),
+  }
 
   const broken: Entry = {
     id: "broken-permission",
@@ -1314,7 +1322,7 @@ export function mountPermissionComposer(options?: { broken?: boolean }) {
               },
               questionRequest: () => undefined,
               elicitationRequest: () => undefined,
-              permissionRequest: () => ({ id: "per_fixture", sessionID: "ses_fixture", action: "edit", resources: ["test.md"] }),
+              permissionRequest: () => request,
               permissionResponding: () => false,
               decide: (decision) => decisions.push(decision),
             },
