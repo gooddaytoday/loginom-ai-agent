@@ -307,6 +307,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       </Suspense>
     ),
   })
+
   const Instructions = lazy(() => import("./instructions"))
 
   ctx.add(SettingsPage, {
