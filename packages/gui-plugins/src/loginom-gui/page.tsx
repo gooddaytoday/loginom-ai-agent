@@ -10,6 +10,7 @@ export default function Page(props: {
   service: ReturnType<typeof profileService>
   onOpen(): void
   onClose(): void
+  onSave(): void
   onRecover(): Promise<void>
   canCancelContinue(): boolean
   onCancelContinue(): void
@@ -29,7 +30,7 @@ export default function Page(props: {
           class="flex flex-col gap-4 p-4"
           onSubmit={(event) => {
             event.preventDefault()
-            dispatch({ type: "submit", submit: "save", now: Date.now() })
+            props.onSave()
           }}
         >
           <Show when={page().draft}>

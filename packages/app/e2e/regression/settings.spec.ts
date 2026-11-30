@@ -45,6 +45,8 @@ for (const { width, height, mode, scenario } of [
   { width: 1440, height: 900, mode: "superseded", scenario: "does not interrupt a new prompt in the original tab" },
   { width: 1440, height: 900, mode: "background", scenario: "does not interrupt a new prompt in the background tab" },
   { width: 1440, height: 900, mode: "failed", scenario: "can retry or change the server after failed activation" },
+  { width: 1440, height: 900, mode: "failed-then-independent", scenario: "does not resume a failed attempt from independent settings" },
+  { width: 1440, height: 900, mode: "chip", scenario: "resumes the visible card when connecting from the status chip" },
 ]) {
 
   test(`Loginom setup ${scenario}`, async ({ page }, testInfo) => {
@@ -57,9 +59,10 @@ for (const { width, height, mode, scenario } of [
     const own = width === 390 || cancelInSettings
     const superseded = mode === "superseded" || mode === "background"
     const cancel = mode === "cancel"
+    const independent = mode === "failed-then-independent"
     const next = { id: "msg_loginom_new_task", type: "user", text: "Новая задача", time: { created: 6 } } satisfies SessionMessageInfo
-    const address = own ? "https://loginom.example.test/" : "https://app.loginom.ai/"
-    const username = own ? "analyst" : "user"
+    const address = own || independent ? "https://loginom.example.test/" : "https://app.loginom.ai/"
+    const username = own || independent ? "analyst" : "user"
     const captures: { sessionID: string; body: Schema.Json }[] = []
     const checks: unknown[] = []
     const saves: unknown[] = []
@@ -117,7 +120,7 @@ for (const { width, height, mode, scenario } of [
 
     const view = () => {
       const status = {
-        revision: saved ? 1 : 0,
+        revision: saves.length,
         generation: ready ? 1 : 0,
         url: ready ? address : "https://app.loginom.ai/",
         username: ready ? username : "user",
@@ -165,6 +168,11 @@ for (const { width, height, mode, scenario } of [
           saves.push(body)
           saved = true
           readsAtSave = reads
+
+          if (independent && saves.length === 2) {
+            activationFailed = false
+            ready = true
+          }
 
           return own ? { unavailable: true } : { output: view() }
         }
@@ -247,9 +255,16 @@ for (const { width, height, mode, scenario } of [
       await expect(page).toHaveURL(new RegExp(id))
     } else {
       const connect = card.getByRole("button", { name: "Подключить публичный стенд" })
-      await connect.click()
 
-      if (mode === "failed") {
+      if (mode === "chip") {
+        await pill.click()
+        await connection.getByRole("button", { name: "Подключить", exact: true }).click()
+        await expect.poll(() => saves.length).toBe(1)
+      } else {
+        await connect.click()
+      }
+
+      if (mode === "failed" || independent) {
         const changeServer = card.getByRole("button", { name: "Свой сервер Loginom" })
         await expect(changeServer).toBeDisabled()
         await expect.poll(() => saves.length).toBe(1)
@@ -257,14 +272,31 @@ for (const { width, height, mode, scenario } of [
         await expect(connect).toBeEnabled()
         await expect(changeServer).toBeEnabled()
         expect(captures).toEqual([])
-        await changeServer.click()
-        await expect(page).toHaveURL(/\/settings/)
+
+        if (independent) {
+          await tab(other).click()
+          await expect(page).toHaveURL(sessionHref(other))
+          await page.keyboard.press("Control+,")
+          const settings = page.getByTestId("settings-screen")
+          await settings.getByRole("tab", { name: "Loginom", exact: true }).click()
+          const form = settings.getByRole("tabpanel", { name: "Loginom", exact: true })
+          await form.getByRole("textbox", { name: "Адрес", exact: true }).fill(address)
+          await form.getByRole("textbox", { name: "Пользователь", exact: true }).fill(username)
+          await form.getByRole("button", { name: "Сохранить", exact: true }).click()
+          await expect(form.getByRole("status")).toContainText(username)
+          await expect(form.getByRole("textbox", { name: "Адрес", exact: true })).toHaveValue(address)
+          expect(saves).toHaveLength(2)
+          expect(captures).toEqual([])
+        } else {
+          await changeServer.click()
+          await expect(page).toHaveURL(/\/settings/)
+        }
 
         return
       }
 
       if (cancel) await card.getByRole("button", { name: "Отменить продолжение задачи" }).click()
-      else if (superseded) await expect.poll(() => saved).toBe(true)
+      else if (superseded || mode === "chip") await expect.poll(() => saved).toBe(true)
       else await expect(card.getByRole("status")).toHaveText(/Подключение ещё не применено/, { timeout: 22_000 })
       expect(captures).toEqual([])
 

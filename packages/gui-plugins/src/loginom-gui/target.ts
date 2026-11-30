@@ -7,9 +7,13 @@ import { profileDirectory, profileService as findProfileService } from "./profil
 
 type Activated = Extract<ReturnType<typeof transition>["effects"][number], { type: "activated" }>
 
+function activating(state: Parameters<typeof transition>[0]) {
+  return state.type === "checking" ? state.submit === "save" : "submitted" in state && !!state.submitted
+}
+
 export function profileService(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  onActivated: (status: Activated["status"]) => void,
+  callbacks: { activated(status: Activated["status"]): void; abandoned(): void },
 ) {
   const server = createMemo(() => findProfileService(ctx))
 
@@ -20,14 +24,21 @@ export function profileService(
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function dispatch(event: Parameters<typeof transition>[1]) {
-    const next = transition(untrack(state), event)
+    const previous = untrack(state)
+    const next = transition(previous, event)
+    const triedSave = event.type === "submit" && event.submit === "save"
+    const finished = previous !== next.state && (activating(previous) || triedSave) && !activating(next.state)
+
+    if (finished && !next.effects.some((effect) => effect.type === "activated"))
+      callbacks.abandoned()
+
     setState(next.state)
     next.effects.forEach(run)
   }
 
   function run(effect: ReturnType<typeof transition>["effects"][number]) {
     if (effect.type === "activated") {
-      onActivated(effect.status)
+      callbacks.activated(effect.status)
 
       return
     }
