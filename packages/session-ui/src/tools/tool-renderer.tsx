@@ -1152,6 +1152,7 @@ export interface ToolProps {
   sessionID?: string
   output?: string
   status?: string
+  stopped?: boolean
   hideDetails?: boolean
   defaultOpen?: boolean
   open?: boolean
@@ -1193,12 +1194,12 @@ export const ToolRegistry = {
 }
 
 export function useToolDisplayRenderer(
-  props: Pick<ToolProps, "tool" | "status" | "metadata">,
+  props: Pick<ToolProps, "tool" | "status" | "metadata" | "stopped">,
   fallback: (title: string) => JSX.Element,
   native?: (name: string) => ToolComponent | undefined,
 ) {
   const renderers = useData().toolRenderers
-  const item = createMemo(() => renderers?.find(props.tool, props.status, props.metadata))
+  const item = createMemo(() => renderers?.find(props.tool, props.status, props.metadata, props.stopped))
 
   const render = createMemo(() => {
     const tool = props.tool

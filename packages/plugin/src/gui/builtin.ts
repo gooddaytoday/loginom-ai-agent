@@ -148,6 +148,8 @@ export interface ToolRendererProps {
   readonly turnID?: string
   /** The call's current status. */
   readonly status?: string
+  /** Whether the timeline identified the call as stopped. Omitted when the timeline does not report stops. */
+  readonly stopped?: boolean
   /** The output text, once available. */
   readonly output?: string
   /** Whether disclosure starts open. */
@@ -173,8 +175,9 @@ export interface ToolRenderer {
    * Restricts this renderer to calls with matching data. Other calls use the usual renderer and grouping.
    * @param status - The call's current status.
    * @param metadata - The call's current metadata.
+   * @param stopped - Whether the timeline identified the call as stopped, if available.
    */
-  matches?(status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]): boolean
+  matches?(status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"], stopped?: boolean): boolean
   /**
    * Return true when the call metadata can explain a failure. The timeline otherwise uses its standard error card.
    * @param metadata - The metadata recorded on the failed tool call.
