@@ -72,6 +72,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       export const loginomAddress = value => value;
       export const loginBrowser = async ({ onContextCreated, onWindowPage }) => {
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
+        const pages = [];
         onContextCreated?.(context);
         let bounds = { left: 0, top: 0, width: 1600, height: 900, windowState: 'maximized' };
         let startupRead = true;
@@ -80,6 +81,19 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         let loseReply = true;
         const cdp = {
           async send(method, input) {
+            if (method === 'Input.setIgnoreInputEvents') {
+              const { newPageOnQuit, failQuitRelease } = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+              if (!input.ignore && failQuitRelease) throw Error('Input release not acknowledged');
+              context.inputLocked = input.ignore;
+              if (input.ignore && newPageOnQuit) {
+                const popup = Object.assign(new EventEmitter(), {
+                  close: async () => { pages.splice(pages.indexOf(popup), 1); },
+                });
+                pages.push(popup);
+                context.emit('page', popup);
+              }
+              return;
+            }
             if (method === 'Browser.getWindowForTarget') {
               if (startupRead) {
                 startupRead = false;
@@ -116,6 +130,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           isClosed: () => false, context: () => context, evaluate: async (_fn, { packagePath }) => ({ packages: [{ path: packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
+        pages.push(page);
+        context.pages = () => [...pages];
         await onWindowPage?.(page);
         context.emit('response', { url: () => 'http://example.test/app/', fromServiceWorker: () => false });
         return { context, page };
@@ -175,7 +191,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
-        async packageState(_context, busy) {
+        async packageState(page, busy, inventory) {
+          if (inventory) return page.context().inputLocked ? { open: true, modified: work().dirty === true } : null;
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
           return { staleForSeconds: busy ? 2 : null };
         },
@@ -401,6 +418,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
     expect(await runtime.request("placeWindow", windowBounds)).toBe("moved")
     expect(await runtime.request("showWindow")).toBe(platform)
+    await Bun.write(work, JSON.stringify({ dirty: true }))
+    expect(await runtime.request("preparePackageQuit", "dirty")).toBe(false)
+    expect(await runtime.request("releasePackageQuit", "dirty")).toBe(true)
+    await Bun.write(work, JSON.stringify({ dirty: false, newPageOnQuit: true }))
+    expect(await runtime.request("preparePackageQuit", "clean")).toBe(true)
+    await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    await Bun.write(work, JSON.stringify({ failQuitRelease: true }))
+    expect(await runtime.request("releasePackageQuit", "clean")).toBe(false)
+    await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    await Bun.write(work, JSON.stringify({}))
+    expect(await runtime.request("releasePackageQuit", "clean")).toBe(true)
+    expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })

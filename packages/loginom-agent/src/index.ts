@@ -35,8 +35,9 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
-import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
+import { decodeLoginomMetadata } from "./loginom-metadata"
+import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import {
   classify,
@@ -676,23 +677,32 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({ sessionID: Schema.String, path: Schema.NullOr(Schema.String) })
+    const targetId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
+    const savePackageInput = Schema.Struct({ ...packageActionInput.fields, targetId })
     const closePackageInput = Schema.Struct({
       ...packageActionInput.fields,
       decision: Schema.Literals(["clean", "save", "discard", "cancel"]),
+      targetId: Schema.optional(targetId),
     })
     const packageConversation = async (sessionID: string) => {
       if (!(await ownsSession(sessionID).catch(() => false))) return
-      return ctx.session.get({ sessionID }).catch(() => undefined)
+      const session = await ctx.session.get({ sessionID }).catch(() => undefined)
+      return session?.location.directory === ctx.location.directory ? session : undefined
     }
     const actOnPackage = async (session: NonNullable<Awaited<ReturnType<typeof packageConversation>>>,
-      path: string | null, decision: "clean" | "save" | "discard", close: boolean) => {
-      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close })
+      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
+      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
         .then(Schema.decodeUnknownPromise(PackageActionReply))
-        .catch(() => ({ status: "blocked" as const, lastSave: undefined }))
+        .catch((error: unknown): typeof PackageActionReply.Type => {
+          if (decision !== "save") return { status: "blocked" }
+          if (error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY") return { status: "not_attempted" }
+          return { status: "unknown" }
+        })
       const saved = decision === "save" && result.lastSave ? { decision, path: result.lastSave.path } : undefined
       const lastClose = close && result.status === "closed" ? saved ?? (decision === "discard" ? { decision } : undefined) : undefined
-      if (result.lastSave || lastClose) {
+      if (close && (result.lastSave || lastClose)) {
         const current = await ctx.session.get({ sessionID: session.id })
         const loginom = current.metadata?.loginom
         await ctx.session.update({ sessionID: session.id, metadata: {
@@ -704,7 +714,15 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           },
         } })
       }
-      return { status: result.status, ...(result.lastSave ? { lastSave: result.lastSave } : {}) }
+      const loginom = result.operationId && decodeLoginomMetadata(undefined, {
+        toolCallId: result.operationId,
+        host: result._meta?.loginomFields,
+      })
+      return {
+        status: result.status,
+        ...(result.lastSave && { lastSave: result.lastSave }),
+        ...(loginom && { metadata: { loginom } }),
+      }
     }
     await ctx.rpc.register(packageStateRpc, {
       snapshot: async (value, call) => {
@@ -722,18 +740,20 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           directory: (await ctx.session.get({ sessionID: entry.sessionID }).catch(() => null))?.location.directory ?? null,
         })))
       },
+      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
-        const input = Schema.decodeUnknownSync(packageActionInput)(value)
+        const input = Schema.decodeUnknownSync(savePackageInput)(value)
         const session = await packageConversation(input.sessionID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return actOnPackage(session, input.path, "save", false)
+        return actOnPackage(session, input.path, "save", false, input.targetId)
       },
       close: async (value, call) => {
         const input = Schema.decodeUnknownSync(closePackageInput)(value)
         const session = await packageConversation(input.sessionID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
-        return actOnPackage(session, input.path, input.decision, true)
+        return actOnPackage(session, input.path, input.decision, true, input.targetId)
       },
     })
     await ctx.rpc.register(permission, {

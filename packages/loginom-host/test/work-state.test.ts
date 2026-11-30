@@ -49,6 +49,7 @@ async function fixture(desktopWindow = false) {
     import { appendFileSync } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
     let chat;
+    let quit = { allowed: true, acknowledge: true, locked: false };
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
       const send = result => process.send({ id: message.id, result });
@@ -69,7 +70,19 @@ async function fixture(desktopWindow = false) {
       }
       if (message.operation === 'work') send(work);
       if (message.operation === 'packageState')
-        send({ open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null, staleForSeconds: null });
+        send({ open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null });
+      if (message.operation === 'preparePackageQuit') {
+        quit.locked = true;
+        send(quit.allowed);
+      }
+      if (message.operation === 'releasePackageQuit' && quit.acknowledge) {
+        quit.locked = false;
+        send(true);
+      }
+      if (message.operation === 'fixture.quit') {
+        Object.assign(quit, message.input);
+        send(quit.locked);
+      }
       if (message.operation === 'packageAction')
         send({ status: message.input?.decision === 'discard' && message.input?.path === '/user/package.lgp' && message.input?.close ? 'closed' : 'blocked' });
       if (message.operation === 'fixture.state') { work = message.input; send(true); }
@@ -105,6 +118,74 @@ async function fixture(desktopWindow = false) {
     },
   }
 }
+
+test("package inventory reads only existing conversation runtimes, and explicit close releases that owner", async () => {
+  const f = await fixture()
+  const sessionID = "ses_package"
+  const chat = createHash("sha256").update(sessionID).digest("hex")
+  const path = "/user/package.lgp"
+  try {
+    expect(await f.host.packageInventory([sessionID])).toEqual([])
+    await expect(access(f.launches)).rejects.toMatchObject({ code: "ENOENT" })
+    await f.host.runtime(1, chat)
+    expect(await f.host.packageInventory([sessionID, "ses_other"])).toEqual([
+      { sessionID, state: { open: true, path, modified: true, modifiedDetectedAt: 101, lastSave: null } },
+    ])
+    expect(await f.host.packageAction({ sessionID, path: "/user/other.lgp", decision: "discard", close: true }))
+      .toEqual({ status: "blocked" })
+    expect(await f.host.packageAction({ sessionID, path, decision: "discard", close: true })).toEqual({ status: "closed" })
+    expect(await f.host.packageInventory([sessionID])).toEqual([])
+    expect(await f.host.updateWorkState()).toEqual({ activeWork: false, unsettledWork: false, dispatching: false })
+    const reopened = await f.host.runtime(1, chat)
+    expect((await f.host.packageInventory([sessionID]))[0]?.state).toMatchObject({ open: true, path })
+    expect((await readFile(f.launches, "utf8")).trim().split("\n")).toHaveLength(2)
+    await reopened.request("fixture.exit")
+    await reopened.exited
+    expect(await f.host.packageInventory([sessionID])).toEqual([{ sessionID, state: null }])
+  } finally {
+    await f.close()
+  }
+})
+
+test("quit admission prevents new runtime work until the attempt is released", async () => {
+  const f = await fixture()
+  try {
+    await f.host.runtime(1, "existing")
+    const lease = f.host.acquire("active")
+    expect(lease).toBeDefined()
+    expect(await f.host.preparePackageQuit("busy")).toBe(false)
+    lease?.release()
+    expect(await f.host.preparePackageQuit("quit")).toBe(true)
+    expect(f.host.acquire("late")).toBeUndefined()
+    await expect(f.host.runtime(1, "late")).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+    expect(await f.host.releasePackageQuit("other")).toBe(false)
+    expect(await f.host.releasePackageQuit("quit")).toBe(true)
+    await f.host.runtime(1, "late")
+    expect((await readFile(f.launches, "utf8")).trim().split("\n")).toHaveLength(2)
+  } finally {
+    await f.close()
+  }
+})
+
+test("a missed Runtime release acknowledgment leaves Host admission closed", async () => {
+  const f = await fixture()
+  try {
+    const runtime = await f.host.runtime(1, "existing")
+    await runtime.request("fixture.quit", { allowed: false, acknowledge: false })
+    expect(await f.host.preparePackageQuit("dirty")).toBe(false)
+    expect(await runtime.request("fixture.quit")).toBe(true)
+    expect(f.host.acquire("late")).toBeUndefined()
+    await expect(f.host.runtime(1, "late")).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
+    await runtime.request("fixture.quit", { acknowledge: true })
+    expect(await f.host.releasePackageQuit("dirty")).toBe(true)
+    expect(await runtime.request("fixture.quit")).toBe(false)
+    const lease = f.host.acquire("late")
+    expect(lease).toBeDefined()
+    lease?.release()
+  } finally {
+    await f.close()
+  }
+}, 10_000)
 
 test("work state rereads the existing child after asynchronous changes and never creates another chat", async () => {
   const f = await fixture()
@@ -206,28 +287,6 @@ test.each(["lost", "stale"])("%s runtime cannot report idle or be restarted by a
     if (kind === "stale") f.host.markRuntimeStale("chat")
     await expect(f.host.workState(1, "chat")).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
     await expect(f.host.updateWorkState()).rejects.toThrow("LOGINOM_RUNTIME_UNAVAILABLE")
-    expect((await readFile(f.launches, "utf8")).trim().split("\n")).toHaveLength(1)
-  } finally {
-    await f.close()
-  }
-})
-
-test("package inventory reads only existing conversation runtimes, and explicit close releases that owner", async () => {
-  const f = await fixture()
-  const sessionID = "ses_package"
-  const chat = createHash("sha256").update(sessionID).digest("hex")
-  const path = "/user/package.lgp"
-  try {
-    expect(await f.host.packageInventory([sessionID])).toEqual([])
-    await expect(access(f.launches)).rejects.toMatchObject({ code: "ENOENT" })
-    await f.host.runtime(1, chat)
-    expect(await f.host.packageInventory([sessionID, "ses_other"])).toEqual([
-      { sessionID, state: { open: true, path, modified: true, modifiedDetectedAt: 101, lastSave: null, staleForSeconds: null } },
-    ])
-    expect(await f.host.packageAction({ sessionID, path: "/user/other.lgp", decision: "discard", close: true }))
-      .toEqual({ status: "blocked" })
-    expect(await f.host.packageAction({ sessionID, path, decision: "discard", close: true })).toEqual({ status: "closed" })
-    expect(await f.host.packageInventory([sessionID])).toEqual([])
     expect((await readFile(f.launches, "utf8")).trim().split("\n")).toHaveLength(1)
   } finally {
     await f.close()

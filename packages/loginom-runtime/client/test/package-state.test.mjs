@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { createPackageStateReader, packageTarget, readPackageState } from '../lib/package-state.mjs';
+import { createPackageStateReader } from '../lib/package-state.mjs';
 
 function fixture() {
   const origin = 'https://loginom.test';
-  const document = {};
-  const owned = { PackageFileName: '', Package: {} };
+  const document = { querySelectorAll: () => [] };
+  const owned = { PackageFileName: '', Package: {}, HasRunningNodes: () => false };
   const other = { PackageFileName: 'user/other.lgp', Package: {} };
   const packages = [owned, other];
   const data = { time: 100, modified: false, onRead: () => {} };
@@ -43,9 +43,10 @@ function fixture() {
       state: { document_id: 'doc', loginom_account: 'user', workflow_ref: { tab_tid: 'owned' } },
     },
   };
-  const page = { url: () => origin, evaluate: (read, input) => runInNewContext(`(${read})(input)`, { ...globals, input, setTimeout, clearTimeout }) };
+  const page = { url: () => origin, isClosed: () => false,
+    evaluate: (read, input) => runInNewContext(`(${read})(input)`, { ...globals, input, setTimeout, clearTimeout }) };
   const read = createPackageStateReader(metadata, origin, { now: () => data.time });
-  const snapshot = (save, busy) => read({ pages: () => [page] }, save, busy);
+  const snapshot = (save, busy, inventory) => read(page, save, busy, inventory);
   const stepRefresh = (tabTid = 'owned', packageNode = owned) => {
     const { phase, request, stepSession } = receipt;
     globals.__loginomDockPreparationV1.receipts.set('refresh', { phase, request, packageNode, stepSession, stepRefresh: true });
@@ -56,95 +57,6 @@ function fixture() {
   };
   return { snapshot, data, owned, packages, connection, page, stepRefresh, metadata };
 }
-
-function saveFixture() {
-  const origin = 'https://loginom.test';
-  const owned = { PackageFileName: '', Package: {}, ReadOnly: false, HasRunningNodes: () => false };
-  const other = { PackageFileName: 'user/other.lgp', Package: {} };
-  const packages = [owned, other];
-  const data = { time: 100, modified: false, active: other, onRead: () => {}, onSave: () => {}, clicks: 0 };
-  let menuOpen = false;
-  const button = click => ({ getClientRects: () => [1], closest: () => null, click });
-  const document = { querySelectorAll(selector) {
-    if (selector.includes('btnPackagesMenu')) return [button(() => { menuOpen = true; })];
-    if (/btnSave(?:As)?Package/.test(selector) && menuOpen)
-      return [button(() => { menuOpen = false; data.clicks++; data.onSave(selector); })];
-    return [];
-  } };
-  const session = {
-    async IsPackageModified(proxy) {
-      assert.equal(proxy, owned.Package);
-      data.onRead();
-      return data.modified;
-    },
-  };
-  const connection = { Connected: true, UserName: 'user', Session: session };
-  const map = {
-    FServerConnection: connection,
-    PackageNodes: { get Count() { return packages.length; }, Items: i => packages[i] },
-  };
-  const form = {
-    FMapTree: map,
-    Items: { Workspace: { getActiveTab: () => ({ Controller: { Node: { data: { node: data.active } } } }) } },
-  };
-  const receipt = {
-    phase: 'verified', request: JSON.stringify({ session: 'chat' }), packageNode: owned,
-    stepSession: { connection, nativeSession: session },
-  };
-  const globals = {
-    document, location: { origin }, getComputedStyle: () => ({ visibility: 'visible' }),
-    bg: { app: { Version: '7.4.2', Application: { FInstance: { FMainForm: form } } } },
-    __loginomDockPreparationV1: { document, id: 'doc', receipts: new Map([['prepare', receipt]]) },
-  };
-  const metadata = {
-    sessionId: 'chat', workspaceReady: true, targetIdentity: { loginom_build: '7.4.2' },
-    workspacePreparation: {
-      operation_id: 'prepare',
-      state: { document_id: 'doc', loginom_account: 'user', workflow_ref: { tab_tid: 'owned' } },
-    },
-  };
-  const page = { url: () => origin, evaluate: (read, input) => runInNewContext(`(${read})(input)`, { ...globals, input, setTimeout, clearTimeout }) };
-  const read = createPackageStateReader(metadata, origin, () => data.time);
-  const context = { pages: () => [page] };
-  const snapshot = (save) => read(context, save);
-  const save = (path) => page.evaluate(readPackageState, { ...packageTarget(metadata, context, origin).owner, save: { path } });
-  return { snapshot, save, data, owned, packages, connection };
-}
-
-test('native Save only targets the active owned path and receipts confirmed clean readback', async () => {
-  const { save, data, owned, snapshot, connection } = saveFixture();
-  const path = '/user/package.lgp';
-  owned.PackageFileName = path;
-  data.modified = true;
-  assert.equal(await save(path), null);
-  data.active = owned;
-  assert.equal(await save('/user/other.lgp'), null);
-  assert.equal(data.clicks, 0);
-  data.onSave = () => { data.modified = false; };
-  const result = await save(path);
-  assert.equal(data.clicks, 1);
-  assert.equal(result.status, 'saved');
-  assert.equal(result.lastSave.path, path);
-  assert.ok(Number.isSafeInteger(result.lastSave.confirmedAt));
-  assert.equal((await snapshot()).modified, false);
-  data.modified = true;
-  data.onSave = () => { connection.Session = {}; };
-  assert.equal(await save(path), null);
-});
-
-test('a new package uses the native Save As and receipts the path chosen in Loginom', async () => {
-  const { save, data, owned } = saveFixture();
-  data.modified = true;
-  data.active = owned;
-  data.onSave = (control) => {
-    assert.match(control, /btnSaveAsPackage/);
-    owned.PackageFileName = 'user/chosen.lgp';
-    data.modified = false;
-  };
-  const result = await save(null);
-  assert.equal(result.status, 'saved');
-  assert.equal(result.lastSave.path, '/user/chosen.lgp');
-});
 
 test('reads the conversation draft even when another package is active', async () => {
   const { snapshot, data } = fixture();
@@ -162,6 +74,16 @@ test('reads the conversation draft even when another package is active', async (
   assert.equal((await snapshot()).modifiedDetectedAt, null);
   data.modified = true;
   assert.equal((await snapshot()).modifiedDetectedAt, 300);
+});
+
+test('quit inventory does not confuse a closed bound package with an empty Loginom window', async () => {
+  const { snapshot, packages, data } = fixture();
+  packages.shift();
+  data.modified = true;
+  assert.equal((await snapshot()).open, false);
+  assert.equal(await snapshot(undefined, false, true), null);
+  packages.pop();
+  assert.deepEqual(await snapshot(undefined, false, true), { open: false, path: null, modified: null, targetId: null });
 });
 
 test('a confirmed Save separates edits even when polling misses the clean state', async () => {

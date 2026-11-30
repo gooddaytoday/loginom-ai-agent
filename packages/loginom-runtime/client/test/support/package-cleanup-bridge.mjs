@@ -862,8 +862,9 @@ test('verified reopened Save keeps its successful receipt when workspace binding
   const savedPackage = {PackageFileName:path,Package:{}};
   const nativeSession = {IsPackageModified:async proxy=>proxy===originalPackage.Package};
   const connection = {Connected:true,UserName:'test-2',Session:nativeSession};
-  const snapshot = busy => bridge.packageState({pages:()=>[{
+  const snapshot = busy => bridge.packageState({
     url:()=> 'http://loginom.invalid/app',
+    isClosed:()=>false,
     evaluate:(read,input)=>{
       // The old receipt can still find the original package in the inventory.
       const packageNode = input.operationId===originalOperation ? originalPackage : savedPackage;
@@ -876,7 +877,7 @@ test('verified reopened Save keeps its successful receipt when workspace binding
         __loginomDockPreparationV1:{document,id:'own-doc',receipts:new Map([[input.operationId,receipt]])},
       });
     },
-  }]},busy);
+  },busy);
   if(action==='package.save_as'){
     const before = await snapshot(false);
     assert.equal(before.path,secondPath);

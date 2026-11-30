@@ -1,6 +1,16 @@
 // Runs in the Loginom page. A verified preparation receipt identifies the
 // conversation's package even when another package is active.
-export async function readPackageState({ origin, build, documentId, operationId, account, sessionId, save }) {
+export async function readPackageState({ origin, build, documentId, operationId, account, sessionId, inventory = false }) {
+  const blocked = () => inventory && [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
+    .some(element => element.getBoundingClientRect().width && element.getBoundingClientRect().height
+      && getComputedStyle(element).visibility !== 'hidden');
+  if (blocked()) return null;
+  if (inventory && !operationId) {
+    const form = globalThis.bg?.app?.Application?.FInstance?.FMainForm;
+    const map = form?.FMapTree;
+    return location.origin === origin && form?.FReconnecting !== true && map?.FServerConnection?.Connected === true
+      && map.PackageNodes?.Count === 0 ? { open: false, path: null, modified: null, packageCount: 0 } : null;
+  }
   const snapshot = () => {
     const app = globalThis.bg?.app;
     const form = app?.Application?.FInstance?.FMainForm;
@@ -21,99 +31,69 @@ export async function readPackageState({ origin, build, documentId, operationId,
     const path = open && typeof node.PackageFileName === 'string' && node.PackageFileName
       ? '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '')
       : null;
-    return { preparation, receipt, node, connection, session: connection.Session, form, proxy: open ? node.Package : null,
-      open, path, packageCount: map.PackageNodes.Count };
+    return { preparation, receipt, node, connection, session: connection.Session, proxy: open ? node.Package : null, open, path,
+      packageCount: map.PackageNodes.Count };
   };
 
   const before = snapshot();
   if (!before) return null;
+  if (inventory && (before.packageCount > (before.open ? 1 : 0) || before.open && before.node.HasRunningNodes() !== false)) return null;
   if (!before.open) return { open: false, path: null, modified: null, packageCount: before.packageCount };
   const { preparation } = before;
-  // Keep the native read registered until it settles, including after a timeout.
-  const readModified = async (timeout = 3000) => {
-    if (!before.proxy || preparation.packageStateRead || timeout <= 0) return null;
+  let modified = null;
+  // The RPC deadline only bounds the wait. Keep the native read registered
+  // until Loginom settles it, even when a new preparation receipt is active.
+  if (before.proxy && !preparation.packageStateRead) {
     let timer;
     try {
       const pending = Promise.resolve(before.session.IsPackageModified(before.proxy))
         .finally(() => { delete preparation.packageStateRead; });
       preparation.packageStateRead = pending;
-      const value = await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, timeout); })]);
-      return typeof value === 'boolean' ? value : null;
+      const value = await Promise.race([
+        pending,
+        new Promise(resolve => { timer = setTimeout(resolve, 3000); }),
+      ]);
+      if (typeof value === 'boolean') modified = value;
     } catch {
-      return null;
+      // The inventory can still establish that the package is open.
     } finally {
       clearTimeout(timer);
     }
-  };
-  const modified = await readModified();
-  const after = snapshot();
-  if (!after || Object.keys(before).some(key => before[key] !== after[key])) return null;
-  if (save) {
-    if (save.path !== before.path || typeof modified !== 'boolean') return null;
-    if (!modified) return { status: 'clean' };
-    if (before.node.ReadOnly !== false || before.node.HasRunningNodes() !== false) return null;
-    const active = () => {
-      let node = before.form.Items.Workspace.getActiveTab()?.Controller?.Node?.data?.node;
-      for (let depth = 0; node && depth < 32; depth++, node = node.ParentNode) if (node === before.node) return true;
-      return false;
-    };
-    const visible = element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
-    const blocked = () => [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible);
-    const button = tid => {
-      const matches = [...document.querySelectorAll(`[data-tid="${tid}"]`)].filter(visible);
-      return matches.length === 1 && !matches[0].closest('[aria-disabled="true"],.x-item-disabled,.x-btn-disabled,[disabled]') ? matches[0] : null;
-    };
-    const same = (allowNewPath = false) => {
-      const current = snapshot();
-      return current && Object.keys(before).every(key => key === 'path' && allowNewPath && before.path === null
-        || current[key] === before[key]) ? current : null;
-    };
-    const saveButton = () => button(before.path === null ? 'MF;MainMenuForm;btnSaveAsPackage' : 'MF;MainMenuForm;btnSavePackage');
-    if (!active() || blocked()) return null;
-    if (!saveButton()) button('MF;cntMain;tlbMainToolbar;btnPackagesMenu')?.click();
-    const menuDeadline = Date.now() + 2000;
-    const wait = () => new Promise(resolve => setTimeout(resolve, 100));
-    while (!saveButton() && Date.now() < menuDeadline && same() && active() && !blocked()) await wait();
-    const control = saveButton();
-    if (!control || Date.now() >= menuDeadline || !same() || !active() || blocked() || before.node.HasRunningNodes() !== false) return null;
-    control.click();
-    const deadline = Date.now() + (before.path === null ? 45000 : 8000);
-    while (Date.now() < deadline && same(true)) {
-      if (!blocked() && !saveButton() && await readModified(Math.min(3000, deadline - Date.now())) === false) {
-        const confirmed = same(true);
-        if (confirmed?.path?.endsWith('.lgp') && !blocked())
-          return { status: 'saved', lastSave: { path: confirmed.path, confirmedAt: Date.now() } };
-      }
-      await wait();
-    }
-    return null;
   }
+  const after = snapshot();
+  if (!after || Object.keys(before).some(key => before[key] !== after[key])
+    || inventory && (blocked() || after.node.HasRunningNodes() !== false)) return null;
   // A pathless draft and a replacement node can have identical paths.
   if (preparation.packageStateIdentity?.node !== before.node) {
     preparation.packageStateIdentity = { node: before.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
   }
-  return { open: true, path: before.path, modified, packageId: preparation.packageStateIdentity.id };
+  return { open: true, path: before.path, modified, packageId: preparation.packageStateIdentity.id, packageCount: before.packageCount };
 }
 
-export function packageTarget(metadata, context, origin) {
+export function packageTarget(metadata, page, origin) {
   const preparation = metadata.workspacePreparation;
   const prepared = preparation?.state;
-  if (!prepared || metadata.workspaceReady !== true || !origin) return null;
-  const pages = context.pages().filter(page => URL.canParse(page.url()) && new URL(page.url()).origin === origin);
-  if (pages.length !== 1) return null;
-  return { page: pages[0], owner: {
+  if (!prepared || metadata.workspaceReady !== true || !origin || !page || page.isClosed()
+    || !URL.canParse(page.url()) || new URL(page.url()).origin !== origin) return null;
+  return { page, owner: {
     origin, build: metadata.targetIdentity?.loginom_build, documentId: prepared.document_id,
     operationId: preparation.operation_id, account: prepared.loginom_account, sessionId: metadata.sessionId,
   } };
 }
 
-export function createPackageStateReader(metadata, loginomUrl, { now = Date.now, isPreparationBound = () => true } = {}) {
+export function packageQuitTarget(runtimeId, documentId, observation) {
+  if (observation?.open === true && observation.packageCount === 1
+    && Number.isSafeInteger(observation.packageId) && observation.packageId > 0)
+    return JSON.stringify([runtimeId, documentId, observation.packageId]);
+}
+
+export function createPackageStateReader(metadata, loginomUrl, { now = Date.now, isPreparationBound = () => true, runtimeId } = {}) {
   const origin = loginomUrl && new URL(loginomUrl).origin;
   const browserPending = Symbol('browser read pending');
   let evaluation;
   let dirty;
   let lastConfirmed;
-  return async (context, lastConfirmedSave, busy) => {
+  return async (page, lastConfirmedSave, busy, inventory = false) => {
     const lastSave = lastConfirmedSave ? { path: lastConfirmedSave.path, confirmedAt: lastConfirmedSave.confirmedAt } : null;
     const preparation = metadata.workspacePreparation;
     const prepared = preparation?.state;
@@ -125,20 +105,14 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
       staleForSeconds: Math.floor(Math.max(0, now() - lastConfirmed.at) / 1000),
     });
     let observation = evaluation ? browserPending : null;
-    if (!preparation && !busy) observation = { open: false, path: null, modified: null };
-    if (stillPrepared() && origin && !busy && !evaluation) {
-      const pages = context.pages().filter(page => URL.canParse(page.url()) && new URL(page.url()).origin === origin);
-      if (pages.length === 1) {
+    if (!preparation && !busy && !inventory) observation = { open: false, path: null, modified: null };
+    if (!busy && !evaluation && (stillPrepared() || inventory && !preparation)) {
+      const target = packageTarget(metadata, page, origin);
+      if (target || inventory && !preparation && page && !page.isClosed()) {
         let timer;
         try {
-          evaluation = pages[0].evaluate(readPackageState, {
-            origin,
-            build: metadata.targetIdentity?.loginom_build,
-            documentId: prepared.document_id,
-            operationId: preparation.operation_id,
-            account: prepared.loginom_account,
-            sessionId: metadata.sessionId,
-          }).finally(() => { evaluation = undefined; });
+          evaluation = page.evaluate(readPackageState, { ...(target?.owner ?? { origin }), inventory })
+            .finally(() => { evaluation = undefined; });
           observation = await Promise.race([
             evaluation,
             // Bound the browser round trip, including time before page code can run.
@@ -150,7 +124,13 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
           clearTimeout(timer);
         }
       }
-      if (!stillPrepared()) observation = null;
+      if (metadata.workspacePreparation !== preparation || preparation && !stillPrepared()) observation = null;
+    }
+
+    if (inventory) {
+      if (!observation || observation === browserPending || observation.modified === null && observation.open) return null;
+      return { open: observation.open, path: observation.path, modified: observation.modified,
+        targetId: packageQuitTarget(runtimeId, prepared?.document_id, observation) ?? null };
     }
 
     if (stillPrepared() && lastConfirmed?.preparation === preparation) {

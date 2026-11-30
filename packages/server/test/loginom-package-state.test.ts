@@ -36,7 +36,7 @@ it.live("serves package state only for a conversation in the requested Location"
           ...await host.connect(),
           request: async (method, input) => {
             calls.push({ method, input })
-            return snapshot
+            return method === "package.action" ? { status: "not_attempted" } : snapshot
           },
         }),
       })),
@@ -59,21 +59,26 @@ it.live("serves package state only for a conversation in the requested Location"
     const foreign = yield* create({ directory: AbsolutePath.make(otherProject) })
     const workspaceSession = yield* create(workspace)
     const foreignWorkspaceSession = yield* create(otherWorkspace)
-    const call = (sessionID: string) => Effect.promise(async () => {
+    const request = (method: "snapshot" | "save", input: unknown) => Effect.promise(async () => {
       const response = await routes.fetch(
-        `http://opencode.local/api/rpc/loginom.package-state/snapshot?location[directory]=${encodeURIComponent(project)}`,
+        `http://opencode.local/api/rpc/loginom.package-state/${method}?location[directory]=${encodeURIComponent(project)}`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ input: { sessionID } }),
+          body: JSON.stringify({ input }),
         },
       )
       return { status: response.status, body: await response.json() }
     })
+    const call = (sessionID: string) => request("snapshot", { sessionID })
     expect(yield* call(own.id)).toEqual({ status: 200, body: { output: snapshot } })
     expect((yield* call(foreign.id)).body).toMatchObject({ type: "invalid_session" })
     expect((yield* call(workspaceSession.id)).body).toMatchObject({ type: "invalid_session" })
     expect((yield* call("ses_missing")).body).toMatchObject({ type: "invalid_session" })
+    const save = { sessionID: own.id, path: snapshot.path }
+    expect((yield* request("save", save)).status).not.toBe(200)
+    expect(yield* request("save", { ...save, targetId: "original" }))
+      .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
 
     const locations = Context.get(routes.context, LocationServiceMap.Service)
     yield* Effect.gen(function* () {
@@ -86,6 +91,7 @@ it.live("serves package state only for a conversation in the requested Location"
 
     expect(calls).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
+      { method: "package.action", input: { ...save, decision: "save", close: false, targetId: "original" } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
     ])
   }),
