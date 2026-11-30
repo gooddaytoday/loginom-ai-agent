@@ -1,3 +1,4 @@
+import { Predicate } from "effect"
 import type { Page } from "@playwright/test"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { pageMessagesFrom, T0 } from "./app"
@@ -158,9 +159,9 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
     sessions: [{ id: sessionID, title: "Продажи" }],
     seed: { locale: "ru" },
     pageMessages: pageMessagesFrom({ [sessionID]: source === "saved" ? messages : messages.slice(0, 1) }),
-    rpc: ({ id: rpcID, method, input }) => {
+    onRpc: ({ rpcID, method, body }) => {
       if (rpcID !== "loginom.package" || method !== "schema") return
-      const requested = JSON.stringify(input)
+      const requested = JSON.stringify(Predicate.hasProperty(body, "input") ? body.input : undefined)
 
       if (requested === JSON.stringify({ sessionID, source: "saved" })) return { output: { snapshot: saved } }
 
@@ -213,9 +214,19 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
 export function packageSchemaDiffFixture() {
   const nodes = root.nodes
     .map((node) => {
-      if (node.guid === id(5)) return { ...node, label: "Выручка по регионам", position: point(530, 45) }
+      if (node.guid === id(3)) {
+        return {
+          ...node,
+          position: point(70, 45),
+          text_import: {
+            file_or_url:
+              "https://demo-user:demo-pass@imports.example.invalid/sales.csv?download=fixture-query#fixture-fragment",
+            column_separator: ";",
+          },
+        }
+      }
 
-      if (node.guid === id(3)) return { ...node, position: point(70, 45) }
+      if (node.guid === id(5)) return { ...node, label: "Выручка по регионам", position: point(530, 45) }
 
       return { ...node, label: "Фильтр по дате", position: point(300, 225) }
     })
@@ -257,12 +268,14 @@ export function packageSchemaDiffFixture() {
           ...root,
           nodes: [
             ...nodes.map((node) =>
-              node.guid === id(4)
-                ? {
-                    ...node,
-                    filter_conditions: [{ field: "Выручка", relation: "frtGreater", value: "100", join: "ctAnd" }],
-                  }
-                : node,
+              node.guid === id(3)
+                ? { ...node, text_import: { file_or_url: "Обновлённые продажи.csv", column_separator: ";" } }
+                : node.guid === id(4)
+                  ? {
+                      ...node,
+                      filter_conditions: [{ field: "Выручка", relation: "frtGreater", value: "100", join: "ctAnd" }],
+                    }
+                  : node,
             ),
             added,
           ].map(tablePorts),

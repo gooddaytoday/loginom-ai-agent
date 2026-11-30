@@ -16,6 +16,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/file-reference"
 import { maxPackageBytes } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Plugin } from "@opencode/plugin"
+import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import { Tool } from "@opencode/schema/tool"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -55,6 +56,7 @@ const attachmentHint = ". Для CLI передайте файл через --fi
 // Metadata key of a rules-only check (0.4 `checkDeny`): this module's `permission.evaluate` hook settles it without
 // asking. A configured deny is decided before plugin hooks run, so it still fails the check.
 const check = "loginom.local-file.check"
+const queuedReference = "loginom_queued_file_reference"
 
 export type ReferenceHost = {
   reserveReference(userMessage: string, name: string, snapshot: ReferenceSnapshot): Promise<FileReference>
@@ -67,6 +69,15 @@ export type AdmitHost = ReferenceHost & {
 /** The Host run that serves a session's current task, and the task's user message (0.4 `turnLifecycle`; B2.3). */
 export type Lease = { host: AdmitHost & { readonly generation: number }; userMessage: string }
 type Authorized = { sourcePath: string; canonicalPath: string; verifyAttachment?: (bytes?: Buffer) => Promise<unknown> }
+
+function addQueuedReferences(event: SessionContext) {
+  event.messages = event.messages.map((message) => {
+    if (message.role !== "user" || !message.metadata) return message
+    const { [queuedReference]: text, ...metadata } = message.metadata
+    if (typeof text !== "string" || !text) return message
+    return { ...message, metadata, content: [{ type: "text", text }, ...message.content] }
+  })
+}
 
 const admittedReferences = new WeakMap<ReferenceHost, Map<string, { sourcePath: string; artifact: unknown }>>()
 
@@ -83,33 +94,29 @@ export async function localFiles(
   // taken when the prompt is admitted and kept with its message. The attachment then authorizes that file only while it
   // is unchanged, and is checked again before the file is admitted.
   await plugin.session.hook("prompt", async (event) => {
+    const references = (event.prompt.files ?? []).flatMap((file) => {
+      const path = attachedPath(file.uri)
+      return path ? [{ file, path, text: referenceText(path) }] : []
+    })
     await Promise.all(
-      (event.prompt.files ?? []).map(async (file) => {
-        const path = attachedPath(file.uri)
-        const identity = path && (await inspectReferenceFile(path).catch(() => undefined))
-        if (identity) await plugin.storage.set(receiptKey(event.sessionID, event.messageID, file.uri), identity)
+      references.map(async ({ file, path }) => {
+        const key = receiptKey(event.sessionID, event.messageID, file.uri)
+        if (event.operation === "edit" && (await plugin.storage.get(key)) !== undefined) return
+        const identity = await inspectReferenceFile(path).catch(() => undefined)
+        if (identity) await plugin.storage.set(key, identity)
       }),
     )
-    // Core sends the model nothing of a data file it cannot read as text, so a synthetic message (0.4: a synthetic text
-    // part) names the tool for it. Without a description the timeline does not show it, and the user's message keeps its
-    // own text. It is admitted without a wake: the prompt that is being admitted starts the run.
-    const text = (event.prompt.files ?? [])
-      .map((file) => attachedPath(file.uri))
-      .flatMap((path) => (path ? [referenceText(path)] : []))
-      .join("\n\n")
-    if (text)
-      await plugin.session.synthetic({
-        sessionID: event.sessionID,
-        text,
-        metadata: { loginom_attachment_reference: event.messageID },
-        resume: false,
-      })
+    const text = references.flatMap(({ text }) => (text ? [text] : [])).join("\n\n")
+    if (event.metadata) delete event.metadata[queuedReference]
+    if (text) event.metadata = { ...event.metadata, [queuedReference]: text }
   })
+  await plugin.session.hook("context", addQueuedReferences)
   // A compaction keeps the attachments of the messages it summarizes, as 0.4 replayed their prompt (B2.5d). The hook runs
   // while the compaction is open, before its summary is written; once completed, its message heads the session's
   // context, and only then do the attachments it carried count. A failed or reverted compaction never heads it.
   await plugin.session.hook("compaction", async (event) => {
     const history = await plugin.session.context({ sessionID: event.sessionID })
+    addQueuedReferences(event)
     const open = history.findLast((message) => message.type === "compaction" && message.status === "running")
     if (open)
       await plugin.storage.set(carriedKey(event.sessionID, open.id), await attachments(event.sessionID, history))
@@ -215,6 +222,28 @@ export async function localFiles(
     }
   }
 
+  const directory = plugin.location.directory
+  const worktree = plugin.location.project.directory
+  const inside = (target: string) =>
+    FSUtil.contains(directory, target) || (worktree !== parse(worktree).root && FSUtil.contains(worktree, target))
+  const resource = (target: string) =>
+    (inside(target) ? relative(directory, target) || "." : target).replaceAll("\\", "/")
+
+  // Match the resources named by OpenCode's own file tools.
+  const fileReadChecks = (target: string) => [
+    { action: "read", resources: [resource(target)] },
+    ...(!inside(target)
+      ? [{ action: "external_directory", resources: [join(dirname(target), "*").replaceAll("\\", "/")] }]
+      : []),
+  ]
+  const checkPackagePath = async (sessionID: string, target: string, signal: AbortSignal) => {
+    for (const request of fileReadChecks(target)) {
+      signal.throwIfAborted()
+      await plugin.permission.assert({ sessionID, ...request, metadata: { [check]: token } })
+    }
+    signal.throwIfAborted()
+  }
+
   const attachedPackage = async (sessionID: string, signal: AbortSignal) => {
     const history = await plugin.session.context({ sessionID })
     const local = (await attachments(sessionID, history)).flatMap((file) => {
@@ -241,7 +270,10 @@ export async function localFiles(
     const identity = decodePackageReceipt(await plugin.storage.get(receiptKey(sessionID, file.message, file.uri)))
     if (Option.isNone(identity)) return null
     if (identity.value.size > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
-    if ((await realpath(file.path)) !== identity.value.canonical_path) return null
+    await checkPackagePath(sessionID, file.path, signal)
+    const canonicalPath = await realpath(file.path)
+    if (canonicalPath !== identity.value.canonical_path) return null
+    if (canonicalPath !== file.path) await checkPackagePath(sessionID, canonicalPath, signal)
     const handle = await openReferenceFile({ ...identity.value, sha256: null }, { signal })
     try {
       return { name: basename(file.path), bytes: await handle.readBytes(maxPackageBytes) }
@@ -252,30 +284,20 @@ export async function localFiles(
 
   const authorize = async (path: string, call: ToolContext) => {
     call.signal.throwIfAborted()
-    const directory = plugin.location.directory
-    const worktree = plugin.location.project.directory
     const sourcePath = resolve(directory, path)
-    // Permission resources as OpenCode's own file tools name them: relative inside the Location or its project,
-    // absolute outside.
-    const inside = (target: string) =>
-      FSUtil.contains(directory, target) || (worktree !== parse(worktree).root && FSUtil.contains(worktree, target))
-    const resource = (target: string) =>
-      (inside(target) ? relative(directory, target) || "." : target).replaceAll("\\", "/")
-    const checkDeny = (target: string) => {
-      const rules = (action: string, resources: string[]) =>
-        ask(call, { action, resources, metadata: { [check]: token } })
-      return rules("read", [resource(target)])
-        .then(() =>
-          inside(target) ? undefined : rules("external_directory", [join(dirname(target), "*").replaceAll("\\", "/")]),
-        )
-        .catch((error) => {
-          if (!(error instanceof Tool.Error) || reason(error) !== "Permission.BlockedError") throw error
-          throw new Tool.Error({
-            message: deniedText(error, sourcePath),
-            error: error.error,
-            metadata: { permissionDenied: true },
-          })
+    const checkDeny = async (target: string) => {
+      try {
+        for (const request of fileReadChecks(target)) {
+          await ask(call, { ...request, metadata: { [check]: token } })
+        }
+      } catch (error) {
+        if (!(error instanceof Tool.Error) || reason(error) !== "Permission.BlockedError") throw error
+        throw new Tool.Error({
+          message: deniedText(error, sourcePath),
+          error: error.error,
+          metadata: { permissionDenied: true },
         })
+      }
     }
     await checkDeny(sourcePath)
     const canonicalPath = await realpath(sourcePath).catch((error) => {
@@ -414,7 +436,7 @@ export async function localFiles(
     },
   })
 
-  return { ask, authorize, admit, admitReference, snapshot, attachedPackage, admitTool }
+  return { ask, authorize, admit, admitReference, snapshot, attachedPackage, checkPackagePath, admitTool }
 }
 
 /**

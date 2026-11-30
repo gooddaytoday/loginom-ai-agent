@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { normalizePackageGuid } from "../../loginom-runtime/client/lib/saved-package-reader.mjs"
+import { normalizePackageGuid } from "./package-docs/saved-package-reader.mjs"
 import type { PackageStructure } from "./package-docs/extract"
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
@@ -73,11 +73,45 @@ type SavedWorkflow = {
   submodels: SavedWorkflow[]
 }
 
+function redactTextImportSource(value: string) {
+  const sources = value.split("|")
+  const safeSources: string[] = []
+  for (const [index, source] of sources.entries()) {
+    const candidate = source.replace(/[\t\n\r]/g, "").trim()
+    const url = URL.parse(candidate)
+    if (url?.protocol !== "http:" && url?.protocol !== "https:" && !/^https?:/i.test(candidate)) {
+      safeSources.push(source)
+      continue
+    }
+
+    // A pipe before the end of the authority can split the username or password.
+    const ambiguousAuthority = index < sources.length - 1 && !/^https?:[\\/]*[^\\/?#]+[\\/?#]/i.test(candidate)
+    if (!url || ambiguousAuthority) {
+      safeSources.push("[URL omitted]")
+      break
+    }
+
+    url.username = ""
+    url.password = ""
+    url.search = ""
+    url.hash = ""
+    safeSources.push(url.href)
+    // Any later pipe may be part of the query or fragment, including unknown secret parameters.
+    if (/[?#]/.test(candidate)) break
+  }
+  return safeSources.join("|")
+}
+
 function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedWorkflow {
   return {
     key,
     label,
     nodes: workflow.workflow_nodes.map((entry) => {
+      const fileOrUrl = entry.text_import?.file_or_url
+      const textImport =
+        fileOrUrl === undefined
+          ? entry.text_import
+          : { ...entry.text_import, file_or_url: redactTextImportSource(fileOrUrl) }
       const ports = (entries: typeof entry.input_ports, direction: "input" | "output", kind: "workflow" | "service") =>
         entries.map((port, index) => ({ direction, kind, index, name: port.display_name, guid: guid(port.guid) }))
       return {
@@ -93,7 +127,7 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
         ],
         ...(entry.filter_conditions ? { filter_conditions: entry.filter_conditions } : {}),
         ...(entry.grouping_fields ? { grouping_fields: entry.grouping_fields } : {}),
-        ...(entry.text_import ? { text_import: entry.text_import } : {}),
+        ...(textImport ? { text_import: textImport } : {}),
       }
     }),
     links: workflow.links.map((link) =>
@@ -132,7 +166,7 @@ export function windowPackageSchema(value: unknown) {
   const nodes = new Map(graph.nodes.map((node) => [node.guid, node]))
   const endpoint = (nodeID: string, portID: string, direction: "input" | "output") => {
     const port = nodes.get(nodeID)?.ports.find((port) => port.direction === direction && port.guid === portID)
-    return { node_guid: nodeID, port_guid: portID, ...(port && { kind: port.kind, index: port.index }) }
+    return { node_guid: guid(nodeID), port_guid: guid(portID), ...(port && { kind: port.kind, index: port.index }) }
   }
   return {
     source: "window" as const,
@@ -151,29 +185,32 @@ export function windowPackageSchema(value: unknown) {
         ports: node.ports.map((port) => ({ ...port, guid: guid(port.guid) })),
       })),
       links: graph.links.map((link) => {
-        const edge = normalizedLink({
+        const edge = {
           source: endpoint(link.source, link.output, "output"),
           target: endpoint(link.target, link.input, "input"),
-        })
+        }
         const receipt = link.row_count_receipt
         if (
-          edge.source.kind === "data" &&
-          edge.target.kind === "data" &&
-          Schema.is(RowCountReceipt)(receipt) &&
-          guid(receipt.port_guid) === edge.source.port_guid &&
-          receipt.execution_id.startsWith(graph.document + ":")
-        ) {
-          const started = receipt.execution_started_at
-          return {
-            ...edge,
-            last_execution_row_count: receipt.row_count,
-            ...(typeof started === "number" &&
-              Number.isSafeInteger(started) &&
-              started >= 0 &&
-              started <= 8.64e15 && { last_execution_started_at: started }),
-          }
+          edge.source.kind !== "data" ||
+          edge.target.kind !== "data" ||
+          !edge.source.port_guid ||
+          !Schema.is(RowCountReceipt)(receipt) ||
+          guid(receipt.port_guid) !== edge.source.port_guid ||
+          !receipt.execution_id.startsWith(graph.document + ":")
+        )
+          return edge
+
+        const started = receipt.execution_started_at
+        return {
+          ...edge,
+          last_execution_row_count: receipt.row_count,
+          ...(typeof started === "number" &&
+            Number.isSafeInteger(started) &&
+            started >= 0 &&
+            started <= 8.64e15 && {
+              last_execution_started_at: started,
+            }),
         }
-        return edge
       }),
     },
   }
