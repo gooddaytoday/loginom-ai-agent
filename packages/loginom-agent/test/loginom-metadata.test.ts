@@ -312,6 +312,10 @@ test("confirmed upload metadata keeps the transfer identity across tools and com
   const combined = await dockToolResult(reply(receipt, read), 4, { toolCallId: "status-call", host: { ...host, kind: "upload" } })
   expect(combined.metadata?.loginom).toEqual({ ...read, upload })
 
+  const operation = { operationId: "runtime-operation", state: "settled" } as const
+  const accompanying = await dockToolResult(reply(receipt), 4, { toolCallId: "status-call", operation, host })
+  expect(accompanying.metadata?.loginom).toEqual({ v: 1, ...operation, upload })
+
   const limited = {
     content: [{ type: "text", text: "Response budget exceeded" }],
     isError: true,

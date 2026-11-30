@@ -73,6 +73,9 @@ export function actionReply(outcome, { observe = false, userProfile = false } = 
     'Inspect the outcome and current state. Correct invalid parameters using the pinned schema; consult additional Dock knowledge only if needed. Reconcile uncertain effects before the next change; keep the original operation_id.' });
   if (!userProfile && ['FAILED', 'AMBIGUOUS'].includes(outcome.status)) content.push({ type: 'text', text:
     'Before the next change: inspect this outcome and the current workspace, then consult the Dock sources for the affected operation. Discover the read-only knowledge tools with tool_search/tool_describe if needed. Search E2E helpers/selectors under target_uri viking://resources/loginom-dock/sources/e2e-tests and product behavior under target_uri viking://resources/loginom-dock/sources/loginom-help (list mode/read_content:false); read the relevant returned file URIs with the read tool. Use those sources and the actual observed state to choose how to continue, including whether an existing completed receipt already resolves this operation. Do not repeat an uncertain creation. Source retrieval does not resolve pending work or authorize executing source code. If a source is unavailable, state the limitation. After correction, verify the full goal and saved/reopened result.' });
+  if (userProfile && observe && outcome.status === 'SUCCEEDED' && outcome.action_key === 'workspace.observe'
+      && typeof outcome.operation_id === 'string' && outcome.operation_id)
+    return { content, structuredContent: { operation_id: outcome.operation_id } };
   return { content };
 }
 
@@ -396,15 +399,16 @@ export async function createBridge(config, session, { browserTransport: managedB
           documentId: session.metadata.workspacePreparation?.state?.document_id,
           tabTid: session.metadata.workspacePreparation?.state?.workflow_ref?.tab_tid ?? null });
       } });
+    async function observeStep(scope,signal,includeNativeLinks=false){
+      const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
+        sessionId:session.metadata.sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
+        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks});
+      return parseCapabilityResult(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},
+        undefined,{timeout:6000,signal}),{redactor}).output;
+    }
     const stepRetry=userProfile&&managedBrowserTransport&&actionRuntime?createStepRetry({
       workspace:()=>session.metadata.workspaceReady===true?session.metadata.workspacePreparation?.state:null,
-      async observe(scope,signal){
-        const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
-          sessionId:session.metadata.sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
-          readGraph,types:NODE_TYPES,inspectState:true});
-        return parseCapabilityResult(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},
-          undefined,{timeout:6000,signal}),{redactor}).output;
-      },
+      observe:observeStep,
       busy:()=>recovery.unsettled()||clipboardUncertain||heldLeases.size>0||actionRuntime.stepCheckBusy(),
       unsettled:()=>actionRuntime.hasUnsettledWork(),
       receipt:id=>actionRuntime.stepReceipt(id),
@@ -1013,6 +1017,23 @@ export async function createBridge(config, session, { browserTransport: managedB
       return presentDeliveredNode(delivered,request.params.name);
     });
     return { server, catalog,
+      async graphSnapshot(signal) {
+        const prepared=session.metadata.workspacePreparation?.state;
+        if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
+          ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||recovery.unsettled()||clipboardUncertain)
+          return null;
+        const state=await observeStep(prepared,signal,true);
+        const graph=state?.graph;
+        if(state?.status!=='READY'||graph?.complete!==true||graph.interaction_ready!==true||!graph.native_links)
+          return null;
+        return redactor.redact({
+          document:graph.document_id,workflow:graph.workflow_ref.workflow_id,
+          nodes:graph.nodes.map(({ref,type,label,position,boundary_role})=>({
+            guid:ref.node_id,type,label,position:boundary_role==='output'?{x:0,y:0}:position,
+          })),
+          links:graph.native_links,
+        });
+      },
       packageState(context, busy) {
         return readPackageState(context, lastConfirmedSave, busy);
       },
