@@ -655,6 +655,7 @@ export function fromPromise(plugin: Plugin) {
             move: adaptApiMethod(SessionEndpoints["session.move"], host.session.move),
             wait: adaptApiMethod(SessionEndpoints["session.wait"], host.session.wait),
             context: adaptApiMethod(SessionEndpoints["session.context"], host.session.context),
+            turnMessages: (input) => run(host.session.turnMessages(input)),
             experimental: {
               activePrompt: ({ sessionID }) =>
                 run(host.session.experimental.activePrompt({ sessionID: Session.ID.make(sessionID) })),
