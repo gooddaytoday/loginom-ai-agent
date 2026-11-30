@@ -565,7 +565,7 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
 
 describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () => {
   it.live(
-    "keeps the Resume export in its first confirming turn even when another prompt is queued",
+    "summarizes first confirmations from Resume, Stop and Cancel in delivered and forked turns",
     () =>
       Effect.gen(function* () {
         const destination = "/server/exports/отчёт.csv"
@@ -584,7 +584,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           sha256: "a".repeat(64),
         })
         const host = scriptedHost({
-          catalog: () => ["apply", "resume", "wait", "status", "read"].map((action) => dockTool(`dock_node_${action}`)),
+          catalog: () => ["apply", "resume", "stop", "cancel", "status", "read"].map((action) => dockTool(`dock_node_${action}`)),
           call: async (input) => {
             const { path: id } = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input.args)
             const tool = String(input.name)
@@ -679,7 +679,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect((yield* turn(queued.id)).body).toMatchObject({ type: "not_found" })
         finish.resolve()
         yield* test.sessions.wait(id)
-        yield* test.wizard(id, script(call("apply", "second"), call("wait", "third"), call("status", "third")))
+        yield* test.wizard(id, script(call("stop", "second"), call("cancel", "third"), call("status", "third")))
         yield* test.wizard(id, script(call("read", "sample")))
 
         const calls = yield* test.calls(id)
@@ -711,9 +711,28 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         yield* test.sessions.compact({ sessionID: id })
         yield* test.sessions.wait(id)
         expect((yield* test.sessions.context(id)).some((message) => message.id === messages[0].id)).toBe(false)
-        for (const [index, files] of [[expected("first")], [], [expected("second"), expected("third")], []].entries()) {
+        const summaries = [[expected("first")], [], [expected("second"), expected("third")], []]
+        for (const [index, files] of summaries.entries()) {
           expect(yield* turn(messages[index].id)).toEqual({ status: 200, body: { output: { files } } })
         }
+        expect(yield* test.call("/api/rpc/loginom.appVerified/summary", {
+          input: { sessionID: id, promptID: active.id },
+        })).toMatchObject({ status: 200, body: { output: { facts: [] } } })
+        const forked = yield* test.sessions.fork({ sessionID: id })
+        const copied = yield* test.sessions.messages({ sessionID: forked.id, order: "asc", type: "user" })
+        expect(copied).toHaveLength(messages.length)
+        const forkedCalls = yield* test.calls(forked.id)
+        expect(forkedCalls.find((part) => part.name === "loginom_dock_node_resume")?.state).toMatchObject({
+          status: "completed",
+          metadata: { loginom: { export: { artifactId: "artifact-first" } } },
+        })
+        for (const [index, files] of summaries.entries()) {
+          expect(yield* turn(copied[index].id, forked.id)).toEqual({ status: 200, body: { output: { files } } })
+        }
+        expect((yield* turn(messages[0].id, forked.id)).body).toMatchObject({ type: "not_found" })
+        const partial = yield* test.sessions.fork({ sessionID: id, before: calls[1].messageID })
+        const [partialPrompt] = yield* test.sessions.messages({ sessionID: partial.id, order: "asc", type: "user" })
+        expect(yield* turn(partialPrompt.id, partial.id)).toEqual({ status: 200, body: { output: { files: [] } } })
         const other = yield* test.create("another conversation")
         expect((yield* turn(messages[0].id, other)).body).toMatchObject({ type: "not_found" })
 

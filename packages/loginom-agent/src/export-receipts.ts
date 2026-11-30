@@ -5,7 +5,7 @@ import { NonNegativeInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Effect, Schema } from "effect"
-import type { ExportMetadata } from "./loginom-metadata"
+import { decodeLoginomMetadata, type ExportMetadata } from "./loginom-metadata"
 
 const node = Schema.Struct({
   document_id: Schema.NonEmptyString,
@@ -33,6 +33,22 @@ export function exportRecord(file: typeof ExportMetadata.Type): typeof ExportRec
     name: file.name,
     node: { document_id: file.node.documentId, workflow_id: file.node.workflowId, node_id: file.node.nodeId },
   }
+}
+
+export function copiedExportTurn(messages: readonly SessionMessage.Info[], promptID: SessionMessage.ID) {
+  const prompt = messages[0]
+  if (prompt?.type !== "user" || prompt.id !== promptID) return
+  const files = new Map<string, typeof ExportRecord.Type>()
+  for (const message of messages.slice(1)) {
+    if (message.type !== "assistant") continue
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.state.status !== "completed" || !part.name.startsWith("loginom_dock_")) continue
+      const metadata = decodeLoginomMetadata(part.state.metadata?.loginom)
+      const file = metadata?.state === "settled" ? metadata.export : undefined
+      if (file && !files.has(file.artifactId)) files.set(file.artifactId, exportRecord(file))
+    }
+  }
+  return { files: [...files.values()] }
 }
 
 const turnInput = Schema.Struct({ sessionID: Session.ID, messageID: SessionMessage.ID })

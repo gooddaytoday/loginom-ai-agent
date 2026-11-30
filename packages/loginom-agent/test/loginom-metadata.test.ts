@@ -146,11 +146,12 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     },
   } as const
   const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
+  const verificationRequest = { kind: "node", execute: true, tableRead: false } as const
   const updates = [
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
-    { kind: "save", evidence: runtimeEvidence, receiptWindow },
+    { kind: "save", evidence: runtimeEvidence, receiptWindow, verificationRequest },
   ]
   const initial = { ...reply(receipt, feed), _meta: { loginom: feed, loginomFields: host } }
   const result = updates.reduce((current, update) => withLoginomMetadata(current, update), initial)
@@ -165,6 +166,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     kind: "save",
     evidence: [...runtimeEvidence, ...host.evidence],
     receiptWindow,
+    verificationRequest,
     agentCopy,
     export: exportFile,
   }

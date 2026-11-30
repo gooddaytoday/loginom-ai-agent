@@ -39,6 +39,7 @@ const state = {
   session: undefined,
   browser: undefined,
   windowPage: undefined,
+  windowControl: false,
   windowBaseline: undefined,
   windowPlacement: undefined,
   windowAttempt: undefined,
@@ -255,10 +256,11 @@ async function handle(message) {
       // Connection validation and package listing do not load the executor.
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
+      state.windowControl = Boolean(input.desktopWindow && !login.headless)
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onWindowPage: async (page) => {
           state.windowPage = page
-          if (input.desktopWindow && !login.headless)
+          if (state.windowControl)
             state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
         },
         onContextCreated: context => {
@@ -327,7 +329,7 @@ async function handle(message) {
             const projection = project({ outputFiles, knownSecrets })
             if (projection) {
               const { export: file, ...receipt } = projection
-              result = withLoginomMetadata(reply, { receipt })
+              result = withLoginomMetadata(reply, { receipt, evidence: receipt.evidence, receiptWindow: receipt.receiptWindow })
               const busy = state.protectedOperation.snapshot()
               const fields = {
                 ...(file && { export: file }),
@@ -382,10 +384,17 @@ async function handle(message) {
       return
     }
     if (message.operation === "showWindow") {
-      send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
+      const result = state.windowControl
+        ? await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal)
+        : "no-window"
+      send({ id: message.id, result })
       return
     }
     if (message.operation === "placeWindow") {
+      if (!state.windowControl) {
+        send({ id: message.id, result: "no-window" })
+        return
+      }
       if (state.windowPlacement === null) {
         send({ id: message.id, result: "moved" })
         return
@@ -568,6 +577,8 @@ async function handle(message) {
         signal: controller.signal,
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
+      const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
+      const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const result = await withStepProgress({
         name,
@@ -590,13 +601,17 @@ async function handle(message) {
         && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
         ? pkg.path : undefined
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
+      const recoveryPending = state.bridge.hasUnsettledWork()
+      const graphAfter = recoveryPending ? null : await snapshot()
       send({
         id: message.id,
         result: {
           result: outputFiles.length ? { ...result, _meta: { ...result._meta, outputFiles } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
-          recoveryPending: state.bridge.hasUnsettledWork(),
+          recoveryPending,
           activeWork: state.bridge.hasActiveWork(),
+          ...(graphBefore ? { graphBefore } : {}),
+          ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(observeOnly ? { writeOwner: state.owner.attempt } : {}),
         },

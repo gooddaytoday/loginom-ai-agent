@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata} from '../lib/user-results.mjs';
+import {loginomFeedMetadata, loginomSaveMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
+import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 
 const node = {document_id:'document', workflow_id:'workflow', node_id:'node-guid'};
 const facts = {kind:'execute', node:{ref:node, label:'Фильтр', type:'transform.filter_data'}};
@@ -15,6 +16,70 @@ const receipt = ({ports, artifacts, failure, warnings=['Read limitation'], statu
   operation_id:'operation', attempt:1, state:'settled', outcome:{status, action_key:'node.apply', phase:'node_ready',
     effect_possible:true, cleanup_complete:true, error:failure, output:{node, execution, configuration:{status:'applied'},
       output:{...(ports && {ports}), ...(artifacts && {file_artifacts:artifacts})}, warnings}},
+});
+
+test('reading existing output proves sample coverage, not a new execution', () => {
+  const tool = 'dock_node_read';
+  const sample = {...port([[cell('first')], [cell('second')]]), row_count:12, sample_complete:false};
+  const reply = nodeResultReply(receipt({ports:[sample]}), {userProfile:true, tool});
+  assert.deepEqual(loginomFeedMetadata(reply, {tool, facts:{...facts, kind:'read'}}).evidence, [
+    {kind:'tableRead', port:0, portGuid:'port-0', rowsRead:2, rowCount:12, executionId:'exec'},
+  ]);
+});
+
+test('read evidence counts only delivered rows after the model budget, not the native or feed sample', () => {
+  const tool = 'dock_node_wait';
+  const sample = {...port(Array.from({length:50}, (_, index) => [cell(index+'Ж'.repeat(1100))])),
+    row_count:500, sample_complete:false};
+  const reply = nodeResultReply(receipt({ports:[sample]}), {userProfile:true, tool});
+  const deliveredRows = JSON.parse(reply.content[0].text).output.ports[0].sample.length;
+  assert.ok(deliveredRows > 10 && deliveredRows < 50);
+  const metadata = loginomFeedMetadata(reply, {tool, facts:{...facts, readPorts:[sample]}});
+  assert.ok(metadata.ports[0].preview.sample.length < deliveredRows);
+  assert.deepEqual(metadata.evidence, [
+    {kind:'tableRead', port:0, portGuid:'port-0', rowsRead:deliveredRows, rowCount:500, executionId:'exec'},
+  ]);
+});
+
+test('completed launch proves execution even when no output was requested', () => {
+  const tool = 'dock_node_wait';
+  const reply = nodeResultReply(receipt(), {userProfile:true, tool});
+  assert.deepEqual(loginomFeedMetadata(reply, {tool, facts:{...facts, launchedExecutionId:'exec'}}).evidence, [
+    {kind:'executed', executionId:'exec', scope:'activeWorkflow'},
+  ]);
+  assert.equal(loginomFeedMetadata(reply, {tool, facts:{...facts, launchedExecutionId:'another-exec'}}).evidence, undefined);
+});
+
+test('save proves only the path unless the reopened workflow graph was checked', () => {
+  const path = '/analyst/result.lgp';
+  const save = {operation_id:'save', status:'SUCCEEDED', action_key:'package.save_checkpoint',
+    output:{package_ref:{path, active_identity:path}, reopened:false}};
+  assert.deepEqual(loginomSaveMetadata(save).evidence, [{kind:'saved', path}]);
+  assert.deepEqual(loginomSaveMetadata({...save, output:{...save.output, reopened:true}, trace:[
+    {event:'reopened_package_observed', actual_path:path, path_matches:true, graph_matches:true, graph:{nodes:['first','second']}},
+  ]}).evidence, [{kind:'saved', path}, {kind:'reopenedGraphRead', nodeCount:2, scope:'activeWorkflow'}]);
+  assert.equal(loginomSaveMetadata({...save, status:'AMBIGUOUS'}), undefined);
+});
+
+test('feed describes the admitted variable snapshot before the node produces any output', async () => {
+  const operationId = 'snapshot';
+  const workflowRef = {workflow_id:node.workflow_id, tab_tid:'tab', prefix:'prefix', navigation_path:[]};
+  const read = buildNodeReadRequest({operation_id:operationId, source_operation_id:'configure'}, {
+    parameters:{target:{type:'variables.user'}, workflow_ref:workflowRef},
+    outcome:{status:'SUCCEEDED', cleanup_complete:true, output:{node, cleanup_complete:true,
+      execution:{status:'not_requested', execution_id:null}}},
+  });
+  assert.deepEqual(read.read.ports, []);
+  assert.deepEqual(read.read.variable_ports, [4]);
+  const runner = createNodeOperationRunner({validate:()=>1, progress:()=>null, run:async()=>({status:'FAILED'})});
+  const tool = 'dock_node_read';
+  const reply = nodeResultReply(runner.start(read), {userProfile:true, tool});
+  const result = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool,
+    facts:{verificationRequest:runner.verificationRequest(operationId)}})});
+  assert.equal(result._meta.loginom.operationId, operationId);
+  assert.deepEqual(result._meta.loginom.verificationRequest, {kind:'node', execute:false, tableRead:false});
+  assert.equal(result._meta.loginom.evidence, undefined);
+  await runner.close();
 });
 
 test('feed producers compose one operation block without replacing the reply or other fields', () => {
@@ -177,7 +242,7 @@ test('only the verified artifact of this completed execution yields a redacted e
   assert.equal(project(native).export, undefined);
 });
 
-test('Resume delivers the same verified export as Apply, Wait and Status without rerunning the job', async () => {
+test('all node calls delivering a settled export return the same receipt without rerunning the job', async t => {
   const artifact = {artifact_id:'exported', bytes:4, sha256:'a'.repeat(64), execution_id:'exec',
     verification_id:'operation:export-download', destination:'/exports/report.csv',
     freshness_basis:'native_absence_check_and_completed_execution'};
@@ -202,11 +267,16 @@ test('Resume delivers the same verified export as Apply, Wait and Status without
     ['dock_node_wait', settled],
     ['dock_node_status', runner.status(request.operation_id)],
     ['dock_node_resume', runner.start(request, {resume:true})],
+    ['dock_node_stop', runner.stop(request.operation_id)],
+    ['dock_node_cancel', runner.cancel(request.operation_id)],
   ]) {
-    const reply = nodeResultReply(result, {userProfile:true, tool});
-    const metadata = loginomFeedMetadata(reply, {tool, outputFiles});
-    assert.deepEqual(metadata.files, [{artifactId:'exported', name:'report.csv', bytes:4}], tool);
-    assert.deepEqual(metadata.export, expected, tool);
+    await t.test(tool, () => {
+      assert.deepEqual(result, settled);
+      const reply = nodeResultReply(result, {userProfile:true, tool});
+      const metadata = loginomFeedMetadata(reply, {tool, outputFiles});
+      assert.deepEqual(metadata.files, [{artifactId:'exported', name:'report.csv', bytes:4}]);
+      assert.deepEqual(metadata.export, expected);
+    });
   }
   assert.equal(executions, 1);
 });

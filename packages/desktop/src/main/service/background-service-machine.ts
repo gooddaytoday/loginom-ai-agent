@@ -2,9 +2,12 @@ export * as BackgroundServiceMachine from "./background-service-machine"
 
 import { Cause, Effect, Exit, FiberSet } from "effect"
 import { Shutdown } from "../lifecycle/shutdown"
+import type { ServiceExit } from "./service-exits"
 import type { SidecarCredentials } from "./sidecar-credentials"
 
 type Data = SidecarCredentials.Data
+
+type Connection = Data & { readonly pid?: number }
 
 /** `initial` may adopt a service the entry module found; `reconnect` always runs `Service.ensure`. */
 export type ConnectMode = "initial" | "reconnect"
@@ -19,7 +22,9 @@ export type Reply = {
  * The connection to the background service every window shares. Each attempt to reach it has an id, and a result
  * of any other attempt is stale. Callers that arrive while an attempt runs wait for that attempt.
  */
-export type State =
+export type State = ConnectionState & { readonly watchedPid?: number }
+
+type ConnectionState =
   /** No service has been reached yet. */
   | { readonly status: "connecting"; readonly attempt: number; readonly waiters: readonly Reply[] }
   /** `data` is the active service. A probed service is still verified by `attempt`'s `Service.ensure`. */
@@ -53,11 +58,13 @@ export type Event =
   | { readonly type: "connection.requested"; readonly reply: Reply }
   | { readonly type: "reconnect.requested"; readonly reply: Reply }
   | { readonly type: "waiter.cancelled"; readonly reply: Reply }
-  | { readonly type: "probe.succeeded"; readonly attempt: number; readonly data: Data }
-  | { readonly type: "connect.succeeded"; readonly attempt: number; readonly data: Data }
+  | { readonly type: "probe.succeeded"; readonly attempt: number; readonly data: Connection }
+  | { readonly type: "connect.succeeded"; readonly attempt: number; readonly data: Connection }
   | { readonly type: "connect.failed"; readonly attempt: number; readonly error: Error }
-  | { readonly type: "verify.succeeded"; readonly attempt: number; readonly data: Data }
+  | { readonly type: "verify.succeeded"; readonly attempt: number; readonly data: Connection }
   | { readonly type: "verify.failed"; readonly attempt: number; readonly error: Error }
+  | { readonly type: "service.replacing"; readonly attempt: number }
+  | { readonly type: "service.exited"; readonly result: ServiceExit }
   | { readonly type: "stop.requested" }
   | { readonly type: "resume.requested" }
   | { readonly type: "disposed" }
@@ -66,6 +73,8 @@ export type Command =
   | { readonly type: "connect"; readonly attempt: number; readonly mode: ConnectMode }
   | { readonly type: "verify"; readonly attempt: number }
   | { readonly type: "publish"; readonly data: Data }
+  | { readonly type: "watch"; readonly pid?: number }
+  | { readonly type: "report-exit"; readonly result: ServiceExit }
   | { readonly type: "resolve"; readonly replies: readonly Reply[]; readonly data: Data }
   | { readonly type: "reject"; readonly replies: readonly Reply[]; readonly error: Error }
 
@@ -86,6 +95,53 @@ export function initialTransition(): Transition {
 }
 
 export function transition(state: State, event: Event): Transition {
+  if (event.type === "service.exited") {
+    if (state.watchedPid !== event.result.pid) return unchanged(state)
+
+    return watch(state, {}, [{ type: "report-exit", result: event.result }])
+  }
+
+  if (event.type === "service.replacing") {
+    if (!("attempt" in state) || state.attempt !== event.attempt) return unchanged(state)
+
+    return watch(state, {})
+  }
+
+  const next = transitionConnection(state, event)
+
+  if (next.state.status === "stopped" || next.state.status === "disposed")
+    return state.watchedPid === undefined
+      ? next
+      : { state: next.state, commands: [...next.commands, { type: "watch" }] }
+
+  const adopted =
+    next.state.status === "ready" && "attempt" in event && event.attempt === next.state.attempt &&
+    ((event.type === "connect.succeeded" && next.state !== state) ||
+      (event.type === "probe.succeeded" && next.state !== state) ||
+      (event.type === "verify.succeeded" && state.status === "ready"))
+
+  const pid = adopted ? event.data.pid : state.watchedPid
+
+  if (state.watchedPid !== pid) return watch(next.state, { pid }, next.commands)
+
+  if (pid !== undefined && pid !== next.state.watchedPid)
+    return { state: { ...next.state, watchedPid: pid }, commands: next.commands }
+
+  return next
+}
+
+function watch(state: State, target: { pid?: number }, commands: readonly Command[] = []): Transition {
+  const { watchedPid, ...connection } = state
+
+  if (target.pid === undefined && watchedPid === undefined && commands.length === 0) return unchanged(state)
+
+  return {
+    state: target.pid === undefined ? connection : { ...connection, watchedPid: target.pid },
+    commands: [...commands, { type: "watch", ...target }],
+  }
+}
+
+function transitionConnection(state: State, event: Event): Transition {
   if (state.status === "disposed") {
     if (event.type === "connection.requested" || event.type === "reconnect.requested")
       return { state, commands: [{ type: "reject", replies: [event.reply], error: DISPOSED_ERROR }] }
@@ -305,8 +361,10 @@ function unchanged(state: State): Transition {
  */
 export const make = Effect.fn("BackgroundServiceMachine.make")(function* (input: {
   /** The compatible service the entry module found, if any. */
-  readonly probe: Effect.Effect<Data | undefined, unknown>
-  readonly ensure: (mode: ConnectMode) => Effect.Effect<Data, unknown>
+  readonly probe: Effect.Effect<Connection | undefined, unknown>
+  readonly ensure: (mode: ConnectMode, replacing: () => void) => Effect.Effect<Connection, unknown>
+  readonly watch?: (pid: number, report: (result: ServiceExit) => void) => () => void
+  readonly reportExit?: (result: ServiceExit) => void
   /** Called when the active service changes. */
   readonly publish: (data: Data) => void
   /** Loginom AI Agent (B4.10): stops the service `ensure` starts. */
@@ -317,6 +375,7 @@ export const make = Effect.fn("BackgroundServiceMachine.make")(function* (input:
   const run = yield* FiberSet.runtime(fibers)()
   const initial = initialTransition()
   const current = { state: initial.state }
+  let stopWatching: (() => void) | undefined
 
   const dispatch = (event: Event) => {
     const next = transition(current.state, event)
@@ -350,7 +409,9 @@ export const make = Effect.fn("BackgroundServiceMachine.make")(function* (input:
       const attempt = command.attempt
 
       const connect = (mode: ConnectMode) =>
-        input.ensure(mode).pipe(Effect.map((data): Event => ({ type: "connect.succeeded", attempt, data })))
+        input.ensure(mode, () => dispatch({ type: "service.replacing", attempt })).pipe(
+          Effect.map((data): Event => ({ type: "connect.succeeded", attempt, data })),
+        )
 
       return void report(
         command.mode === "reconnect"
@@ -369,10 +430,23 @@ export const make = Effect.fn("BackgroundServiceMachine.make")(function* (input:
       const attempt = command.attempt
 
       return void report(
-        input.ensure("initial").pipe(Effect.map((data): Event => ({ type: "verify.succeeded", attempt, data }))),
+        input.ensure("initial", () => dispatch({ type: "service.replacing", attempt })).pipe(
+          Effect.map((data): Event => ({ type: "verify.succeeded", attempt, data })),
+        ),
         (error) => ({ type: "verify.failed", attempt, error }),
       )
     }
+
+    if (command.type === "watch") {
+      stopWatching?.()
+      stopWatching = command.pid === undefined
+        ? undefined
+        : input.watch?.(command.pid, (result) => dispatch({ type: "service.exited", result }))
+
+      return
+    }
+
+    if (command.type === "report-exit") return input.reportExit?.(command.result)
 
     if (command.type === "publish") return input.publish(command.data)
 
