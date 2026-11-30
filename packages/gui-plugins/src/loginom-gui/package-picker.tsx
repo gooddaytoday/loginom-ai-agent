@@ -37,7 +37,7 @@ export default function Picker(props: {
   showPage?: () => void
   close: () => void
   connectionCard: () => JSX.Element
-  connectionGeneration?: number
+  connectionVersion?: number
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
@@ -77,7 +77,7 @@ export default function Picker(props: {
   const target = createMemo(() => {
     const current = server()
 
-    return current && { current, client: current.client, attempt: retryStatus(), generation: props.connectionGeneration }
+    return current && { current, client: current.client, attempt: retryStatus(), version: props.connectionVersion }
   })
 
   const connection = createLatest(target, async (request, signal) => {

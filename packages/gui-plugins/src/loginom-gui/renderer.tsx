@@ -18,7 +18,7 @@ import {
   type ProviderSetupProps,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type Accessor, type Setter } from "solid-js"
+import { createSignal, lazy, onCleanup, onMount, Show, Suspense, type Accessor, type Setter } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
@@ -191,7 +191,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             if (!settingsOpen && !confirmingRecovery)
               dispatch({ type: "refresh", now: Date.now(), background: true })
           }}
-          connectionGeneration={connectionGeneration()}
+          connectionVersion={connectionVersion()}
           connectionCard={() => (
             <ConnectionCard openOwn={() => openSettings({ source: "picker", reopen: () => open(options) }, dialog.close)} />
           )}
@@ -318,9 +318,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       </Suspense>
     ),
   })
+  // The picker checks its own active account. Only a completed setup should reload it from the connection form.
+  const [connectionVersion, setConnectionVersion] = createSignal(0)
   const service = profileService(ctx, activated)
   const { server, client, page, dispatch } = service
-  const connectionGeneration = createMemo(() => page().connected?.generation)
   const current = ctx.sessions.current
   const matches = (session: MountedSession | undefined) => !!session && session.server.id === server()?.id
 
@@ -343,6 +344,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   let settingsOpen = false
   let confirmingRecovery = false
+  let visibleChips = 0
 
   type Turn = { session: MountedSession; turnID: string }
 
@@ -368,7 +370,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
     const session = current()
 
-    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && (!session || matches(session))))
+    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && (matches(session) || (!session && visibleChips > 0))))
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
@@ -399,6 +401,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   }
 
   function activated(status: Status) {
+    setConnectionVersion((value) => value + 1)
     const action = intent()
     setIntent(undefined)
 
@@ -625,6 +628,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   function ConnectionChip() {
     const [open, setOpen] = createSignal(false)
     const direct = () => !page().connected && (publicStand() || savedServer())
+
+    visibleChips += 1
+    onMount(refresh)
+    onCleanup(() => {
+      visibleChips -= 1
+    })
 
     return (
       <Popover
