@@ -1,9 +1,13 @@
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginProduct } from "@opencode/core/plugin/product"
 import { Rpc } from "@opencode/core/rpc"
 import { Session } from "@opencode/core/session"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { WorkspaceID } from "@opencode/schema/workspace-id"
@@ -27,6 +31,7 @@ it.live("serves package state only for a conversation in the requested Location"
       lastSave: { path: "/user/result.lgp", confirmedAt: 100 },
       staleForSeconds: 3,
     }
+    let current: Omit<typeof snapshot, "staleForSeconds"> & { staleForSeconds: number | null } = snapshot
     const calls: unknown[] = []
     const host = scriptedHost()
     yield* Effect.acquireRelease(
@@ -36,7 +41,7 @@ it.live("serves package state only for a conversation in the requested Location"
           ...await host.connect(),
           request: async (method, input) => {
             calls.push({ method, input })
-            return snapshot
+            return current
           },
         }),
       })),
@@ -87,6 +92,65 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(calls).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
+    ])
+
+    const database = Context.get(routes.context, Database.Service).db
+    const bus = Context.get(routes.context, Bus.Service)
+    const metadata = {
+      comments: [{
+        type: "note",
+        origin: "loginom-gui",
+        data: JSON.stringify({ source: { sessionID: own.id }, node: { path: snapshot.path } }),
+      }],
+    }
+
+    // Use real HTTP editing, the registered Location RPC from LAB-2182, and the same promotion as the runner.
+    // The test drives promotion directly so it never starts a model or opens a real Loginom session.
+    const saveAndDeliver = Effect.fnUntraced(function* () {
+      const queued = yield* sessions.prompt({ sessionID: own.id, text: "Before edit", delivery: "queue", resume: false })
+      const edited = yield* Effect.promise(() =>
+        routes.fetch(`http://opencode.local/api/session/${own.id}/inbox/${queued.id}`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: "Edited node question", metadata }),
+        }),
+      )
+
+      expect(edited.status).toBe(204)
+      expect(yield* sessions.inbox(own.id)).toMatchObject([
+        { id: queued.id, delivery: "queue", payload: { text: "Edited node question", metadata } },
+      ])
+
+      const rpc = yield* Rpc.Service
+      const count = yield* SessionInbox.promote(database, bus, own.id, "input", (value) =>
+        PluginProduct.checkPromptDelivery(rpc, own.id, value),
+      )
+      const messages = yield* sessions.messages({ sessionID: own.id })
+      const delivered = messages.find((message) => message.id === queued.id)
+
+      expect(yield* sessions.inbox(own.id)).toEqual([])
+      return { id: queued.id, count, delivered }
+    })
+
+    yield* Effect.gen(function* () {
+      yield* Plugin.awaitActivation
+
+      const rejected = yield* saveAndDeliver()
+
+      expect(rejected).toMatchObject({ count: 0, delivered: undefined })
+
+      current = { ...snapshot, staleForSeconds: null }
+      const accepted = yield* saveAndDeliver()
+
+      expect(accepted).toMatchObject({
+        count: 1,
+        delivered: { id: accepted.id, type: "user", text: "Edited node question", metadata },
+      })
+    }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory }))))
+
+    expect(calls.slice(2)).toEqual([
+      { method: "package.state", input: { sessionID: own.id } },
+      { method: "package.state", input: { sessionID: own.id } },
     ])
   }),
 )

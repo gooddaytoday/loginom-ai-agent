@@ -1030,6 +1030,7 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
     await view.input.press(submit)
     await expect(view.input).toHaveText("my existing draft")
     await expect(chip).toHaveCount(0)
+
     const replacement = {
       text: delivery === "remove chip" ? edit : [edit, reference].join("\n"),
       metadata: { displayText: edit, comments: delivery === "remove chip" ? [] : [comment] },

@@ -324,6 +324,7 @@
         "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/cursor.ts",
         "packages/core/src/plugin/product.ts", "packages/core/src/session/inbox.ts",
         "packages/core/src/session/runner/llm.ts", "packages/core/test/session-runner.test.ts",
+        "packages/server/test/loginom-package-state.test.ts",
         "packages/schema/src/session-event.ts", "packages/protocol/openapi.json",
         "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
         "packages/gui-plugins/README.md", "packages/gui-plugins/AGENTS.md",
