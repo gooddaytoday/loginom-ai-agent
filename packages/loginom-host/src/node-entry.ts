@@ -9,9 +9,12 @@ import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
 import { ReadFolder } from "./package-folder"
+import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
+
+import { PackageRecheck } from "./package-access"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
 
@@ -154,6 +157,11 @@ async function dispatch(message: unknown) {
       return
     }
     if (!state.host) throw new Error("LOGINOM_HOST_NOT_READY")
+    if (message.method === "package.recheck") {
+      const result = await state.host.packageAccess(Schema.decodeUnknownSync(PackageRecheck)(input))
+      reply({ id: message.id, result })
+      return
+    }
     if (message.method === "window.place") {
       reply({ id: message.id, result: await state.host.placeWindow(Schema.decodeUnknownSync(WindowPlacement)(input)) })
       return
@@ -167,12 +175,23 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result })
       return
     }
-    if (message.method === "packages.list") {
-      if (!Schema.is(ReadFolder)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+    if (message.method === "package.state") {
+      if (!input || typeof input !== "object" || !("sessionID" in input) || typeof input.sessionID !== "string")
+        throw new Error("LOGINOM_INPUT_INVALID")
+      const result = await state.host.packageState(input.sessionID)
+      reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "packages.list" || message.method === "packages.upload") {
+      const host = state.host
+      const run = message.method === "packages.list"
+        ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
+        : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+      if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)
       try {
-        const result = await state.host.readPackageFolders(input, controller.signal)
+        const result = await run(controller.signal)
         reply({ id: message.id, result })
       } finally {
         cancellable.delete(message.id)
