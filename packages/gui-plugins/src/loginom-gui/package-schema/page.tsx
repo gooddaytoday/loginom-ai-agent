@@ -1,11 +1,14 @@
-import type { Plugin } from "@opencode/plugin/gui"
+import { usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
-import type { Node, Port } from "./contract"
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import type { RemotePackageSelection } from "../contract"
+import { loginomLocation } from "../server"
+import { PackageSchema, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, nativePortKey, type Diagram } from "./graph"
 import type definition from "../index"
 import type { Event, State } from "./machine"
+import { createSchemaModel } from "./model"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
 
@@ -53,6 +56,17 @@ const aggregates = [
   ["gdSum", "sum"],
   ["gdAvg", "average"],
   ["gdCount", "count"],
+  ["gdMin", "minimum"],
+  ["gdMax", "maximum"],
+  ["gdMedian", "median"],
+  ["gdMode", "mode"],
+  ["gdStdDev", "standardDeviation"],
+  ["gdUniqueCount", "uniqueCount"],
+  ["gdNullCount", "nullCount"],
+  ["gdFirst", "firstValue"],
+  ["gdLast", "lastValue"],
+  ["gdOnly", "onlyValue"],
+  ["gdConcat", "valueList"],
 ] as const
 
 function settings(node: Node, translate: Translate) {
@@ -144,7 +158,9 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
                       {props.t(item.port.direction)} «{portLabel(current.node, item.port, props.t)}»
                     </dt>
                     <dd>
-                      {connected.length ? `${output ? "→" : "←"} ${connected.join(", ")}` : props.t("schemaDisconnected")}
+                      {connected.length
+                        ? `${output ? "→" : "←"} ${connected.join(", ")}`
+                        : props.t("schemaDisconnected")}
                     </dd>
                   </div>
                 )
@@ -157,7 +173,7 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
   )
 }
 
-function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t: Translate }) {
+function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t: Translate; embedded?: boolean }) {
   let details: HTMLDivElement | undefined
 
   const snapshot = () => props.state.snapshot
@@ -188,7 +204,12 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
     if (current?.nodes.length) return buildDiagram(current, parent())
   })
 
-  const finding = () => props.state.request.finding
+  const finding = () => {
+    const request = props.state.request
+
+    return "sessionID" in request ? request.finding : undefined
+  }
+
   const marked = (node: Node) => !!node.guid && !node.boundary_role && !!finding()?.nodeGuids.includes(node.guid)
 
   const selection = () => {
@@ -228,7 +249,9 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
       <header class="loginom-schema-section loginom-schema-title">
         <Icon name="branch" size="large" />
         <div>
-          <h2>{packageName()}</h2>
+          <Show when={!props.embedded}>
+            <h2>{packageName()}</h2>
+          </Show>
           <p class="loginom-schema-muted">{props.t(snapshot().source)}</p>
           <Show when={snapshot().source === "window"}>
             <p class="loginom-schema-muted">{props.t("windowScope")}</p>
@@ -420,13 +443,16 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   )
 }
 
-export default function SchemaPage(props: {
+type DiagramProps = {
   state: Accessor<State>
   dispatch: (event: Event) => void
   t: Translate
   retry: () => void
-  back: () => void
-}) {
+  embedded?: boolean
+  back?: () => void
+}
+
+function SchemaDiagram(props: DiagramProps) {
   const ready = () => {
     const current = props.state()
 
@@ -434,37 +460,75 @@ export default function SchemaPage(props: {
   }
 
   return (
+    <section class="loginom-schema-frame">
+      <Show when={ready()}>
+        {(current) => (
+          <WorkflowView state={current()} dispatch={props.dispatch} t={props.t} embedded={props.embedded} />
+        )}
+      </Show>
+      <Show when={!ready()}>
+        <div class="loginom-schema-section" role="status">
+          <Show when={props.state().status === "loading"}>{props.t("schemaLoading")}</Show>
+          <Show when={props.state().status === "empty" || props.state().status === "closed"}>
+            {props.t(props.embedded ? "storedSchemaEmpty" : "empty")}
+          </Show>
+          <Show when={props.state().status === "failed"}>
+            <p>{props.t("failed")}</p>
+            <Button type="button" variant="neutral" onClick={props.retry}>
+              {props.t("schemaRetry")}
+            </Button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={props.back && props.state().status !== "closed"}>
+        <footer class="loginom-schema-section">
+          <Button type="button" variant="neutral" onClick={props.back}>
+            {props.t("back")}
+          </Button>
+        </footer>
+      </Show>
+    </section>
+  )
+}
+
+export default function SchemaPage(props: DiagramProps) {
+  return (
     <main class="loginom-schema-page">
       <div class="loginom-schema-content">
         <p class="loginom-schema-muted">{props.t("loginom")}</p>
         <h1>{props.t("packages")}</h1>
-        <section class="loginom-schema-frame">
-          <Show when={ready()}>
-            {(current) => <WorkflowView state={current()} dispatch={props.dispatch} t={props.t} />}
-          </Show>
-          <Show when={!ready()}>
-            <div class="loginom-schema-section" role="status">
-              <Show when={props.state().status === "loading"}>{props.t("schemaLoading")}</Show>
-              <Show when={props.state().status === "empty" || props.state().status === "closed"}>
-                {props.t("empty")}
-              </Show>
-              <Show when={props.state().status === "failed"}>
-                <p>{props.t("failed")}</p>
-                <Button type="button" variant="neutral" onClick={props.retry}>
-                  {props.t("schemaRetry")}
-                </Button>
-              </Show>
-            </div>
-          </Show>
-          <Show when={props.state().status !== "closed"}>
-            <footer class="loginom-schema-section">
-              <Button type="button" variant="neutral" onClick={props.back}>
-                {props.t("back")}
-              </Button>
-            </footer>
-          </Show>
-        </section>
+        <SchemaDiagram {...props} />
       </div>
     </main>
   )
+}
+
+export function StoredPackageDiagram(props: { entry: RemotePackageSelection }) {
+  const ctx = usePlugin<typeof definition>()
+
+  const model = createSchemaModel(async (request, lifetime) => {
+    if (!("path" in request)) return null
+    const server = ctx.servers.get(request.serverID)
+
+    if (!server) throw Error("Server unavailable")
+    const client = server.client
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(145_000)])
+    const location = await loginomLocation(server, signal)
+
+    const { snapshot } = await client
+      .rpc(PackageSchema)
+      .storedSchema({ path: request.path, generation: request.generation }, { location, signal })
+
+    return ctx.servers.get(request.serverID)?.client === client ? snapshot : null
+  })
+
+  onMount(() =>
+    model.load({
+      serverID: props.entry.connection.server,
+      generation: props.entry.connection.generation,
+      path: props.entry.package.path,
+    }),
+  )
+
+  return <SchemaDiagram {...model} t={ctx.t} embedded />
 }

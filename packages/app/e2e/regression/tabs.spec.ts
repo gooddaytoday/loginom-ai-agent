@@ -21,6 +21,7 @@ import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { openWithDirection } from "../utils/direction"
+import { savedPackageFixture } from "../utils/loginom-schema"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
 
@@ -99,7 +100,7 @@ for (const viewport of [
       },
     })
 
-    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload)\//, async (route) => {
+    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package)\//, async (route) => {
       const url = new URL(route.request().url())
       expect(url.searchParams.get("location[directory]")).toBe(directory)
       const method = url.pathname.split("/").at(-1)
@@ -136,6 +137,16 @@ for (const viewport of [
           status: 400,
           json: RpcError.make({ type: "connection_changed", message: "Connection changed" }),
         })
+      }
+
+      if (method === "storedSchema") {
+        const selected = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
+
+        return answer(Schema.decodeUnknownSync(Schema.Json)({
+          snapshot: selected.path === archive.path
+            ? { ...savedPackageFixture, package: { ...savedPackageFixture.package, name: archive.name } }
+            : null,
+        }))
       }
 
       if (method === "upload") return answer(entry(copy))
@@ -207,6 +218,11 @@ for (const viewport of [
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+
+    await graph.getByRole("button", { name: "Фильтр продаж" }).click()
+    await expect(page.getByRole("heading", { name: "Фильтр продаж" })).toBeVisible()
+    await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("packages.png") })
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
@@ -214,6 +230,7 @@ for (const viewport of [
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     await page.goBack()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    await expect(graph.getByRole("button", { name: "Фильтр продаж" })).toBeVisible()
     await page.goBack()
     await expect(page).toHaveURL(draftUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()

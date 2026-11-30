@@ -606,8 +606,9 @@ export interface BuiltinContext extends Context {
      * Opens a top-level page contributed by the calling plugin. Waits for the app interface to mount.
      *
      * @param id - The page's id within the plugin, as registered with `Page`.
+     * @param query - Optional search parameters for this visit.
      */
-    openPage(id: string): void
+    openPage(id: string, query?: URLSearchParams): void
   }
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage

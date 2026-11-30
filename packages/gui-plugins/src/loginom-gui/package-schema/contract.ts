@@ -1,3 +1,4 @@
+import { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { Rpc } from "@opencode/schema/rpc"
 import { Option, Schema } from "effect"
 
@@ -106,6 +107,10 @@ export type Snapshot = typeof snapshot.Type
 export const PackageSchema = Rpc.define({
   id: "loginom.package",
   methods: {
+    storedSchema: {
+      input: Schema.toStandardSchemaV1(StoredPackage),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ snapshot: Schema.NullOr(snapshot) })),
+    },
     schema: {
       input: Schema.toStandardSchemaV1(
         Schema.Struct({

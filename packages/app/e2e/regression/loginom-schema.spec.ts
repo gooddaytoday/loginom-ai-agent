@@ -2,6 +2,11 @@ import { expect, test } from "@playwright/test"
 import { openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
 import { sessionHref } from "../utils/app"
 
+async function openConversationDiagram(page: Parameters<typeof openLoginomSchemaConversation>[0]) {
+  await page.getByRole("button", { name: "Schema", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Схема разговора" }).click()
+}
+
 for (const width of [1280, 390]) {
   test(`a finding opens the saved Loginom diagram and returns to the conversation at ${width}px`, async ({
     page,
@@ -48,7 +53,9 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("Разделитель столбцов", { exact: true }).locator("..")).toContainText(";")
     await group.click()
     await expect(page.getByText("Группа", { exact: true }).locator("..")).toContainText("Регион")
-    await expect(page.getByText("Показатели", { exact: true }).locator("..")).toContainText("Выручка · Сумма")
+    await expect(page.getByText("Показатели", { exact: true }).locator("..")).toContainText(
+      "Выручка · Сумма, Минимум, Максимум, Среднее",
+    )
     await expect(filter.getByText("Замечание", { exact: true })).toBeVisible()
     await graph.getByRole("button", { name: "Контроль качества" }).click()
     await page.getByRole("button", { name: "Войти в подмодель" }).click()
@@ -64,12 +71,7 @@ for (const width of [1280, 390]) {
     await expect(page).toHaveURL(sessionHref(conversation.session.id))
     await expect(page.getByRole("button", { name: "Показать на схеме" })).toBeVisible()
 
-    if (width === 390) {
-      await page.getByRole("button", { name: "Schema", exact: true }).click()
-      await page.getByRole("menuitem", { name: "Схема пакета" }).click()
-    } else {
-      await page.getByRole("button", { name: "Схема пакета" }).click()
-    }
+    await openConversationDiagram(page)
 
     await expect(filter).toHaveAttribute("aria-pressed", "false")
     await expect(graph.getByText("Замечание", { exact: true })).toHaveCount(0)
@@ -82,12 +84,32 @@ for (const width of [1280, 390]) {
 
 test("the Loginom window snapshot shows only the active workflow", async ({ page }) => {
   await openLoginomSchemaConversation(page, "window")
-  await page.getByRole("button", { name: "Схема пакета" }).click()
+  await openConversationDiagram(page)
   await expect(page.getByText("Из окна Loginom", { exact: true })).toBeVisible()
   await expect(page.getByText("Пакет из окна Loginom › Модуль › Сценарий", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Контроль качества" }).click()
   await expect(page.getByText("Содержимое видно после сохранения пакета", { exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "Войти в подмодель" })).toHaveCount(0)
+})
+
+test("browser Back and Forward reopen the finding's diagram and return action", async ({ page }) => {
+  const conversation = await openLoginomSchemaConversation(page, "saved")
+  const finding = page.getByRole("button", { name: "Показать на схеме" })
+
+  await finding.click()
+  const filter = page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Фильтр продаж" })
+
+  await expect(filter).toHaveAttribute("aria-pressed", "true")
+  const url = page.url()
+  await page.goBack()
+  await expect(page).toHaveURL(sessionHref(conversation.session.id))
+  await expect(finding).toBeVisible()
+  await page.goForward()
+  await expect(page).toHaveURL(url)
+  await expect(filter).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByText("Замечание агента:", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+  await expect(page).toHaveURL(sessionHref(conversation.session.id))
 })
 
 test("selecting a node on a short phone brings its details into view", async ({ page }, testInfo) => {

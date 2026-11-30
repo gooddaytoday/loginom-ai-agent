@@ -34,7 +34,7 @@ const root = {
       ports: [port(50, "input", 0, "Входной источник данных"), port(51, "output", 0, "Набор данных")],
       grouping_fields: [
         { field: "Регион", role: "group", functions: null },
-        { field: "Выручка", role: "measure", functions: "gdSum" },
+        { field: "Выручка", role: "measure", functions: "gdSum, gdMin, gdMax, gdAvg" },
       ],
     },
     {
@@ -90,7 +90,7 @@ const root = {
   ],
 }
 
-const saved = {
+export const savedPackageFixture = {
   source: "saved",
   scope: "package",
   complete: true,
@@ -157,10 +157,10 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
       const requested = JSON.stringify(body)
 
       if (requested === JSON.stringify({ input: { sessionID, source: "saved" } }))
-        return { output: { snapshot: saved } }
+        return { output: { snapshot: savedPackageFixture } }
 
       if (requested === JSON.stringify({ input: { sessionID } })) {
-        return { output: { snapshot: source === "window" ? windowSnapshot : saved } }
+        return { output: { snapshot: source === "window" ? windowSnapshot : savedPackageFixture } }
       }
 
       return { output: { snapshot: null } }

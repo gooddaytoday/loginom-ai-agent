@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { maxPackageBytes } from "../../loginom-runtime/src/package-folder-path.mjs"
 import { normalizePackageGuid } from "./package-docs/saved-package-reader.mjs"
 import type { PackageStructure } from "./package-docs/extract"
 
@@ -41,7 +42,7 @@ const WindowGraph = Schema.Struct({
 })
 
 export const PackageSchemaSession = Schema.Struct({ sessionID: Schema.NonEmptyString })
-export const maxPackageBytes = 16 * 1024 * 1024
+export { maxPackageBytes }
 const maxSchemaBytes = 512 * 1024
 
 function guid(value: string | null) {

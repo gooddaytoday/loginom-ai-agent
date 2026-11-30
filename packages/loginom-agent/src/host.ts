@@ -14,7 +14,7 @@ import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
-import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
@@ -222,6 +222,16 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   if (view.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
   if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return request("packages.upload", input, 145_000, signal)
+}
+
+export async function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const view = await connectionView()
+  if (view.generation !== input.generation || view.state !== "ready") return null
+  const snapshot = await request("packages.schema", input, 145_000, signal)
+  signal.throwIfAborted()
+  const after = await connectionView()
+  return after.generation === input.generation && after.state === "ready" ? snapshot : null
 }
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {

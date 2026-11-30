@@ -8,18 +8,50 @@ const padding = 28
 
 const pitch = cardWidth + 68
 
+const cardGap = 16
+
 const hiddenDataPorts = ["78ce58f4-e818-3754-bc2e-6af868677420", "455b65c3-0587-3a9c-b47e-9b0d285bff3c"]
 
 function layout(nodes: readonly Node[]) {
-  const positioned = nodes.flatMap((node) => (node.position ? [node.position] : []))
+  const positioned = nodes
+    .flatMap((node, index) => (node.position ? [{ ...node.position, index }] : []))
+    .toSorted((left, right) => left.x - right.x || left.y - right.y)
+
   const minX = positioned.length ? Math.min(...positioned.map((point) => point.x)) : 0
   const minY = positioned.length ? Math.min(...positioned.map((point) => point.y)) : 0
-  const maxX = positioned.length ? Math.max(...positioned.map((point) => point.x)) - minX : -pitch
-  let fallbackX = maxX + pitch
+  const placed = new Map<number, { x: number; y: number }>()
+  const ordered: { x: number; y: number }[] = []
+  let shift = 0
 
-  return nodes.map((node) => {
-    if (node.position) return { x: node.position.x - minX + padding, y: node.position.y - minY + padding }
-    const point = { x: fallbackX + padding, y: padding }
+  for (const point of positioned) {
+    const originalX = point.x - minX + padding
+    const y = point.y - minY + padding
+    let x = originalX + shift
+
+    for (let index = ordered.length - 1; index >= 0; index--) {
+      const previous = ordered[index]
+      const clearX = previous.x + cardWidth + cardGap
+
+      if (clearX <= x) break
+
+      if (Math.abs(previous.y - y) < cardHeight + cardGap) {
+        x = clearX
+        break
+      }
+    }
+
+    shift = x - originalX
+    placed.set(point.index, { x, y })
+    ordered.push({ x, y })
+  }
+
+  let fallbackX = ordered.length ? (ordered.at(-1)?.x ?? padding) + pitch : padding
+
+  return nodes.map((_node, index) => {
+    const positioned = placed.get(index)
+
+    if (positioned) return positioned
+    const point = { x: fallbackX, y: padding }
     fallbackX += pitch
 
     return point

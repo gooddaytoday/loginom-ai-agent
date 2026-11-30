@@ -27,6 +27,12 @@ export const ReadFolder = Schema.Struct({
 })
 export type ReadFolder = typeof ReadFolder.Type
 
+export const StoredPackage = Schema.Struct({
+  path: Package.fields.path,
+  generation: ReadFolder.fields.generation,
+})
+export type StoredPackage = typeof StoredPackage.Type
+
 const FolderReadResult = Schema.Struct({
   listings: Schema.Array(FolderListing),
   skippedFolders: Schema.Array(Folder),

@@ -1,6 +1,10 @@
 import type { Finding, Snapshot, Workflow } from "./contract"
 
-export type Request = { sessionID: string; serverID: string; directory: string; finding?: Finding }
+export type SessionRequest = { sessionID: string; serverID: string; directory: string; finding?: Finding }
+
+export type StoredRequest = { serverID: string; path: string; generation: number }
+
+export type Request = SessionRequest | StoredRequest
 
 export type State =
   | { status: "closed" }
@@ -37,11 +41,13 @@ export function transition(state: State, event: Event): State {
     case "loaded": {
       if (state.status !== "loading" || state.request !== event.request) return state
       const snapshot = event.snapshot
-      const finding = state.request.finding
+      const finding = "sessionID" in state.request ? state.request.finding : undefined
 
       if (!snapshot || (finding && (snapshot.source !== "saved" || snapshot.package.guid !== finding.packageGuid))) {
         return { ...state, status: "empty" }
       }
+
+      if ("path" in state.request && snapshot.source !== "saved") return { ...state, status: "empty" }
 
       if (snapshot.source === "saved" && finding) {
         for (const guid of finding.nodeGuids) {

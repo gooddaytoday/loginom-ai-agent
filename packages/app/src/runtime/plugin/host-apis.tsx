@@ -126,7 +126,7 @@ type Attached = {
   mode: Accessor<"light" | "dark">
   routing: Accessor<boolean>
   path: Accessor<string>
-  page: (plugin: string, id: string) => void
+  page: (plugin: string, id: string, query?: URLSearchParams) => void
   keybind: (command: string) => readonly string[]
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
@@ -377,7 +377,7 @@ export function createHostApis() {
     router: (plugin) => ({
       routing: () => current()?.routing() ?? false,
       path: () => current()?.path() ?? "",
-      openPage: (id) => write((value) => value.page(plugin, id)),
+      openPage: (id, query) => write((value) => value.page(plugin, id, query)),
     }),
     keybinds: () => ({
       keybind: (command) => current()?.keybind(command) ?? [],
@@ -1204,7 +1204,12 @@ export function createPluginAttachment(apis: HostApis) {
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
     routing: useIsRouting(),
     path: () => `${location.pathname}${location.search}`,
-    page: (plugin, id) => navigate(`/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`),
+    page: (plugin, id, query) => {
+      const path = `/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`
+      const search = query?.toString()
+
+      navigate(search ? `${path}?${search}` : path)
+    },
     keybind: command.keybindParts,
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),

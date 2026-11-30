@@ -1,4 +1,4 @@
-import { packageFolderPath } from "./package-folder-path.mjs"
+import { maxPackageBytes, packageFolderPath } from "./package-folder-path.mjs"
 
 const unavailable = "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE"
 
@@ -152,6 +152,13 @@ async function readPackageFolder(page, input, signal) {
 
 const maxSearchFolders = 40
 const maxSearchMs = 60_000
+
+export async function readStoredPackage(page, { path, origin, username, signal, deadline }) {
+  const timeout = Math.min(60_000, deadline - Date.now())
+  if (!isPackageFolder(path) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
+  const { readSavedBytes } = await import("./saved-copy-readback.mjs")
+  return bounded(() => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes }), timeout, signal)
+}
 
 export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
   const timeout = Math.min(60_000, deadline - Date.now() - 6_000)

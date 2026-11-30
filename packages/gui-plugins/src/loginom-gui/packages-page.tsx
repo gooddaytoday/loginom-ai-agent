@@ -2,6 +2,7 @@ import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
+import { StoredPackageDiagram } from "./package-schema/page"
 
 export default function Packages(props: {
   selected?: PackageSelection
@@ -36,18 +37,18 @@ export default function Packages(props: {
               </div>
             )}
           </Match>
-          <Match when={remote()}>
+          <Match when={remote()} keyed>
             {(entry) => (
               <section class="rounded-xl border border-border-weak-base p-4">
                 <div class="flex items-start gap-3">
                   <ui.Icon name="file-document" />
                   <div class="min-w-0 break-all">
-                    <h2 class="text-16-medium">{entry().package.name}</h2>
-                    <p class="text-12-regular text-text-weak">{entry().package.path}</p>
+                    <h2 class="text-16-medium">{entry.package.name}</h2>
+                    <p class="text-12-regular text-text-weak">{entry.package.path}</p>
                   </div>
                 </div>
-                <div class="mt-4 grid min-h-40 place-items-center rounded-lg border border-dashed border-border-weak-base p-3 text-text-weak">
-                  {ctx.t("packages.diagram")}
+                <div class="mt-4">
+                  <StoredPackageDiagram entry={entry} />
                 </div>
               </section>
             )}
