@@ -111,7 +111,10 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
     endpoint:'http://memory.invalid/mcp',apiKey:'UNIT_NONSECRET',loginomUrl:'http://loginom.test/app/',
     mode:'executor-replay',resultProfile:'user-v1',stateDir:directory,
     ...(fullWorkspace||threeFiles?{storageDirectories:{inputs:'/'+account,packages:'/'+account,exports:'/'+account}}:{})},session,
-   {presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})})});
+   {presentNodeReply:(reply,project)=>{
+     const projection=project({});
+     return projection?withLoginomMetadata(reply,projection):reply;
+   }});
   client=new Client({name:'budget-protocol-client',version:'1'});
   const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(agentTransport),bridge.server.connect(bridgeTransport)]);
