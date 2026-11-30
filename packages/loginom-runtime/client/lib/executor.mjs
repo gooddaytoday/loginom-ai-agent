@@ -1054,13 +1054,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       const data=scan(target,scanOptions);
       return scanOptions.saveSnapshot?{...data,snapshot:snapshot(data)}:data;
     }
-    const matchesSnapshot=(element,ownerPrefix,expectedGraph,nativePrefix)=>{
+    const snapshotMismatch=(element,ownerPrefix,expectedGraph,nativePrefix)=>{
       const current=scan(element,{ownerPrefix,saveSnapshot:true});
-      return (nativePrefix===null||current.native_prefix===nativePrefix)
-        &&JSON.stringify(snapshot(current))===JSON.stringify(expectedGraph);
+      const actualGraph=snapshot(current);
+      if((nativePrefix===null||current.native_prefix===nativePrefix)
+        &&JSON.stringify(actualGraph)===JSON.stringify(expectedGraph))return null;
+      return {expected_graph:expectedGraph,actual_graph:actualGraph,
+        expected_native_prefix:nativePrefix,actual_native_prefix:current.native_prefix};
     };
     if(target.reopen){
-      const {current,path,binding,mode,graph:expectedGraph,nativePrefix}=target.reopen;
+      const {current,path,binding,mode,graph:expectedGraph,nativePrefix,deferNavigationChange}=target.reopen;
       let {previous,nativeNodes}=target.reopen;
       const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
       if(!binding)return [];
@@ -1112,20 +1115,22 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           connection,serverSession:connection.Session,records:recordsBefore};
         return [];
       }
-      if(mode==='recover'){
-        try { if(!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))return null; }
-        catch { return null; }
+      try {
+        const mismatch=snapshotMismatch(graph[0],current.prefix,expectedGraph,nativePrefix);
+        if(mismatch)return {graph_mismatch:mismatch};
+      } catch(error) {
+        if(mode==='recover')return null;
+        throw error;
       }
-      if((mode==='rebind'||mode==='reconcile')&&!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))
-        throw Error('Saved graph changed before rebinding');
-      const rebound=[];
-      for(const prior of previous){
-        for(const {record:r} of recordsBefore.filter(p=>p.record.workflowId===prior.workflow_ref.workflow_id)){
-          const replaced=r.tab!==tabs[0]||r.packageNode!==packageNode||r.nodeTargetWorkflowNode!==workflowNode;
-          r.tab=tabs[0];r.packageNode=packageNode;r.nodeTargetWorkflowNode=workflowNode;r.crumbs=crumbs;
-          if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}}
-        rebound.push({document_id:prep.id,previous_workflow_ref:prior.workflow_ref,
-          workflow_ref:{...current,workflow_id:prior.workflow_ref.workflow_id,navigation_path:crumbs}});
+      const rebound=previous.map(prior=>({document_id:prep.id,previous_workflow_ref:prior.workflow_ref,
+        workflow_ref:{...current,workflow_id:prior.workflow_ref.workflow_id,navigation_path:crumbs}}));
+      // Publish the binding only after the refreshed navigation passes its graph check.
+      if(deferNavigationChange&&previous.some(prior=>JSON.stringify(prior.workflow_ref.navigation_path)!==JSON.stringify(crumbs)))
+        return rebound;
+      for(const {record:r} of recordsBefore){
+        const replaced=r.tab!==tabs[0]||r.packageNode!==packageNode||r.nodeTargetWorkflowNode!==workflowNode;
+        r.tab=tabs[0];r.packageNode=packageNode;r.nodeTargetWorkflowNode=workflowNode;r.crumbs=crumbs;
+        if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}
       }
       delete prep.savedPackageReopen;
       return rebound;
@@ -1179,8 +1184,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const path=packageNode?.PackageFileName;
     if(typeof path!=='string'||!path.trim()||('/'+path.replaceAll('\\','/')).replace(/\/+/g,'/')!==publication.path)
       throw Error('Saved destination changed while refreshing navigation');
-    if(!matchesSnapshot(graph[0],binding.prefix,publication.graph,publication.nativePrefix))
-      throw Error('Saved graph changed while refreshing navigation');
+    const mismatch=snapshotMismatch(graph[0],binding.prefix,publication.graph,publication.nativePrefix);
+    if(mismatch)return {graph_mismatch:mismatch};
     for(const record of records)record.crumbs=crumbs;
     return continuations.map((value,index)=>({...value,previous_workflow_ref:previous[index].workflow_ref}));
   };
@@ -1664,9 +1669,17 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     value = value.replaceAll('\\', '/').replace(/\/+/g, '/');
     return value.startsWith('/') ? value : '/' + value;
   };
-  const packageContinuations = (binding, publication = null) => page.evaluate(inspectCapabilityGraph,{binding,publication});
-  const bindSavedContinuations = (before, previous, mode) => page.evaluate(inspectCapabilityGraph,{reopen:{
-    previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,
+  const inspectSavedContinuations = async (target) => {
+    const observed=await page.evaluate(inspectCapabilityGraph,target);
+    if(!observed?.graph_mismatch)return observed;
+    const stage=target.reopen?.mode??'publication';
+    record('saved_graph_mismatch',{stage,...observed.graph_mismatch});
+    if(stage==='recover')return null;
+    throw Error(stage==='publication'?'Saved graph changed while refreshing navigation':'Saved graph changed before rebinding');
+  };
+  const packageContinuations = (binding, publication = null) => inspectSavedContinuations({binding,publication});
+  const bindSavedContinuations = (before, previous, mode, deferNavigationChange = false) => inspectSavedContinuations({reopen:{
+    previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,deferNavigationChange,
     graph:before.graph,nativePrefix:graphBinding?.native_prefix??null}});
 
   const refreshSavedNavigation = async current => {
@@ -1992,6 +2005,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         modifiedAfter = await read(cleanDeadline, Math.min(bindingReserveStart, cleanDeadline + 500));
       }
       if (modifiedAfter !== false) throw Error('REST_PACKAGE_NORMALIZATION_STILL_MODIFIED: package is still modified after the one additional Save; no retry was sent');
+      if (additionalSave) await ensureReady();
       ensureDeadline();
     } finally {
       record('rest_package_normalization', { path: before.path, modified_before: modifiedBefore,
@@ -2045,8 +2059,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (state.modified !== false)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The package still has unsaved changes; no Save was repeated' });
     if (!same(await graphSnapshot(prefix), before.graph)) throw Error('Saved graph changed during reconciliation');
-    let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
     const reopened = workflow.tab_tid !== before.workflow_ref.tab_tid;
+    let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile', !reopened);
     if (!reopened && continuations.some(c => !same(c.previous_workflow_ref.navigation_path, c.workflow_ref.navigation_path))) {
       // The saved caption can precede the native NavigationBar key rebuild.
       // Settle it through the same owned UI transition as ordinary Save before
