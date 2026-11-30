@@ -771,21 +771,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             typeof result !== "object" ||
             !("recoveryPending" in result) ||
             typeof result.recoveryPending !== "boolean" ||
+            ("readCleanupPending" in result && typeof result.readCleanupPending !== "boolean") ||
             !("result" in result)
           )
             throw new Error("LOGINOM_REPLY_INVALID")
           if (writes) {
             const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomStep : undefined
-            if (write) {
-              const settledStep = stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required"
-                ? step.step : undefined
-              const settledSave = write.effect === "save" && stepId !== undefined && write.receipt.operationID === stepId &&
-                (settledStep?.outcome === "not_applied" || settledStep?.outcome === "completed" &&
-                  settledStep.persistence === "saved_through" && settledStep.save?.operationId === stepId &&
-                  write.paths.includes(settledStep.save.path))
-              if (settledStep && (!result.recoveryPending || settledSave))
-                await writes.finish(write, settledStep.outcome === "completed" ? "applied" : "not_applied", settledStep)
-              if (!result.recoveryPending && !stepWrite && "writeVerdict" in result &&
+            if (write && !result.recoveryPending) {
+              if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
+                await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
+              if (!stepWrite && "writeVerdict" in result &&
                 (result.writeVerdict === "applied" || result.writeVerdict === "not_applied"))
                 await writes.finish(write, result.writeVerdict)
             }
@@ -798,10 +793,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               }
             }
           }
-          if (result.recoveryPending && !("activeWork" in result && result.activeWork === true)) {
-            if (!writes) await abandon(run)
+          const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
+          if (recoveryRequired && !writes) await abandon(run)
+          if (recoveryRequired || ("readCleanupPending" in result && result.readCleanupPending === true))
             service.markRuntimeStale(run.chat)
-          }
           if (!writes && result.recoveryPending === false) {
             // Only this owner and runtime can prove completion of its prior async work.
             // Keep records durable across wait timeouts; a restart recovers them.

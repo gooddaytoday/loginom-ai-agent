@@ -1145,7 +1145,8 @@ export async function createBridge(config, session, { browserTransport: managedB
       },
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
-      hasUnsettledWork: () => !!savedFileRead || !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline}={}) {
+      hasReadCleanupPending: () => !!savedFileRead,
+      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline}={}) {
       shutdownStarted = true;
       closing ??= (async () => {
         const normalCleanup = config.closeSavedPackageOnShutdown === true;

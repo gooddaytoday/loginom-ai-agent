@@ -20,6 +20,7 @@
 - On startup error, clean up resources but keep the private IPC channel open until the owner receives an acknowledged close. Exiting earlier masks the original error as unconfirmed cleanup. Owner disconnect still closes and exits.
 
 - Private call replies expose `activeWork` and `recoveryPending`/unsettled state. Retained ambiguous operations keep the current owner's host lease active so its bounded status/resume tools remain available even without a running worker. Durable admission records remain until uncertainty is reconciled; owner loss or release still requires recovery. Safe pre-upload checkpoints with confirmed cleanup and no required inspection are settled and do not retain an active lease. Active work is not proof of successful completion.
+- Pending release of a saved-package read is reported in private call replies and work snapshots as `readCleanupPending`, not `recoveryPending` or `unsettledWork`. The current runtime still guards the next Save on native stream release; Host retires the indicated runtime on the next acquire without keeping confirmed writes open in the journal.
 
 - Private `list` IPC adds `prepared` from the managed session's `workspaceReady` metadata, overriding any field returned by MCP. Host uses it to withhold other Dock tools until explicit workspace preparation succeeds. This proof is private supervision data, not a model parameter or an additional public MCP schema.
 

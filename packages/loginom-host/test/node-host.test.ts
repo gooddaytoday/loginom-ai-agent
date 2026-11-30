@@ -65,7 +65,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import { appendFileSync, existsSync } from 'node:fs';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
     const owner = randomUUID(), receipts = new Map();
-    let path, validation;
+    let path, validation, readCleanupPending = false;
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
@@ -78,7 +78,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       }
       if (operation === 'close') process.send({id,result:{closed:true}},()=>process.disconnect());
       if (operation === 'interrupt') reply({interrupted:true});
-      if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_stop','dock_node_cancel'].map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel'].map(name=>({name,inputSchema:{type:'object'}}))});
       if (operation === 'write-outcome.prepare') {
         const intent = writeIntent(input, {document_id:'doc',workflow_ref:{workflow_id:'workflow'},package_ref:{path}},
           {owner,knownOperation:operationId=>receipts.has(operationId)});
@@ -95,11 +95,25 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       if (operation === 'write-outcome.readback') reply(input.packagePath === ${JSON.stringify(target)} ? 'changed' : 'unavailable');
       if (operation !== 'call') return;
       if (input.name === 'dock_prepare') path=input.arguments.package_path;
-      const answer = result => reply({result,recoveryPending:false,writeVerdict:'applied'});
+      const answer = (result, recoveryPending = false) => reply({result,recoveryPending,
+        activeWork:recoveryPending,readCleanupPending,writeVerdict:'applied',...(input.observeOnly ? {writeOwner:owner} : {})});
+      const operationID=input.arguments.operation_id;
+      const [scenario, phase]=operationID?.split(':')??[];
+      if (['sync','wait','control','save-as'].includes(scenario)) {
+        if(input.name!=='dock_node_wait')
+          appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
+        if(input.name==='dock_action_run'){
+          path=input.arguments.parameters?.path??path;
+          if(phase==='s2')readCleanupPending=scenario!=='control';
+          return answer({saved:true,runtimeOwner:owner,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
+        }
+        if(input.name==='dock_node_apply'&&scenario==='wait')return answer({state:'running'},true);
+        return answer({state:'settled',_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',
+          step:{outcome:'completed',retryAvailable:false,persistence:'step_unsaved',save:null}}}});
+      }
       if (input.name === 'dock_node_apply') return reply({result:{state:'running'},recoveryPending:true,activeWork:true});
       if (['dock_node_stop','dock_node_cancel'].includes(input.name)) return answer({control:input.name,id:input.arguments.operation_id});
       if (input.name !== 'dock_action_run') return answer({path,reconnected:existsSync(${JSON.stringify(reconnect)})});
-      const operationID=input.arguments.operation_id;
       if (!['rejected', 'refused-pending-read'].includes(operationID))
         appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
       if (operationID === 'dead') return process.exit(0);
@@ -112,8 +126,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const verdict=step(operationID,refused?'not_applied':'completed');
       if (refused) verdict.persistence='step_unsaved';
       const result={saved:!refused,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:verdict}}};
-      if (['saved-pending-read', 'saved-next-run', 'refused-pending-read'].includes(operationID))
-        return reply({result:{...result,runtimeOwner:owner},recoveryPending:true});
+      if (['saved-pending-read', 'saved-next-run', 'refused-pending-read'].includes(operationID)){
+        readCleanupPending=true;
+        return answer({...result,runtimeOwner:owner});
+      }
       answer(result);
     });
   `)
@@ -127,6 +143,11 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const call = (run: string, name: string, args: object = {}, timeout?: number) => host.request("call", { run, name, args,
     userMessage: "msg_original", invocation: { turn: "msg_current", call: "tool-call" } }, timeout)
   const write = (operationID: string, run = "one", timeout?: number) => call(run, "dock_action_run", { action_key: "package.save_checkpoint", operation_id: operationID }, timeout)
+  function runtimeOwner(reply: unknown) {
+    if (reply && typeof reply === "object" && "runtimeOwner" in reply && typeof reply.runtimeOwner === "string")
+      return reply.runtimeOwner
+    throw new Error("Missing runtime owner for the Save")
+  }
   async function prepare(run: string, session: string, path = target) {
     await host.request("acquire", { run, session })
     await host.request("scope", { run, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" } })
@@ -138,15 +159,13 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await prepare("read-first", "save-readback")
     const savedWithPendingRead = await write("saved-pending-read", "read-first")
     expect(savedWithPendingRead).toMatchObject({
-      saved: true, runtimeOwner: expect.any(String), _meta: { loginomStep: { step: { outcome: "completed" } } },
+      saved: true, _meta: { loginomStep: { step: { outcome: "completed" } } },
     })
     await host.request("release", { run: "read-first" })
     await prepare("read-second", "save-readback")
     const savedNextRun = await write("saved-next-run", "read-second")
-    expect(savedNextRun).toMatchObject({ saved: true, runtimeOwner: expect.any(String) })
-    if (!savedWithPendingRead || typeof savedWithPendingRead !== "object" || !("runtimeOwner" in savedWithPendingRead))
-      throw new Error("Missing runtime owner for the first Save")
-    expect(savedNextRun).not.toHaveProperty("runtimeOwner", savedWithPendingRead.runtimeOwner)
+    expect(savedNextRun).toMatchObject({ saved: true })
+    expect(runtimeOwner(savedNextRun)).not.toBe(runtimeOwner(savedWithPendingRead))
     const refused = await write("refused-pending-read", "read-second")
     expect(refused).toMatchObject({ saved: false, _meta: { loginomStep: { step: { outcome: "not_applied" } } } })
     await host.request("release", { run: "read-second" })
@@ -155,6 +174,41 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check("save-readback", "saved-pending-read")).toMatchObject({ status: "applied" })
     expect(await check("save-readback", "refused-pending-read")).toMatchObject({ status: "not_applied" })
     await host.request("release", { run: "read-third" })
+    const readbackEffects: string[] = []
+    for (const scenario of ["sync", "wait", "control", "save-as"]) {
+      const path = `/fixture/packages/${scenario}.lgp`
+      const firstRun = `${scenario}-first`
+      const nextRun = `${scenario}-next`
+      const nodeID = `${scenario}:n1`
+      const saveAs = (run: string, operation_id: string, destination: string) => call(run, "dock_action_run", {
+        action_key: "package.save_as", operation_id, parameters: { path: destination },
+      })
+      await prepare(firstRun, scenario, path)
+      expect(await write(`${scenario}:s1`, firstRun)).toMatchObject({ saved: true })
+      const saved = scenario === "save-as"
+        ? await saveAs(firstRun, `${scenario}:s2`, path)
+        : await write(`${scenario}:s2`, firstRun)
+      expect(saved).toMatchObject({ saved: true })
+      const node = await call(firstRun, "dock_node_apply", { operation_id: nodeID })
+      if (scenario === "wait") {
+        expect(node).toEqual({ state: "running" })
+        expect(await call(firstRun, "dock_node_wait", { operation_id: nodeID })).toMatchObject({ state: "settled" })
+      } else {
+        expect(node).toMatchObject({ state: "settled" })
+      }
+      await host.request("release", { run: firstRun })
+      await prepare(nextRun, scenario, path)
+      const copyPath = "/fixture/packages/save-as-copy.lgp"
+      const next = scenario === "save-as"
+        ? await saveAs(nextRun, `${scenario}:s5`, copyPath)
+        : await write(`${scenario}:s5`, nextRun)
+      expect(next).toMatchObject({ saved: true })
+      if (scenario === "save-as") expect(next).toHaveProperty("_meta.loginomStep.step.save.path", copyPath)
+      expect(runtimeOwner(next) === runtimeOwner(saved)).toBe(scenario === "control")
+      expect(await check(scenario, nodeID)).toMatchObject({ status: "applied", operationId: nodeID })
+      await host.request("release", { run: nextRun })
+      readbackEffects.push(`${scenario}:s1`, `${scenario}:s2`, nodeID, `${scenario}:s5`)
+    }
     await prepare("one", "chat")
     await expect(write("committed")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "committed" } })
     await expect(write("blocked-first")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
@@ -211,7 +265,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
-      .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", "committed", "partial", "unrelated", "undelivered", "dead"])
+      .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
+        "committed", "partial", "unrelated", "undelivered", "dead"])
   } finally {
     await host.close()
   }

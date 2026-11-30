@@ -787,7 +787,8 @@ for(const action_key of ['package.save_checkpoint','package.save_as'])
     const pending=await save('second-save');
     assert.equal(JSON.parse(pending.content[0].text).status,'SUCCEEDED');
     assert.ok(pending.content.some(block=>block.text.includes('SAVED_PACKAGE_READ_CLEANUP_PENDING')));
-    assert.equal(bridge.hasUnsettledWork(),true);
+    assert.equal(bridge.hasReadCleanupPending(),true);
+    assert.equal(bridge.hasUnsettledWork(),false);
     const blocked=JSON.parse((await save('third-save')).content[0].text);
     assert.equal(blocked.status,'NOT_APPLIED');
     assert.equal(blocked.effect_possible,false);
@@ -838,6 +839,7 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
    assert.equal(JSON.parse(settled.content[0].text).status,'SUCCEEDED');
    assert.equal(settled._meta.loginomStep.step.outcome,'completed');
    assert.equal(settled._meta.loginomFields.savedPackageGraph.status,'unavailable');
+   assert.equal(bridge.hasReadCleanupPending(),false);
    assert.equal(bridge.hasUnsettledWork(),false);
    assert.equal(f.saves,2);
    f.savedReadRejected=false;
@@ -848,7 +850,8 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
    const restart=await save('restart-save');
    assert.equal(JSON.parse(restart.content[0].text).error.code,'SAVED_PACKAGE_READ_RESTART_REQUIRED');
    assert.equal(restart._meta.loginomStep.step.outcome,'not_applied');
-   assert.equal(bridge.hasUnsettledWork(),true);
+   assert.equal(bridge.hasReadCleanupPending(),true);
+   assert.equal(bridge.hasUnsettledWork(),false);
    assert.equal(f.saves,3);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
