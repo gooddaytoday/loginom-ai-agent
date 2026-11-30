@@ -152,12 +152,14 @@ export type QueueEvent =
       readonly prompt: Prompt
       readonly context: readonly ContextItem[]
     }
-  // `hidden` lists the inbox IDs the failed operation already withdrew or cancelled.
+  // `hidden` lists the inbox IDs the failed operation already withdrew or cancelled. `quiet` skips the toast when the
+  // composer already shows why, as it shows the model's limit.
   | {
       readonly type: "mutation.failed"
       readonly attempt: number
       readonly hidden: readonly string[]
       readonly conflict?: "delivered" | "unavailable"
+      readonly quiet?: true
     }
   // `hidden` as for a failure: what the operation withdrew or cancelled before the bound ran out.
   | {
@@ -674,7 +676,14 @@ function settle(
   const next = advance(restored, {})
 
   return changed(next.state, [
-    { type: "toast", key: event.conflict ? CONFLICT_TOAST[event.conflict] : "common.requestFailed" },
+    ...(event.quiet
+      ? []
+      : [
+          {
+            type: "toast",
+            key: event.conflict ? CONFLICT_TOAST[event.conflict] : "common.requestFailed",
+          } satisfies QueueEffect,
+        ]),
     ...(returned && restored.status === "mutating"
       ? [{ type: "draft.merge" as const, prompt: active.prompt, context: active.notes }]
       : []),

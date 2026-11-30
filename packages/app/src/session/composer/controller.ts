@@ -42,6 +42,7 @@ export function createSessionComposerController(input: {
     draft: adapter.state,
     working: adapter.working,
     behavior: settings.general.followUpBehavior,
+    modelLimited: (): boolean => composer.modelLimited(),
     background,
     restoreFocus: (cursor) => {
       const target = editor()
