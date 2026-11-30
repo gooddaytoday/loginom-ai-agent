@@ -48,7 +48,10 @@ const sendFailedTitle = {
   prompt: "prompt.toast.promptSendFailed.title",
 } as const
 
-export function createComposerModel(adapter: ComposerAdapter, options?: { queue?: ComposerQueue }): ComposerModel {
+export function createComposerModel(
+  adapter: ComposerAdapter,
+  options?: { queue?: ComposerQueue },
+): ComposerModel & { readonly modelLimited: () => boolean } {
   const sdk = useWorkspaceLocation()
   const data = useData()
   const server = useServer()
@@ -656,7 +659,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
   ])
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
-  return model as ComposerModel
+  return Object.assign(model as ComposerModel, { modelLimited })
 }
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {
