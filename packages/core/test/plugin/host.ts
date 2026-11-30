@@ -195,6 +195,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       interrupt: overrides.session?.interrupt ?? (() => Effect.die("unused session.interrupt")),
       wait: overrides.session?.wait ?? (() => Effect.die("unused session.wait")),
       context: overrides.session?.context ?? (() => Effect.die("unused session.context")),
+      turnMessages: overrides.session?.turnMessages ?? (() => Effect.die("unused session.turnMessages")),
       experimental: overrides.session?.experimental ?? {
         activePrompt: () => Effect.die("unused session.experimental.activePrompt"),
       },
