@@ -23,4 +23,4 @@ export const Busy = Schema.Struct({
   active: Schema.Boolean,
 })
 export const decodeBusy = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Busy)(value))
-export type DockProgress = { loginomStep: StepProgress } | { loginom: { busy: typeof Busy.Type } }
+export type DockProgress = { loginomStep: StepProgress } | { loginom: unknown }

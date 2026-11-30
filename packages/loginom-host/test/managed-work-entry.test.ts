@@ -291,20 +291,38 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-  const start = (generation: number, url = "http://example.test") => supervise({
+  const start = (
+    generation: number,
+    url = "http://example.test",
+    chat = "chat",
+    window: { headless?: boolean; desktopWindow?: boolean } = { desktopWindow: true },
+  ) => supervise({
     node,
     entry: join(src, "managed-entry.mjs"),
     resources: directory,
     stateDir: join(directory, "state"),
     generation,
-    chat: "chat",
+    chat,
     connection: { url, username: "user", apiKey: "fixture", password: "private-password" },
-    desktopWindow: true,
+    ...window,
     environment: {},
   })
+  const windowBounds = { x: 1200, y: 0, width: 800, height: 900 }
+  for (const window of [{ desktopWindow: true, headless: true }, { headless: false }]) {
+    const runtime = await start(1, "http://example.test", "no-window", window)
+    try {
+      const show = await runtime.request("showWindow")
+      const place = await runtime.request("placeWindow", windowBounds)
+      expect({ show, place }).toEqual({ show: "no-window", place: "no-window" })
+      expect(await runtime.request("packageAccess", { packagePath: "/user/window.lgp" })).toEqual({
+        packages: [{ path: "/user/window.lgp", readOnly: true }],
+      })
+    } finally {
+      await runtime.close()
+    }
+  }
   const runtime = await start(1)
   try {
-    const windowBounds = { x: 1200, y: 0, width: 800, height: 900 }
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
     )
@@ -599,13 +617,15 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(active).toMatchObject({ version: 1, windowId: expect.any(String), operationId: "progress-operation", active: true })
     const result = await running
     const settled = { ...active, active: false }
+    const runningMetadata = { v: 1, operationId: active.operationId, state: "running", busy: active }
+    const settledMetadata = { v: 1, operationId: active.operationId, state: "settled", busy: settled }
     expect(await LoginomHost.busy(sessionID)).toEqual(settled)
     expect(result).toEqual({ content: "original model result", metadata: { generation: 1 } })
     expect(updates).toEqual([
-      { loginom: { busy: active } },
-      { loginom: { busy: active }, loginomStep: { version: 1, phase: "configuring", nodeType: "transform.group_data", substep: { kind: "fields", index: 2, total: 3 }, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
-      { loginom: { busy: active }, loginomStep: { version: 1, phase: "reading", nodeType: "transform.group_data", substep: null, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
-      { loginom: { busy: settled }, loginomStep: { version: 1, phase: "reading", nodeType: "transform.group_data", substep: null, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
+      { loginom: runningMetadata },
+      { loginom: runningMetadata, loginomStep: { version: 1, phase: "configuring", nodeType: "transform.group_data", substep: { kind: "fields", index: 2, total: 3 }, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
+      { loginom: runningMetadata, loginomStep: { version: 1, phase: "reading", nodeType: "transform.group_data", substep: null, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
+      { loginom: settledMetadata, loginomStep: { version: 1, phase: "reading", nodeType: "transform.group_data", substep: null, startedAt: expect.any(Number), lastReplyAt: expect.any(Number), stalledSince: null } },
     ])
     expect(await tool.execute({ packageFacts: true }, {
       sessionID, messageID, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("package-facts"),
