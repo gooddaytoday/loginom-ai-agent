@@ -3564,6 +3564,58 @@ for (const width of [1280, 390]) {
   })
 }
 
+test("Loginom shows an aborted step as stopped in the new timeline", async ({ page }, testInfo) => {
+  await setupTimeline(page, {
+    locale: "ru",
+    viewport: { width: 1280, height: 900 },
+    settings: { newTimeline: true },
+    sessionMessages: [
+      user,
+      {
+        ...completed,
+        content: [
+          {
+            id: "stopped-with-receipt",
+            type: "tool",
+            name: "loginom_dock_node_wait",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-1" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginom: receipts.node },
+            },
+          },
+          {
+            id: "stopped-during-progress",
+            type: "tool",
+            name: "loginom_dock_node_apply",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-2" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginomStep: receipts.waiting },
+            },
+          },
+        ],
+      },
+    ],
+  })
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+
+    for (const id of ["stopped-with-receipt", "stopped-during-progress"]) {
+      const step = page.locator(`[data-timeline-part-id="${id}"]`)
+      await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
+    }
+
+    await expect(page.getByText("Tool execution interrupted")).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-stopped-${width}.png`), animations: "disabled" })
+  }
+})
+
 test("Loginom updates the current step when live progress arrives", async ({ page }) => {
   const timeline = await setupTimeline(page, {
     locale: "ru",

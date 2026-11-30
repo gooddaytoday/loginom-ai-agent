@@ -138,7 +138,8 @@ export function contentGroup(
 
   if (content.type === "reasoning") return detail.thinking.placement === "grouped" ? ("context" as const) : undefined
 
-  if (toolSeparate?.has(content.name, content.state.status, currentToolMetadata(content))) return undefined
+  if (toolSeparate?.has(content.name, content.state.status, currentToolMetadata(content), toolStopped(content)))
+    return undefined
 
   const rule = toolRule(content)
 
