@@ -474,6 +474,7 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   const initialVersion={bytes:artifact.bytes,mtime:'2026-11-28T00:00:00.000Z'};
   const ack=Promise.withResolvers();
   let reachedAck=false;
+  let eventsAtCloseAudit;
   const stalledCloseAudit=fault==='stalled-close-audit';
   const stalled=['stalled-ack','stalled-terminal','stalled-close-audit'].includes(fault);
   const auditError=fault==='stalled-terminal'?{code:'ARTIFACT_DELIVERY_AUDIT_DEADLINE'}:
@@ -488,6 +489,7 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
     if(stalledCloseAudit?event.event!=='managed_saved_package_cleanup':
       event.phase!==heldPhase&&!(fault==='late-ack'&&event.phase==='artifact_delivery_completed'))return;
     reachedAck=true;
+    if(stalledCloseAudit)eventsAtCloseAudit=[...f.events];
     if(fault==='late-ack')clock=shutdownDeadline+1;
     if(stalled)await ack.promise;
   };
@@ -554,7 +556,7 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   assert.equal(delivery.structuredContent?.status,'AMBIGUOUS',JSON.stringify(delivery));
   const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'delivery:upload'}});
   assert.equal(JSON.parse(inspected.content[0].text).output.state,'pending');
-  const managed={bridge,client,session};
+  const managed={bridge,client,session,browser:{async close(){f.events.push('window-close');}}};
   const expectAuditFailure=error=>{
     assert.equal(error.code,'LOGINOM_RUNTIME_CLEANUP_FAILED');
     assert.deepEqual(error.audit_error,auditError);
@@ -586,6 +588,8 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   assert.equal(cleanup.package_closed===true,fault==='cancelled'||stalledCloseAudit);
   assert.equal(cleanup.logged_out===true,fault==='cancelled'||stalledCloseAudit);
   assert.deepEqual(cleanup.audit_error,auditError??undefined);
+  if(stalledCloseAudit)assert.deepEqual(eventsAtCloseAudit.filter(event=>
+    ['package-cleanup','browser-close','window-close'].includes(event)),['package-cleanup','browser-close','window-close']);
   if(auditError){
     const resourceRecords=(await readFile(join(directory,'resource-close.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
     const completion=resourceRecords.find(event=>event.stage==='complete');

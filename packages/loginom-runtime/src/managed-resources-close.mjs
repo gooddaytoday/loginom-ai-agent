@@ -21,11 +21,20 @@ export async function closeManagedResources(state, requests, { deadline } = {}) 
   await record("client", "started")
   const results = await Promise.allSettled([Promise.resolve().then(() => state.client?.close())])
   await record("client", results[0].status)
+  let browserClosing
+  const closeOuterBrowser = () => browserClosing ??= (async () => {
+    for (const [stage, handle] of [["browser_server", state.browserServer], ["browser", state.browser]]) {
+      await record(stage, "started")
+      const closed = await Promise.allSettled([Promise.resolve().then(() => handle?.close())])
+      results.push(...closed)
+      await record(stage, closed[0].status)
+    }
+  })()
   let packageCleanupFailed = false
   let closeFailure
   if (state.bridge) {
     await record("bridge", "started")
-    const bridge = await Promise.allSettled([Promise.resolve().then(() => state.bridge.close({ deadline }))])
+    const bridge = await Promise.allSettled([Promise.resolve().then(() => state.bridge.close({ deadline, closeOuterBrowser }))])
     await record("bridge", bridge[0].status)
     const auditError = bridge[0].value?.package_cleanup?.audit_error
     if (auditError) closeFailure = { code: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: auditError }
@@ -40,12 +49,7 @@ export async function closeManagedResources(state, requests, { deadline } = {}) 
       && !(cleanup.status === "SKIPPED_UNPREPARED" && cleanup.policy === "last_confirmed_own_save"
         || cleanup.status === "SUCCEEDED" && cleanup.package_closed === true && cleanup.logged_out === true)
   }
-  for (const [stage, handle] of [["browser_server", state.browserServer], ["browser", state.browser]]) {
-    await record(stage, "started")
-    const closed = await Promise.allSettled([Promise.resolve().then(() => handle?.close())])
-    results.push(...closed)
-    await record(stage, closed[0].status)
-  }
+  await closeOuterBrowser()
   // Closing the browser releases resources; it cannot certify native package
   // closure. Keep the profile and failed ACK available for ordinary recovery.
   if (packageCleanupFailed) {

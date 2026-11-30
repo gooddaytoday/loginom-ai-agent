@@ -45,6 +45,9 @@ export type Launch = {
   resourceCacheVersion?: string
 }
 
+const guardedCloseTimeout = 45_000
+const closeReplyAllowance = 1_000
+
 type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
 
@@ -177,7 +180,7 @@ export async function supervise(input: Launch, signal?: AbortSignal) {
     signal,
     // Both short sessions may have already submitted a login when cancelled.
     picker || input.validationLogout ? shortLoginShutdownTimeout - runtimeExitTimeout
-      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? 45_000 : 15_000,
+      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? guardedCloseTimeout : 15_000,
     pickerProfiles,
   )
   const ready = runtime.ready
@@ -327,7 +330,9 @@ async function superviseProcess(
       const started = new Date().toISOString()
       // Native guarded package close/logout precedes resource close in this mode.
       // This shutdown allowance does not extend an admitted operation deadline.
-      const response = await request("close", { deadline: Date.now() + closeTimeout }, closeTimeout)
+      // The audit cutoff must leave time to deliver the failure and observe exit.
+      const deadline = Date.now() + closeTimeout - (closeTimeout === guardedCloseTimeout ? closeReplyAllowance : 0)
+      const response = await request("close", { deadline }, closeTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
             "LOGINOM_RUNTIME_CLEANUP_FAILED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))

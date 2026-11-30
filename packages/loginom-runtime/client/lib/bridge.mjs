@@ -1047,7 +1047,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       },
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
-      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline}={}) {
+      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline, closeOuterBrowser}={}) {
       shutdownStarted = true;
       closing ??= (async () => {
         const normalCleanup = config.closeSavedPackageOnShutdown === true;
@@ -1160,7 +1160,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           && cleanupState.package_ref.path === null;
         const packagePath = config.acceptanceCleanupPackage ?? (normalCleanup ? lastSavedPackage?.path ?? openedPackage ?? (failedOpen ? preparationRequest.package_path : null) : userProfile && savedPackages.size === 1 ? savedPackages.keys().next().value : null);
         const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : savedPackages.get(packagePath);
-        let cleanup;
+        let cleanup, persistCleanup;
         if (packagePath || normalCleanup) {
           if (auditError) cleanup = {status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
           else if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
@@ -1235,19 +1235,22 @@ export async function createBridge(config, session, { browserTransport: managedB
           delete cleanup.audit_error;
           if(auditError)cleanup.audit_error=auditError;
           const saveCleanup=()=>writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
-          let receiptSaved=false;
-          try {
-            await saveCleanup();
-            receiptSaved=true;
-            // Expired verification or terminal audit can still occupy the queue.
-            if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE')
-              await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
-          } catch (error) {
-            if (config.acceptanceCleanupPackage) throw error;
-            auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
-            cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
-            if(receiptSaved)await saveCleanup().catch(()=>{});
-          }
+          persistCleanup=async()=>{
+            let receiptSaved=false;
+            try {
+              await saveCleanup();
+              receiptSaved=true;
+              // Expired verification or terminal audit can still occupy the queue.
+              if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE')
+                await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+            } catch (error) {
+              if (config.acceptanceCleanupPackage) throw error;
+              auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
+              cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
+              if(receiptSaved)await saveCleanup().catch(()=>{});
+            }
+          };
+          if (!normalCleanup) await persistCleanup();
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
             browser_transport_closed:false, browser_process_terminated:false, clipboard_leases_retained:heldLeases.size,
             package_cleanup:cleanup,
@@ -1261,6 +1264,11 @@ export async function createBridge(config, session, { browserTransport: managedB
           await Promise.allSettled([...heldLeases].map(async lease => {
             await lease.release(); heldLeases.delete(lease);
           }));
+        }
+        if (normalCleanup) {
+          // Release the managed window before waiting for the final journal acknowledgement.
+          if (browserTransportClosed && heldLeases.size === 0) await closeOuterBrowser?.();
+          await persistCleanup();
         }
         // A failed transport close does not prove that an unconfirmed paste has
         // stopped. Retain leases while this process lives; process exit still
