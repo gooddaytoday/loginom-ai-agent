@@ -184,6 +184,7 @@
       "dependencies": {
         "@opencode/protocol": "workspace:*",
         "@opencode/schema": "workspace:*",
+        "@opencode/util": "workspace:*",
       },
       "devDependencies": {
         "@effect/platform-node": "catalog:",
@@ -385,6 +386,7 @@
         "@opencode/plugin": "workspace:*",
         "@opencode/schema": "workspace:*",
         "@opencode/ui": "workspace:*",
+        "@playwright/test": "catalog:",
         "@sentry/solid": "catalog:",
         "@solidjs/router": "catalog:",
         "@types/bun": "catalog:",
@@ -422,6 +424,8 @@
         "@betteroffice/xlsx": "0.3.0",
         "@effect/platform-node": "catalog:",
         "@kobalte/core": "catalog:",
+        "@loginom-ai-agent/loginom-agent": "workspace:*",
+        "@loginom-ai-agent/loginom-host": "workspace:*",
         "@loginom-ai-agent/product": "workspace:*",
         "@opencode/client": "workspace:*",
         "@opencode/plugin": "workspace:*",
@@ -516,7 +520,9 @@
         "@opencode/util": "workspace:*",
         "@zip.js/zip.js": "2.7.62",
         "effect": "catalog:",
+        "ffi-rs": "1.3.7",
         "htmlparser2": "8.0.2",
+        "https-proxy-agent": "7.0.6",
       },
       "devDependencies": {
         "@tsconfig/bun": "catalog:",
@@ -530,6 +536,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@loginom-ai-agent/product": "workspace:*",
+        "@loginom-ai-agent/runtime": "workspace:*",
         "@opencode/schema": "workspace:*",
         "@xmldom/xmldom": "0.8.15",
         "@zip.js/zip.js": "2.7.62",
@@ -552,6 +559,7 @@
       "version": "0.1.0",
       "dependencies": {
         "acorn": "8.15.0",
+        "yaml": "2.9.1",
       },
     },
     "packages/merman": {
@@ -949,6 +957,7 @@
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
         "@types/cross-spawn": "catalog:",
+        "@types/mime-types": "3.0.1",
         "@types/node": "catalog:",
         "@types/npm-package-arg": "6.1.4",
         "@types/npmcli__arborist": "6.3.3",

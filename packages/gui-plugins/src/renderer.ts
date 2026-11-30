@@ -22,8 +22,8 @@ import microsoftOfficeRenderer from "./microsoft-office/renderer"
 import sources from "./sources"
 import sourcesRenderer from "./sources/renderer"
 import goal from "./goal"
-import goalRenderer from "./goal/renderer"
 import loginom from "./loginom-gui"
+import goalRenderer from "./goal/renderer"
 import loginomRenderer from "./loginom-gui/renderer"
 
 // The window renders once every built-in is active, so the small renderer entries load with the app, like the

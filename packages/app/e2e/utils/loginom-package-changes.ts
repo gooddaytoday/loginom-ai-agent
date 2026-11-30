@@ -84,8 +84,9 @@ export async function setupPackageChanges(
     locale: "ru",
     viewport: { width: options.width ?? 1280, height: 900 },
     messages,
-    rpc({ id, method, input }) {
-      if (id !== "loginom.package-copy") return
+    onRpc({ rpcID, method, body }) {
+      if (rpcID !== "loginom.package-copy") return
+      const input = body && typeof body === "object" && "input" in body ? body.input : undefined
       calls.push({ method, input })
       if (method === "replace-original" && options.busy)
         return new MockRpcError({

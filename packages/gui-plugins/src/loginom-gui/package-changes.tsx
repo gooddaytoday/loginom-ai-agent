@@ -2,7 +2,7 @@ import { usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { For, Match, Show, Switch, createMemo } from "solid-js"
 import type definition from "./index"
-import { initial, transition, type Action, type Outcome } from "./machine"
+import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
 import { comparisonRows, nodeRows, packageChangesTool, type PackageChanges } from "./package-changes-data"
 import {
   decodeEmpty,
