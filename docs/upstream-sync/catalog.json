@@ -82,6 +82,19 @@
       ]
     },
     {
+      "id": "CAT-20",
+      "title": "Profile permission settings",
+      "paths": [
+        "packages/core/src/config.ts", "packages/core/src/plugin/plan.ts", "packages/core/test/plugin/plan.test.ts", "packages/schema/src/config.ts",
+        "packages/core/src/util/wildcard.ts", "packages/util/src/wildcard.ts", "packages/core/test/config/config.test.ts",
+        "packages/server/src/handlers/config.ts", "packages/server/test/config.test.ts",
+        "packages/protocol/openapi.json",
+        "packages/plugin/src/gui/registries.ts", "packages/app/src/settings/shell.tsx",
+        "packages/app/src/runtime/plugin/settings-page-view.tsx", "packages/app/e2e/regression/settings.spec.ts",
+        "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts"
+      ]
+    },
+    {
       "id": "CAT-06",
       "title": "Skills and commands",
       "paths": [
@@ -111,7 +124,7 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
-        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that model discovery and direct saves omit identifiers containing an echoed server secret."
+        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change."
       }
     },
     { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": [], "pending": "B2.7" },
