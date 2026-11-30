@@ -79,6 +79,7 @@ export default {
   "diagnostics.online": "Режим «Интернет».",
   "diagnostics.device": "Режим «Только этот компьютер».",
   "diagnostics.serviceReady": "Служба отвечает.",
+  "diagnostics.serviceStarting": "Служба запускается",
   "diagnostics.serviceHint": "Служба не отвечает. Проверьте подключение или перезапустите приложение.",
   "diagnostics.journalHint": "Журнал не входит в отчёт. О журнале спросите администратора.",
   "diagnostics.check": "Проверить всё",

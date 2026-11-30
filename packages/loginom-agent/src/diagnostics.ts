@@ -46,6 +46,7 @@ export async function diagnostics(
     ])
     const status = saved.ok && "value" in saved ? saved.value : undefined
     async function loginom() {
+      if (saved.ok && "state" in saved) return saved.state
       if (!status?.url || !status.username || status.state === "unconfigured") return "failed"
       if (!check) return status.failed ? "failed" : status.state === "ready" ? "ready" : "unchecked"
       const result = await connection.check(

@@ -1,5 +1,6 @@
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
+import { Match } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
 import { reportName, ReportSave } from "./contract"
 import { initial, transition, view } from "./diagnostics-machine"
@@ -102,6 +103,8 @@ export default function DiagnosticsPage() {
 
     switch (id) {
       case "loginom":
+        if (item?.loginom === "starting") return
+
         return item?.address || ctx.t("diagnostics.loginomHint")
       case "model":
         if (!item?.model) return ctx.t("diagnostics.modelHint")
@@ -148,7 +151,13 @@ export default function DiagnosticsPage() {
                   when={row.ok !== null}
                   fallback={
                     <span class="text-text-weak">
-                      {ctx.t(row.id === "catalog" ? "diagnostics.unchecked" : "diagnostics.neutral")}
+                      {ctx.t(
+                        Match.value(row.id).pipe(
+                          Match.when("loginom", () => "diagnostics.serviceStarting" as const),
+                          Match.when("catalog", () => "diagnostics.unchecked" as const),
+                          Match.orElse(() => "diagnostics.neutral" as const),
+                        ),
+                      )}
                     </span>
                   }
                 >

@@ -193,7 +193,7 @@ C5.4: отдельная сессия в `packages/gui-plugins/src/updater/platf
 
 ## CAT-10 Веб-приложение, UI-кит, UI сессии
 
-- **C2.4, диагностика.** Настройки Loginom, инструкции и диагностика выбирают службу и её Location через `gui-plugins/src/loginom-gui/profile-service.ts`. `cli/src/server-process.ts` передаёт Host фактический режим из `NetworkMode`. `app/src/runtime/i18n/ru.ts` называет вкладку «О программе».
+- **C2.4, диагностика.** Настройки Loginom, инструкции и диагностика выбирают службу и её Location через `gui-plugins/src/loginom-gui/profile-service.ts`. `cli/src/server-process.ts` передаёт Host фактический режим из `NetworkMode`. `app/src/runtime/i18n/ru.ts` называет вкладку «О программе». `app/e2e/regression/settings.spec.ts` проверяет, что при запуске Host строка Loginom нейтральна при открытии и ручной проверке.
 - **Регистрация C2.4.** `gui-plugins/src/main.ts` загружает общую точку входа Loginom для предпросмотра дашборда и сохранения отчёта. Тест контракта сверяет пространство имён Ipc с зарегистрированным плагином, не меняя общий хост. Страница, Ipc и диалог — в `gui-plugins/src/loginom-gui/`; RPC и отчёт — в `loginom-agent` и `loginom-host`. Диагностика проверяет выбранную модель без подмены запасной, использует валидатор политики Desktop-обновлятора и не считает встроенные навыки проверкой источника каталога. `cli/src/update-notifier.ts` (CAT-08) использует общий путь файла политики, не меняя проверку обновлений.
 - **C2.12 (CON-06).** В `packages/app/e2e/regression/settings.spec.ts` сценарий настроек Loginom проверяет счётчик завершающихся задач, запуск каталога и отдельные события RPC успеха и отказа.
 

@@ -2,7 +2,7 @@ import { Rpc } from "@opencode/schema/rpc"
 import { Schema } from "effect"
 
 const Status = Schema.Struct({
-  loginom: Schema.Literals(["ready", "failed", "unchecked"]),
+  loginom: Schema.Literals(["ready", "failed", "unchecked", "starting"]),
   address: Schema.String,
   model: Schema.NullOr(Schema.Struct({ id: Schema.String, available: Schema.Boolean })),
   help: Schema.Boolean,

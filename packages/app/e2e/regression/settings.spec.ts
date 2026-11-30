@@ -13,6 +13,7 @@ import { mockRemoteServer, mockWorkspace, openSession, openSettings, type Worksp
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
 import { recordNotifications } from "../utils/notifications"
 import { installSseTransport } from "../utils/sse-transport"
+import { APP_READY_TIMEOUT } from "../utils/waits"
 import {
   loginomAddress,
   loginomDiagnosticKey,
@@ -34,6 +35,68 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
+test("diagnostics treats a starting Loginom Host as neutral on opening and rechecking", async ({ page }, testInfo) => {
+  const checks: unknown[] = []
+  await mockWorkspace(page, {
+    name: "Starting Loginom Host",
+    directory,
+    sessions: [],
+    seed: { locale: "ru" },
+    onRpc: ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.diagnostics" || method !== "status") return
+      checks.push(body)
+
+      return {
+        output: {
+          loginom: "starting",
+          address: "",
+          model: { id: "test/test-model", available: true },
+          help: true,
+          catalog: "unchecked",
+          policy: "absent",
+          policyFile: "policy.json",
+          network: "online",
+        },
+      }
+    },
+  })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto("/settings")
+  const screen = page.getByTestId("settings-screen")
+  await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
+  const settings = screen.getByRole("tabpanel", { name: "Диагностика" })
+
+  const loginom = settings.locator('[data-component="settings-row"]').filter({
+    has: page.getByText("Loginom", { exact: true }),
+  })
+
+  const check = settings.getByRole("button", { name: "Проверить всё", exact: true })
+  const starting = loginom.getByText("Служба запускается", { exact: true })
+  const attention = loginom.getByText("Нужно внимание", { exact: true })
+  const hint = loginom.getByText("Проверьте адрес и данные для входа.", { exact: true })
+  const openLoginom = loginom.getByRole("button", { name: "Открыть «Loginom»" })
+
+  await expect(starting).toBeVisible()
+  await expect(attention).toHaveCount(0)
+  await expect(hint).toHaveCount(0)
+  await expect(openLoginom).toHaveCount(0)
+  expect(checks).toEqual([{ input: { check: false } }])
+
+  await check.click()
+  await expect(settings.getByText("В выполненных проверках проблем нет.", { exact: true })).toBeVisible()
+  await expect(check).toBeEnabled()
+  await expect(starting).toBeVisible()
+  await expect(attention).toHaveCount(0)
+  await expect(hint).toHaveCount(0)
+  await expect(openLoginom).toHaveCount(0)
+  expect(checks).toEqual([{ input: { check: false } }, { input: { check: true } }])
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-starting-desktop.png") })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(starting).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-starting-narrow.png") })
+})
+
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
   const draft = "Новые инструкции"
   const serviceDirectory = "/service"
@@ -48,11 +111,15 @@ test("profile instructions retain an unsaved draft after a failed save and enfor
     onRpc: ({ rpcID, method, body, directory }) => {
       if (rpcID !== "loginom.instructions") return
       expect(directory).toBe(serviceDirectory)
+
       if (method === "read") return rejectRead ? { unavailable: true } : { output: { text: saved } }
+
       if (method !== "save") return
       expect(body).toEqual({ input: { text: draft } })
+
       if (reject) return { unavailable: true }
       saved = draft
+
       return { output: { text: saved } }
     },
   })
@@ -60,11 +127,13 @@ test("profile instructions retain an unsaved draft after a failed save and enfor
   await page.goto("/settings")
   const settings = page.getByTestId("settings-screen")
   await settings.getByRole("tab", { name: "Инструкции", exact: true }).click()
+
   try {
     await expect(settings.getByRole("status", { name: "", exact: true }).filter({ hasText: "Загружаем инструкции…" })).toBeVisible()
   } finally {
     loading.release()
   }
+
   await expect(settings.getByRole("alert").filter({ hasText: "Не удалось загрузить инструкции." })).toBeVisible()
   rejectRead = false
   await settings.getByRole("button", { name: "Повторить", exact: true }).click()
@@ -470,6 +539,7 @@ for (const width of [1280, 390]) {
     let reads = 0
     let ready = false
     let acknowledged = false
+
     const current = {
       revision: 1,
       generation: 1,
@@ -478,30 +548,32 @@ for (const width of [1280, 390]) {
       folder: "/analyst",
       hasPassword: true,
     }
+
     const { push } = await mockWorkspace(page, {
       directory, name: "Loginom demo", provider: NO_PROVIDER,
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID !== "loginom.connection") return
+
         if (method === "acknowledgePendingNotice") {
           expect(body).toMatchObject({ input: { id: "notice" } })
           acknowledged = true
         }
+
         if (method !== "status" && method !== "acknowledgePendingNotice") return
+
         if (method === "status" && ++reads === 2) return { unavailable: true }
+        const value = { ...current, state: ready ? "ready" : "starting", failed: !acknowledged }
+
         return {
           output: {
             ok: true,
-            value: {
-              ...current,
-              state: ready ? "ready" : "starting",
-              failed: !acknowledged,
-              ...(acknowledged ? {} : { pendingOutcome: "pendingNotApplied", pendingNotice: "notice" }),
-            },
+            value: acknowledged ? value : { ...value, pendingOutcome: "pendingNotApplied", pendingNotice: "notice" },
           },
         }
       },
     })
+
     const now = new Date()
     await page.clock.install({ time: now })
     await page.clock.pauseAt(now)
@@ -680,6 +752,7 @@ test("decision notifications share a setting and open the conversation with the 
   const decision = settings.getByRole("switch", { name: "Your decision is needed" })
   await expect(decision).toBeChecked()
   const privatePath = "/private/demo-package.lgp"
+
   const permission = (index: number): PermissionRequest => ({
     id: `per_request_${index}`,
     sessionID: workspace.session.id,

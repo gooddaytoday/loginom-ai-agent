@@ -1,6 +1,43 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { connectionSettings } from "../src/connection-settings"
 import { diagnostics } from "../src/diagnostics"
+import { ServiceHost, type Connection } from "../src/host"
+
+const models = {
+  transform: async () => ({ dispose: async () => {} }),
+  list: async () => {
+    throw new Error("No fixture model")
+  },
+}
+
+test("diagnostics reports a pending Host handshake instead of a connection failure", async () => {
+  const data = await mkdtemp(join(tmpdir(), "diagnostics-handshake-"))
+  const handshake = Promise.withResolvers<Connection>()
+  await ServiceHost.start({ data, connect: () => handshake.promise })
+
+  try {
+    const rpc = await diagnostics(models)
+    const call = {
+      signal: new AbortController().signal,
+      error: () => {
+        throw new Error("Unexpected RPC error")
+      },
+    }
+    for (const check of [false, true]) {
+      const result = await rpc.status({ check }, call)
+      expect(result).toMatchObject({ loginom: "starting", address: "" })
+      expect(await DiagnosticsRpc.methods.status.output["~standard"].validate(result)).toEqual({ value: result })
+    }
+  } finally {
+    handshake.reject(new Error("Fixture finished"))
+    await ServiceHost.close()
+    await rm(data, { recursive: true, force: true })
+  }
+})
 
 test("cancelling a diagnostics RPC cancels its saved Loginom check", async () => {
   const controller = new AbortController()
@@ -25,15 +62,7 @@ test("cancelling a diagnostics RPC cancels its saved Loginom check", async () =>
       signal.addEventListener("abort", () => reject(signal.reason), { once: true })
     })
   })
-  const rpc = await diagnostics(
-    {
-      transform: async () => ({ dispose: async () => {} }),
-      list: async () => {
-        throw new Error("No fixture model")
-      },
-    },
-    connection,
-  )
+  const rpc = await diagnostics(models, connection)
   const result = rpc.status(
     { check: true },
     {

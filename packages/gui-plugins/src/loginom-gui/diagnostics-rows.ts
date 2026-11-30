@@ -2,7 +2,7 @@ import type { DiagnosticsStatus } from "@loginom-ai-agent/loginom-host/diagnosti
 
 export function diagnosticsRows(status: DiagnosticsStatus | undefined) {
   return [
-    { id: "loginom", ok: status?.loginom === "ready", tab: "loginom" },
+    { id: "loginom", ok: status?.loginom === "starting" ? null : status?.loginom === "ready", tab: "loginom" },
     { id: "model", ok: status?.model?.available === true, tab: "models" },
     { id: "help", ok: status?.help === true, tab: "about" },
     { id: "catalog", ok: status?.catalog === "unchecked" ? null : false, tab: "extensions" },

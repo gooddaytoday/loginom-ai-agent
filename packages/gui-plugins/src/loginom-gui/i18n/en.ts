@@ -77,6 +77,7 @@ export default {
   "diagnostics.online": "Internet mode.",
   "diagnostics.device": "This computer only.",
   "diagnostics.serviceReady": "The service is responding.",
+  "diagnostics.serviceStarting": "The service is starting",
   "diagnostics.serviceHint": "The service is not responding. Check the connection or restart the app.",
   "diagnostics.journalHint": "The report does not include the log. Ask your administrator about the log.",
   "diagnostics.check": "Check everything",
