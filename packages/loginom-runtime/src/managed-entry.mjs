@@ -432,11 +432,12 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
+      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
         throw Error("LOGINOM_REQUEST_INVALID")
-      if (["save-version", "discard"].includes(action) &&
+      if (["save-version", "check-save", "discard"].includes(action) &&
           (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)))
         throw Error("LOGINOM_REQUEST_INVALID")
+      if (action === "check-save" && typeof input.copyPath !== "string") throw Error("LOGINOM_REQUEST_INVALID")
       if (action === "replace-original" && typeof input.sourcePath !== "string") throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller) throw Error("LOGINOM_CALL_BUSY")
       const controller = new AbortController()

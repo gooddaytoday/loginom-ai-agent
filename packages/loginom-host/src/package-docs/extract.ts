@@ -27,7 +27,8 @@ export function reviewGraph(bytes: Uint8Array) {
       if (!root || depth > 12) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
       for (const raw of items(child(root, "Nodes"))) {
-        const engine = child(child(raw, "Component"), "Engine")
+        const component = child(raw, "Component")
+        const engine = child(component, "Engine")
         const { guid, label, engine_type } = nodeIdentity(raw, engine)
         const position = child(raw, "Position")
         const x = Number(position?.getAttribute("Left") ?? 0)
@@ -38,6 +39,7 @@ export function reviewGraph(bytes: Uint8Array) {
         const settings = createHash("sha256")
           .update(Array.from(engine?.attributes ?? []).map(({ name, value }) => [name, value]).sort().flat().join("\0"))
           .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
+          .update(JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()))
           .digest("hex")
         nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings })
 

@@ -1,4 +1,4 @@
-import { replacementFingerprint, replacementSource } from '../../src/package-copy-source.mjs';
+import { readPackageCopyStatus, replacementFingerprint, replacementSource } from '../../src/package-copy-source.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
@@ -169,7 +169,21 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   async function run(action, input = {}, signal) {
     abortBeforeDispatch(signal);
-    const state = await reconcile(await read(), {action, input}, signal);
+    const journal = await read();
+    if (action === 'check-save') {
+      const {pending} = journal;
+      if (pending && (pending.action !== 'save-version' || pending.review !== input.revision ||
+          journal.copy?.path !== input.copyPath)) throw stale();
+      const settled = await reconcile(journal, {action:'save-version', input}, signal);
+      const status = await readPackageCopyStatus(file, input);
+      if (status.kind === 'saved') {
+        if (await storage.digest(status.path) !== settled.versions[status.path]?.hash) throw stale();
+        return status;
+      }
+      if (status.kind === 'draft') return status;
+      throw stale();
+    }
+    const state = await reconcile(journal, {action, input}, signal);
     const copy = state.copy;
     if (action === 'discard' && copy?.discarded) {
       if (input.revision && copy.discardedReview !== input.revision) throw stale();

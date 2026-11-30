@@ -3,12 +3,13 @@ import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
 
-async function packageFile(nodes: string, output: string) {
+async function packageFile(nodes: string, output?: string) {
   const zip = new ZipWriter(new Uint8ArrayWriter())
+  const links = output ? `<Links><Item><SourcePort NodeGuid="import" PortGuid="${output}"/><TargetPort NodeGuid="filter" PortGuid="in"/></Item></Links>` : ""
   await zip.add(
     "Unit_0/Unit.xml",
     new TextReader(
-      `<Unit><WorkFlow><Nodes>${nodes}</Nodes><Links><Item><SourcePort NodeGuid="import" PortGuid="${output}"/><TargetPort NodeGuid="filter" PortGuid="in"/></Item></Links></WorkFlow></Unit>`,
+      `<Unit><WorkFlow><Nodes>${nodes}</Nodes>${links}</WorkFlow></Unit>`,
     ),
     { useWebWorkers: false },
   )
@@ -110,4 +111,35 @@ test("publishes the review for the pair of archives that exceeded the MCP respon
   expect(reply.metadata?.loginomPackageChanges).toMatchObject({ revision })
   expect(diff?.edits.length).toBeGreaterThan(50)
   expect(Buffer.byteLength(JSON.stringify(reply.metadata))).toBeLessThan(32 * 1024)
+})
+
+const reviewTarget = { originalPath: "/user/original.lgp", copyPath: "/user/agent/copy.lgp", revision: "c".repeat(64) }
+
+test("publishes a settings change when only the export variable binding differs", async () => {
+  const file = (name: string) => packageFile(
+    `<Item Guid="export" DisplayName="Выгрузка"><Component><Engine FileName="fixed.csv"/><PropBinder><PropertyBindSavers><Item PropertyPath="FileName" VariableName="${name}"/></PropertyBindSavers></PropBinder></Component></Item>`,
+  )
+  const [original, copy] = await Promise.all([file("privatePathA"), file("privatePathB")])
+  const diff = await projectPackageReview({ ...reviewTarget, original, copy })
+
+  expect(diff?.edits).toEqual([{ kind: "node_configured", guid: "export", label: "Выгрузка" }])
+  expect(JSON.stringify(diff)).not.toContain("privatePath")
+})
+
+test.each([100, 150])("keeps the review and full counters for %i renames within the payload limit", async (count) => {
+  const file = (label: string) => packageFile(Array.from({ length: count }, (_, index) =>
+    `<Item Guid="node-${index}" DisplayName="${label.repeat(110)} ${index}"/>`,
+  ).join(""))
+  const [original, copy] = await Promise.all([file("a"), file("b")])
+  const diff = await projectPackageReview({ ...reviewTarget, original, copy })
+  expect(diff).toMatchObject(reviewTarget)
+  expect(diff?.edits.length).toBeGreaterThan(0)
+  expect(Buffer.byteLength(JSON.stringify(diff?.edits))).toBeLessThanOrEqual(32 * 1024)
+  if (count === 100) {
+    expect(diff?.edits).toHaveLength(count)
+    expect(diff?.summary).toBeUndefined()
+  } else {
+    expect(diff?.edits.length).toBeLessThan(count)
+    expect(diff?.summary).toEqual({ added: 0, changed: count, removed: 0 })
+  }
 })

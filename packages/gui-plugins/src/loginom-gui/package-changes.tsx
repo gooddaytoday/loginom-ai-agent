@@ -1,13 +1,15 @@
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import { nodeCounts, nodeRows } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
 import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
-import { comparisonRows, nodeRows, type PackageChanges } from "./package-changes-data"
+import { comparisonRows, type PackageChanges } from "./package-changes-data"
 import {
   decodeEmpty,
   decodeReplaced,
   decodeRestored,
+  decodeSaveCheck,
   decodeSaved,
   decodeStatus,
   packageCopy,
@@ -36,9 +38,9 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       })
       if (controller.signal.aborted) return
       const known = decodeStatus(reply)
-      const loaded: Outcome = known.kind === "saved" || known.kind === "replaced" || known.kind === "restored"
-        ? known
-        : { kind: known.kind === "pending" ? known.action === "discard" ? "pendingDiscard" : "unavailable" : known.kind }
+      const loaded: Outcome = known.kind !== "pending" ? known
+        : { kind: known.action === "discard" ? "pendingDiscard"
+          : known.action === "save-version" ? "pendingSave" : "unavailable" }
       send({ kind: "loaded", outcome: loaded })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
@@ -47,6 +49,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     }
   })
   const rows = createMemo(() => nodeRows(card().edits))
+  const counts = createMemo(() => card().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => comparisonRows(card().comparison))
   const outcome = () => state().outcome
   const saved = () => {
@@ -59,8 +62,9 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   }
   const [opening, setOpening] = createSignal(false)
   const [openFailed, setOpenFailed] = createSignal(false)
-  const disabled = () =>
-    !session() || loading() || opening() || state().kind === "working" || failure() === "stale" || failure() === "unconfirmed"
+  const disabled = (action?: Action) =>
+    !session() || loading() || opening() || state().kind === "working" || failure() === "stale" ||
+    (failure() === "unconfirmed" && action !== "checkSave")
 
   async function openPackage(path: string) {
     const current = session()
@@ -82,7 +86,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
 
   async function act(action: Action) {
     const current = session()
-    if (!current || disabled()) return
+    if (!current || disabled(action)) return
     const before = state()
     const working = transition(before, { kind: "start", action })
     if (working.kind !== "working" || working === before) return
@@ -106,28 +110,29 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       const revision = card().revision
       const mutatesCopy = action === "save" || (action === "replace" && working.outcome.kind === "draft") ||
         (action === "discard" && working.outcome.kind !== "pendingDiscard")
-      const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
-      const boundary = latest.data.findIndex((message) => message.type === "user")
-      const last = latest.data
-        .slice(0, boundary < 0 ? undefined : boundary)
-        .find(
-          (message) =>
-            message.type === "assistant" &&
-            message.content.some(
-              (part) =>
-                part.type === "tool" &&
-                part.state.status === "completed" &&
-                Boolean(part.state.metadata?.loginomPackageChanges),
-            ),
-        )
+      let outdated = false
+      if (mutatesCopy) {
+        const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
+        const boundary = latest.data.findIndex((message) => message.type === "user")
+        const last = latest.data
+          .slice(0, boundary < 0 ? undefined : boundary)
+          .find(
+            (message) =>
+              message.type === "assistant" &&
+              message.content.some(
+                (part) =>
+                  part.type === "tool" &&
+                  part.state.status === "completed" &&
+                  Boolean(part.state.metadata?.loginomPackageChanges),
+              ),
+          )
+        outdated = current.server.data.session.status(sessionID) === "running" ||
+          last?.type !== "assistant" || last.id !== card().turnID || last.time.completed === undefined
+      }
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
-        (mutatesCopy &&
-          (current.server.data.session.status(sessionID) === "running" ||
-            last?.type !== "assistant" ||
-            last.id !== card().turnID ||
-            last.time.completed === undefined))
+        outdated
       ) {
         send({ kind: "failure", failure: "stale" })
         return
@@ -139,6 +144,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         switch (action) {
           case "save":
             return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision }, options)) }
+          case "checkSave":
+            return decodeSaveCheck(await rpc["check-save"]({ sessionID, revision, copyPath: card().copyPath }, options))
           case "undo":
             if (working.outcome.kind !== "saved") return working.outcome
             decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
@@ -192,6 +199,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         return ctx.t(loading() ? "changes.loading" : "changes.unavailable")
       case "pendingDiscard":
         return ctx.t("changes.pendingDiscard")
+      case "pendingSave":
+        return ctx.t("changes.pendingSave")
     }
   }
   const viewedPackage = () => {
@@ -220,12 +229,12 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                 { kind: "added", sign: "+", color: "text-text-diff-add-base" },
                 { kind: "changed", sign: "~", color: "text-text-strong" },
                 { kind: "removed", sign: "−", color: "text-text-diff-delete-base" },
-              ]}
+              ] satisfies readonly { kind: keyof ReturnType<typeof nodeCounts>; sign: string; color: string }[]}
             >
               {(counter) => (
                 <li class={counter.color}>
                   {counter.sign}
-                  {rows().filter((row) => row.kind === counter.kind).length} {ctx.t(`changes.${counter.kind}`)}
+                  {counts()[counter.kind]} {ctx.t(`changes.${counter.kind}`)}
                 </li>
               )}
             </For>
@@ -265,6 +274,9 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             )}
           </For>
         </ul>
+        <Show when={card().summary}>
+          <p class="text-text-weak">{ctx.t("changes.partialDetails")}</p>
+        </Show>
         <Show when={comparison()}>
           {(values) => (
             <p class="text-text-weak">
@@ -295,6 +307,11 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                 {ctx.t("changes.save")}
               </Button>
             </Match>
+            <Match when={outcome().kind === "pendingSave"}>
+              <Button size="small" variant="contrast" disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
+                {ctx.t("changes.checkSave")}
+              </Button>
+            </Match>
             <Match when={outcome().kind === "saved"}>
               <Button
                 size="small"
@@ -312,7 +329,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
               </Button>
             )}
           </Show>
-          <Show when={outcome().kind !== "saved" && outcome().kind !== "pendingDiscard"}>
+          <Show when={outcome().kind !== "saved" && outcome().kind !== "pendingDiscard" && outcome().kind !== "pendingSave"}>
             <Button
               size="small"
               disabled={!session() || opening() || state().kind === "working"}

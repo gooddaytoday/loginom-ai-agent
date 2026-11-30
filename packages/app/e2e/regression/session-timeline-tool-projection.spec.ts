@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
-import { setupPackageChanges } from "../utils/loginom-package-changes"
+import { finalMessageID, finalPartID, setupPackageChanges } from "../utils/loginom-package-changes"
 import { assistantMessage, partUpdated, setupTimeline, textPart, toolPart, userMessage } from "../utils/timeline"
 
 test("keeps shell and question failures in their Used group", async ({ page }) => {
@@ -147,7 +147,8 @@ test("confirms replacement on a narrow screen and restores the previous version"
   })
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
   await expect(replace).toBeEnabled()
-  await card.scrollIntoViewIfNeeded()
+  await page.getByText("Внёс изменения в копию пакета.", { exact: true })
+    .evaluate((reply) => reply.scrollIntoView({ block: "start" }))
   await page.screenshot({ path: testInfo.outputPath("package-changes-390.png"), animations: "disabled" })
   const opened = page.context().waitForEvent("page")
   await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
@@ -172,6 +173,58 @@ test("confirms replacement on a narrow screen and restores the previous version"
   expect(calls).toEqual([
     { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
     { method: "restore-previous", input: { sessionID, backupPath: backup } },
+  ])
+})
+
+test("checks an interrupted save after reloading and opens the confirmed version", async ({ page }) => {
+  const { card, calls, copy, revision, sessionID, version } = await setupPackageChanges(page, { interrupted: true })
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
+  await page.reload()
+  await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
+  await card.getByRole("button", { name: "Проверить сохранение" }).click()
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
+  await card.getByRole("button", { name: "Открыть", exact: true }).click()
+  await expect.poll(() => calls).toEqual([
+    { method: "save-version", input: { sessionID, revision } },
+    { method: "check-save", input: { sessionID, revision, copyPath: copy } },
+    { method: "open", input: { sessionID, path: version } },
+  ])
+})
+
+for (const newTimeline of [false, true]) {
+  test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
+    const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
+    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+    const backgroundCard = page.getByRole("region", { name: "Изменения пакета", includeHidden: true })
+    await expect(dialog).toBeVisible()
+    await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    await timeline.send(partUpdated({ ...textPart(finalPartID, "Сценарий продаж обновлён."), messageID: finalMessageID }))
+    await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
+    await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
+    await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
+    expect(statusReads()).toBe(1)
+    expect(calls).toEqual([
+      { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+    ])
+  })
+}
+
+test("keeps the full counters and actions when the diff has partial details", async ({ page }) => {
+  const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, { truncated: true })
+  await expect(card.getByRole("list", { name: "Счётчики изменений" })).toContainText("~148 изменено")
+  await expect(card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")).toHaveCount(5)
+  await expect(card.getByText("Показана часть деталей. Счётчики учитывают все изменения.")).toBeVisible()
+  await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
+  await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  expect(calls).toEqual([
+    { method: "open", input: { sessionID, path: copy } },
+    { method: "save-version", input: { sessionID, revision } },
   ])
 })
 

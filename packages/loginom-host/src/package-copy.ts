@@ -12,6 +12,7 @@ export const CopyStatusRequest = Schema.Struct({ sessionID: SessionID, ...CopyCa
 
 export const CopyRequest = Schema.Union([
   Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), revision: CopyRevision }),
+  Schema.Struct({ action: Schema.Literal("check-save"), ...CopyCard.fields }),
   Schema.Struct({ action: Schema.Literal("open"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("undo-save"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), ...ReplacementSelection }),
@@ -46,10 +47,12 @@ export const CopyVersion = Schema.Struct({
 })
 export const CopyReplacement = Schema.Struct({ path: PackagePath, backupPath: PackagePath })
 export const CopyRestore = Schema.Struct({ path: PackagePath })
+const SavedVersion = Schema.Struct({ kind: Schema.Literal("saved"), ...CopyVersion.fields })
+export const CopySaveCheck = Schema.Union([Schema.Struct({ kind: Schema.Literal("draft") }), SavedVersion])
 export const CopyStatus = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["draft", "discarded", "stale", "unavailable"]) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literals(["discard", "save-version", "undo-save", "replace-original", "restore-previous"]) }),
-  Schema.Struct({ kind: Schema.Literal("saved"), ...CopyVersion.fields }),
+  SavedVersion,
   Schema.Struct({ kind: Schema.Literal("replaced"), ...CopyReplacement.fields }),
   Schema.Struct({ kind: Schema.Literal("restored"), ...CopyRestore.fields }),
 ])

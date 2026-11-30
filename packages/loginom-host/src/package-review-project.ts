@@ -1,7 +1,7 @@
 import { posix } from "node:path"
 import { PackagePath } from "./package-access"
 import { CopyRevision } from "./package-copy"
-import { PackageReview, PackageRun } from "./package-review"
+import { nodeCounts, nodeRows, PackageReview, PackageRun } from "./package-review"
 import { Option, Schema } from "effect"
 
 const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil((2 * 1024 * 1024) / 3) * 4))
@@ -70,13 +70,21 @@ export async function projectPackageReview(value: unknown) {
     }
   }
 
-  if (!edits.length || Buffer.byteLength(JSON.stringify(edits), "utf8") > 32 * 1024) return
+  if (!edits.length) return
+  let bytes = 2
+  const details: typeof edits = []
+  for (const edit of edits) {
+    bytes += Buffer.byteLength(JSON.stringify(edit)) + (details.length ? 1 : 0)
+    if (bytes > 32 * 1024) break
+    details.push(edit)
+  }
   return {
     packageName: posix.basename(data.originalPath),
     copyPath: data.copyPath,
     originalPath: data.originalPath,
     revision: data.revision,
-    edits,
+    edits: details,
+    ...(details.length < edits.length ? { summary: nodeCounts(nodeRows(edits)) } : {}),
     ...(data.comparison ? { comparison: data.comparison } : {}),
   }
 }

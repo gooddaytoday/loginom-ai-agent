@@ -18,6 +18,8 @@ const backup = "/analyst/Продажи — до правки.lgp"
 const revision = "9".repeat(64)
 const savedFingerprint = "a".repeat(64)
 const schemaUrl = "https://loginom.example/agent-copy/schema"
+export const finalMessageID = "msg_loginom_final"
+export const finalPartID = "prt_loginom_final"
 
 const evidence = (executionId: string, rowCount: number) => ({
   run: { kind: "executed", scope: "workspace", executionId },
@@ -26,10 +28,20 @@ const evidence = (executionId: string, rowCount: number) => ({
 
 export async function setupPackageChanges(
   page: Page,
-  options: { width?: number; busy?: boolean; stale?: boolean; changed?: boolean; schema?: boolean } = {},
+  options: {
+    width?: number
+    busy?: boolean
+    stale?: boolean
+    changed?: boolean
+    schema?: boolean
+    interrupted?: boolean
+    truncated?: boolean
+    newTimeline?: boolean
+  } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
-  let outcome: { kind: string; path?: string; name?: string; backupPath?: string; fingerprint?: string } = { kind: "draft" }
+  let statusReads = 0
+  let outcome: { kind: string; action?: string; path?: string; name?: string; backupPath?: string; fingerprint?: string } = { kind: "draft" }
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
@@ -51,6 +63,7 @@ export async function setupPackageChanges(
               originalPath: original,
               revision,
               ...(options.schema ? { schemaUrl } : {}),
+              ...(options.truncated ? { summary: { added: 1, changed: 148, removed: 1 } } : {}),
               edits: [
                 { kind: "node_added", node: { guid: "missing", label: "Проверка пустых значений" } },
                 { kind: "node_removed", node: { guid: "old", label: "Промежуточная выгрузка" } },
@@ -76,22 +89,26 @@ export async function setupPackageChanges(
         },
       ),
     ]),
-    assistantMessage([textPart("prt_loginom_final", "Внёс изменения в копию пакета.")], {
-      id: "msg_loginom_final",
+    assistantMessage([textPart(finalPartID, "Внёс изменения в копию пакета.")], {
+      id: finalMessageID,
       created: 1700000003000,
     }),
     ...(options.stale ? [userMessage(undefined, { id: "msg_loginom_new_user", created: 1700000005000 })] : []),
   ]
 
   await page.context().route("https://loginom.example/**", (route) => route.fulfill({ body: "Пакет Loginom" }))
-  await setupTimeline(page, {
+  const timeline = await setupTimeline(page, {
     locale: "ru",
     viewport: { width: options.width ?? 1280, height: 900 },
+    settings: { newTimeline: options.newTimeline ?? false },
     messages,
     onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = body && typeof body === "object" && "input" in body ? body.input : undefined
-      if (method === "status") return { output: outcome }
+      if (method === "status") {
+        statusReads++
+        return { output: outcome }
+      }
       calls.push({ method, input })
       if (method === "replace-original" && options.busy)
         return new MockRpcError({
@@ -103,10 +120,14 @@ export async function setupPackageChanges(
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
       if (method === "open" && input && typeof input === "object" && "path" in input)
         return { output: { path: input.path } }
-      if (method === "save-version") {
+      if (method === "save-version" && options.interrupted) {
+        outcome = { kind: "pending", action: "save-version" }
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
+      if (method === "save-version" || method === "check-save") {
         const output = { path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint }
         outcome = { kind: "saved", ...output }
-        return { output }
+        return { output: method === "check-save" ? outcome : output }
       }
       if (method === "replace-original") {
         const output = { path: original, backupPath: backup }
@@ -127,6 +148,8 @@ export async function setupPackageChanges(
   return {
     card: page.getByRole("region", { name: "Изменения пакета" }),
     calls,
+    statusReads: () => statusReads,
+    timeline,
     sessionID,
     version,
     backup,

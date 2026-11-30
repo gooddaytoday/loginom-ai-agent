@@ -7,8 +7,9 @@ export type Outcome =
   | { kind: "stale" }
   | { kind: "unavailable" }
   | { kind: "pendingDiscard" }
+  | { kind: "pendingSave" }
 
-export type Action = "save" | "undo" | "replace" | "restore" | "discard"
+export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
 export type State =
   | { kind: "ready"; outcome: Outcome; failure?: Failure }
@@ -26,11 +27,13 @@ export const initial: State = { kind: "ready", outcome: { kind: "unavailable" } 
 export function transition(state: State, event: Event): State {
   if (event.kind === "loaded") return { kind: "ready", outcome: event.outcome }
   if (event.kind === "start") {
-    if (state.kind !== "ready" || state.failure === "stale" || state.failure === "unconfirmed") return state
+    if (state.kind !== "ready" || state.failure === "stale" ||
+        (state.failure === "unconfirmed" && event.action !== "checkSave")) return state
     const outcome = state.outcome.kind
     const allowed =
       (outcome === "draft" && ["save", "replace", "discard"].includes(event.action)) ||
       (outcome === "saved" && ["undo", "replace"].includes(event.action)) ||
+      (outcome === "pendingSave" && event.action === "checkSave") ||
       (outcome === "pendingDiscard" && event.action === "discard") ||
       (outcome === "replaced" && event.action === "restore")
     return allowed ? { kind: "working", outcome: state.outcome, action: event.action } : state

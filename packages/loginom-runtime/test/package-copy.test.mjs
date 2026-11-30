@@ -332,6 +332,55 @@ test('lost response after publish is reconciled from storage and never dispatche
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
 });
 
+test('checking an interrupted reviewed save confirms the existing version without publishing again', async t => {
+  const {files, native, runtime, server, events, review, status, storage, copy} = await fixture(t);
+  const {revision} = await review();
+  const move = native.MoveFile.bind(native);
+  const digest = storage.digest;
+  native.MoveFile = (source, target, ...options) => {
+    const result = move(source, target, ...options);
+    if (target === firstVersion) {
+      storage.digest = async () => { throw Error('lost connection after publication'); };
+      throw Error('lost MoveFile reply');
+    }
+    return result;
+  };
+  await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
+  assert.equal(files.get(firstVersion), edited);
+  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version'});
+
+  storage.digest = digest;
+  const reopened = runtime();
+  const input = {revision, copyPath:copy};
+  await assert.rejects(reopened.execute('check-save', {...input, revision:'3'.repeat(64)}), {code:'copy_changed'});
+  const saved = await reopened.execute('check-save', input);
+  assert.equal(saved.kind, 'saved');
+  assert.equal(saved.path, firstVersion);
+  assert.match(saved.fingerprint, /^[a-f0-9]{64}$/);
+  assert.deepEqual(await status(revision), saved);
+  assert.deepEqual(await reopened.execute('check-save', input), saved);
+  assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
+  assert.equal(files.size, 3);
+});
+
+test('checking an interrupted save clears its staged file and creates no public version', async t => {
+  const {files, native, runtime, server, review, status, copy} = await fixture(t);
+  const {revision} = await review();
+  const move = native.MoveFile.bind(native);
+  native.MoveFile = (source, target, ...options) => {
+    if (target === firstVersion) throw Error('lost connection before publication');
+    return move(source, target, ...options);
+  };
+  await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
+  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version'});
+  assert.equal([...files.keys()].filter(path => path.endsWith('.part')).length, 1);
+
+  assert.deepEqual(await runtime().execute('check-save', {revision, copyPath:copy}), {kind:'draft'});
+  assert.deepEqual(await status(revision), {kind:'draft'});
+  assert.equal(files.has(firstVersion), false);
+  assert.equal(files.size, 2);
+});
+
 test('a known storage denial has no effect and a later authorized save can proceed', async t => {
   const {files, native, runtime, server} = await fixture(t);
   const copy = native.CopyFile.bind(native);
