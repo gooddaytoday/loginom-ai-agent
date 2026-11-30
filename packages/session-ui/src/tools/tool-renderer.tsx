@@ -453,7 +453,8 @@ export function CurrentContextToolGroup(props: {
 
           return [
             part.type === "tool"
-              ? (toolRenderers?.find(part.name)?.title ?? toolTitle(part, i18n))
+              ? (toolRenderers?.find(part.name, part.state.status, currentToolMetadata(part))?.title ??
+                toolTitle(part, i18n))
               : i18n.t("ui.tool.shell"),
           ]
         }),
@@ -1141,6 +1142,7 @@ function currentContextToolTrigger(tool: SessionMessageAssistantTool, i18n: Retu
 // SAFETY: tool input and metadata are open per-tool records. GenericTool shows arbitrary input keys, and
 // renderers decode the fields they read with `toolInput` and `toolMetadata`.
 export interface ToolProps {
+  id?: string
   // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see SAFETY above
   input: Record<string, unknown>
   error?: string
@@ -1191,15 +1193,15 @@ export const ToolRegistry = {
 }
 
 export function useToolDisplayRenderer(
-  name: () => string,
+  props: Pick<ToolProps, "tool" | "status" | "metadata">,
   fallback: (title: string) => JSX.Element,
   native?: (name: string) => ToolComponent | undefined,
 ) {
   const renderers = useData().toolRenderers
-  const item = createMemo(() => renderers?.find(name()))
+  const item = createMemo(() => renderers?.find(props.tool, props.status, props.metadata))
 
   const render = createMemo(() => {
-    const tool = name()
+    const tool = props.tool
     const contribution = item()
 
     return (
@@ -1211,7 +1213,12 @@ export function useToolDisplayRenderer(
     )
   })
 
-  return { render, title: () => item()?.title }
+  return {
+    render,
+    title: () => item()?.title,
+    standardError: (metadata: ToolProps["metadata"], error: string | undefined) =>
+      error && item()?.handlesFailure?.(metadata ?? {}) !== true ? error : undefined,
+  }
 }
 
 export function FileTool(props: ToolProps & { title: string; count: number; children?: JSX.Element }) {
@@ -1401,7 +1408,7 @@ export function ToolDisplay(
   const stopped = createMemo(() => stoppedShell({ ...props, metadata: toolMetadata(props.metadata) }))
 
   const renderer = useToolDisplayRenderer(
-    () => props.tool,
+    props,
     (title) => (
       <ToolErrorCard
         tool={props.tool}
@@ -1429,7 +1436,7 @@ export function ToolDisplay(
               </>
             )}
           </Match>
-          <Match when={error()}>
+          <Match when={renderer.standardError(props.metadata, error())}>
             {(error) => {
               const cleaned = error().replace("Error: ", "")
 

@@ -9,6 +9,7 @@ import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { recordLocalDiagnostics } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
 import type { WindowBounds } from "./browser-window"
+import type { UploadInput } from "./package-upload"
 
 export type Launch = {
   node: string
@@ -23,6 +24,7 @@ export type Launch = {
   validation?: boolean
   packageFolder?: string
   packageQuery?: string
+  packageUpload?: UploadInput
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -181,7 +183,7 @@ export async function supervise(input: Launch, signal?: AbortSignal) {
   const ready = runtime.ready
   if (
     input.packageFolder !== undefined
-      ? !("listings" in ready)
+      ? !((input.packageUpload ? "uploaded" : "listings") in ready)
       : input.validation
         ? !("checked" in ready) || ready.checked !== true
         : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat

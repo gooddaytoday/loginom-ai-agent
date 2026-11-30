@@ -3,7 +3,7 @@ import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gu
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { createSignal, onCleanup, Show } from "solid-js"
 import type definition from "../index"
 import { WriteOutcomeRpc } from "./contracts"
 import {
@@ -33,14 +33,13 @@ export default function Block(props: {
   const lifetime = new AbortController()
   const checked = () => checkedOperation(props.failure, props.state)
   const applied = () => checked()?.kind === "applied"
-  const resolved = createMemo(() => props.retry?.status === "completed" || applied())
   const waiting = () => pending(props.state, props.retry)
   let refresh = () => {}
 
   const statusClient = () => {
     const server = props.session.server
 
-    if (props.active && !props.busy && !resolved() && server.connected) return server.client
+    if (props.active && !props.busy && !applied() && server.connected) return server.client
   }
 
   createKeyed(
@@ -178,7 +177,7 @@ export default function Block(props: {
   const copy = async () => {
     const failure = props.failure
     const code = failure.kind === "read" ? "LOGINOM_READ_FAILED" : "LOGINOM_WRITE_OUTCOME_CHECK_REQUIRED"
-    const text = ctx.t(failure.kind === "read" ? "failure.read" : "failure.write")
+    const text = ctx.t(failure.kind === "read" ? "failure.readTwice" : "failure.write")
 
     const ok = await ctx.system.copy(`${code}: ${text}`).then(
       () => true,
@@ -203,10 +202,7 @@ export default function Block(props: {
   }
 
   return (
-    <Show
-      when={props.retry?.status !== "completed" && (!props.busy || waiting() || props.retry !== undefined)}
-      fallback={props.retry?.status === "completed" ? <p role="status">{ctx.t("failure.retried")}</p> : undefined}
-    >
+    <Show when={!props.busy || waiting() || props.retry !== undefined}>
       <section
         class="flex flex-col gap-2 rounded-lg border border-v2-border-border-muted p-4 text-13-regular text-v2-text-text-base"
         role="status"
@@ -220,7 +216,7 @@ export default function Block(props: {
           {ctx.t(applied() ? "failure.appliedTitle" : pendingCheck() ? "failure.checkTitle" : "failure.title")}
         </h2>
         <Show when={props.failure.kind === "read"}>
-          <p>{ctx.t("failure.read")}</p>
+          <p>{ctx.t("failure.readTwice")}</p>
         </Show>
         <Show when={props.failure.kind === "write"}>
           <p>

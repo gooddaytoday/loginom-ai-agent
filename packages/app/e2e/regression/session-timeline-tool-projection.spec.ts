@@ -5,6 +5,8 @@ import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import {
   assistantMessage,
+  inboxDelivered,
+  inboxEnqueued,
   partUpdated,
   sessionID,
   setupTimeline,
@@ -12,6 +14,7 @@ import {
   textPart,
   toolPart,
   userMessage,
+  userText,
 } from "../utils/timeline"
 
 test("keeps shell and question failures in their Used group", async ({ page }) => {
@@ -171,7 +174,8 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   let retries = 0
   let retryID: string | undefined
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
-  await setupTimeline(page, {
+
+  const timeline = await setupTimeline(page, {
     locale: "ru",
     viewport: { width: 1280, height: 860 },
     tabs: [sessionID],
@@ -277,8 +281,181 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   history[history.length - 1] = result(running, "existing", completed)
   await page.reload()
   await expect(succeeded).toBeVisible()
+  const receiptRow = page.locator('[data-timeline-part-id="prt_loginom_read_poll"]')
+  await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
   await expect(block).toHaveCount(0)
   await expect(attention).toHaveCount(0)
+
+  const followUp = "Следующее сообщение после повтора"
+  const followUpID = "msg_loginom_follow_up"
+  history.push(userMessage([userText(followUp)], { id: followUpID, created: 1700000007000 }))
+  await timeline.send([
+    inboxEnqueued({
+      sessionID,
+      inboxID: followUpID,
+      item: { type: "user", delivery: "queue", payload: { text: followUp } },
+    }),
+    inboxDelivered({ sessionID, inboxID: followUpID }),
+  ])
+  await expect(page.getByText(followUp, { exact: true })).toBeVisible()
+  await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByText(followUp, { exact: true })).toBeVisible()
+  await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
+  await expect(succeeded).toHaveCount(1)
+})
+
+for (const count of [1, 2]) {
+  test(`Loginom: unknown Execute needs a check after ${count} failure(s)`, async ({ page }) => {
+    const operationId = "execute-unknown"
+
+    const loginom = Schema.decodeUnknownSync(Schema.MutableJson)(
+      decodeLoginomMetadata(undefined, undefined, {
+        v: 1,
+        operationId,
+        state: "settled",
+        step: {
+          outcome: "check_required",
+          reason: "unknown_write",
+          retryAvailable: false,
+          persistence: "unknown",
+          save: null,
+        },
+      }),
+    )
+
+    let checks = 0
+    await setupTimeline(page, {
+      locale: "ru",
+      messages: [
+        userMessage(),
+        assistantMessage(
+          Array.from({ length: count }, (_, attempt) =>
+            toolPart(
+              `prt_exec_${attempt}`,
+              readTool,
+              "error",
+              { execution: "execute", source_operation_id: "configured-node", operation_id: operationId },
+              { metadata: { loginom } },
+            ),
+          ),
+        ),
+      ],
+      onRpc({ rpcID, method, body }) {
+        if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+
+        if (rpcID !== "loginom.write-outcome" || method !== "check") return
+
+        expect(body).toMatchObject({ input: { sessionID, operationId } })
+        checks++
+
+        return { output: { status: "unknown", operationId } }
+      },
+    })
+
+    await expect(page.getByText("Loginom отвечает.")).toBeVisible()
+    const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
+    const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+    await expect(check).toBeEnabled()
+    await expect(retry).toBeDisabled()
+    await check.click()
+    await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
+    await expect(retry).toBeDisabled()
+    expect(checks).toBe(1)
+  })
+}
+
+test("Loginom: counts distinct terminal failures of the same asynchronous read", async ({ page }) => {
+  const args = { execution: "existing", source_operation_id: "configured-node" }
+  const node = { guid: "source-guid", label: "Импорт", type: "imports.text" }
+
+  const projected = (operationId: string, state: "running" | "settled") =>
+    Schema.decodeUnknownSync(Schema.MutableJson)(
+      decodeLoginomMetadata({
+        v: 1,
+        operationId,
+        state,
+        kind: "read",
+        phase: "read",
+        node,
+        status: state === "settled" ? "FAILED" : undefined,
+      }),
+    )
+
+  const start = (operationId: string) =>
+    toolPart(
+      `prt_start_${operationId}`,
+      readTool,
+      "completed",
+      { ...args, operation_id: operationId },
+      {
+        metadata: { loginom: projected(operationId, "running"), loginomPending: true },
+      },
+    )
+
+  const poll = (partID: string, operationId: string) =>
+    toolPart(
+      partID,
+      "loginom_dock_node_wait",
+      "error",
+      { operation_id: operationId },
+      {
+        metadata: { loginom: projected(operationId, "settled") },
+      },
+    )
+
+  const history: SessionMessageInfo[] = [
+    userMessage(),
+    assistantMessage([
+      start("read-1"),
+      poll("prt_poll_first", "read-1"),
+      start("read-2"),
+      poll("prt_late_first", "read-1"),
+    ]),
+  ]
+
+  await setupTimeline(page, {
+    locale: "ru",
+    tabs: [sessionID],
+    pageMessages: () => ({ items: history }),
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+  })
+
+  const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+
+  const attention = page
+    .locator("[data-titlebar-tab]:visible")
+    .getByRole("img", { name: "Шаг Loginom требует внимания" })
+
+  await expect(retry).toHaveCount(0)
+  await expect(attention).toHaveCount(0)
+
+  history[1] = assistantMessage([
+    start("read-1"),
+    poll("prt_poll_first", "read-1"),
+    start("read-2"),
+    poll("prt_poll_second", "read-2"),
+  ])
+  await page.reload()
+  await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
+  await expect(retry).toBeEnabled()
+  await expect(attention).toBeVisible()
+})
+
+test("Loginom: error text without a valid operation does not offer write recovery", async ({ page }) => {
+  await setupTimeline(page, {
+    locale: "ru",
+    tabs: [sessionID],
+    messages: [
+      userMessage(),
+      assistantMessage([toolPart("prt_uncertain_text", writeTool, "error", {}, { error: "LOGINOM_CALL_UNCERTAIN" })]),
+    ],
+  })
+
+  await expect(page.getByRole("heading", { name: "Нужно проверить состояние", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("img", { name: "Шаг Loginom требует внимания" })).toHaveCount(0)
 })
 
 for (const request of ["check", "retry"] as const) {
@@ -295,7 +472,7 @@ for (const request of ["check", "retry"] as const) {
           metadata: {
             loginom: {
               v: 1,
-              operationId: "interrupted-step",
+              operationId: id === "prt_first" ? "first-attempt" : "interrupted-step",
               state: "settled",
               ...(request === "check" ? { status: "AMBIGUOUS" } : { kind: "read", status: "FAILED" }),
             },
@@ -348,6 +525,7 @@ for (const request of ["check", "retry"] as const) {
     const tab = page.locator("[data-titlebar-tab]:visible").filter({ hasText: "Timeline visual stability" })
 
     try {
+      await expect(button).toBeEnabled()
       await button.click()
       await received.promise
       await expect(

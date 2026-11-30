@@ -42,7 +42,7 @@ export function TargetSessionRouteContent() {
   const data = useData()
   const server = useServer()
   const tabs = useTabs()
-  const toolRenderers = createToolRenderers()
+  const toolRenderers = createToolRenderers(() => (params.id ? `${server.key}\n${params.id}` : undefined))
 
   const resolution = createSessionResolution(
     () => params.id,

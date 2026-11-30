@@ -1,20 +1,36 @@
-import type { Plugin } from "@opencode/plugin/gui"
+import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, onIdle } from "@opencode/plugin/gui/builtin"
 import { createMemo, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import type definition from "../index"
-import { checkedOperation, recovery, pending, type State } from "./machine"
+import { checkedOperation, currentRecovery, recoveryHistory, pending, type State } from "./machine"
 
-export const registerStepFailure: Plugin.Setup<typeof definition> = (ctx) => {
+export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const Block = lazy(() => import("./block"))
   const [outcomes, setOutcome] = createStore<{ [session: string]: { id: string; state: State } | undefined }>({})
+  const [histories, setHistory] = createStore<{ [session: string]: (() => ReadonlySet<string>) | undefined }>({})
 
   onCleanup(onIdle(() => void Block.preload()))
 
   ctx.add(BuiltinSlot, {
     at: "session.timeline.end",
     render(input) {
-      const current = createMemo(() => recovery(input.session.server.data.session.message.list(input.session.id)))
+      const history = createMemo(() =>
+        recoveryHistory(input.session.server.data.session.message.list(input.session.id)),
+      )
+
+      const current = () => history().current
+
+      createKeyed(
+        () => input.session.key,
+        (key) => {
+          const confirmed = () => history().confirmed
+          setHistory(key, () => confirmed)
+          onCleanup(() => {
+            if (histories[key] === confirmed) setHistory(key, undefined)
+          })
+        },
+      )
 
       return (
         <Show when={current()?.failure.id} keyed>
@@ -64,9 +80,9 @@ export const registerStepFailure: Plugin.Setup<typeof definition> = (ctx) => {
         const id = input.sessionID
 
         if (!server || !id) return false
-        const current = recovery(server.data.session.message.list(id))
+        const current = currentRecovery(server.data.session.message.list(id))
 
-        if (!current || current.retry?.status === "completed") return false
+        if (!current) return false
         const entry = outcomes[`${server.id}\n${id}`]
         const state = entry?.id === current.failure.id ? (entry.state ?? { kind: "idle" }) : { kind: "idle" as const }
 
@@ -88,4 +104,6 @@ export const registerStepFailure: Plugin.Setup<typeof definition> = (ctx) => {
       )
     },
   })
+
+  return (sessionKey: string, id: string) => histories[sessionKey]?.().has(id) === true
 }
