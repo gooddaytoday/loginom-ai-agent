@@ -35,7 +35,7 @@ export function packageDocs(
   files: Pick<Awaited<ReturnType<typeof localFiles>>, "ask" | "authorize">,
   location: string,
   resources: string | undefined,
-  wizard?: (sessionID: string) => { custom: boolean } | undefined,
+  wizard?: (sessionID: string) => Promise<{ custom: boolean } | undefined>,
 ): Info<typeof Parameters> {
   return {
     name: "package_docs_run",
@@ -47,7 +47,7 @@ export function packageDocs(
       if (call.signal.aborted) throw AppProcess.abortError(call.signal)
       const { canonicalPath: lgp } = await files.authorize(params.lgp, call)
       const directory = await realpath(location)
-      const action = wizard?.(call.sessionID)
+      const action = await wizard?.(call.sessionID)
       if (extname(lgp).toLowerCase() !== ".lgp") throw Error("PACKAGE_DOCS_LGP_REQUIRED")
       const stem = basename(lgp, extname(lgp))
       const work = join(

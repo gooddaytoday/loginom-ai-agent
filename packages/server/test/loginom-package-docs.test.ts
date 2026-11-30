@@ -17,6 +17,7 @@ import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { Skill } from "@opencode/schema/skill"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Fiber, Layer } from "effect"
@@ -443,6 +444,106 @@ describe("package_docs_run (B2.5c)", () => {
         const stopped = yield* Effect.promise(() => test.client.session.context({ sessionID: second.id }))
         expect(stopped.at(-1)).toMatchObject({ type: "idle", outcome: "interrupted" })
         expect(yield* Effect.promise(() => fs.readdir(prepared.directory))).not.toContain("demo — описание.pdf")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+  it.live(
+    "the documentation run belongs to its wizard prompt: a queued @package-docs prompt and a plain grant use none",
+    () =>
+      Effect.gen(function* () {
+        const home = (yield* tmpdirScoped("loginom-documentation-receipt-")).path
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = {
+              home: process.env.LOGINOM_AI_AGENT_TEST_HOME,
+              resources: process.env.LOGINOM_AI_AGENT_RESOURCES,
+            }
+            process.env.LOGINOM_AI_AGENT_TEST_HOME = home
+            process.env.LOGINOM_AI_AGENT_RESOURCES = resources
+            return previous
+          }),
+          (previous) =>
+            Effect.sync(() => {
+              if (previous.home === undefined) delete process.env.LOGINOM_AI_AGENT_TEST_HOME
+              else process.env.LOGINOM_AI_AGENT_TEST_HOME = previous.home
+              if (previous.resources === undefined) delete process.env.LOGINOM_AI_AGENT_RESOURCES
+              else process.env.LOGINOM_AI_AGENT_RESOURCES = previous.resources
+            }),
+        )
+        const test = yield* boot
+        const runner = test.client.rpc(Runner)
+        const origin = { location: { directory: test.dir } }
+        const prepared = yield* Effect.promise(() =>
+          runner.prepareDocumentation({ packagePath: fixture, runID: crypto.randomUUID() }, origin),
+        )
+        const location = { directory: prepared.directory }
+        yield* Effect.promise(() => waitForRunner(() => runner.ready({}, { location })))
+        // A missing package: the wizard's own prompt refuses it before the tool, any other prompt reaches the tool.
+        // Only settled calls count, so each result is final.
+        const other = { tool: "package_docs_run", input: { operation: "extract", lgp: "other.lgp" } }
+        const calls = (sessionID: string) =>
+          Effect.promise(() => test.client.session.context({ sessionID })).pipe(
+            Effect.map((messages) =>
+              messages
+                .flatMap((message) => (message.type === "assistant" ? message.content : []))
+                .filter(
+                  (part) =>
+                    part.type === "tool" &&
+                    part.name === "package_docs_run" &&
+                    (part.state.status === "completed" || part.state.status === "error"),
+                )
+                .map((part) => JSON.stringify(part)),
+            ),
+          )
+        const session = yield* Effect.promise(() =>
+          test.client.session.create({
+            title: "Документировать пакет",
+            agent: "build",
+            model: test.model,
+            location,
+            permissions: documentationPermissions(prepared.filename, ["md"]),
+          }),
+        )
+        const gate = yield* test.llm.gate()
+        yield* Effect.promise(() =>
+          runner.start(
+            {
+              sessionID: session.id,
+              profile: "package-docs",
+              documentationFile: prepared.filename,
+              customDocumentation: true,
+              text: script(other, { text: "wizard done" }),
+            },
+            { location },
+          ),
+        )
+        yield* gate.started
+        yield* test.sessions.prompt({
+          sessionID: Session.ID.make(session.id),
+          text: script(other, { text: "queued done" }),
+          skills: [{ id: Skill.ID.make("package-docs") }],
+          delivery: "queue",
+        })
+        yield* gate.release
+        const [wizardCall, queuedCall] = yield* until(() =>
+          calls(session.id).pipe(Effect.map((found) => (found.length === 2 ? found : undefined))),
+        )
+        expect(wizardCall).toContain("PACKAGE_DOCS_LGP_REQUIRED")
+        expect(queuedCall).not.toContain("PACKAGE_DOCS_LGP_REQUIRED")
+        expect(queuedCall).toContain("LOGINOM_FILE_NOT_FOUND")
+
+        // A wizard grant without a documentation run keeps the generator's own rules.
+        const plain = yield* Effect.promise(() =>
+          test.client.session.create({ title: "Без квитанции", agent: "build", model: test.model, location }),
+        )
+        yield* Effect.promise(() =>
+          runner.start({ sessionID: plain.id, profile: "package-docs", text: script(other, { text: "done" }) }, { location }),
+        )
+        const [plainCall] = yield* until(() =>
+          calls(plain.id).pipe(Effect.map((found) => (found.length === 1 ? found : undefined))),
+        )
+        expect(plainCall).not.toContain("PACKAGE_DOCS_LGP_REQUIRED")
+        expect(plainCall).toContain("LOGINOM_FILE_NOT_FOUND")
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

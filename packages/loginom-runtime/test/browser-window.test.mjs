@@ -75,6 +75,73 @@ test("explicit placement checks real CDP readback and Show does not reset a maxi
   assert.equal(bounds.left, -400)
 })
 
+const split = { x: 800, y: 0, width: 800, height: 900 }
+const splitBounds = { left: 800, top: 0, width: 800, height: 900 }
+const restoreBounds = { windowState: "normal" }
+
+function restoreFixture({ loseReply = false, loseReadback = false } = {}) {
+  let bounds = { windowState: "maximized", left: 0, top: 0, width: 1600, height: 900 }
+  const state = {}
+  const writes = []
+  const cdp = {
+    async send(method, payload) {
+      if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
+      if (method === "Browser.getWindowBounds") {
+        if (loseReadback) {
+          loseReadback = false
+          throw Error("readback lost")
+        }
+        return { bounds }
+      }
+      assert.equal(method, "Browser.setWindowBounds")
+      writes.push(payload.bounds)
+      if (payload.bounds.windowState === "normal") {
+        bounds = { windowState: "normal", left: 50, top: 100, width: 700, height: 600 }
+        if (loseReply) throw Error("restore reply lost")
+        return
+      }
+      bounds = { ...bounds, ...payload.bounds }
+    },
+    async detach() {},
+  }
+  const page = { isClosed: () => false, context: () => ({ async newCDPSession() { return cdp } }) }
+  return {
+    writes,
+    move: () => { bounds = { ...bounds, left: 200 } },
+    place: () => placeBrowserWindow(page, split, {
+      ...state,
+      onBaseline: observed => { state.baseline = observed },
+      onRestore: transition => { state.restoring = transition },
+      onAttempt: expected => { state.attempted = expected },
+    }),
+  }
+}
+
+test("a lost restore reply never overwrites a manual move between placement calls", async () => {
+  for (const loseReadback of [true, false]) {
+    const window = restoreFixture({ loseReply: true, loseReadback })
+    assert.equal(await window.place(), "layout-unavailable")
+    window.move()
+    const result = await window.place()
+    assert.deepEqual(window.writes, [restoreBounds])
+    assert.equal(result, "moved")
+  }
+})
+
+test("placement retries after a lost restore reply when the observed bounds are unchanged", async () => {
+  const window = restoreFixture({ loseReply: true })
+  assert.equal(await window.place(), "layout-unavailable")
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(window.writes, [restoreBounds, splitBounds])
+})
+
+test("placement retries when readback fails after Chromium acknowledges the restore", async () => {
+  const window = restoreFixture({ loseReadback: true })
+  assert.equal(await window.place(), "layout-unavailable")
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(window.writes, [restoreBounds, splitBounds])
+})
+
 test("cancelling a hung CDP placement requests detach without waiting for its reply", async () => {
   const shutdown = new AbortController()
   const commands = []

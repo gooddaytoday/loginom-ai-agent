@@ -1,10 +1,12 @@
 import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
-import { createLatest, usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import type { PackageInput } from "./contract"
 import { formats, type ChatAction } from "./documentation-run"
 import { documentationDriver } from "./documentation-driver"
 import { initial, view, type State } from "./documentation-machine"
 import type definition from "./index"
+import { loginomServer } from "./server"
 
 const steps = ["docs.parameters", "docs.access", "docs.execution", "docs.result"] as const
 
@@ -12,7 +14,7 @@ const stages = ["docs.prepare", "docs.extract", "docs.draft", "docs.save"] as co
 
 const contents = ["brief", "detailed", "custom"] as const
 
-export default function Documentation(props: { onChatAction: (action: ChatAction) => void }) {
+export default function Documentation(props: { source?: PackageInput; onChatAction: (action: ChatAction) => void }) {
   const ctx = usePlugin<typeof definition>()
   const Button = ctx.ui.Button
   const [state, write] = createSignal<State>(initial)
@@ -20,16 +22,22 @@ export default function Documentation(props: { onChatAction: (action: ChatAction
   const { dispatch, start, stop, check, dispose } = documentationDriver(state, write)
   onCleanup(dispose)
 
-  const server = createMemo(() => {
-    const servers = ctx.servers.list().flatMap((id) => ctx.servers.get(id) ?? [])
+  const server = createMemo(() => loginomServer(ctx))
 
-    if (ctx.desktop) return servers.find((item) => item.builtin)
+  // An attached .lgp already has a path the generator can read. A package from Loginom or a file picked in the browser
+  // does not, so the wizard names it and asks for the local file instead of downloading it itself.
+  createKeyed(
+    () => (props.source?.kind === "path" ? props.source : undefined),
+    (source) => dispatch({ type: "edit", form: { path: source.path } }),
+  )
 
-    const serving = ctx.servers.get(location.origin)
-    const local = servers.filter((item) => item.local)
+  const sourceHint = () => {
+    const source = props.source
 
-    return serving ?? (local.length === 1 ? local[0] : undefined)
-  })
+    if (source?.kind === "loginom") return ctx.t("docs.fromLoginom", { name: source.package.name })
+
+    if (source?.kind === "file") return ctx.t("docs.fromFile", { name: source.file.name })
+  }
 
   const models = createLatest(
     () => wizard().step === 1 && server(),
@@ -120,6 +128,9 @@ export default function Documentation(props: { onChatAction: (action: ChatAction
         <div class="mt-5 flex flex-col gap-5 rounded-lg border border-border-weak-base p-4 sm:p-5">
           <Switch>
             <Match when={wizard().step === 0}>
+              <Show when={!wizard().form.path.trim() && sourceHint()}>
+                {(hint) => <p role="status">{hint()}</p>}
+              </Show>
               <label class="flex flex-col gap-2">
                 {ctx.t("docs.package")}
                 <input

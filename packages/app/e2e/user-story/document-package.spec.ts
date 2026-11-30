@@ -59,6 +59,40 @@ test("the wizard can clean a prepared copy without its reply or browser randomUU
   expect(await fixture.copyFinished).toEqual({ input: { runID, keep: false } })
 })
 
+test("Document on the Packages page opens the wizard and asks for the local copy of a Loginom package", async ({
+  page,
+}) => {
+  await mockDocumentPackage(page, "ready")
+  const sales = { kind: "package", name: "Продажи.lgp", path: "/user/Продажи.lgp", modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 24576 }
+  await page.route(/\/api\/rpc\/loginom\.(?:connection|packages)\//, (route) => {
+    const method = new URL(route.request().url()).pathname.split("/").at(-1)
+
+    if (method === "status") {
+      const connection = { revision: 1, generation: 1, url: "https://loginom.test/", username: "analyst", folder: "/user" }
+
+      return route.fulfill({
+        json: { output: { ok: true, value: { ...connection, hasPassword: false, state: "ready", failed: false } } },
+      })
+    }
+
+    if (method === "list") return route.fulfill({ json: { output: { folder: "/user", entries: [sales], slow: false } } })
+
+    return route.fallback()
+  })
+  await page.goto("/page/loginom-gui/packages")
+  await page.getByRole("button", { name: "Из Loginom" }).click()
+  await page.getByRole("dialog", { name: "Из Loginom" }).getByRole("button", { name: /Продажи\.lgp/ }).click()
+  await expect(page.getByRole("heading", { name: "Продажи.lgp" })).toBeVisible()
+  await page.getByRole("button", { name: /^Документировать/ }).click()
+  await expect(page).toHaveURL(/\/page\/loginom-gui\/document-package$/)
+  await expect(page.getByRole("heading", { name: "Документировать пакет" })).toBeVisible()
+  await expect(page.getByText("«Продажи.lgp» — пакет из Loginom", { exact: false })).toBeVisible()
+  await expect(page.getByLabel("Локальный пакет (.lgp)")).toHaveValue("")
+  await page.getByLabel("Локальный пакет (.lgp)").fill(`/fixture/${filename}`)
+  await expect(page.getByText("«Продажи.lgp» — пакет из Loginom", { exact: false })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Далее" })).toBeEnabled()
+})
+
 async function access(page: Page) {
   await expect(page.getByRole("button", { name: "Далее" })).toBeDisabled()
   await page.getByLabel("Локальный пакет (.lgp)").fill(`/fixture/${filename}`)

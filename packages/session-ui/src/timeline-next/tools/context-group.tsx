@@ -532,7 +532,14 @@ function activityLabel(group: SessionMessageAssistantTool[], i18n: UiI18n, rende
   const runs = calls("run")
   // Commands are counted, never quoted: a command can be any length.
   const commands = runs.length ? [i18n.plural("ui.timeline.activity.commands", runs.length)] : []
-  const used = [...new Set(calls("tool").map((tool) => renderers?.find(tool.name)?.title ?? toolTitle(tool, i18n)))]
+
+  const used = [
+    ...new Set(
+      calls("tool").map(
+        (tool) => renderers?.find(tool.name, tool.state.status, currentToolMetadata(tool))?.title ?? toolTitle(tool, i18n),
+      ),
+    ),
+  ]
 
   const others = {
     explore: explore(false),
