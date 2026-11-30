@@ -204,8 +204,12 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       operationId??='generated-save-id';
       if(f.throwOnce===operationId){f.throwOnce=null;throw Error('Invalid Save parameters');}
       if(f.returnOlderOnce===operationId){f.returnOlderOnce=null;return f.receipts.get('own-save');}
-      if(f.refuseOnce===operationId){f.refuseOnce=null;return {status:'NOT_APPLIED',action_key:key,operation_id:operationId,effect_possible:false,cleanup_complete:true,output:{}};}
-      if(f.receipts.has(operationId))return f.receipts.get(operationId);
+      if(f.refuseOnce===operationId){f.refuseOnce=null;return {status:f.refusedStatus??'NOT_APPLIED',action_key:key,operation_id:operationId,
+        effect_possible:false,cleanup_complete:true,output:{}};}
+      if(f.receipts.has(operationId)){
+        const retained=f.receipts.get(operationId);
+        return f.loseId===operationId?{...retained,status:'AMBIGUOUS'}:retained;
+      }
       if(f.scenario==='failed-new-save'&&operationId==='failed-save')return {status:'NOT_APPLIED',action_key:key,operation_id:operationId,effect_possible:false,output:{}};
       f.saves++;f.path=parameters.path;
       const result={status:'SUCCEEDED',action_key:key,operation_id:operationId,
@@ -650,10 +654,10 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'};
   const bridge=await createBridge(config,makeSession(),{
     presentNodeReply:(reply,project)=>{
-      const projection=project({});
-      if(!projection)return reply;
-      const pending=withLoginomMetadata(reply,{operationId:projection.receipt.operationId,state:'running',verificationStale:true});
-      return withLoginomMetadata(pending,projection);
+      const receipt=project({});
+      if(!receipt)return reply;
+      const pending=withLoginomMetadata(reply,{operationId:receipt.operationId,state:'running',verificationStale:true});
+      return withLoginomMetadata(pending,{receipt});
     },
   });
   const client=new AgentClient({name:'prepared-workflow-hint',version:'1'});
@@ -681,24 +685,45 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
     assert.equal(first.verificationStale,true);
     assert.equal(first.state,'settled');
     assert.ok(first.receiptWindow.startSequence<first.receiptWindow.confirmedSequence);
+    assert.equal(first.verificationRequest.original,true);
     assert.deepEqual((await refusal()).arguments,{intent:'open_package',package_path:path});
     const newer=(await save('newer-save','package.save_as',secondPath))._meta.loginom;
     assert.equal(newer.receiptWindow.runtimeId,first.receiptWindow.runtimeId);
     assert.ok(newer.receiptWindow.startSequence>first.receiptWindow.confirmedSequence);
     assert.equal((await refusal()).arguments.package_path,secondPath);
-    assert.deepEqual((await save('first-save','package.save_checkpoint',path))._meta.loginom.receiptWindow,first.receiptWindow);
+    const replay=(await save('first-save','package.save_checkpoint',path))._meta.loginom;
+    assert.deepEqual(replay.receiptWindow,first.receiptWindow);
+    assert.deepEqual(replay.verificationRequest,{...first.verificationRequest,original:false});
     assert.equal((await refusal()).arguments.package_path,secondPath);
-    f.refuseOnce='failed-save';await save('failed-save','package.save_checkpoint',path);
-    assert.equal((await refusal()).arguments.package_path,secondPath);
+    for(const status of ['NOT_APPLIED','FAILED']){
+      const operationId='refused-'+status.toLowerCase();
+      f.refuseOnce=operationId;f.refusedStatus=status;
+      const refused=(await save(operationId,'package.save_checkpoint',path))._meta.loginom;
+      assert.equal(refused.operationId,operationId);
+      assert.equal(refused.status,status);
+      assert.equal(refused.evidence,undefined);
+      assert.equal(refused.verificationRequest,undefined);
+      assert.equal((await refusal()).arguments.package_path,secondPath);
+    }
     f.loseId='ambiguous-save';
     const ambiguous=(await save('ambiguous-save','package.save_checkpoint',path))._meta.loginom;
     assert.equal(ambiguous.operationId,'ambiguous-save');
     assert.equal(ambiguous.status,'AMBIGUOUS');
     assert.equal(ambiguous.evidence,undefined);
+    assert.equal(ambiguous.receiptWindow,undefined);
+    const retry=(await save('ambiguous-save','package.save_checkpoint',path))._meta.loginom;
+    assert.equal(retry.status,'AMBIGUOUS');assert.equal(retry.evidence,undefined);
+    assert.equal(retry.operationId,ambiguous.operationId);
+    assert.deepEqual(retry.verificationRequest,{...ambiguous.verificationRequest,original:false});
     assert.equal((await refusal()).arguments.package_path,secondPath);
     const reconciled=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'ambiguous-save'}});
     assert.deepEqual(reconciled._meta.loginom.evidence,[{kind:'saved',path}]);
     assert.equal(reconciled._meta.loginom.operationId,'ambiguous-save');
+    const {confirmedSequence,...admission}=reconciled._meta.loginom.receiptWindow;
+    assert.deepEqual(ambiguous.verificationRequest,{kind:'save',original:true,...admission});
+    assert.deepEqual(reconciled._meta.loginom.verificationRequest,retry.verificationRequest);
+    assert.ok(confirmedSequence>admission.startSequence);
+    assert.equal(f.saves,3);
     assert.equal((await refusal()).arguments.package_path,path);
     f.unsettled=true;
     const pending=await client.callTool({name:'dock_prepare',arguments:stale});
@@ -730,10 +755,7 @@ for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save
    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session,{
    browserSecrets:[password],
-   presentNodeReply:(reply, project) => {
-     const projection=project({});
-     return projection?withLoginomMetadata(reply,projection):reply;
-   },
+   presentNodeReply:(reply, project) => withLoginomMetadata(reply,{receipt:project({})}),
   });
   const client=new AgentClient({name:'null-save',version:'1'});
   try{

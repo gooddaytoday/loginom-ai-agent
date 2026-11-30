@@ -3,7 +3,7 @@
 import {NODE_ADD_ONLY_MODE} from './node-contracts.mjs';
 
 export const userActionKeys=['package.save_checkpoint','package.save_as'];
-export function defaultUserNodeReadPorts(finish,type) {
+export function defaultUserNodeReadPorts(finish='',type='') {
   if(finish!=='execute'||['variables.from_table','exports.text','exports.excel','exports.lgd'].includes(type))return [];
   if(type==='research.quality')return [0,1,2,3,4];
   if(type==='preprocessing.coarse_classes')return [0,1,2];

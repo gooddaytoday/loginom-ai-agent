@@ -204,7 +204,7 @@ export function compactKnowledgeBundle(description) {
 const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 const SAVED_GRAPH_MAX_BYTES = LOGINOM_METADATA_FIELD_MAX_BYTES.savedPackageGraph;
 
-function projectSavedPackageGraph(graph, text) {
+export function projectSavedPackageGraph(graph, text) {
   const packagePath = text(graph.package_path).toWellFormed();
   const identity = {saveOperationId:graph.save_operation_id, packagePath};
   if (graph.status === 'unavailable') return {status:'unavailable', ...identity};
@@ -231,31 +231,24 @@ function projectSavedPackageGraph(graph, text) {
   return result;
 }
 
-const validReceiptWindow = window => typeof window?.documentId === 'string' && window.documentId
-  && typeof window.runtimeId === 'string' && window.runtimeId
-  && Number.isSafeInteger(window.startSequence) && window.startSequence > 0
-  && Number.isSafeInteger(window.confirmedSequence) && window.confirmedSequence > window.startSequence;
-
-export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, savedPackageGraph, savedFile,
-  maskSavedGraph = createRedactor(knownSecrets, {minimumLength:1}).text} = {}) {
-  if (!['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key) || !outcome.operation_id) return;
-  const receipt = {operationId:outcome.operation_id, state:'settled', status:outcome.status};
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest, savedFile} = {}) {
+  if (verificationRequest && outcome.status === 'AMBIGUOUS')
+    return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
   const path = outcome.output?.package_ref?.path;
-  if (outcome.status !== 'SUCCEEDED' || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity)
-    return {receipt};
+  if (outcome.status !== 'SUCCEEDED' || !['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key)
+      || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
   const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
     && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
-  const evidence = [{kind:'saved', path:[...maskSavedGraph(path).toWellFormed()].slice(0, 1000).join('')}];
+  const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets, {minimumLength:1}).text(path).toWellFormed()].slice(0, 1000).join('')}];
   if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
     evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
-  const matchesSave = savedPackageGraph?.save_operation_id === outcome.operation_id && savedPackageGraph.package_path === path;
-  if (matchesSave && savedFile) {
+  if (savedFile) {
     evidence.push({kind:'savedFilePresence', fileExists:savedFile.fileExists});
     if (savedFile.evidence) evidence.push(savedFile.evidence);
   }
-  return {receipt, kind:'save', evidence,
-    ...(matchesSave && {savedPackageGraph:projectSavedPackageGraph(savedPackageGraph, maskSavedGraph)}),
-    ...(validReceiptWindow(receiptWindow) && {receiptWindow})};
+  return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
+    ...(verificationRequest && {verificationRequest}),
+    ...(receiptWindow?.documentId && {receiptWindow})};
 }
 
 export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {
@@ -268,7 +261,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const text = (value, max = 1000) => typeof value === 'string'
     ? [...redactor.text(value).toWellFormed()].slice(0, max).join('') : undefined;
   const reference = receipt.node ?? receipt.progress?.node;
-  const matchingFacts = facts && ['document_id','workflow_id','node_id']
+  const matchingFacts = facts?.node && ['document_id','workflow_id','node_id']
     .every(key => facts.node.ref[key] === (reference?.ref ?? reference)?.[key]) ? facts : undefined;
   const node = matchingFacts?.node ?? reference;
   const guid = node?.ref?.node_id ?? node?.node_id;
@@ -279,6 +272,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
   const result = {
     v: 1, operationId: receipt.operation_id, state,
+    ...(facts?.verificationRequest && {verificationRequest:facts.verificationRequest}),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,

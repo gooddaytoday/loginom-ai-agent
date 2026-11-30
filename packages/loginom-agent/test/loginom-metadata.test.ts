@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { loginomSaveMetadata } from "../../loginom-runtime/client/lib/user-results.mjs"
+import { loginomSaveMetadata, projectSavedPackageGraph } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { dockToolResult, prepareOperationId } from "../src/dock"
 import type { LoginomMetadataFields } from "../src/loginom-metadata"
 
@@ -34,11 +34,15 @@ test("Dock combines runtime Save evidence with Host busy and package access with
     unchecked_sorting: [],
   }
   const packageAccess = { kind: "writable", packagePath: path }
-  const options = { knownSecrets: [], savedPackageGraph, savedFile: { fileExists: true, evidence: savedFileRead } }
-  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: { busy, packageAccess } } }, loginomSaveMetadata({
+  const options = { knownSecrets: [], savedFile: { fileExists: true, evidence: savedFileRead } }
+  const save = loginomSaveMetadata({
     operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
     output: { package_ref: { path, active_identity: path } },
-  }, options))
+  }, options)
+  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: { busy, packageAccess } } }, {
+    receipt: save,
+    savedPackageGraph: projectSavedPackageGraph(savedPackageGraph, (text: string) => text),
+  })
   const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "different-call" })
   expect(result.metadata?.loginom).toMatchObject({
     v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", kind: "save", busy, packageAccess,
@@ -56,13 +60,13 @@ test.each([false, null])("Dock retains a saved file presence result of %s alongs
   const host = { agentCopy: { originalPath: "/account/source.lgp", path } }
   const options = {
     knownSecrets: [],
-    savedPackageGraph: { status: "unavailable", save_operation_id: "operation", package_path: path },
     savedFile: { fileExists },
   }
-  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: host } }, loginomSaveMetadata({
+  const save = loginomSaveMetadata({
     operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
     output: { package_ref: { path, active_identity: path } },
-  }, options))
+  }, options)
+  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: host } }, { receipt: save })
   const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "inspect-call" })
   expect(result.metadata?.loginom).toMatchObject({
     status: "SUCCEEDED", operationId: "operation", agentCopy: host.agentCopy,

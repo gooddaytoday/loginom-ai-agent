@@ -546,3 +546,31 @@ describe("background service driver", () => {
     })
   })
 })
+
+test("reports exits only for the current service and stops watching before replacement or shutdown", () => {
+  const crash = { pid: 51, exitCode: 27, signal: null }
+
+  const steps = replay([
+    { type: "probe.succeeded", attempt: 1, data: { ...A, pid: 50 } },
+    { type: "service.replacing", attempt: 1 },
+    { type: "service.exited", result: { ...crash, pid: 50 } },
+    { type: "verify.succeeded", attempt: 1, data: { ...A, pid: 51 } },
+    { type: "service.exited", result: crash },
+    { type: "service.exited", result: crash },
+    { type: "reconnect.requested", reply: reply() },
+    { type: "connect.succeeded", attempt: 2, data: { ...B, pid: 52 } },
+    { type: "service.replacing", attempt: 1 },
+    { type: "stop.requested" },
+    { type: "service.exited", result: { ...crash, pid: 52 } },
+  ])
+
+  expect(steps.commands.flat().filter((command) => command.type === "watch" || command.type === "report-exit")).toEqual([
+    { type: "watch", pid: 50 },
+    { type: "watch" },
+    { type: "watch", pid: 51 },
+    { type: "report-exit", result: crash },
+    { type: "watch" },
+    { type: "watch", pid: 52 },
+    { type: "watch" },
+  ])
+})
