@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
-import { publishReviewFixture, reviewPackageFile } from "./fixture/package-review"
+import { publishPackagePair, publishReviewFixture, reviewPackageFile } from "./fixture/package-review"
 
 async function packageFile(nodes: string, output: string) {
   return reviewPackageFile(
@@ -175,4 +175,28 @@ test("omits a source whose authority crosses an ambiguous pipe", async () => {
   expect(review?.schemas?.after.nodes[0]?.text_import).toEqual({ file_or_url: "", column_separator: "," })
   const history = JSON.stringify(review)
   for (const value of ["stubPrefix", "fragment", "stubTail"]) expect(history).not.toContain(value)
+})
+
+test("redacts filter operands before storing the confirmed Save in history", async () => {
+  const filtered = (authorization: string, literal: string) =>
+    reviewPackageFile(
+      `<Item Guid="filter" DisplayName="Фильтр"><Component><Engine xsi:type="TBGFilterDataEngine"><Filter>
+      <Item Name="Authorization" RelationType="frtEqual"><CompareValue>${authorization}</CompareValue></Item>
+      <Item Name="Note" RelationType="frtEqual" CompareValue="${literal}"/>
+    </Filter></Engine></Component></Item>`,
+      "",
+    )
+  const original = await filtered("Bearer stubHistoryTokenBefore", "ordinary")
+  const copy = await filtered("stubHistoryTokenAfter", "Bearer stubHistoryTokenInNote")
+  const reply = await publishPackagePair(original, copy, "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.schemas?.before.nodes[0]?.filter_conditions).toMatchObject([
+    { field: "Authorization", value: "[redacted]" },
+    { field: "Note", value: "ordinary" },
+  ])
+  expect(review?.schemas?.after.nodes[0]?.filter_conditions).toMatchObject([
+    { field: "Authorization", value: "[redacted]" },
+    { field: "Note", value: "[redacted]" },
+  ])
+  expect(JSON.stringify(reply)).not.toContain("stubHistoryToken")
 })

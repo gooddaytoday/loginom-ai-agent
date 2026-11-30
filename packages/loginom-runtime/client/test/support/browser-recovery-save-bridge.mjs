@@ -73,6 +73,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   reopenSavedPackage=options.reopenNodePackage;
   return {
     tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
+    nodeFeedFacts:()=>undefined,
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
       error:{code:'REQUEST_REJECTED',message:error.message},trace:[]}),

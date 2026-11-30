@@ -57,11 +57,18 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
   }
 
   if (entry.filter_conditions) {
-    const conditions = entry.filter_conditions.map(({ field, relation, join, value }, index) => {
-      const prefix = index ? t(join === "ctOr" ? "facts.or" : "facts.and") + " " : ""
+    const conditions = entry.filter_conditions.map(
+      ({ field, relation, join, value, lower_bound, upper_bound }, index) => {
+        const prefix = index ? t(join === "ctOr" ? "facts.or" : "facts.and") + " " : ""
 
-      return prefix + [field, settingValue(relation, t), value].filter((part) => part != null).join(" ")
-    })
+        const operand =
+          lower_bound !== undefined || upper_bound !== undefined
+            ? t("facts.bounds", { lower: lower_bound ?? "—", upper: upper_bound ?? "—" })
+            : value
+
+        return prefix + [field, settingValue(relation, t), operand].filter((part) => part != null).join(" ")
+      },
+    )
 
     add("facts.condition", conditions.join(" "), JSON.stringify(entry.filter_conditions))
   }
@@ -129,6 +136,7 @@ export function portFact(direction: Direction, peers: readonly Peer[], t: Transl
 const components: Readonly<Partial<Record<string, keyof typeof en>>> = Object.freeze({
   TBGFilterDataEngine: "facts.component.filter",
   TBGGroupDataEngine: "facts.component.group",
+  TBGUnionDataEngine: "facts.component.union",
   TBGImportTextFile: "facts.component.import",
   TBGExportTextFile: "facts.component.export",
   TBGCalcData: "facts.component.calculator",

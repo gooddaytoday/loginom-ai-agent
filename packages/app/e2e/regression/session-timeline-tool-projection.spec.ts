@@ -340,6 +340,25 @@ test("names the old and new output when the input still connects to the same nod
   )
 })
 
+test("shows both filter bounds when the upper bound changes in a saved LGP", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "range" })
+  await card.getByText("Изменённые узлы", { exact: true }).click()
+  const filter = card.getByRole("listitem").filter({ hasText: "Полностью наблюдаемые периоды" })
+  await filter.getByText("Настройки и связи", { exact: true }).click()
+  await expect(filter.getByRole("row", { name: /^Условие / }).getByRole("cell")).toHaveText(
+    ["observed равно 1 И age_month между 0 и 2", "observed равно 1 И age_month между 0 и 3"],
+    { useInnerText: true },
+  )
+})
+
+test("shows the Loginom name for a Union node in a saved LGP", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "union" })
+  await card.getByText("Изменённые узлы", { exact: true }).click()
+  const union = card.getByRole("listitem").filter({ hasText: "Товарные строки" })
+  await union.getByText("Настройки и связи", { exact: true }).click()
+  await expect(union.getByText("Узел Loginom — Объединение", { exact: true })).toBeVisible()
+})
+
 test("a snapshot pair without a confirmed change offers no package actions", async ({ page }) => {
   const { card, calls } = await setupPackageChanges(page, { review: "snapshot-only" })
   await expect(page.getByText("Внёс изменения в копию пакета.")).toBeVisible()

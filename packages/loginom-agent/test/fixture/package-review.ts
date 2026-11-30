@@ -1,4 +1,4 @@
-import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
+import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from "@zip.js/zip.js"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../../src/dock"
 
@@ -14,11 +14,28 @@ export async function reviewPackageFile(nodes: string, links: string) {
   return Buffer.from(await zip.close()).toString("base64")
 }
 
-type Scenario = "changes" | "setting" | "hidden" | "ports"
+const scenarios = ["changes", "setting", "hidden", "ports", "range", "union"] as const
+type Scenario = (typeof scenarios)[number]
 const source =
   "продажи.csv|https://demoUser:examplePass@example.test/sales.csv?token=stubQueryValue|stubQueryTail#stubFragment|stubFragmentTail"
 
 export async function publishReviewFixture(scenario: Scenario, sessionID: string, turnID: string) {
+  if (scenario === "range") {
+    const [original, copy] = await editReferencePackage(
+      "observed-purchase-cohort-retention-business",
+      '<CompareValueUpperBound VarType="vrtInt64">2</CompareValueUpperBound>',
+      '<CompareValueUpperBound VarType="vrtInt64">3</CompareValueUpperBound>',
+    )
+    return publishPackagePair(original, copy, sessionID, turnID)
+  }
+  if (scenario === "union") {
+    const [original, copy] = await editReferencePackage(
+      "retail-customer-readiness-business",
+      'DisplayName="Все товарные строки"',
+      'DisplayName="Товарные строки"',
+    )
+    return publishPackagePair(original, copy, sessionID, turnID)
+  }
   const imported = (separator: string, file = source) =>
     `<Item Guid="import" DisplayName="Импорт продаж"><Component><Engine xsi:type="TBGImportTextFile" FileName="${file}" DelimiterChar="${separator}"/></Component><OutputPorts><Item Guid="import-out" DisplayName="Выходной набор данных"/></OutputPorts></Item>`
   const input = (guid: string) =>
@@ -62,6 +79,37 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
     newLinks,
   )
 
+  return publishPackagePair(original, copy, sessionID, turnID)
+}
+
+async function editReferencePackage(task: string, before: string, after: string) {
+  const file = Bun.file(new URL(`../../../../evals/tasks/analytic-business/${task}/reference.lgp`, import.meta.url))
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const input = new ZipReader(new Uint8ArrayReader(bytes), { useWebWorkers: false })
+  const output = new ZipWriter(new Uint8ArrayWriter())
+  let edited = false
+  try {
+    for (const entry of await input.getEntries()) {
+      if (entry.directory) continue
+      if (!entry.getData) throw Error("Expected readable data in the reference package")
+      const data = await entry.getData(new Uint8ArrayWriter(), { checkSignature: true })
+      if (entry.filename === "Unit_0/Unit.xml") {
+        const xml = new TextDecoder().decode(data)
+        if (xml.split(before).length !== 2) throw Error("Expected exactly one setting in the reference package")
+        await output.add(entry.filename, new TextReader(xml.replace(before, after)), { useWebWorkers: false })
+        edited = true
+      } else {
+        await output.add(entry.filename, new Uint8ArrayReader(data), { useWebWorkers: false })
+      }
+    }
+    if (!edited) throw Error("Expected the reference package workflow")
+    return [Buffer.from(bytes).toString("base64"), Buffer.from(await output.close()).toString("base64")] as const
+  } finally {
+    await input.close()
+  }
+}
+
+export async function publishPackagePair(original: string, copy: string, sessionID: string, turnID: string) {
   const review = await projectPackageReview({
     original,
     copy,
@@ -80,12 +128,9 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
 }
 
 if (import.meta.main) {
-  const [scenario, sessionID, turnID] = process.argv.slice(2)
-  if (
-    (scenario !== "changes" && scenario !== "setting" && scenario !== "hidden" && scenario !== "ports") ||
-    !sessionID ||
-    !turnID
-  ) {
+  const [name, sessionID, turnID] = process.argv.slice(2)
+  const scenario = scenarios.find((value) => value === name)
+  if (!scenario || !sessionID || !turnID) {
     throw Error("Expected scenario, session ID and turn ID")
   }
   const result = await publishReviewFixture(scenario, sessionID, turnID)

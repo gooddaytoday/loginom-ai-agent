@@ -3,6 +3,7 @@ import { DOMParser } from "@xmldom/xmldom"
 import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { basename, extname } from "node:path"
+import { createRedactor } from "../../../loginom-runtime/client/lib/redact.mjs"
 import type { PackageReviewSchemas } from "../package-review"
 
 const portNames: Record<string, string> = {
@@ -92,12 +93,20 @@ function reviewNodeFacts(
   file: string | null | undefined,
 ): ReviewNodeFacts {
   const filter = type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
-  const filter_conditions = filter && items(filter).map((item) => ({
-    field: item.getAttribute("Name") ?? "",
-    relation: item.getAttribute("RelationType") ?? "",
-    join: item.getAttribute("ConcatenationType") || null,
-    value: child(item, "CompareValue")?.textContent ?? item.getAttribute("CompareValue"),
-  }))
+  const filter_conditions = filter && items(filter).map((item) => {
+    const field = item.getAttribute("Name") ?? ""
+    const value = reviewFilterValue(item, field, "CompareValue")
+    const lower_bound = reviewFilterValue(item, field, "CompareValueLowerBound")
+    const upper_bound = reviewFilterValue(item, field, "CompareValueUpperBound")
+    return {
+      field,
+      relation: item.getAttribute("RelationType") ?? "",
+      join: item.getAttribute("ConcatenationType") || null,
+      value,
+      ...(lower_bound !== null && { lower_bound }),
+      ...(upper_bound !== null && { upper_bound }),
+    }
+  })
   const grouping_fields: ReviewNodeFacts["grouping_fields"] = type === "TBGGroupDataEngine"
     ? items(child(component, "InputSockets")).flatMap((input) =>
         items(child(child(child(input, "Socket"), "DataSource"), "ColumnDefs")).flatMap((column) => {
@@ -124,6 +133,16 @@ function reviewNodeFacts(
     ...(grouping_fields && { grouping_fields }),
     ...(Object.keys(text_import).length && { text_import }),
   }
+}
+
+function reviewFilterValue(item: Element, field: string, operand: string) {
+  const raw = child(item, operand)?.textContent ?? (item.hasAttribute(operand) ? item.getAttribute(operand) : null)
+  if (raw === null) return null
+
+  const cleaned = createRedactor([], { logQueries: true }).redact({ [field]: raw })
+  if (!cleaned || typeof cleaned !== "object" || !Object.hasOwn(cleaned, field)) return "[redacted]"
+  const value: unknown = Reflect.get(cleaned, field)
+  return typeof value === "string" ? value : "[redacted]"
 }
 
 function reviewImportSource(file: string) {

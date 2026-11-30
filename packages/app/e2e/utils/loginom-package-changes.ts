@@ -40,7 +40,7 @@ const evidence = (executionId: string, rowCount: number) => ({
 
 const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture/package-review.ts", import.meta.url))
 
-type Case = "changes" | "setting" | "hidden" | "ports" | "snapshot-only"
+type Case = "changes" | "setting" | "hidden" | "ports" | "range" | "union" | "snapshot-only"
 
 type CopyOutcome =
   | { kind: "draft" | "discarded" }
