@@ -19,6 +19,21 @@ export default function Packages(props: {
   const local = () => props.selected?.kind === "file" ? props.selected.file : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
 
+  async function loadVariables(entry: RemotePackageSelection, signal: AbortSignal) {
+    if (!(await props.verify(entry, signal))) return null
+    const server = ctx.servers.get(entry.connection.server)
+
+    if (!server) return null
+    const location = await loginomLocation(server, signal)
+
+    const { snapshot } = await server.client.rpc(packageVariablesRpc).stored(
+      { path: entry.package.path, generation: entry.connection.generation },
+      { location, signal },
+    )
+
+    return snapshot
+  }
+
   return (
     <main class="h-full min-h-0 w-full overflow-auto">
       <div class="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-4 py-6 sm:px-8">
@@ -50,19 +65,10 @@ export default function Packages(props: {
                     <p class="text-12-regular text-text-weak">{entry.package.path}</p>
                   </div>
                 </div>
-                <PackageVariables load={async (signal) => {
-                  if (!(await props.verify(entry, signal))) return null
-                  const server = ctx.servers.get(entry.connection.server)
-                  if (!server) return null
-                  const location = await loginomLocation(server, signal)
-                  const result = await server.client.rpc(packageVariablesRpc).stored(
-                    { path: entry.package.path, generation: entry.connection.generation }, { location, signal },
-                  )
-                  return result.snapshot
-                }} />
                 <div class="mt-4 grid min-h-40 place-items-center rounded-lg border border-dashed border-border-weak-base p-3 text-text-weak">
                   {ctx.t("packages.diagram")}
                 </div>
+                <PackageVariables load={(signal) => loadVariables(entry, signal)} />
               </section>
             )}
           </Match>

@@ -4,8 +4,11 @@ import { createMemo, createSignal, For, Match, Show, Switch, type JSX } from "so
 import type definition from "./index"
 
 type Snapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
+
 type Usage = Snapshot["usages"][number]
+
 const columns = ["variables.name", "variables.type", "variables.value", "variables.usedIn"] as const
+
 const row = "grid gap-x-4 gap-y-1 px-2 py-2 @min-[36rem]:grid-cols-[1fr_0.8fr_1fr_1.6fr]"
 
 export function PackageVariables(props: {
@@ -14,6 +17,7 @@ export function PackageVariables(props: {
 }) {
   const ctx = usePlugin<typeof definition>()
   const [open, setOpen] = createSignal(false)
+
   const data = createLatest(
     () => (open() ? props.load : undefined),
     (load, signal) => load(AbortSignal.any([signal, AbortSignal.timeout(150_000)])),
@@ -49,16 +53,21 @@ export function PackageVariables(props: {
 function VariablesTable(props: { snapshot: Snapshot; nodeHref?: (usage: Usage) => string | undefined }) {
   const ctx = usePlugin<typeof definition>()
   const defaults = createMemo(() => new Map(props.snapshot.defaults?.map(({ name, value }) => [name, value])))
+
   const usages = createMemo(() => {
     const byName = new Map<string, Usage[]>()
+
     for (const usage of props.snapshot.usages) {
       if (usage.scope !== "package") continue
       const entries = byName.get(usage.name)
+
       if (entries) entries.push(usage)
       else byName.set(usage.name, [usage])
     }
+
     return byName
   })
+
   const isPartial = () =>
     props.snapshot.truncated ||
     props.snapshot.definitionsCoverage !== "complete" ||
@@ -109,6 +118,7 @@ function VariablesTable(props: { snapshot: Snapshot; nodeHref?: (usage: Usage) =
                   <For each={usages().get(entry.name)} fallback="—">
                     {(usage) => {
                       const label = () => `${usage.nodeLabel || usage.nodeId} · ${usage.parameter}`
+
                       return (
                         <div>
                           <Show when={props.nodeHref?.(usage)} fallback={label()}>

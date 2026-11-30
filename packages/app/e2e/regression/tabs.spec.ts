@@ -33,7 +33,7 @@ test.use({ serviceWorkers: "block" })
 const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message: Schema.String })
 
 for (const viewport of [
-  { width: 1280, height: 900 },
+  { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
   test(`Loginom package picker and page at ${viewport.width}px`, async ({ page }, testInfo) => {
@@ -139,10 +139,12 @@ for (const viewport of [
       }
 
       if (method === "upload") return answer(entry(copy))
+
       if (method === "stored") {
         const { path } = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
         const populated = path === archive.path
         const usage = { name: "Дата отчёта", kind: "binding", module: "Unit1", branch: [] }
+
         return answer({ snapshot: {
           source: "saved",
           definitionsCoverage: "complete",
@@ -159,6 +161,7 @@ for (const viewport of [
             : [],
         } })
       }
+
       const { folder, cursor } = filter(input)
 
       if (method === "search") {
@@ -228,6 +231,8 @@ for (const viewport of [
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("packages.png") })
+    const variableWidth = viewport.width === 390 ? 390 : 1280
+    await page.setViewportSize({ ...viewport, width: variableWidth })
     const variables = page.getByText("Переменные", { exact: true })
     const table = page.getByRole("table", { name: "Переменные" })
     const savedSelection = { path: archive.path, generation: 1 }
@@ -243,11 +248,14 @@ for (const viewport of [
     await expect(table.getByRole("row", { name: /Режим/ }).getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
     const name = await reportDate.getByText("Дата отчёта", { exact: true }).boundingBox()
     const value = await reportDate.getByText("2026-11-27", { exact: true }).boundingBox()
+
     if (!name || !value) throw Error("Visible variable cells are missing")
-    if (viewport.width === 390) expect(value.y).toBeGreaterThan(name.y + name.height)
+
+    if (variableWidth === 390) expect(value.y).toBeGreaterThan(name.y + name.height)
     else expect(value.y).toBeLessThan(name.y + name.height)
     expect(calls).toContainEqual(savedSelection)
-    await page.screenshot({ path: testInfo.outputPath(`package-variables-${viewport.width}.png`) })
+    await page.screenshot({ path: testInfo.outputPath(`package-variables-${variableWidth}.png`) })
+    await page.setViewportSize(viewport)
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
     await packageActions.locator("..").getByRole("link", { name: "Ещё действия в каталоге" }).click()
