@@ -9,6 +9,7 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import * as executor from '../../lib/executor.mjs';
 import { nodeApiTools } from '../../lib/node-api.mjs';
 import * as workspace from '../../lib/workspace.mjs';
+import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 
@@ -98,7 +99,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
           trace:[{event:'reopened_package_observed'},{event:'postcondition_verified'}],
           output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:true}};
       }
-      f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,output:{package_ref:{path:parameters.path}}};
+      f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,output:{package_ref:{path:parameters.path,active_identity:parameters.path}}};
       return f.lost?{...f.saved,status:'AMBIGUOUS',output:{}}:f.saved;
     },
     inspect:async({operationId})=>({status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
@@ -158,12 +159,13 @@ test('inspection of an ambiguous Save delivers the original saved-package follow
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null,browserRecovery:true,
     storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,
-  {browserTransport:new ExternalTransport(),reauthenticateReload:async()=>true});
+  {browserTransport:new ExternalTransport(),reauthenticateReload:async()=>true,
+    presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})})});
   const client=new AgentClient({name:'reconciled-save',version:'1'});
   try{
     const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
     await client.callTool({name:'dock_prepare',arguments:{}});
-    await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id:'own-save'}});
+    const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id:'own-save'}});
     const browser = { pages: () => [] };
     assert.equal((await bridge.packageState(browser, false)).lastSave, null);
     const beforeConfirmation = Date.now();
@@ -176,6 +178,16 @@ test('inspection of an ambiguous Save delivers the original saved-package follow
     assert.equal(lastSave?.path, path);
     assert.ok(lastSave.confirmedAt >= beforeConfirmation && lastSave.confirmedAt <= Date.now());
     assert.equal(state.package_path,path);assert.equal(state.modified,false);assert.equal(f.stateReads,2);
+    const original=saved._meta?.loginom, confirmed=inspected._meta?.loginom;
+    assert.equal(original?.operationId,'own-save');
+    assert.equal(original.status,'AMBIGUOUS');
+    assert.equal(original.evidence,undefined);
+    assert.equal(confirmed.operationId,original.operationId);
+    assert.deepEqual(confirmed.evidence,[{kind:'saved',path}]);
+    const {confirmedSequence,...admission}=confirmed.receiptWindow;
+    assert.deepEqual(original.verificationRequest,{kind:'save',original:true,...admission});
+    assert.deepEqual(confirmed.verificationRequest,{kind:'save',original:false,...admission});
+    assert.ok(confirmedSequence>admission.startSequence);
     await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'own-save'}});
     assert.deepEqual((await bridge.packageState(browser, false)).lastSave, lastSave);
 
@@ -185,6 +197,9 @@ test('inspection of an ambiguous Save delivers the original saved-package follow
     assert.equal(session.metadata.workspacePreparation.state.package_ref.path,path);
     assert.equal(session.metadata.workspacePreparation.state.document_id,'reopened-doc');
     assert.deepEqual((await bridge.packageState(browser, false)).lastSave,lastSave);
+    f.saved={...f.saved,operation_id:'unadmitted-save'};
+    const unadmitted=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'unadmitted-save'}});
+    assert.equal(unadmitted._meta?.loginom,undefined);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
