@@ -3564,6 +3564,76 @@ for (const width of [1280, 390]) {
   })
 }
 
+test("Loginom shows aborted steps as stopped and preserves tool failures", async ({ page }, testInfo) => {
+  await setupTimeline(page, {
+    locale: "ru",
+    viewport: { width: 1280, height: 900 },
+    settings: { newTimeline: true },
+    sessionMessages: [
+      user,
+      {
+        ...completed,
+        content: [
+          {
+            id: "stopped-with-receipt",
+            type: "tool",
+            name: "loginom_dock_node_wait",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-1" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginom: receipts.node },
+            },
+          },
+          {
+            id: "stopped-during-progress",
+            type: "tool",
+            name: "loginom_dock_node_apply",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-2" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginomStep: receipts.waiting },
+            },
+          },
+          {
+            id: "failed-with-cancellation-message",
+            type: "tool",
+            name: "loginom_dock_node_wait",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-3" },
+              error: { type: "tool.execution", message: "Command cancelled" },
+              metadata: { loginom: receipts.failure },
+            },
+          },
+        ],
+      },
+    ],
+  })
+
+  const failure = page.locator('[data-timeline-part-id="failed-with-cancellation-message"]')
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+
+    for (const id of ["stopped-with-receipt", "stopped-during-progress"]) {
+      const step = page.locator(`[data-timeline-part-id="${id}"]`)
+      await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
+    }
+
+    await expect(failure).toContainText(
+      "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+    )
+    await expect(failure.getByText("Шаг остановлен", { exact: true })).toHaveCount(0)
+    await expect(page.getByText("Tool execution interrupted")).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-stopped-${width}.png`), animations: "disabled" })
+  }
+})
+
 test("Loginom updates the current step when live progress arrives", async ({ page }) => {
   const timeline = await setupTimeline(page, {
     locale: "ru",
@@ -3624,7 +3694,7 @@ for (const width of [1280, 390]) {
 
     busy = receipts.busyStart
     await timeline.send(
-      partUpdated(toolPart(callID, tool, "running", {}, { metadata: { loginom: { busy: receipts.busyStart } } })),
+      partUpdated(toolPart(callID, tool, "running", {}, { metadata: { loginom: receipts.busyProgressStart } })),
     )
     await expect(warning).toBeVisible()
     await expect(page.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
@@ -3637,7 +3707,7 @@ for (const width of [1280, 390]) {
           "running",
           {},
           {
-            metadata: { loginom: { busy: receipts.busyStart }, loginomStep: receipts.waitingRecently },
+            metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.waitingRecently },
           },
         ),
       ),
@@ -3654,7 +3724,7 @@ for (const width of [1280, 390]) {
           "running",
           {},
           {
-            metadata: { loginom: { busy: receipts.busyStart }, loginomStep: receipts.stalled },
+            metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.stalled },
           },
         ),
       ),
@@ -3671,7 +3741,7 @@ for (const width of [1280, 390]) {
           "running",
           {},
           {
-            metadata: { loginom: { busy: receipts.busyStart }, loginomStep: receipts.resumed },
+            metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.resumed },
           },
         ),
       ),
@@ -3692,12 +3762,85 @@ for (const width of [1280, 390]) {
     await expect(warning).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`loginom-pending-${width}.png`), animations: "disabled" })
 
+    if (width === 390) {
+      await page.getByRole("tab", { name: "Изменения" }).click()
+      await expect(warning).toBeHidden()
+      await page.getByRole("tab", { name: "Разговор" }).click()
+      await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+      await expect(warning).toBeVisible()
+      await page.screenshot({
+        path: testInfo.outputPath("loginom-protected-after-tab-390.png"),
+        animations: "disabled",
+      })
+    }
+
     unavailable = false
     await page.reload()
     await expect(warning).toBeVisible()
 
     busy = receipts.busyEnd
     await expect(warning).toHaveCount(0)
+  })
+
+  test(`Loginom ends protected work from live progress even when RPC fails at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    const callID = "prt_ending_protected_step"
+    const tool = "loginom_dock_node_wait"
+    let unavailable = false
+    let failedReads = 0
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      onRpc(request) {
+        if (request.rpcID !== "loginom.work" || request.method !== "busy") return
+        if (!unavailable) return { output: { busy: receipts.busyStart } }
+
+        failedReads++
+        return { unavailable: true }
+      },
+      messages: [
+        userMessage([userText("Дождись результата продаж.")]),
+        assistantMessage(
+          [
+            toolPart(
+              callID,
+              tool,
+              "running",
+              {},
+              {
+                metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.waitingRecently },
+              },
+            ),
+          ],
+          { completed: false },
+        ),
+      ],
+    })
+
+    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    await expect(warning).toBeVisible()
+    unavailable = true
+    await expect.poll(() => failedReads).toBeGreaterThan(0)
+    await expect(warning).toBeVisible()
+
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          callID,
+          tool,
+          "running",
+          {},
+          {
+            metadata: { loginom: receipts.busyProgressEnd, loginomStep: receipts.resumed },
+          },
+        ),
+      ),
+    )
+    await expect(page.getByText("Выполняю шаг в Loginom…", { exact: true })).toBeVisible()
+    await expect(warning).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-confirmed-end-${width}.png`), animations: "disabled" })
   })
 
   test(`Loginom renders native, host and graph failures safely at ${width}px`, async ({ page }, testInfo) => {
