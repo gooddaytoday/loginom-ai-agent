@@ -631,11 +631,12 @@ for (const previouslyEnabled of [false, true]) {
     page,
   }) => {
     const sessionID = "ses_terminal_permission"
+    const title = "Terminal permission"
     const pending: PermissionRequest[] = []
     const replies: unknown[] = []
     const workspace = await openSession(page, {
-      name: "Terminal permission",
-      sessions: [{ id: sessionID }],
+      name: title,
+      sessions: [{ id: sessionID, title }],
       sessionPermissions: { [sessionID]: pending },
       permissions: () => pending,
       onPermissionReply: ({ body }) => replies.push(body),
