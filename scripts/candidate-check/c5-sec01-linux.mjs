@@ -185,7 +185,9 @@ async function seedLegacy(file, generation, password) {
 async function verifyRetired(file) {
   const record = JSON.parse(await readFile(file, "utf8"))
   require(record.secrets?.retired === true, "old generation not retired")
-  require(Object.keys(record.secrets).length === 1, "old generation retained secrets")
+  // Only the time the secrets were erased stays beside the flag: diagnostics omit sources begun before it (LOG-01).
+  require(Number.isFinite(record.secrets.at), "old generation has no erase time")
+  require(Object.keys(record.secrets).sort().join() === "at,retired", "old generation retained secrets")
 }
 
 async function verifyRecord(active, password) {
