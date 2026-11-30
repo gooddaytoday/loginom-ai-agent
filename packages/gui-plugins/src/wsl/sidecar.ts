@@ -7,9 +7,12 @@ import type { MainContext } from "@opencode/plugin/gui/main"
 import { type WslCommandLine, type WslRuntime, shellEscape, wslArgs } from "./runtime"
 
 export type WslSidecar = {
-  /** Asks the server to stop and resolves once it exited; rejects while it still runs after the stop budget. */
+  /**
+   * Asks the server to stop and resolves once it exited; rejects while it still runs after the stop budget. The first
+   * request sends SIGTERM, every later one SIGKILL.
+   */
   stop: () => Promise<void>
-  /** Ends the launcher without waiting, when nobody is left to ask for a stop again. */
+  /** Ends the launcher without waiting, when nobody is left to ask for a stop again and it outlived a SIGKILL. */
   kill: () => void
   onExit: (cb: (code: number | null, signal: NodeJS.Signals | null) => void) => void
   url: string
@@ -33,6 +36,12 @@ export async function spawnWslSidecar(
   },
 ): Promise<WslSidecar> {
   const t = opts.t
+  const unset = opts.unset ?? []
+
+  // The names go into the server's shell script as they are.
+  if (!unset.every((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)))
+    throw new Error(`Only variable names can be unset: ${unset.join(", ")}`)
+
   const opencode = await opts.runtime.resolveCli(distro, { signal: opts.signal })
 
   if (!opencode) throw new Error(t("error.opencodeNotInstalled", { distro }))
@@ -50,15 +59,22 @@ export async function spawnWslSidecar(
     "export LOGINOM_AI_AGENT_EXPERIMENTAL_DISABLE_FILEWATCHER=true",
     "export LOGINOM_AI_AGENT_CLIENT=desktop",
     'export XDG_STATE_HOME="$HOME/.local/state"',
-    ...(opts.unset?.length ? [`unset ${opts.unset.join(" ")}`] : []),
+    ...(unset.length ? [`unset ${unset.join(" ")}`] : []),
     'IFS= read -r LOGINOM_AI_AGENT_SERVER_PASSWORD',
     'export LOGINOM_AI_AGENT_SERVER_PASSWORD',
-    // Keep stdin for stop requests. Killing wsl.exe alone cannot confirm the Linux process has exited. Every request,
-    // and the end of stdin, signals the server again: the CLI exits at once on a second signal during its teardown.
+    // Keep stdin for stop requests: killing wsl.exe alone cannot confirm the Linux process has exited. The first request
+    // sends SIGTERM and every later one SIGKILL. The end of stdin, as when Desktop exits during a stop, sends SIGTERM
+    // only if no request did, and leaves the CLI 15 s for its teardown (10 s) before SIGKILL.
     'exec 3<&0',
     `${shellEscape(opencode)} --log-level ${opts.packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port} </dev/null 3<&- &`,
     'server=$!',
-    '( while IFS= read -r _; do kill -TERM "$server" 2>/dev/null || true; done; kill -TERM "$server" 2>/dev/null || true ) <&3 &',
+    '(',
+    '  signal=TERM',
+    '  while IFS= read -r _; do kill -"$signal" "$server" 2>/dev/null || true; signal=KILL; done',
+    '  [ "$signal" = KILL ] || kill -TERM "$server" 2>/dev/null || true',
+    '  sleep 15 </dev/null >/dev/null 2>&1',
+    '  kill -KILL "$server" 2>/dev/null || true',
+    ') <&3 &',
     'reader=$!',
     `trap 'kill "$reader" 2>/dev/null || true' EXIT`,
     'wait "$server"',
@@ -111,9 +127,9 @@ export async function spawnWslSidecar(
   const stopTimeoutMs = opts.stopTimeoutMs ?? 15_000
 
   const halt = () =>
-    stop(child, stopTimeoutMs, () => new Error(t("error.stopTimeout", { distro, timeout: stopTimeoutMs })))
+    stop(child, stopTimeoutMs, () => new Error(t("error.stopTimeout", { distro, timeout: stopTimeoutMs / 1000 })))
 
-  // Closing stdin signals the server once more, which the CLI obeys at once, and the launcher is ended.
+  // The closed stdin still leaves the server SIGKILL inside Linux if it has not exited yet.
   const abandon = () => {
     child.stdin.end()
     child.kill()
@@ -131,8 +147,11 @@ export async function spawnWslSidecar(
 
   await Promise.race([health, exit, timedOut, aborted.promise])
     .catch(async (error) => {
-      // Nobody can ask this stop again: end the launcher once its budget is spent.
-      await halt().catch(abandon)
+      // Nobody can ask this stop again: a second request kills the server, and only a launcher that outlives that too
+      // is ended from here.
+      await halt()
+        .catch(() => halt())
+        .catch(abandon)
       throw error
     })
     .finally(() => {

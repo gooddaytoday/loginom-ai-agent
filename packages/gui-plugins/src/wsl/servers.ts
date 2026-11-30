@@ -301,10 +301,13 @@ export function createWslServersController(options: WslServersControllerOptions)
 
     async stopServers() {
       dispatch({ type: "close" })
-      // Nobody is left to ask a stop again that ran out of time: end its launcher.
+      // Nobody is left to ask a stop again that ran out of time: a second request kills the server, and only a launcher
+      // that outlives that too is ended.
       await Promise.all(
         [...new Set([...starts.keys(), ...running.keys(), ...halts.keys()])].map((attempt) =>
-          halt(attempt).catch(() => running.get(attempt)?.kill()),
+          halt(attempt)
+            .catch(() => halt(attempt))
+            .catch(() => running.get(attempt)?.kill()),
         ),
       )
     },

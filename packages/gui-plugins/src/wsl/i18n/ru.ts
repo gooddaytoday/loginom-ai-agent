@@ -57,7 +57,7 @@ export default {
     "Обновление Loginom AI Agent CLI завершено, но {{distro}} по-прежнему сообщает версию {{installed}}; ожидалась {{expected}}",
   "error.noVersion": "нет версии",
   "error.serverExited": "Сервер WSL завершил работу после запуска (код={{code}}, сигнал={{signal}})",
-  "error.stopTimeout": "Сервер WSL в {{distro}} не остановился за {{timeout}} мс. Повторите попытку.",
+  "error.stopTimeout": "Сервер WSL в {{distro}} не остановился за {{timeout}} с. Повторите попытку.",
   "error.serverExitedBeforeHealthy":
     "Сервер WSL завершил работу до перехода в рабочее состояние (код={{code}}, сигнал={{signal}}){{output}}",
   "error.healthTimeout": "Истекло время ожидания проверки работоспособности сервера для {{distro}} ({{timeout}} мс)",
