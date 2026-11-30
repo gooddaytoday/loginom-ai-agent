@@ -52,6 +52,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       new URL("../../loginom-runtime/src/dashboard-storage.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/package-copy-source.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-copy-source.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/package-copy-storage.mjs": await readFile(
       new URL("../../loginom-runtime/src/package-copy-storage.mjs", import.meta.url),
       "utf8",
@@ -188,7 +192,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         async packageCopy(action, input, signal) {
           signal.throwIfAborted();
           if (action === 'save-version') return JSON.parse(await readFile(packageCopy.file, 'utf8'));
-          if (action !== 'replace-original' || input.confirmed !== true) throw Error('unexpected copy action');
+          if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
           if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
           const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp' };
           await mkdir(dirname(packageCopy.file), { recursive:true });
@@ -324,7 +328,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       activeWork: false,
       writeVerdict: "applied",
     })
-    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true })).toEqual({
+    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp" })).toEqual({
       output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
     })
     const receipt = {

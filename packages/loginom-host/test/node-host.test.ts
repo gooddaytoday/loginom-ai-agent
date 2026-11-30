@@ -408,7 +408,7 @@ test("package recheck finds another conversation and reports incomplete observat
         .toEqual({ failure: { code: "not_applied", data: {} } })
       expect(await host.request("packageCopy", { run: reader, action: "save-version" }))
         .toEqual({ failure: { code: "state_check_required", data: {} } })
-      expect(await host.request("packageCopy", {run:reader, action:"replace-original", confirmed:true}))
+      expect(await host.request("packageCopy", {run:reader, action:"replace-original", confirmed:true, sourcePath:"/user/shared/edit.lgp"}))
         .toEqual({failure:{code:"package_busy", data:{packagePath, kind:"other_conversation", sessionID:writer}}})
     } finally {
       await host.request("release", { run: reader })

@@ -48,6 +48,11 @@ export function packageCopyStorage(page, {url, account}) {
       finally { await handle.dispose(); }
     }
   }
+  async function removeStagedCopy(part, expected) {
+    if (await digest(part) !== expected) throw uncertain();
+    await evaluate('delete', part);
+    if (await evaluate('exists', part)) throw uncertain();
+  }
   return {
     digest,
     names: path => evaluate('names', path),
@@ -75,13 +80,13 @@ export function packageCopyStorage(page, {url, account}) {
         const unchanged = error instanceof PackageCopyError && error.noEffect === true;
         if (!unchanged) throw uncertain();
         try {
-          await evaluate('delete', part);
-          if (await evaluate('exists', part)) throw uncertain();
+          await removeStagedCopy(part, expected);
         } catch { throw uncertain(); }
         throw error;
       }
       if (await digest(target) !== expected || await evaluate('exists', part)) throw uncertain();
     },
+    removeStagedCopy,
     async remove(path, expected, part, {resume = false} = {}) {
       const publicHash = await digest(path);
       if (publicHash === expected) {
@@ -107,7 +112,8 @@ export function packageCopyStorage(page, {url, account}) {
         throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
       const handle = await page.evaluateHandle(native, {...input, mode:'close', path, discard});
       try {
-        if (!await handle.evaluate(value => !!value?.closed)) throw new PackageCopyError('not_applied');
+        if (!await handle.evaluate(value => !!value?.closed))
+          throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
         const reply = handle.evaluate(async value => await value.closed === true && value.bound()).catch(() => false);
         // Close may ask about the one owned draft. All other prompts remain in Loginom.
         if (state.modified) {

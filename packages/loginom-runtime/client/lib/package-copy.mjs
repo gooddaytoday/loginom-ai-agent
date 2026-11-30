@@ -1,3 +1,4 @@
+import { replacementFingerprint, replacementSource } from '../../src/package-copy-source.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
@@ -75,7 +76,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   const event = (pending, phase, details) => record({phase, operation_id:pending.id,
     action:pending.action, paths:pending.paths, ...details});
-  async function reconcile(state, resumeDiscard = false, signal) {
+  async function reconcile(state, retry, signal) {
     const {pending, ...previous} = state;
     if (!pending) return state;
     if (!pending.before) throw uncertain();
@@ -89,23 +90,38 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     const verification = pending.nativeSave;
     const applied = matches(pending.after) && (!verification || pending.verifiedHash
       || observed[verification.path] !== pending.before[verification.path]);
-    if (!applied && !matches(pending.before) && !matches(pending.backupOnly)) {
-      if (!resumeDiscard || pending.action !== 'discard' || !previous.copy) throw uncertain();
-      const packagePath = previous.copy.path;
-      const files = [packagePath, sidecar(packagePath)].filter(path => Object.hasOwn(pending.before, path)).map(path => {
-        // Discard journals pair each owned path with its private staging path.
-        const part = pending.paths[pending.paths.indexOf(path) + 1];
-        return {path, part, hash:pending.before[path]};
-      });
-      if (files.length * 2 !== pending.paths.length || !files.every(({path, part, hash}) =>
-        hash && pending.before[part] === null && pending.after[path] === null && pending.after[part] === null
-        && (observed[path] === null && [null, hash].includes(observed[part])
-          || observed[path] === hash && observed[part] === null))) throw uncertain();
-      for (const {path, part, hash} of files) {
-        if (observed[path] === null && observed[part] === null) continue;
-        if (signal?.aborted) throw uncertain();
-        await storage.remove(path, hash, part, {resume:true}).catch(() => { throw uncertain(); });
+    const before = matches(pending.before);
+    if (!applied && (!before && !matches(pending.backupOnly) || pending.closesDraft)) {
+      if (retry?.action !== pending.action || signal?.aborted) throw uncertain();
+      if (pending.action === 'discard' || pending.action === 'undo-save') {
+        const paths = pending.action === 'discard' && previous.copy
+          ? [previous.copy.path, sidecar(previous.copy.path)] : [retry.input.path];
+        const files = paths.filter(path => Object.hasOwn(pending.before, path)).map(path => {
+          // The deletion journal pairs each owned path with its staging path.
+          const part = pending.paths[pending.paths.indexOf(path) + 1];
+          return {path, part, hash:pending.before[path]};
+        });
+        if (files.length * 2 !== pending.paths.length || !files.every(({path, part, hash}) =>
+          hash && pending.before[part] === null && pending.after[path] === null && pending.after[part] === null
+          && (observed[path] === null && [null, hash].includes(observed[part])
+            || observed[path] === hash && observed[part] === null))) throw uncertain();
+        if (pending.closesDraft) await closeDraft(previous.copy.path).catch(() => { throw uncertain(); });
+        for (const {path, part, hash} of files) {
+          if (observed[path] === null && observed[part] === null) continue;
+          await storage.remove(path, hash, part, {resume:true}).catch(() => { throw uncertain(); });
+        }
+        return reconcile(state);
       }
+      if (!['begin', 'save-version'].includes(pending.action)
+          || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
+      const [source, target, part] = pending.paths;
+      const hash = pending.before[source];
+      // Roll back only our verified staging file. The retry takes a fresh
+      // checkpoint and chooses its destination through normal admission.
+      if (!hash || pending.before[target] !== null || pending.before[part] !== null
+          || pending.after[target] !== hash || observed[target] !== null
+          || observed[source] !== hash || observed[part] !== hash) throw uncertain();
+      await storage.removeStagedCopy(part, hash).catch(() => { throw uncertain(); });
       return reconcile(state);
     }
     const next = applied ? pending.next : previous;
@@ -113,9 +129,14 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     await persist(next);
     return next;
   }
-  async function transaction(state, action, {before, after, next, backupOnly, nativeSave}, run, signal) {
+  async function closeDraft(path) {
+    await storage.close(path, true);
+    try { await unlocked(path); }
+    catch { throw uncertain(); }
+  }
+  async function transaction(state, action, {before, after, next, backupOnly, nativeSave, closesDraft}, run, signal) {
     abortBeforeDispatch(signal);
-    const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave};
+    const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave, closesDraft};
     await persist({...state, pending});
     try {
       await event(pending, 'package_copy_admitted');
@@ -143,21 +164,21 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   async function run(action, input, signal) {
     abortBeforeDispatch(signal);
-    const state = await reconcile(await read(), action === 'discard', signal);
+    const state = await reconcile(await read(), {action, input}, signal);
     const copy = state.copy;
     if (action === 'discard' && copy?.discarded) return {};
     abortBeforeDispatch(signal);
     if (action === 'begin') {
       const original = input.originalPath;
       const directory = root + '/Копии агента';
-      if (!packageCopyPath(original) || !original.startsWith(root + '/') || original.startsWith(directory + '/'))
+      if (!packageCopyPath(original) || !(original.startsWith(root + '/') || original.startsWith('/common/')) || original.startsWith(directory + '/'))
         throw new PackageCopyError('access_denied');
-      if (copy && !copy.discarded && !copy.replacement) {
+      if (copy && !copy.discarded && !copy.replacement && !copy.version) {
         if (copy.original === original) {
           await exact(copy.path);
           return {originalPath:original, path:copy.path};
         }
-        if (!copy.version) throw notApplied();
+        throw notApplied();
       }
       const hash = await exact(original);
       const stem = posix.basename(original).slice(0,-4);
@@ -199,24 +220,20 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     }
     if (!copy) throw missing();
     if (action === 'discard') {
-      await exact(copy.path);
-      await storage.close(copy.path, true);
-      await unlocked(copy.path);
+      const open = await storage.workspace(copy.path);
+      if (open?.running) throw notApplied();
+      if (!open) await unlocked(copy.path);
       const files = [[copy.path, await exact(copy.path)], [sidecar(copy.path), await storage.digest(sidecar(copy.path))]]
         .filter(([,hash]) => hash !== null).map(([path, hash]) => ({path, hash, part:stage(path)}));
       await transaction(state, action, {
         before:snapshot(...files.flatMap(({path, hash, part}) => [[path, hash], [part, null]])),
         after:snapshot(...files.flatMap(({path, part}) => [[path, null], [part, null]])),
-        next:{...state, copy:{...copy, discarded:true}},
+        next:{...state, copy:{...copy, discarded:true}}, closesDraft:!!open,
       }, async () => {
+        if (open) await closeDraft(copy.path);
         for (const {path, hash, part} of files) {
-          try {
-            abortBeforeDispatch(signal);
-            await storage.remove(path, hash, part);
-          } catch (error) {
-            if (path !== copy.path) throw uncertain();
-            throw error;
-          }
+          try { await storage.remove(path, hash, part); }
+          catch (error) { if (open || path !== copy.path) throw uncertain(); throw error; }
         }
       }, signal);
       return {};
@@ -239,28 +256,42 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       return {path, name:posix.basename(path)};
     }
     if (action !== 'replace-original' || input.confirmed !== true) throw new PackageCopyError('access_denied');
+    const source = replacementSource(copy);
+    if (!source) throw missing();
+    if (input.sourcePath !== source) throw notApplied();
     if (copy.replacement) {
-      await exact(copy.original, state.backups[copy.replacement.backupPath]?.replacementHash);
+      const replacedHash = state.backups[copy.replacement.backupPath]?.replacementHash;
+      if (!replacedHash) throw uncertain();
+      if (copy.replacedFrom) {
+        if (copy.replacedFrom.path !== source
+            || (input.fingerprint && input.fingerprint !== copy.replacedFrom.fingerprint)) throw notApplied();
+      } else if (input.fingerprint || await storage.digest(source) !== replacedHash) {
+        throw notApplied();
+      }
+      await exact(copy.original, replacedHash);
       return copy.replacement;
     }
-    if (copy.discarded && !copy.version) throw missing();
     const path = copy.original;
-    const source = copy.discarded ? copy.version : copy.path;
-    await exact(source, copy.discarded ? state.versions[source]?.hash : undefined);
-    await checkpoint(source, signal);
-    const sourceHash = await exact(source, copy.discarded ? state.versions[source]?.hash : undefined);
+    const savedHash = source === copy.version ? state.versions[source]?.hash : undefined;
+    if (source === copy.version && (!savedHash || state.versions[source].undone)) throw missing();
+    await exact(source, savedHash);
+    if (source === copy.path) await checkpoint(source, signal);
+    const sourceHash = await exact(source, savedHash);
     const previous = await exact(path);
+    const fingerprint = replacementFingerprint({originalPath:path, copyPath:source, originalHash:previous, copyHash:sourceHash});
+    if (input.fingerprint && input.fingerprint !== fingerprint) throw notApplied();
     const stem = posix.basename(path).slice(0,-4) + ' — до правки';
     const backupPath = await nextPath(posix.dirname(path), n => stem + (n === 1 ? '' : ' ' + n) + '.lgp', 1);
     const output = {path, backupPath};
     const next = {...state, backups:{...state.backups, [backupPath]:{original:path, hash:previous, replacementHash:sourceHash}},
-      copy:{...copy, replacement:output}};
+      copy:{...copy, replacement:output, replacedFrom:{path:source, fingerprint}}};
     await replace({path, source, sourceHash, previous, backupPath, next});
     return output;
 
     async function replace({path, source, sourceHash, previous, backupPath, next, restore = false}) {
       await exact(path, previous);
       await exact(source, sourceHash);
+      abortBeforeDispatch(signal);
       await storage.close(path, false);
       await unlocked(path);
       const executeSave = await prepareSave(source, sourceHash, path, previous, signal);
@@ -287,6 +318,14 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     async originalFor(path) {
       const {copy} = await read();
       return copy && copy.path === path && !copy.discarded ? copy.original : undefined;
+    },
+    editAccess(path) {
+      return enqueue(async () => {
+        const {copy} = await reconcile(await read());
+        if (copy && !copy.discarded && !copy.replacement && !copy.version)
+          return copy.path === path ? 'draft' : 'blocked';
+        return copy && copy.path === path ? 'blocked' : 'unowned';
+      });
     },
     guard(path) {
       return enqueue(async () => {

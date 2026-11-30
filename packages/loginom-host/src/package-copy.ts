@@ -2,10 +2,15 @@ import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
 import { PackagePath } from "./package-access"
 
+export const ReplacementSelection = {
+  sourcePath: PackagePath,
+  fingerprint: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+}
+
 export const CopyRequest = Schema.Union([
   Schema.Struct({ action: Schema.Literals(["save-version", "discard"]) }),
   Schema.Struct({ action: Schema.Literal("undo-save"), path: PackagePath }),
-  Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true) }),
+  Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), ...ReplacementSelection }),
   Schema.Struct({ action: Schema.Literal("restore-previous"), backupPath: PackagePath }),
 ])
 export type CopyRequest = typeof CopyRequest.Type

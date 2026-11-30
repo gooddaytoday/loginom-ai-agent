@@ -1,7 +1,8 @@
+import { packageCopyJournal } from "./package-copy-source.mjs"
 import { packageCopyStorage } from './package-copy-storage.mjs'
 import { PackageCopyError } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
@@ -275,7 +276,6 @@ async function handle(message) {
       state.owner.origin = address.origin
       state.owner.pathname = address.pathname
       state.owner.account = input.connection.username
-      const copyScope = createHash("sha256").update(JSON.stringify([address.origin, address.pathname, state.owner.account])).digest("hex")
       const config = {
         resources: input.resources,
         // Preparation must bind to the same canonical path used by private login.
@@ -322,7 +322,7 @@ async function handle(message) {
       state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         packageCopy: {
-          file: join(input.stateDir, "package-copies", copyScope, input.chat, "package-copy.json"),
+          file: packageCopyJournal(input.stateDir, input.connection, input.chat),
           root: state.uploadDirectory,
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
         },

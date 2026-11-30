@@ -1,5 +1,5 @@
 import {
-  CopyBusy, CopyEmpty, CopyExists, CopyReplacement, CopyReply, CopyRestore, CopyVersion,
+  CopyBusy, CopyEmpty, CopyExists, CopyReplacement, CopyReply, CopyRestore, CopyVersion, ReplacementSelection,
   type CopyRequest,
 } from "@loginom-ai-agent/loginom-host/package-copy"
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
@@ -28,7 +28,7 @@ const rpc = {
     "save-version": { input: session, output: standard(CopyVersion), errors },
     "undo-save": { input: standard(Schema.Struct({ sessionID: SessionID, path: PackagePath })), output: empty, errors },
     "replace-original": {
-      input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true) })),
+      input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true), ...ReplacementSelection })),
       output: standard(CopyReplacement),
       errors,
     },
@@ -91,8 +91,8 @@ export function registerPackageCopy(
   return ctx.rpc.register(rpc, {
     "save-version": ({ sessionID }, call) => execute(sessionID, { action: "save-version" }, CopyVersion, call),
     "undo-save": ({ sessionID, path }, call) => execute(sessionID, { action: "undo-save", path }, CopyEmpty, call),
-    "replace-original": ({ sessionID, confirmed }, call) => execute(sessionID, {
-      action: "replace-original", confirmed,
+    "replace-original": ({ sessionID, ...selection }, call) => execute(sessionID, {
+      action: "replace-original", ...selection,
     }, CopyReplacement, call),
     "restore-previous": ({ sessionID, backupPath }, call) => execute(sessionID, {
       action: "restore-previous", backupPath,
