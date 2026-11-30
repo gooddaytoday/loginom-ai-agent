@@ -198,7 +198,7 @@ const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 
 export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {
   const receipt = reply.structuredContent;
-  if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop'].includes(tool)
+  if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
       || receipt?.result_version !== 'user-v1' || !['running', 'settled'].includes(receipt.state)
       || typeof receipt.operation_id !== 'string' || !receipt.operation_id) return;
 
@@ -225,6 +225,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     nextStep: typeof receipt.next_step?.instruction === 'string'
       ? {tool: text(receipt.next_step.tool, 128), instruction: text(receipt.next_step.instruction)} : undefined,
   };
+  const limitationsOmitted = (receipt.limitations?.length ?? 0) - (result.limitations?.length ?? 0);
+  if (limitationsOmitted) result.omitted = {limitations: limitationsOmitted};
   const error = receipt.error;
   if (state === 'settled' && error?.code) {
     const nativeError = nativeFeedError(receipt, redactor);
@@ -266,11 +268,14 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   while (blockRemaining < 0 && result.limitations?.length) {
     result.limitations.pop();
+    result.omitted = {limitations: (result.omitted?.limitations ?? 0) + 1};
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
-  for (const key of ['ports', 'files']) {
+  for (const key of ['files', 'ports']) {
     if (blockRemaining >= 0) break;
+    if (!result[key]) continue;
     delete result[key];
+    (result.dropped ??= []).push(key);
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
   if (blockRemaining < 0) return;

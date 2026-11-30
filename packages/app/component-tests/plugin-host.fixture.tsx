@@ -2,6 +2,7 @@ import { createMemoryHistory, MemoryRouter, useLocation } from "@solidjs/router"
 import { OpenCode, type PluginInfo, type SessionMessageInfo } from "@opencode/client/promise"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
 import { builtins } from "@opencode/gui-plugins/renderer"
+import { DashboardPreview } from "@opencode/gui-plugins/loginom-gui/contract"
 import { DialogProvider, useDialog } from "@opencode/ui/context/dialog"
 import { Menu } from "@opencode/ui/menu"
 import { Toast } from "@opencode/ui/toast"
@@ -15,6 +16,7 @@ import {
   type Servers,
   type SessionScreen,
   type Ipc,
+  type IpcCallOptions,
   type IpcClient,
   type IpcSpec,
   type Plugin,
@@ -22,7 +24,12 @@ import {
   type StoreOptions,
   type Workspaces,
 } from "@opencode/plugin/gui"
-import { deliverBuiltinDeepLink, type BuiltinLayout, type BuiltinLocale } from "@opencode/plugin/gui/builtin"
+import {
+  BuiltinProviderSetup,
+  deliverBuiltinDeepLink,
+  type BuiltinLayout,
+  type BuiltinLocale,
+} from "@opencode/plugin/gui/builtin"
 import {
   createComponent,
   createMemo,
@@ -57,6 +64,9 @@ import { persistedHandle } from "../src/runtime/plugin/stores"
 import { LanguageProvider } from "../src/runtime/i18n/language"
 import { ExtensionPlugins } from "../src/runtime/plugin/extension-plugins"
 import { SessionPluginPills } from "../src/session/composer/plugin-pills"
+
+export { ComposerAddItem } from "@opencode/plugin/gui/builtin"
+
 import { ui } from "../src/runtime/plugin/ui"
 import { PluginPageNav, PluginPageRoute } from "../src/runtime/plugin/pages"
 import { pagePlugin } from "./page-plugin.fixture"
@@ -78,6 +88,7 @@ export {
 } from "@opencode/plugin/gui"
 
 export { Schema }
+
 export { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 
 type PluginHost = ReturnType<typeof usePluginHost>
@@ -139,6 +150,7 @@ function fakeApis(storage: (plugin: string) => Storage): HostApiFactories {
     sessions: () => ({ list: () => [], current: () => undefined }),
     screen: () => ({ current: () => undefined }),
     layout: () => layout,
+    timeline: () => ({ detail: () => "compact", setDetail() {} }),
     storage,
     system: () => ({ copy: async () => {}, save: async () => false, openExternal() {} }),
     embeds: () => ({ View: () => null, capture: async () => undefined }),
@@ -239,6 +251,26 @@ export function mountPluginHost(input?: {
     status: (id = "fixture") => hosts[0]?.status(id),
     /** Contributions the host holds for a registry; readable after the host unmounts. */
     entries: (registry: string) => hosts[0]?.state.entries[registry]?.length ?? 0,
+  }
+}
+
+export async function canAddProviderSetup(builtin: boolean) {
+  const host = mountPluginHost(builtin ? { builtins: new Set(["fixture"]) } : undefined)
+  const registered = Promise.withResolvers<void>()
+
+  try {
+    host.load((ctx) => {
+      try {
+        ctx.add({ ...BuiltinProviderSetup }, { id: "fixture-setup", title: "Fixture setup", render: () => null })
+      } finally {
+        registered.resolve()
+      }
+    })
+    await registered.promise
+
+    return host.entries(BuiltinProviderSetup.id)
+  } finally {
+    host.unmount()
   }
 }
 
@@ -463,7 +495,7 @@ export function mountPluginPages(options?: Parameters<typeof pagePlugin>[0]) {
   return { disable: () => host.disable([plugin.id]), unmount: host.unmount }
 }
 
-export function mountDashboard(initialLink: typeof Schema.Json.Type) {
+export function mountDashboard(initialLink: typeof Schema.Json.Type, preview: "ready" | "stalled" = "ready") {
   const definition = builtins.find((entry) => entry.id === "loginom-gui")
 
   if (!definition) throw new Error("Loginom GUI not installed")
@@ -472,6 +504,7 @@ export function mountDashboard(initialLink: typeof Schema.Json.Type) {
   const drafts: Parameters<BuiltinLayout["draft"]>[0][] = []
   const previews: string[] = []
   const finds: string[] = []
+  let opens = 0
   const deliver = (data: typeof Schema.Json.Type) => deliverBuiltinDeepLink({ channel: dashboardLinkChannel, data })
 
   deliver(initialLink)
@@ -523,14 +556,31 @@ export function mountDashboard(initialLink: typeof Schema.Json.Type) {
     definitions: [definition],
     builtins: new Set([definition.id]),
     locale: "ru",
-    ipc: () =>
-      Object.assign(
-        Object.fromEntries<() => Promise<{ id: string } | undefined>>([
-          ["open", async () => ({ id: "preview" })],
-          ["close", async () => undefined],
-        ]),
-        { state: () => undefined, on: () => () => undefined },
-      ),
+    // Main answers only the dashboard preview here; Loginom's window and proxy Ipcs stay unprovided.
+    ipc: (token) =>
+      token.id !== DashboardPreview.id
+        ? undefined
+        : Object.assign(
+            Object.fromEntries([
+              [
+                "open",
+                async (_input?: { url: string } | IpcCallOptions, options?: IpcCallOptions) => {
+                  opens++
+
+                  if (preview === "ready") return { id: "preview" }
+
+                  const signal = options?.signal
+                  signal?.throwIfAborted()
+
+                  return new Promise<never>((_resolve, reject) => {
+                    signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+                  })
+                },
+              ],
+              ["close", async () => undefined],
+            ]),
+            { state: () => undefined, on: () => () => undefined },
+          ),
     apiOverrides: {
       desktop: () => ({
         os: "linux",
@@ -590,6 +640,7 @@ export function mountDashboard(initialLink: typeof Schema.Json.Type) {
     drafts,
     previews,
     finds,
+    opens: () => opens,
     unmount: host.unmount,
     deliver,
   }
@@ -624,6 +675,7 @@ function standIn(overrides: Partial<Interface>): Interface {
       scroll: { get: () => undefined, set() {} },
     },
     settings() {},
+    timeline: { detail: () => "compact", setDetail() {} },
     project() {},
     draft() {},
     command() {},

@@ -732,7 +732,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     () =>
       Effect.gen(function* () {
         const node = { document_id: "doc", workflow_id: "workflow", node_id: "fc94c88b-6b37-451b-9d57-a9378122d8a3" }
-        const version = { v: 1, state: "settled" }
+        const version = { v: 1, state: "settled", status: "FAILED" }
         const refused = {
           ...version,
           operationId: "refused",
@@ -761,10 +761,11 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             if (args.operation_id === "host") throw Error("LOGINOM_CALL_BUSY")
             if (args.operation_id === "host-async") return Promise.reject(Error("LOGINOM_CALL_BUSY"))
             const receipt = { operation_id: args.operation_id, state: "settled", status: "FAILED" }
+            const { error, ...loginom } = args.operation_id === "refused" ? refused : reported
             return {
               content: [{ type: "text", text: JSON.stringify(receipt) }],
               structuredContent: receipt,
-              _meta: { loginom: args.operation_id === "refused" ? refused : reported },
+              _meta: { loginom, loginomFields: { error } },
             }
           },
         })

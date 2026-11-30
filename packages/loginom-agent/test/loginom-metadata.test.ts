@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { dockToolResult } from "../src/dock"
+import { dockToolResult, prepareOperationId } from "../src/dock"
 import { decodeLoginomMetadata, type LoginomMetadataFields } from "../src/loginom-metadata"
 
 const receipt = { operation_id: "operation", state: "settled", status: "SUCCEEDED" }
@@ -68,10 +68,14 @@ test("v1 drops invalid or oversized native error fields without discarding the r
   }
   const expected = { ...failure, dropped: ["error"] } as const
   expect(decodeLoginomMetadata({ ...failure, error: { ...error, message: "Ж".repeat(2200) } })).toEqual(expected)
+  expect(
+    decodeLoginomMetadata(failure, { toolCallId: "call", host: { error: { ...error, message: "Ж".repeat(2200) } } }),
+  ).toEqual(expected)
   expect(decodeLoginomMetadata({ ...failure, error: { ...error, attribution: "after_launch" } })).toEqual(expected)
   expect(
     decodeLoginomMetadata({ ...failure, error: { ...error, node: { ...error.node, document_id: "x".repeat(129) } } }),
   ).toEqual(expected)
+  expect(decodeLoginomMetadata(feed, { toolCallId: "call", host: { error } })).toEqual({ ...feed, dropped: ["error"] })
 })
 
 test("Dock retains all scenario 10 fields written by independent feed producers", async () => {
@@ -82,7 +86,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     persistence: "saved_through",
     save: { operationId: "save", path: "/package.lgp", throughStep: { operationId: "operation", label: "Фильтр" } },
   }
-  const manualEdits = [
+  const edits = [
     { kind: "node_added", node: { ...node, position: { x: 0, y: 0 } } },
     { kind: "node_removed", node: { ...node, position: { x: 3, y: 8 } } },
     { kind: "node_renamed", guid: node.guid, from: node.label, to: "Новый фильтр" },
@@ -94,6 +98,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
       targetLabel: node.label,
     },
   ]
+  const manualEdits = { edits, omitted: 2 }
   const savedPackageGraph = {
     saveOperationId: "save",
     packagePath: "/package.lgp",
@@ -138,7 +143,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
         file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
       },
     ],
-    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "unknown" },
+    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
     packageVariables: {
       source: "saved",
       definitionsCoverage: "complete",
@@ -151,13 +156,13 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
   } as const
   const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
   const updates = [
-    { busy },
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
     { kind: "save", evidence: runtimeEvidence, receiptWindow },
   ]
-  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), reply(receipt, feed))
+  const initial = { ...reply(receipt, feed), _meta: { loginom: feed, loginomFields: host } }
+  const result = updates.reduce((current, update) => withLoginomMetadata(current, update), initial)
   const loginom = {
     ...feed,
     busy,
@@ -172,7 +177,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     agentCopy,
   }
   expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThanOrEqual(16 * 1024)
-  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host, agent: { agentCopy } })).toEqual({
+  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host: { ...host, busy }, agent: { agentCopy } })).toEqual({
     content: JSON.stringify(receipt),
     metadata: { generation: 4, loginom },
   })
@@ -181,8 +186,11 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
 test("Dock uses the explicit tool call ID for package metadata without a runtime receipt", async () => {
   const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
   const host = { packageAccess: { kind: "writable", packagePath: "/copy.lgp" } }
-  const input = { toolCallId: "call_prepare", host, agent }
-  const result = await dockToolResult({ content: [{ type: "text", text: "prepared" }] }, 4, input)
+  const result = await dockToolResult(
+    { content: [{ type: "text", text: "prepared" }], _meta: { loginomFields: host } },
+    4,
+    { toolCallId: "call_prepare", agent },
+  )
   expect(result).toEqual({
     content: "prepared",
     metadata: { generation: 4, loginom: { v: 1, operationId: "call_prepare", state: "settled", ...host, ...agent } },
@@ -252,4 +260,59 @@ test("Dock enforces the metadata byte budget for multibyte JSON", async () => {
     content: JSON.stringify(receipt),
     metadata: { generation: 4, loginom: { ...feed, limitations: [], omitted: { limitations: 1 } } },
   })
+})
+
+test("Dock preserves the verified-write step and independent metadata for the same operation", async () => {
+  const step = {
+    outcome: "check_required",
+    retryAvailable: false,
+    reason: "unknown_write",
+    persistence: "unknown",
+    save: null,
+  }
+  const value = reply(receipt, { ...feed, limitations: ["Available"] })
+  const result = await dockToolResult(
+    {
+      ...value,
+      _meta: { ...value._meta, loginomStep: { v: 1, operationId: feed.operationId, state: "settled", step } },
+    },
+    4,
+  )
+  expect(result).toEqual({
+    content: JSON.stringify(receipt),
+    metadata: { generation: 4, loginom: { ...feed, limitations: ["Available"], step } },
+  })
+})
+
+test("Dock keeps valid evidence and producer omissions and reports unknown metadata", async () => {
+  const saved = { kind: "saved", path: "/package.lgp" }
+  const executed = { kind: "executed", scope: "activeWorkflow", executionId: "exec" }
+  const value = reply(receipt, { ...feed, evidence: [saved, null], unknownReceiptField: true })
+  const result = await dockToolResult(value, 4, {
+    toolCallId: "call-1",
+    host: { evidence: [executed, { kind: "unsupportedEvidence" }], omitted: { evidence: 3, limitations: 999 } },
+    agent: { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" }, omitted: { agentCopy: 2 } },
+  })
+  expect(result).toEqual({
+    content: JSON.stringify(receipt),
+    metadata: {
+      generation: 4,
+      loginom: {
+        ...feed,
+        evidence: [saved, executed],
+        agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" },
+        omitted: { evidence: 5, agentCopy: 2 },
+        dropped: ["unknownReceiptField"],
+      },
+    },
+  })
+})
+
+test("local package preparation derives a stable wire ID from arbitrary tool call IDs", () => {
+  expect(prepareOperationId("call:valid-1")).toBe("call:valid-1")
+  const raw = "неподходящий id/" + "x".repeat(150)
+  const first = prepareOperationId(raw)
+  expect(first).toMatch(/^[a-zA-Z0-9_.:-]{1,128}$/)
+  expect(prepareOperationId(raw)).toBe(first)
+  expect(prepareOperationId(raw + "1")).not.toBe(first)
 })
