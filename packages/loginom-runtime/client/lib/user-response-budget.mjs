@@ -49,7 +49,8 @@ export function boundedUserToolReply(reply,{tool,operationId,modes,refresh}={}) 
  const cardTooLarge=cards.some(node=>Buffer.byteLength(JSON.stringify(textReply({actions:[],node_types:[node],
    session_manifest:description.session_manifest})),'utf8')>JAVASCRIPT_DESCRIBE_WIRE_BUDGET);
  if(!cardTooLarge&&wireBytes<=USER_PREVIEW_WIRE_BUDGET&&textBytes<=50*1024&&lines<=2000)return reply;
- const id=reply.structuredContent?.operation_id??reply.structuredContent?.owner?.operation_id??operationId;
+ const id=tool==='dock_workspace_observe'?null:
+   reply.structuredContent?.operation_id??reply.structuredContent?.owner?.operation_id??operationId;
  const retained=typeof id==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(id)?id:null;
  const describe=tool==='dock_action_describe',recovery=describe&&!cardTooLarge?describeRecovery(description,modes,refresh):null;
  const refusal={result_delivery:'refused',error:{code:'USER_RESPONSE_BUDGET',

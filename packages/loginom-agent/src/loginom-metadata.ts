@@ -1,3 +1,4 @@
+import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
 import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
@@ -11,24 +12,6 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
-const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
-const graphNode = Schema.Struct({ guid: id, label: Schema.String, type: id, position })
-const graphLink = Schema.Struct({ source: id, output: id, target: id, input: id })
-const edits = Schema.Array(
-  Schema.Union([
-    Schema.Struct({ kind: Schema.Literals(["node_added", "node_removed"]), node: graphNode }),
-    Schema.Struct({ kind: Schema.Literal("node_renamed"), guid: id, from: Schema.String, to: Schema.String }),
-    Schema.Struct({ kind: Schema.Literal("node_moved"), guid: id, label: Schema.String, from: position, to: position }),
-    Schema.Struct({
-      kind: Schema.Literals(["link_added", "link_removed"]),
-      link: graphLink,
-      sourceLabel: Schema.String,
-      targetLabel: Schema.String,
-    }),
-  ]),
-)
-
-const manualEdits = Schema.Struct({ edits, omitted: count })
 
 const savedPackageIdentity = { saveOperationId: id, packagePath: Schema.String }
 const savedChange = Schema.Union([
@@ -174,7 +157,7 @@ const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save"]),
   busy: Busy,
   step: Step,
-  manualEdits,
+  manualEdits: ManualEdits,
   verificationStale: Schema.Boolean,
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),
@@ -256,6 +239,7 @@ type Extension = keyof typeof extensionFields
 export type LoginomMetadataFields = Partial<Pick<LoginomMetadata, Extension | "omitted">>
 export type LoginomMetadataInput = {
   toolCallId: string
+  operation?: Pick<LoginomMetadata, "operationId" | "state">
   host?: unknown
   agent?: LoginomMetadataFields
 }
@@ -335,9 +319,13 @@ export function decodeLoginomMetadata(
   for (const source of [input?.host, input?.agent]) {
     if (typeof source !== "object" || source === null) continue
     const { accepted, dropped, omitted } = readFields(source as Record<string, unknown>, true)
+    if (!base && !writeStep && !input?.operation && "manualEdits" in source) {
+      delete accepted.manualEdits
+      delete accepted.verificationStale
+    }
     result = withLoginomMetadata(result, {
       ...accepted,
-      ...(base || writeStep ? {} : { operationId: input?.toolCallId, state: "settled" }),
+      ...(base || writeStep ? {} : (input?.operation ?? { operationId: input?.toolCallId, state: "settled" })),
       dropped,
       omitted,
     })

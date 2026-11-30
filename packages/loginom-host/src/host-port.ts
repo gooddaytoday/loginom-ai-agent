@@ -14,6 +14,7 @@ import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
+import { graphSteps } from "./manual-edits"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomStep: StepMetadata }) })
@@ -76,6 +77,7 @@ export function chatId(session: string) {
 
 export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<typeof createLoginomHost>>) {
   const owner = randomUUID()
+  const graphStep = graphSteps()
   const runs = new Map<
     string,
     {
@@ -759,11 +761,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           dispatched = true
+          const graph = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
           const result = await runtime.request(
             "call",
             {
               name: input.name,
               arguments: remaining === undefined ? callArgs : { ...(callArgs as object), timeout_ms: remaining },
+              ...(graph.readBefore ? { graphBefore: true } : {}),
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
@@ -813,6 +817,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
+          const manualEdits = graph.settle(
+            "graphBefore" in result ? result.graphBefore : undefined,
+            !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined,
+          )
           const candidate = input.name === prepareTool.name && "packagePath" in result
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined
@@ -820,13 +828,23 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
             : undefined
           const body = result.result
-          if (packageAccess && body && typeof body === "object") {
+          if ((packageAccess || manualEdits) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
               "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
                 ? meta.loginomFields
                 : {}
-            const enriched = { ...body, _meta: { ...meta, loginomFields: { ...fields, packageAccess } } }
+            const enriched = {
+              ...body,
+              _meta: {
+                ...meta,
+                loginomFields: {
+                  ...fields,
+                  ...(packageAccess ? { packageAccess } : {}),
+                  ...(manualEdits ? { manualEdits, verificationStale: true } : {}),
+                },
+              },
+            }
             reply({ id: data.id, result: enriched }, lease.generation)
           } else {
             reply({ id: data.id, result: body }, lease.generation)
