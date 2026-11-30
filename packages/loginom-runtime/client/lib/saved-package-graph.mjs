@@ -255,9 +255,9 @@ export async function compareSavedPackageGraph({bytes, before, sorting = new Map
   return {scope:'active_workflow', saved_labels:savedLabels, changes, unchecked_sorting:uncheckedSorting};
 }
 
-export function savedGraphMessage(report) {
+export function savedGraphMessage(report, mask = value => value) {
   if (report.status === 'unavailable') return 'Пакет сохранён, но его сохранённую структуру не удалось сверить. Не повторяйте сохранение только ради сверки.';
-  const label = value => value.replace(/\s+/g, ' ').slice(0, 100);
+  const label = value => [...mask(value).replace(/\s+/g, ' ').toWellFormed()].slice(0, 100).join('');
   const renames = report.changes.filter(change => change.kind === 'node_renamed');
   const order = report.changes.some(change => change.kind.startsWith('sorting_'));
   const links = report.changes.some(change => change.kind.startsWith('link_'));

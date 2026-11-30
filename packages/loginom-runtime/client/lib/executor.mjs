@@ -2250,7 +2250,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, protectOperation }) {
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
   const executeBrowser=execute;
@@ -4552,8 +4552,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         operation.deadline=now()+60000;
         await remember(operation,resume?'node_target_resume_prepared':'prepared');signal?.throwIfAborted();
-        operations.set(operation.id,operation);pending=operation;observations.clear();
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
+        operations.set(operation.id,operation);pending=operation;observations.clear();
         const result=await prepareNodeTarget({request:operation.parameters,operation,adapter:operation.nodeTargetAdapter,record:nodeTargetRecord,signal,now});
         // A settled child receipt is needed even after cancellation. Never infer
         // cleanup from a model summary or release the gate on transport timeout.
@@ -4888,11 +4888,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         }
         await remember(operation,resume?'node_apply_resume_prepared':'prepared');
         if(!admissionUncertainty)signal?.throwIfAborted();
-        operations.set(operation.id,operation);pending=operation;observations.clear();
         if(protectOperation)operation.endProtection??=await protectOperation(operationId);
+        operations.set(operation.id,operation);pending=operation;observations.clear();
         let result;
         try{result=await applyNode({request,operation,handlers:nodeApplyHandlers,drivers:operation.nodeApplyDrivers,
-          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty});}
+          record:onRecord,signal,stopSignal,now,resume,deadlineAt:admissionDeadline,admissionUncertainty,
+          nextReceiptSequence:receiptSequence?.next});}
         catch(error){
           // Keep the claimed ID even if the first phase could not be started.
           // A reused ID must never silently acquire a different request.
@@ -5050,15 +5051,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }]));
   return Object.freeze({...exposed,...browserRecoveryApi,
     nodeFeedFacts:id=>{
+      const verificationRequest=nodeJobs.verificationRequest(id);
       const state=operations.get(id)?.nodeApply;
       const observed=state?.phases.find(phase=>phase.phase==='target')?.value?.target?.node;
-      if(!observed||observed.ref?.node_id!==state.node?.node_id)return;
-      const label=state.phases.find(phase=>phase.phase==='finish')?.value?.node_label??observed.label;
+      if(!observed||observed.ref?.node_id!==state.node?.node_id)return {verificationRequest};
+      const finish=state.phases.find(phase=>phase.phase==='finish')?.value;
+      const label=finish?.node_label??observed.label;
       const request=state.request;
       const kind=request.mode===NODE_READ_MODE?'read':request.mode==='add_only'?'add':request.finish==='execute'
         ?observed.type?.startsWith('exports.')?'export':'execute'
         :request.finish==='done'?'configure':undefined;
-      return {node:{ref:observed.ref,label,type:observed.type},kind};
+      return {node:{ref:observed.ref,label,type:observed.type},kind,verificationRequest,
+        launchedExecutionId:finish?.mode==='execute'?finish.execution_id:undefined,
+        executionWindow:receiptSequence&&{runtimeId:receiptSequence.id,documentId:observed.ref.document_id,
+          startSequence:state.execution_started,confirmedSequence:state.execution_confirmed}};
     },
     // Host lifecycle cleanup must bypass the user mutation facade. A retained
     // node/recovery gate still blocks package cleanup; it cannot block draining

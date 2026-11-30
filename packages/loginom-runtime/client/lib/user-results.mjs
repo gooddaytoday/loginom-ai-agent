@@ -205,8 +205,7 @@ const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 const SAVED_GRAPH_MAX_BYTES = LOGINOM_METADATA_FIELD_MAX_BYTES.savedPackageGraph;
 const SAVE_ACTIONS = ['package.save_as', 'package.save_checkpoint'];
 
-function projectSavedPackageGraph(graph, knownSecrets) {
-  const {text} = createRedactor(knownSecrets);
+function projectSavedPackageGraph(graph, text) {
   const packagePath = text(graph.package_path).toWellFormed();
   const identity = {saveOperationId:graph.save_operation_id, packagePath};
   if (graph.status === 'unavailable') return {graph:{status:'unavailable', ...identity}};
@@ -236,18 +235,28 @@ function projectSavedPackageGraph(graph, knownSecrets) {
   return {graph:result, omitted};
 }
 
-export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts, save, savedPackageGraph}) {
-  if (['dock_action_run', 'dock_operation_inspect'].includes(tool) && SAVE_ACTIONS.includes(save?.action_key)) {
-    const graph = save.status === 'SUCCEEDED' && savedPackageGraph?.save_operation_id === save.operation_id
-      && savedPackageGraph.package_path === save.output?.package_ref?.path
-      ? projectSavedPackageGraph(savedPackageGraph, knownSecrets) : undefined;
-    const bounded = graph && loginomMetadataBytes(graph.graph) <= SAVED_GRAPH_MAX_BYTES ? graph : undefined;
-    const path = save.status === 'SUCCEEDED' && save.output?.save_completed === true && save.output.package_ref?.path;
-    const savedPath = typeof path === 'string' && path ? createRedactor(knownSecrets).text(path) : undefined;
-    return {v:1, operationId:save.operation_id, state:'settled', status:save.status, kind:'save',
-      ...(savedPath ? {evidence:[{kind:'saved',path:savedPath}]} : {}),
-      ...(bounded ? {savedPackageGraph:bounded.graph, ...(bounded.omitted && {omitted:bounded.omitted})} : {})};
-  }
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest, savedPackageGraph} = {}) {
+  if (verificationRequest && outcome.status === 'AMBIGUOUS')
+    return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
+  const path = outcome.output?.package_ref?.path;
+  if (outcome.status !== 'SUCCEEDED' || !SAVE_ACTIONS.includes(outcome.action_key)
+      || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
+  const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
+    && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
+  const {text} = createRedactor(knownSecrets, {includeShortKnownValues:true});
+  const evidence = [{kind:'saved', path:[...text(path).toWellFormed()].slice(0, 1000).join('')}];
+  if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
+    evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
+  const savedGraph = savedPackageGraph?.save_operation_id === outcome.operation_id && savedPackageGraph.package_path === path
+    ? projectSavedPackageGraph(savedPackageGraph, text) : undefined;
+  const bounded = savedGraph && loginomMetadataBytes(savedGraph.graph) <= SAVED_GRAPH_MAX_BYTES ? savedGraph : undefined;
+  return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
+    ...(verificationRequest && {verificationRequest}),
+    ...(receiptWindow?.documentId && {receiptWindow}),
+    ...(bounded && {savedPackageGraph:bounded.graph, ...(Object.keys(bounded.omitted ?? {}).length && {omitted:bounded.omitted})})};
+}
+
+export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {
   const receipt = reply.structuredContent;
   if (!['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_read', 'dock_node_resume', 'dock_node_cancel', 'dock_node_stop', 'dock_node_delete'].includes(tool)
       || receipt?.result_version !== 'user-v1' || !['running', 'settled'].includes(receipt.state)
@@ -257,7 +266,8 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const text = (value, max = 1000) => typeof value === 'string'
     ? [...redactor.text(value).toWellFormed()].slice(0, max).join('') : undefined;
   const reference = receipt.node ?? receipt.progress?.node;
-  const matchingFacts = facts && facts.node.ref.node_id === (reference?.ref?.node_id ?? reference?.node_id) ? facts : undefined;
+  const matchingFacts = facts?.node && ['document_id','workflow_id','node_id']
+    .every(key => facts.node.ref[key] === (reference?.ref ?? reference)?.[key]) ? facts : undefined;
   const node = matchingFacts?.node ?? reference;
   const guid = node?.ref?.node_id ?? node?.node_id;
   const label = text(node?.label);
@@ -267,6 +277,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const succeeded = state === 'settled' && receipt.status === 'SUCCEEDED' && !reply.isError;
   const result = {
     v: 1, operationId: receipt.operation_id, state,
+    ...(facts?.verificationRequest && {verificationRequest:facts.verificationRequest}),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,
@@ -311,14 +322,30 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     } catch {}
   }
   const safeCount = value => Number.isSafeInteger(value) && value >= 0;
+  const boundTable = port => port.port_kind !== 'tree' && port.fresh === true && safeCount(port.port) && safeCount(port.row_count)
+    && typeof port.port_guid === 'string' && port.port_guid && Array.isArray(port.schema)
+    && (!execution?.execution_id || port.execution_id === execution.execution_id);
   const tables = (ports ?? []).flatMap(port => {
-    if (port.port_kind === 'tree' || port.fresh !== true || !safeCount(port.port) || !safeCount(port.row_count)
-        || typeof port.port_guid !== 'string' || !Array.isArray(port.schema)
-        || execution?.execution_id && port.execution_id !== execution.execution_id) return [];
+    if (!boundTable(port)) return [];
     const table = {index: port.port, guid: port.port_guid, rowCount: port.row_count, columnCount: port.schema.length};
     return [{table, port}];
   });
   if (tables.length) result.ports = tables.map(({table}) => table);
+
+  const evidence = [];
+  if (state === 'settled' && execution?.status === 'completed' && result.executionId
+      && matchingFacts?.launchedExecutionId === result.executionId) {
+    evidence.push({kind:'executed', executionId:result.executionId, scope:'activeWorkflow'});
+  }
+  for (const {port} of tables) {
+    const rowsRead = port.sample?.length;
+    if (!safeCount(rowsRead) || rowsRead > port.row_count) continue;
+    evidence.push({kind:'tableRead', port:port.port, portGuid:port.port_guid, rowsRead, rowCount:port.row_count,
+      executionId:result.executionId});
+  }
+  const receiptWindow = evidence.some(fact => fact.kind === 'executed')
+    && safeCount(matchingFacts?.executionWindow?.confirmedSequence) ? matchingFacts.executionWindow : undefined;
+  const withEvidence = () => evidence.length ? {...result, evidence, ...(receiptWindow && {receiptWindow})} : result;
 
   // Reserve space for the receipt and table summaries before adding rows.
   let blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
@@ -335,7 +362,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     blockRemaining = LOGINOM_METADATA_MAX_BYTES - loginomMetadataBytes(result);
   }
   if (blockRemaining < 0) return;
-  if (!result.ports) return result;
+  if (!result.ports) return withEvidence();
 
   let previewRemaining = FEED_PREVIEW_MAX_BYTES;
   const previewKeyBytes = ',"preview":'.length;
@@ -372,5 +399,5 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     blockRemaining -= previewBytes + previewKeyBytes;
     table.preview = preview;
   }
-  return result;
+  return withEvidence();
 }

@@ -288,6 +288,30 @@ test('interrupting Wait does not cancel Apply or clear its busy signal',async()=
  assert.deepEqual(updates,[true,false]);unsubscribe();
 });
 
+for (const [action, run] of [
+ ['node.target', (runtime, {document_id, workflow_ref, target, inputs, operation_id}) =>
+  runtime.runNodeTarget({document_id, workflow_ref, target, inputs}, {operationId: operation_id})],
+ ['node.apply', (runtime, args) => runtime.runNodeApply(args)],
+]) test(action+' can retry an operation refused before acquiring protection', async () => {
+ const tracker = createProtectedOperation(undefined, 'http://loginom.test');
+ const {runtime, graph} = fixture({protectOperation: tracker.begin});
+ const args = request();
+ const end = await tracker.begin('already-active');
+ try {
+  await assert.rejects(run(runtime, args), /protected Loginom operation is already active/);
+  assert.equal(tracker.snapshot().operationId, 'already-active');
+  assert.equal(tracker.snapshot().active, true);
+  assert.deepEqual(graph.nodes, []);
+  assert.equal(runtime.hasUnsettledWork(), false);
+ } finally {
+  end();
+ }
+ assert.equal((await run(runtime, args)).status, 'SUCCEEDED');
+ assert.equal(graph.nodes.length, 1);
+ assert.equal(tracker.snapshot().operationId, args.operation_id);
+ assert.equal(tracker.snapshot().active, false);
+});
+
 for(const variant of ['absent','opened','missing-node','unknown-receipt','changed-graph','expired','journal'])test('open UI_EPOCH_CHANGED recovery: '+variant,async()=>{
  let context,checkpoint,opens=0,time=1000;
  const node={document_id:'doc',workflow_id:'wf',node_id:'new'};
