@@ -15,43 +15,58 @@ const models = {
   },
 }
 
-test("the diagnostics report RPC redacts known credentials in configured model identifiers", async () => {
+async function reportModel(key: string, modelID: string) {
   await using profile = await temporaryData()
-  const key = "fixture/+ key"
   await writeFile(join(profile.directory, "auth.json"), JSON.stringify({ test: { type: "api", key } }), { mode: 0o600 })
-  const call = {
+  const rpc = await diagnostics({
+    ...models,
+    async transform(register) {
+      register({
+        list: () => [],
+        get: () => undefined,
+        update: () => {},
+        remove: () => {},
+        default: { get: () => ({ providerID: "test", modelID }), set: () => {} },
+        provider: { list: () => [], get: () => undefined },
+      })
+      return models.transform()
+    },
+  })
+  const result = await rpc.report({}, {
     signal: new AbortController().signal,
     error: () => {
       throw new Error("Unexpected RPC error")
     },
-  }
+  })
+  expect(await DiagnosticsRpc.methods.report.output["~standard"].validate(result)).toEqual({ value: result })
+  return JSON.parse(result)
+}
 
-  for (const [modelID, expected] of [
-    [encodeURIComponent(key), "[redacted]"],
-    [new URLSearchParams({ key }).toString().slice(4), "[redacted]"],
-    [Buffer.from(key).toString("base64url"), "[redacted]"],
-    [key, "[redacted]"],
-    ["fixture-model", "test/fixture-model"],
-  ]) {
-    const rpc = await diagnostics({
-      ...models,
-      async transform(register) {
-        register({
-          list: () => [],
-          get: () => undefined,
-          update: () => {},
-          remove: () => {},
-          default: { get: () => ({ providerID: "test", modelID }), set: () => {} },
-          provider: { list: () => [], get: () => undefined },
-        })
-        return models.transform()
-      },
-    })
+const key = "fixture/+ keyÿ"
 
-    const result = await rpc.report({}, call)
-    expect(await DiagnosticsRpc.methods.report.output["~standard"].validate(result)).toEqual({ value: result })
-    expect(JSON.parse(result)).toMatchObject({ model: expected })
-  }
+test.each([
+  { form: "raw", modelID: key },
+  { form: "URL", modelID: encodeURIComponent(key) },
+  { form: "form", modelID: new URLSearchParams({ key }).toString().slice(4) },
+  { form: "lowercase URL", modelID: "fixture%2f%2b%20key%c3%bf" },
+  { form: "lowercase form", modelID: "fixture%2f%2b+key%c3%bf" },
+  { form: "mixed-case form", modelID: "fixture%2f%2B+key%C3%Bf" },
+  { form: "base64", modelID: "Zml4dHVyZS8rIGtlecO/" },
+  { form: "base64url", modelID: "Zml4dHVyZS8rIGtlecO_" },
+])("the diagnostics report RPC redacts the $form spelling of a known model credential", async ({ modelID }) => {
+  expect(await reportModel(key, modelID)).toMatchObject({ model: "[redacted]" })
+})
+
+test("the diagnostics report RPC preserves case outside percent escapes", async () => {
+  const modelID = "Fixture%2f%2b%20key%c3%bf"
+  expect(await reportModel(key, modelID)).toMatchObject({ model: `test/${modelID}` })
+})
+
+test("the diagnostics report RPC handles a profile key with an unpaired surrogate", async () => {
+  const malformedKey = "fixture\ud800/key"
+  expect(await reportModel(malformedKey, "fixture-model")).toMatchObject({ model: "test/fixture-model" })
+  expect(await reportModel(malformedKey, malformedKey)).toMatchObject({ model: "[redacted]" })
+  expect(await reportModel(malformedKey, "fixture\\ud800/key")).toMatchObject({ model: "[redacted]" })
 })
 
 test("diagnostics reports a pending Host handshake instead of a connection failure", async () => {

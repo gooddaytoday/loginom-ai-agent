@@ -19,7 +19,7 @@ import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Prov
 import type { EventEmitter } from "node:events"
 import type { UpdateInfo } from "electron-updater"
 import type { AppUpdater } from "electron-updater"
-import { Predicate, Schema } from "effect"
+import { Predicate, type Schema } from "effect"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
@@ -215,7 +215,7 @@ export function readUpdateBytes(url: string, request: (url: string) => UpdateReq
 type SelectedUpdate = {
   source: UpdateSource["kind"]
   feed: string
-  signed: SignedUpdateInfo
+  signed: UpdateInfo
   url(file: string, signed?: boolean): string
 }
 
@@ -458,24 +458,16 @@ export function compareUpdateVersions(left: string, right: string) {
   return 0
 }
 
-type SignedUpdateInfo = UpdateInfo & { minSupportedVersion: string; stagingPercentage?: number }
-
-function hasMinimumVersion(info: UpdateInfo): info is SignedUpdateInfo {
-  return "minSupportedVersion" in info && Schema.is(Schema.String)(info.minSupportedVersion)
-}
-
 // Verify the exact response bytes before YAML parsing; either pinned key may sign a release.
 function verifyUpdateManifest(
   raw: Buffer,
   signature: string,
   feed: string,
   keys: readonly string[] = updateKeys,
-): SignedUpdateInfo {
+) {
   if (!verifyUpdateSignature(raw, signature, keys)) throw Error("LOGINOM_UPDATE_SIGNATURE_INVALID")
   const info = parseUpdateInfo(raw.toString("utf8"), "latest.yml", new URL(feed))
-
-  if (!hasMinimumVersion(info)) throw Error("LOGINOM_UPDATE_VERSION_INVALID")
-  compareUpdateVersions(info.version, info.minSupportedVersion)
+  compareUpdateVersions(info.version, Object.getOwnPropertyDescriptor(info, "minSupportedVersion")?.value)
 
   if (
     info.stagingPercentage !== undefined &&
@@ -489,7 +481,7 @@ function verifyUpdateManifest(
   if (
     paths.some(
       (path) =>
-        !Schema.is(Schema.String)(path) ||
+        !Predicate.isString(path) ||
         !(path.startsWith(info.version + "/") || path.startsWith("releases/" + info.version + "/")) ||
         path.replace(/^(?:releases\/)?[^/]+\//, "").includes("/") ||
         path.includes("\\") ||
@@ -509,7 +501,7 @@ function verifyUpdateManifest(
   return info
 }
 
-export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo) {
+export function matchUpdateManifest(signed: UpdateInfo, info: UpdateInfo) {
   if (
     "packages" in info ||
     JSON.stringify([
@@ -517,7 +509,7 @@ export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo) 
       signed.path,
       signed.sha512,
       signed.files,
-      signed.minSupportedVersion,
+      "minSupportedVersion" in signed ? signed.minSupportedVersion : undefined,
       signed.stagingPercentage,
     ]) !==
       JSON.stringify([

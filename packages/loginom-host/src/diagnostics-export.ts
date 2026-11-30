@@ -245,21 +245,24 @@ function variants(value: string) {
   const json = JSON.stringify(value).slice(1, -1)
   const base64 = Buffer.from(value).toString("base64")
   const base64url = Buffer.from(value).toString("base64url")
-  return new Set([
-    value,
-    encodeURIComponent(value),
-    new URLSearchParams({ v: value }).toString().slice(2),
-    json,
-    JSON.stringify(json).slice(1, -1),
-    base64,
-    base64.replace(/=+$/, ""),
-    base64url,
-  ])
+  return {
+    literal: new Set([value, json, JSON.stringify(json).slice(1, -1), base64, base64.replace(/=+$/, ""), base64url]),
+    encoded: new Set([encodeURIComponent(value.toWellFormed()), new URLSearchParams({ v: value }).toString().slice(2)]),
+  }
 }
 
 export function maskValues(text: string, values: readonly string[], marker: string) {
-  for (const value of [...new Set(values)].filter((item) => item.length >= 4).sort((a, b) => b.length - a.length))
-    for (const variant of variants(value)) text = text.replaceAll(variant, marker)
+  for (const value of [...new Set(values)].filter((item) => item.length >= 4).sort((a, b) => b.length - a.length)) {
+    const { literal, encoded } = variants(value)
+    for (const variant of encoded) {
+      if (literal.has(variant)) continue
+      const pattern = escapeRegExp(variant).replace(/%[0-9A-F]{2}/g, (escape) =>
+        escape.replace(/[A-F]/g, (digit) => `[${digit}${digit.toLowerCase()}]`),
+      )
+      text = text.replace(new RegExp(pattern, "g"), marker)
+    }
+    for (const variant of literal) text = text.replaceAll(variant, marker)
+  }
   return text
 }
 
@@ -270,9 +273,11 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\
 // A login is masked only as a whole token, so `ivan` does not damage `ivanov`.
 export function maskLogins(text: string, logins: string[]) {
   const names = [...new Set(logins)].filter((item) => item.length >= 3 && !GENERIC_LOGINS.has(item.toLowerCase()))
-  for (const name of names.sort((a, b) => b.length - a.length))
-    for (const variant of variants(name))
+  for (const name of names.sort((a, b) => b.length - a.length)) {
+    const { literal, encoded } = variants(name)
+    for (const variant of new Set([...literal, ...encoded]))
       if (text.toLowerCase().includes(variant.toLowerCase())) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}_.@%-])${escapeRegExp(variant)}(?![\\p{L}\\p{N}_@%-]|\\.[\\p{L}\\p{N}])`, "giu"), "[user]")
+  }
   return text
 }
 
