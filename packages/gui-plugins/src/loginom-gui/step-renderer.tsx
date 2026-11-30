@@ -52,6 +52,7 @@ function registerSteps(ctx: Parameters<Plugin.Setup<typeof definition>>[0], open
     separate: true,
     matches: (status, metadata, stopped) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
+      Option.isSome(readStepNode(metadata)) ||
       ((stopped || status === "running" || status === "streaming") &&
         Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),

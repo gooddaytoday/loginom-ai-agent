@@ -206,7 +206,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
   const loginom = { v: 1, operationId: "node-step", state: "settled", status: "SUCCEEDED", kind: "execute", node }
 
   const metadata: Record<string, JsonValue> = options.legacyStepNode
-    ? { loginom, loginomNode: stepNode }
+    ? { loginomNode: stepNode }
     : { loginom: { ...loginom, stepNode } }
 
   const messages: SessionMessageInfo[] = [
