@@ -121,7 +121,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
         file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
       },
     ],
-    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "unknown" },
+    packageAccess: { packagePath: "/package.lgp", kind: "read_only", lockMarker: "present", ownWindowsChecked: false },
     packageVariables: {
       source: "saved",
       definitionsCoverage: "complete",
@@ -134,7 +134,6 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
   } as const
   const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
   const updates = [
-    { busy },
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
@@ -156,7 +155,7 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     agentCopy,
   }
   expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThanOrEqual(16 * 1024)
-  expect(await dockToolResult(result, 4, { toolCallId: "call_other", agent: { agentCopy } })).toEqual({
+  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host: { ...host, busy }, agent: { agentCopy } })).toEqual({
     content: JSON.stringify(receipt),
     metadata: { generation: 4, loginom },
   })

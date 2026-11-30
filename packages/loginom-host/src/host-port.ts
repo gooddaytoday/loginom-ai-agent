@@ -118,7 +118,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     const generation = run.lease?.generation
     if (run.recovery && generation !== undefined && service.hasRuntime(generation, run.chat))
       await service
-        .runtime(generation, run.chat)
+        .runtime(generation, run.chat, run.sessionID)
         .then((runtime) =>
           runtime.request(
             "call",
@@ -203,6 +203,18 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
+    if (data.method === "busy") {
+      try {
+        const { session } = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString }))(input)
+        const chat = createHash("sha256").update(session).digest("hex")
+        const generation = [...runs.values()].find((run) => run.chat === chat)?.lease?.generation
+          ?? service.recoveries.get(chat)?.generation ?? (await service.api.status()).generation
+        reply({ id: data.id, result: await service.busySnapshot(generation, chat) })
+      } catch (error) {
+        reply({ id: data.id, ...hostFailure(error) })
+      }
+      return
+    }
     if (data.method === "checkStepState") {
       try {
         const check = Schema.decodeUnknownSync(StepCheckRequest)(input)
@@ -552,7 +564,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             await connectionLease(input.run, run).catch(() => undefined)
           const listed =
             automation && run.lease && service.hasRuntime(run.lease.generation, run.chat)
-              ? await (await service.runtime(run.lease.generation, run.chat)).request("list")
+              ? await (await service.runtime(run.lease.generation, run.chat, run.sessionID)).request("list")
               : undefined
           // The runtime lists recovery tools only under its own capability; the host
           // independently withholds them unless this launch carries it too.
@@ -595,7 +607,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (input.files.some((file) => file.name.toLowerCase().endsWith(".lgp")))
             throw new Error("LOGINOM_SCOPE_DENIED")
           const lease = await connectionLease(input.run, run)
-          const runtime = await service.runtime(lease.generation, run.chat)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           const files = await service.inputs(lease.generation, run.chat, input.userMessage, input.files)
           if (run.admitted.has(input.userMessage)) {
             reply({ id: data.id, result: [] }, lease.generation)
@@ -648,7 +660,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             throw Error("LOGINOM_INPUT_INVALID")
           const reference = await service.references.commit(owner, input.reference as FileReference)
           if (state.closed || run.released) throw Error("LOGINOM_HOST_CLOSED")
-          const runtime = await service.runtime(lease.generation, run.chat)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           const result = await runtime.request("admitReference", { reference })
           reply({ id: data.id, result }, lease.generation)
           return
@@ -674,7 +686,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: true })
             return
           }
-          const runtime = await service.runtime(run.lease.generation, run.chat)
+          const runtime = await service.runtime(run.lease.generation, run.chat, run.sessionID)
           await runtime.request("interrupt")
           reply({ id: data.id, result: true })
           return
@@ -745,7 +757,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             run.admitted.clear()
             run.catalog = new Set([prepareTool.name])
           }
-          const runtime = await service.runtime(lease.generation, run.chat, preparation, run.sessionID)
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID, preparation)
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
           const packageArtifact = packageAdmission
             ? await runtime.request("admit", packageAdmission).then((value) => {

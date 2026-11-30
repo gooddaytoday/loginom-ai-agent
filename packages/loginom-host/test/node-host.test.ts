@@ -294,7 +294,7 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
 }, 15_000)
 
-test("package recheck distinguishes a live app conversation, an external marker and release", async () => {
+test("package recheck finds another conversation and reports incomplete observations", async () => {
   const directory = await mkdtemp(join(fixture.directory, "package-recheck-"))
   const resources = join(directory, "resources")
   const root = join(directory, "profile")
@@ -315,6 +315,7 @@ test("package recheck distinguishes a live app conversation, an external marker 
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
     let writer = false;
     let finishCopy;
+    let admitted = false;
     const packagePath = ${JSON.stringify(packagePath)};
     process.on('message', m => {
       const send = result => process.send({id:m.id,result});
@@ -333,8 +334,10 @@ test("package recheck distinguishes a live app conversation, an external marker 
           return;
         }
         case 'call':
+          if (writer && !admitted) return process.send({id:m.id,error:'LOGINOM_INPUT_INVALID'});
           return send({result:{content:[],_meta:{existing:true,loginomFields:{verificationStale:true,agentCopy:{originalPath:'/original.lgp',path:packagePath}}}}, recoveryPending:false,
             ...(!writer && {packagePath})});
+        case 'admit': admitted = true; return send([]);
         case 'packageCopy': {
           if (m.input.action === 'discard') return send({ failure: { code:'not_applied', data:{} } });
           if (m.input.action === 'save-version') return send({ failure: { code:'state_check_required', data:{} } });
@@ -349,6 +352,7 @@ test("package recheck distinguishes a live app conversation, an external marker 
         }
         case 'packageAccess': {
           const state = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
+          if (writer && state.silent) return;
           return send(writer
             ? {packages:state.writer ? [{path:state.writer,readOnly:false}] : []}
             : {packages:[{path:packagePath,readOnly:!state.writable}],lockMarker:state.marker});
@@ -371,15 +375,23 @@ test("package recheck distinguishes a live app conversation, an external marker 
   const host = await launchNodeHost({ node: fixture.node, entry: fixture.entry, root, resources, headless: true })
   LoginomHost.connect(host.port)
   const recheck = (path = packagePath) => host.request("package.recheck", { sessionID: reader, packagePath: path })
-  const setPackages = (writer: string | null, marker: string, writable = false) =>
-    writeFile(stateFile, JSON.stringify({ writer, marker, writable }))
+  const setPackages = (writer: string | null, marker: string, writable = false, silent = false) =>
+    writeFile(stateFile, JSON.stringify({ writer, marker, writable, silent }))
   const prepare = async (session: string) => {
     await host.request("acquire", { run: session, session })
     await host.request("scope", {
       run: session, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
     })
     try {
-      return await host.request("call", { run: session, name: "dock_prepare", args: {}, userMessage: "msg_original" })
+      return await host.request("call", {
+        run: session,
+        name: "dock_prepare",
+        args: {},
+        userMessage: "msg_original",
+        ...(session === writer && {
+          admissions: [{ userMessage: "msg_early", files: [{ name: "data.csv", data: "YQ==" }] }],
+        }),
+      })
     } finally {
       await host.request("release", { run: session })
     }
@@ -447,6 +459,8 @@ test("package recheck distinguishes a live app conversation, an external marker 
       await pending
     }
 
+    await setPackages(packagePath, "present", false, true)
+    expect(await recheck()).toEqual({ packagePath, kind: "read_only", lockMarker: "present", ownWindowsChecked: false })
     await setPackages("/another-folder/plan.lgp", "present")
     expect(await recheck()).toEqual({ packagePath, kind: "other_loginom_session" })
     await setPackages(null, "not_observed")

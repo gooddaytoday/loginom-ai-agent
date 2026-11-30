@@ -528,12 +528,12 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     const loginStarted = performance.now()
     await phase({ phase: "login", status: "starting", attempt: attempt + 1 })
     const page = context.pages()[0] ?? (await context.newPage())
-    if (!headless) await onWindowPage?.(page)
+    await onWindowPage?.(page)
     let rejected = false, result
     try {
       try {
         result = await loginPage(page, candidate, { deadline: loginDeadline, themeState, onThemeReload: record, onPhase: phase,
-          sameOrigin: validationLogout, reportSessionLimit,
+          sameOrigin: validationLogout || reportSessionLimit, reportSessionLimit,
           ...(validationLogout ? { signal, onSubmit: () => { submitted = true } } : {}) })
         if (validationLogout) submitted = true
         await phase({ phase: "login", status: "ready", attempt: attempt + 1, duration_ms: Math.round(performance.now() - loginStarted) })
@@ -555,14 +555,17 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     return { ...result, context, page }
   } catch (error) {
     await close().catch(() => { throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED", error?.cause?.login ? { cause: error.cause } : undefined) })
-    if (error?.message === "LOGINOM_LOGOUT_UNCONFIRMED") throw error
+    if (error?.message === "LOGINOM_LOGOUT_UNCONFIRMED" || error?.message === "LOGINOM_RUNTIME_CLEANUP_FAILED") throw error
     signal?.throwIfAborted()
     // Only a classified transient login failure may retry, after confirmed close.
     if (attempt === 0 && !themeState.failed && error?.message === "LOGINOM_LOGIN_UNAVAILABLE" && Date.now() < loginDeadline) {
       await record({ phase: "login_retry", attempt: 2, reason: error.message, login: error.cause?.login ?? null })
       continue
     }
-    if (["LOGINOM_ACCOUNT_MISMATCH", "LOGINOM_LOGIN_REJECTED", "LOGINOM_FOCUS_SETUP_FAILED", "LOGINOM_SESSION_LIMIT", "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE"].includes(error?.message)) throw error
+    if (["LOGINOM_ACCOUNT_MISMATCH", "LOGINOM_LOGIN_REJECTED", "LOGINOM_FOCUS_SETUP_FAILED", "LOGINOM_SESSION_LIMIT",
+      "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE", "LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED", "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN",
+      "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN",
+    ].includes(error?.message)) throw error
     throw Error("LOGINOM_LOGIN_UNAVAILABLE", error?.cause?.login ? { cause: error.cause } : undefined)
   } finally {
     clearTimeout(timer)

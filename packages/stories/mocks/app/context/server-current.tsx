@@ -73,6 +73,11 @@ export function useServer() {
   return { ctx: { data: fallbackData, handoff: fallbackHandoff } }
 }
 
+// Mirrors the real module: `undefined` when no server is connected.
+export function useOptionalServer() {
+  return useContext(ServerContext)
+}
+
 export function useData() {
   return useServer().ctx.data
 }
