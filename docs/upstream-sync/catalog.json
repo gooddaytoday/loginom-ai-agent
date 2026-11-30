@@ -225,10 +225,7 @@
         "packages/app/e2e/regression/timeline-stream.spec.ts",
         "packages/app/e2e/regression/loginom-node-links.spec.ts",
         "packages/app/e2e/tsconfig.json",
-        "packages/app/e2e/utils/loginom-schema.ts",
-        "packages/app/test-browser/builtin-plugins.test.ts",
-        "packages/gui-plugins/src/main.ts",
-        "packages/gui-plugins/src/renderer.ts"
+        "packages/app/e2e/utils/loginom-schema.ts"
       ],
       "notes": {
         "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
@@ -252,7 +249,6 @@
       "id": "CAT-21",
       "title": "Built-in plugin top-level pages",
       "paths": [
-        "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/main.ts",
         "packages/gui-plugins/src/browser/panel.fixture.tsx",
         "packages/app/src/shell/routes/routes.tsx", "packages/app/src/shell/state/layout.tsx",
         "packages/app/src/shell/state/layout.test.ts", "packages/app/vite.config.ts",
