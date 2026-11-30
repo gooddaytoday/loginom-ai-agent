@@ -194,6 +194,7 @@ export default {
   permissionTerminalToggle: "Allow the agent to use the terminal",
   permissionTerminalOff: "Off",
   permissionTerminalClosedNetwork: "The terminal is disabled in a closed network.",
+  permissionTerminalPolicyUnavailable: "Terminal availability has not been confirmed.",
   permission_terminal_hint: "When enabled, the agent shows every command in full and asks before running it.",
   permissionsProjectOverride: "In this workspace: {{effect}}",
   permissionsProfileOverride: "Other profile rules override your choice: {{effect}}.",

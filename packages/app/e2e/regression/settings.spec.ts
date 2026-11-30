@@ -579,6 +579,52 @@ test("a settings page survives refresh", async ({ page }) => {
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
+test("permissions stay editable while the terminal policy waits for a cold plugin", async ({ page }) => {
+  const permissions: PermissionRule[] = [{ action: "shell", resource: "*", effect: "ask" }]
+  let active = false
+
+  const { push } = await mockWorkspace(page, {
+    name: "Cold permissions",
+    directory,
+    configEntries: [
+      { type: "document", path: "/profile/loginom-ai-agent.jsonc", profile: true, info: { permissions } },
+    ],
+    onConfigUpdate(patch) {
+      permissions.push(...(patch.permissions ?? []))
+    },
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID === "loginom.permission" && method === "terminalPolicy")
+        return active ? { output: { disabled: false } } : { unavailable: "rpc" }
+    },
+  })
+
+  const cold = page.waitForResponse(
+    (response) => response.url().includes("/api/rpc/loginom.permission/terminalPolicy") && response.status() === 400,
+  )
+
+  await page.goto("/settings?tab=permissions")
+  await cold
+
+  const settings = page.getByTestId("settings-screen")
+  const write = settings.getByRole("combobox", { name: "Create and change project files" })
+  const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
+  await expect(write).toBeEnabled()
+  await expect(terminal).toBeDisabled()
+  await expect(terminal).not.toBeChecked()
+  await expect(terminal).toHaveAccessibleDescription("Terminal availability has not been confirmed.")
+  await write.selectOption("deny")
+  await expect(write).toBeEnabled()
+  await expect(write).toHaveValue("deny")
+
+  active = true
+  await push([
+    { id: "evt_permissions_plugin_active", created: 1, type: "plugin.updated", location: { directory }, data: {} },
+  ])
+  await expect(terminal).toBeEnabled()
+  await expect(terminal).toBeChecked()
+  await expect(write).toHaveValue("deny")
+})
+
 for (const width of [1280, 390]) {
   test(`permissions disable the terminal in a closed network (${width}px)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })

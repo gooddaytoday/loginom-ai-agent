@@ -19,6 +19,7 @@ import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Option, Schema } from "effect"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
@@ -30,6 +31,7 @@ export type Connection = {
 
 type Started = {
   readonly directory: string
+  readonly network?: NetworkMode.Mode
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
@@ -63,6 +65,7 @@ const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSo
 export async function start(input: {
   data: string
   resources?: string
+  network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -87,6 +90,7 @@ export async function start(input: {
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
     directory,
+    network: input.network,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
@@ -105,6 +109,11 @@ export async function start(input: {
   )
   state.current = current
   return { recovered, close }
+}
+
+export async function networkMode(config: string) {
+  const current = state.current
+  return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
 
 /** Whether the Host finished its handshake: before that, `acquire` waits for it (up to the handshake's 180 s). */

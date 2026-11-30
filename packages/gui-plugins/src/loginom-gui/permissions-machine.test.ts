@@ -17,26 +17,17 @@ test("a successful save displays the persisted value and warns only if the profi
   const loading = transitionPermissions(initialPermissions, { type: "load" })
   const broad = { action: "*", resource: "*", effect: "ask" } as const
   const choice = { action: "edit", resource: "*", effect: "deny" } as const
-
-  const ready = transitionPermissions(loading, {
-    type: "loaded",
-    terminalDisabled: false,
-    attempt: loading.attempt,
-    entries: profile([broad]),
-  })
-
+  const ready = transitionPermissions(loading, { type: "loaded", attempt: loading.attempt, entries: profile([broad]) })
   const saving = transitionPermissions(ready, { type: "save", selected: [{ kind: "write", effect: "deny" }] })
 
   const masked = transitionPermissions(saving, {
     type: "loaded",
-    terminalDisabled: false,
     attempt: saving.attempt,
     entries: profile([choice, broad]),
   })
 
   const applied = transitionPermissions(saving, {
     type: "loaded",
-    terminalDisabled: false,
     attempt: saving.attempt,
     entries: profile([broad, choice]),
   })
@@ -51,14 +42,12 @@ test("a response from the previous location cannot replace the current settings"
 
   const late = transitionPermissions(second, {
     type: "loaded",
-    terminalDisabled: false,
     attempt: first.attempt,
     entries: profile([{ action: "edit", resource: "*", effect: "deny" }]),
   })
 
   const current = transitionPermissions(late, {
     type: "loaded",
-    terminalDisabled: false,
     attempt: second.attempt,
     entries: profile([{ action: "edit", resource: "*", effect: "allow" }]),
   })
@@ -69,11 +58,10 @@ test("a response from the previous location cannot replace the current settings"
 test("the reading row uses the server's Windows case-insensitive rules, not the renderer platform", () => {
   const loading = transitionPermissions(initialPermissions, { type: "load" })
   const entries = profile([{ action: "READ", resource: "*", effect: "ask" }])
-  const linux = transitionPermissions(loading, { type: "loaded", terminalDisabled: false, attempt: loading.attempt, entries })
+  const linux = transitionPermissions(loading, { type: "loaded", attempt: loading.attempt, entries })
 
   const windows = transitionPermissions(loading, {
     type: "loaded",
-    terminalDisabled: false,
     attempt: loading.attempt,
     entries: entries.map((entry) => ({ ...entry, permissionCaseInsensitive: true })),
   })
@@ -85,7 +73,6 @@ test("the reading row uses the server's Windows case-insensitive rules, not the 
 
   const windowsAllAsk = transitionPermissions(loading, {
     type: "loaded",
-    terminalDisabled: false,
     attempt: loading.attempt,
     entries: profile(allAsk).map((entry) => ({ ...entry, permissionCaseInsensitive: true })),
   })

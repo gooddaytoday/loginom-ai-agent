@@ -4,7 +4,7 @@ import { Wildcard } from "@opencode/util/wildcard"
 
 type Selection = { kind: Kind; effect: (typeof permissionDefaults)[Kind] }
 
-type Settings = { profile: PermissionRuleset; effective: PermissionRuleset; ignoreCase: boolean; terminalDisabled: boolean }
+type Settings = { profile: PermissionRuleset; effective: PermissionRuleset; ignoreCase: boolean }
 
 type Issue = "permissionsLoadFailed" | "permissionsSaveFailed"
 
@@ -21,7 +21,7 @@ type Event =
   | { type: "load" }
   | { type: "disconnect" }
   | { type: "save"; selected: readonly Selection[] }
-  | { type: "loaded"; attempt: number; entries: readonly ConfigEntry[]; terminalDisabled: boolean }
+  | { type: "loaded"; attempt: number; entries: readonly ConfigEntry[] }
   | { type: "failed"; attempt: number }
 
 export const initialPermissions: State = { type: "idle", attempt: 0 }
@@ -45,7 +45,6 @@ export function transitionPermissions(state: State, event: Event): State {
         profile: rules(documents.filter((entry) => entry.profile)),
         effective: rules(documents),
         ignoreCase: documents.some((entry) => entry.permissionCaseInsensitive === true),
-        terminalDisabled: event.terminalDisabled,
       }
 
       const overridden =
@@ -87,10 +86,6 @@ function resolveSetting(kind: Kind, rules: PermissionRuleset, ignoreCase: boolea
 
 export function permissionView(state: State, kind: Kind) {
   const settings = state.type === "ready" || state.type === "saving" ? state.settings : undefined
-
-  if (kind === "terminal" && settings?.terminalDisabled)
-    return { value: permissionDefaults.terminal, disabled: true, workspaceOverride: undefined, profileOverride: undefined }
-
   const profile = resolveSetting(kind, settings?.profile ?? [], settings?.ignoreCase ?? false)
   const effective = resolveSetting(kind, settings?.effective ?? [], settings?.ignoreCase ?? false)
   const selected = state.type === "saving" ? state.selected.find((item) => item.kind === kind) : undefined
@@ -98,7 +93,6 @@ export function permissionView(state: State, kind: Kind) {
 
   return {
     value: selected?.effect ?? profile,
-    disabled: false,
     workspaceOverride: effective === profile ? undefined : effective,
     profileOverride: overridden ? profile : undefined,
   }

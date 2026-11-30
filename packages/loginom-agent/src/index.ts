@@ -16,7 +16,6 @@ import {
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
-import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
@@ -177,7 +176,7 @@ const permission = {
 
 export const pluginID = "loginom.product"
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>, profileDirectory: string) => Plugin.define({
+export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDisabled: boolean) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
     const readInstructions = async () => {
@@ -352,7 +351,6 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, profileDir
     // cannot express. It is registered before `localFiles`, whose rules-only check then still turns a remaining `ask`
     // into `allow`. Conversation grants are memory only, keyed by the exact session ID, like access grants: a restart
     // asks again, and a subagent's or a fork's session holds none.
-    const terminalDisabled = (await NetworkMode.read(profileDirectory)) === "device"
     const subagents = new Set<string>()
     const conversation = new Map<string, Set<Kind>>()
     // The product's own directories outside the project, which the agent reads without the «outside the project»

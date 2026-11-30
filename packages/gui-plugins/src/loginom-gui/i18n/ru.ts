@@ -179,6 +179,7 @@ export default {
   permissionTerminalToggle: "Разрешить агенту терминал",
   permissionTerminalOff: "Выключен",
   permissionTerminalClosedNetwork: "Терминал недоступен в закрытом контуре.",
+  permissionTerminalPolicyUnavailable: "Доступность терминала пока не подтверждена.",
   permission_terminal_hint: "Если включить, агент спросит про каждую команду и покажет её целиком.",
   permissionsProjectOverride: "В этой рабочей папке: {{effect}}",
   permissionsProfileOverride: "Выбор перекрывают другие правила профиля: {{effect}}.",
