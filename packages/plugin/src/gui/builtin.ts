@@ -144,6 +144,7 @@ export interface ToolRendererProps {
   readonly metadata: Readonly<Record<string, unknown>>
   /** True for the newest call of this tool in the current user turn; false for history or unknown identity. */
   readonly latest: boolean
+  /** The input message that started the current turn, only available for its newest call of this tool. */
   readonly turnID?: string
   /** The call's current status. */
   readonly status?: string
