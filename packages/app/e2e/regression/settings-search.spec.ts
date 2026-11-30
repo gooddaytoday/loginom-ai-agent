@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import en from "../../src/runtime/i18n/en"
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
+import { isVisibleSettingsTab } from "../../src/settings/route"
 import { clientSettings } from "../../src/settings/search-catalog"
 import { NO_PROVIDER, REMOTE_SERVER, holdRoute, project, type SeedInput } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
@@ -359,7 +361,10 @@ for (const count of [0, 7, 8]) {
 test("all indexed client controls resolve to visible production controls", async ({ page }) => {
   const view = await open(page)
 
-  for (const entry of clientSettings.filter((entry) => entry.target && !entry.available)) {
+  for (const entry of clientSettings) {
+    if (!entry.target || entry.available || !isVisibleSettingsTab(entry.tab)) continue
+    if (!permissionAutoApproveEnabled && entry.target === "settings-auto-accept-permissions") continue
+
     // SAFETY: catalog labels are typed as i18n keys, and English holds every key.
     await view.search.fill(en[entry.label as keyof typeof en])
     const result = view.results.locator(`[data-setting-target="${entry.target}"]`)
@@ -408,7 +413,8 @@ test("a Command Palette jump reveals a project setting", async ({ page }) => {
   await palette.getByRole("option", { name: /^Project name/ }).click()
   await expect(view.settings.getByRole("textbox", { name: "Project name", exact: true })).toHaveValue("OpenCode")
   await expect(view.settings.locator('[data-search-target="row"]')).toContainText("Project name")
-  await expect(view.settings.getByRole("button", { name: "Back to settings", exact: true })).toBeVisible()
+  await view.settings.getByRole("button", { name: "Back to settings", exact: true }).click()
+  await expect(view.settings.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true")
 })
 
 test("project edits queued behind a save reach their project in order across jumps away and back", async ({ page }) => {

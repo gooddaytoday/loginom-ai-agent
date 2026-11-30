@@ -347,7 +347,7 @@ function ProjectSettings(props: { server: ServerConnection.Any; project: LocalPr
         <SettingsNavigation
           value={surface.view().tab}
           groups={groups}
-          backLabel={language.t("settings.backToProjects")}
+          backLabel={language.t("settings.backToSettings")}
           onBack={() => surface.back()}
           onChange={(value) => surface.select(value)}
         >
