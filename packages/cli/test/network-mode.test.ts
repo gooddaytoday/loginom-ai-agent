@@ -130,7 +130,7 @@ describe("product defaults of the server", () => {
     expect(result.value.status).toMatchObject({
       network: "device",
       model: { id: "stub/missing", available: false },
-      catalog: "unchecked",
+      catalog: "sourceNotConnected",
     })
     expect(result.value.report).toMatchObject({ model: "stub/missing" })
   }, 60_000)

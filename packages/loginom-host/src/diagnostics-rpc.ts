@@ -6,7 +6,7 @@ const Status = Schema.Struct({
   address: Schema.String,
   model: Schema.NullOr(Schema.Struct({ id: Schema.String, available: Schema.Boolean })),
   help: Schema.Boolean,
-  catalog: Schema.Literal("unchecked"),
+  catalog: Schema.Literal("sourceNotConnected"),
   policy: Schema.Literals(["absent", "present", "invalid"]),
   policyFile: Schema.String,
   network: Schema.NullOr(Schema.Literals(["online", "device"])),

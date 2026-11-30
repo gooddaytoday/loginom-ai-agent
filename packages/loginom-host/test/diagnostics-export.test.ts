@@ -384,6 +384,11 @@ test("P1: bare proxy authorities, public IPv4 and global IPv6 are masked", async
   expect(text).toMatch(/applied host-[0-9a-f]{8}:3128/)
 })
 
+test("short known values do not erase ordinary text from the diagnostics archive", async () => {
+  const bytes = await archiveBytes({ lines: ["query accepted"], knownSecrets: ["q", "qu", "que"] })
+  expect(bytes.toString("utf8")).toContain("query accepted")
+})
+
 test("P2.1: known values are masked in base64, base64url, double JSON and form encodings", async () => {
   const values = ["S3cretPw!", 'a"b\\c9x', "p ss!word", "url?safe>>key~"]
   const bytes = await archiveBytes({

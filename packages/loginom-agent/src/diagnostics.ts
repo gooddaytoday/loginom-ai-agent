@@ -65,7 +65,7 @@ export async function diagnostics(
       address: status?.url ?? "",
       model,
       help,
-      catalog: "unchecked",
+      catalog: "sourceNotConnected",
       policy,
       policyFile,
       network: profile?.network ?? null,

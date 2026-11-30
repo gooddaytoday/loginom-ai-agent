@@ -1,8 +1,10 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
+import { Product } from "@loginom-ai-agent/product"
 import { connectionSettings } from "../src/connection-settings"
 import { diagnostics } from "../src/diagnostics"
 import { ServiceHost, type Connection } from "../src/host"
@@ -18,6 +20,10 @@ const models = {
 async function reportModel(key: string, modelID: string) {
   await using profile = await temporaryData()
   await writeFile(join(profile.directory, "auth.json"), JSON.stringify({ test: { type: "api", key } }), { mode: 0o600 })
+  return await readReport(modelID)
+}
+
+async function readReport(modelID: string) {
   const rpc = await diagnostics({
     ...models,
     async transform(register) {
@@ -67,6 +73,39 @@ test("the diagnostics report RPC handles a profile key with an unpaired surrogat
   expect(await reportModel(malformedKey, "fixture-model")).toMatchObject({ model: "test/fixture-model" })
   expect(await reportModel(malformedKey, malformedKey)).toMatchObject({ model: "[redacted]" })
   expect(await reportModel(malformedKey, "fixture\\ud800/key")).toMatchObject({ model: "[redacted]" })
+})
+
+test("the diagnostics report RPC masks nonempty credentials shorter than four characters from the profile database", async () => {
+  await using profile = await temporaryData()
+  {
+    using database = new Database(join(profile.directory, Product.database))
+    database.run("CREATE TABLE credential (value TEXT NOT NULL)")
+    database.run("CREATE TABLE account (access_token TEXT, refresh_token TEXT)")
+    database.run("CREATE TABLE control_account (access_token TEXT, refresh_token TEXT)")
+    for (const key of ["q", ":?", "!/+", ""])
+      database.run("INSERT INTO credential VALUES (?)", [JSON.stringify({ type: "api", key })])
+  }
+
+  for (const modelID of ["example-!/+", "example-!%2f%2b", "example-:?", "example-q"])
+    expect(await readReport(modelID)).toMatchObject({ model: "[redacted]" })
+
+  expect(await readReport("fixture-model")).toMatchObject({ model: "test/fixture-model" })
+})
+
+test("diagnostics reports a disconnected catalog source both on open and on manual check", async () => {
+  const rpc = await diagnostics(models)
+  const call = {
+    signal: new AbortController().signal,
+    error: () => {
+      throw new Error("Unexpected RPC error")
+    },
+  }
+
+  for (const check of [false, true]) {
+    const result = await rpc.status({ check }, call)
+    expect(result.catalog).toBe("sourceNotConnected")
+    expect(await DiagnosticsRpc.methods.status.output["~standard"].validate(result)).toEqual({ value: result })
+  }
 })
 
 test("diagnostics reports a pending Host handshake instead of a connection failure", async () => {

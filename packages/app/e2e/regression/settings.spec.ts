@@ -36,7 +36,7 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
-test("diagnostics treats a starting Loginom Host as neutral on opening and rechecking", async ({ page }, testInfo) => {
+test("diagnostics flags a disconnected catalog but treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
   const checks: unknown[] = []
   await mockWorkspace(page, {
     name: "Starting Loginom Host",
@@ -53,7 +53,7 @@ test("diagnostics treats a starting Loginom Host as neutral on opening and reche
           address: "",
           model: { id: "test/test-model", available: true },
           help: true,
-          catalog: "unchecked",
+          catalog: "sourceNotConnected",
           policy: "absent",
           policyFile: "policy.json",
           network: "online",
@@ -72,30 +72,41 @@ test("diagnostics treats a starting Loginom Host as neutral on opening and reche
     has: page.getByText("Loginom", { exact: true }),
   })
 
+  const catalog = settings.locator('[data-component="settings-row"]').filter({
+    has: page.getByText("Каталог", { exact: true }),
+  })
+
   const check = settings.getByRole("button", { name: "Проверить всё", exact: true })
   const starting = loginom.getByText("Служба запускается", { exact: true })
   const attention = loginom.getByText("Нужно внимание", { exact: true })
   const hint = loginom.getByText("Проверьте адрес и данные для входа.", { exact: true })
   const openLoginom = loginom.getByRole("button", { name: "Открыть «Loginom»" })
+  const openCatalog = catalog.getByRole("button", { name: "Открыть «Каталог»" })
 
   await expect(starting).toBeVisible()
   await expect(attention).toHaveCount(0)
   await expect(hint).toHaveCount(0)
   await expect(openLoginom).toHaveCount(0)
+  await expect(catalog.getByText("Источник каталога не подключён.", { exact: true })).toBeVisible()
+  await expect(catalog.getByText("Нужно внимание", { exact: true })).toBeVisible()
+  await expect(openCatalog).toBeVisible()
   expect(checks).toEqual([{ input: { check: false } }])
 
   await check.click()
-  await expect(settings.getByText("В выполненных проверках проблем нет.", { exact: true })).toBeVisible()
+  await expect(settings.getByText("Нужно внимание: Каталог. Рядом с каждой строкой указано, что делать.")).toBeVisible()
   await expect(check).toBeEnabled()
   await expect(starting).toBeVisible()
   await expect(attention).toHaveCount(0)
   await expect(hint).toHaveCount(0)
   await expect(openLoginom).toHaveCount(0)
   expect(checks).toEqual([{ input: { check: false } }, { input: { check: true } }])
-  await page.screenshot({ path: testInfo.outputPath("diagnostics-starting-desktop.png") })
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-desktop.png") })
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(starting).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath("diagnostics-starting-narrow.png") })
+  await expect(openCatalog).toBeVisible()
+  await openCatalog.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-narrow.png") })
+  await openCatalog.click()
+  await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
 })
 
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {

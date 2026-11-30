@@ -8,7 +8,7 @@ const operational: DiagnosticsStatus = {
   address: "http://127.0.0.1:8080/",
   model: { id: "test/model", available: true },
   help: true,
-  catalog: "unchecked",
+  catalog: "sourceNotConnected",
   policy: "absent",
   policyFile: "policy.json",
   network: "device",
@@ -19,7 +19,7 @@ test("diagnostics reports all eight rows and points to settings or administrator
     { id: "loginom", ok: true, tab: "loginom" },
     { id: "model", ok: true, tab: "models" },
     { id: "help", ok: true, tab: "about" },
-    { id: "catalog", ok: null, tab: "extensions" },
+    { id: "catalog", ok: false, tab: "catalog" },
     { id: "policy", ok: true, tab: undefined },
     { id: "network", ok: true, tab: "general" },
     { id: "service", ok: true, tab: "servers" },
@@ -38,6 +38,7 @@ test("diagnostics reports all eight rows and points to settings or administrator
     "loginom",
     "model",
     "help",
+    "catalog",
     "policy",
     "network",
   ])
@@ -61,12 +62,16 @@ function open() {
   return transition(loading, { type: "status", attempt: loading.attempt, status: operational }).state
 }
 
-test("a successful check finds no issues in the rows it checked", () => {
+test("a completed check includes the disconnected catalog in the summary", () => {
   const checking = transition(open(), { type: "check" }).state
   expect(view(checking, true)).toMatchObject({ problems: undefined, canCheck: false, canSave: false })
 
   const checked = transition(checking, { type: "status", attempt: checking.attempt, status: operational }).state
-  expect(view(checked, true)).toMatchObject({ problems: [], canCheck: true, canSave: true })
+  expect(view(checked, true)).toMatchObject({
+    problems: [{ id: "catalog", ok: false, tab: "catalog" }],
+    canCheck: true,
+    canSave: true,
+  })
 })
 
 test("a save blocks duplicate work and settles whether it writes, is cancelled or fails", () => {

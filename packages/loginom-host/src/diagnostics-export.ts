@@ -252,7 +252,7 @@ function variants(value: string) {
 }
 
 export function maskValues(text: string, values: readonly string[], marker: string) {
-  for (const value of [...new Set(values)].filter((item) => item.length >= 4).sort((a, b) => b.length - a.length)) {
+  for (const value of [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length)) {
     const { literal, encoded } = variants(value)
     for (const variant of encoded) {
       if (literal.has(variant)) continue
@@ -657,7 +657,7 @@ export async function profileSecrets(input: {
       }
     }
   }
-  return { secrets: [...new Set(secrets.filter((value) => typeof value === "string" && value.length >= 4))], users, status }
+  return { secrets: [...new Set(secrets.filter((value) => typeof value === "string" && value.length > 0))], users, status }
 }
 
 // Credential fields of opencode `auth.json` (auth/index.ts) and `mcp-auth.json` (mcp/auth.ts), and of an OpenCode 2

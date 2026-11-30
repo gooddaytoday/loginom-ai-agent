@@ -1,6 +1,6 @@
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { createKeyed, usePlugin } from "@opencode/plugin/gui"
-import { Match } from "effect"
+import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
 import { reportName, ReportSave } from "./contract"
 import { initial, transition, view } from "./diagnostics-machine"
@@ -10,6 +10,7 @@ import { profileDirectory, profileService } from "./profile-service"
 export default function DiagnosticsPage() {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
+  const { router } = builtinContext(ctx)
   const nativeSave = ctx.use(ReportSave)
   const service = createMemo(() => profileService(ctx))
   const client = () => service()?.client
@@ -115,7 +116,7 @@ export default function DiagnosticsPage() {
       case "help":
         return ctx.t(item?.help ? "diagnostics.helpReady" : "diagnostics.helpHint")
       case "catalog":
-        return ctx.t(item ? "diagnostics.catalogHint" : "diagnostics.unknown")
+        return ctx.t(item?.catalog === "sourceNotConnected" ? "diagnostics.catalogHint" : "diagnostics.unknown")
       case "policy": {
         if (!item) return ctx.t("diagnostics.unknown")
 
@@ -151,13 +152,7 @@ export default function DiagnosticsPage() {
                   when={row.ok !== null}
                   fallback={
                     <span class="text-text-weak">
-                      {ctx.t(
-                        Match.value(row.id).pipe(
-                          Match.when("loginom", () => "diagnostics.serviceStarting" as const),
-                          Match.when("catalog", () => "diagnostics.unchecked" as const),
-                          Match.orElse(() => "diagnostics.neutral" as const),
-                        ),
-                      )}
+                      {ctx.t(row.id === "loginom" ? "diagnostics.serviceStarting" : "diagnostics.neutral")}
                     </span>
                   }
                 >
@@ -167,7 +162,11 @@ export default function DiagnosticsPage() {
                 </Show>
                 <Show when={!page().loading && row.ok === false && row.tab}>
                   {(tab) => (
-                    <ui.Button size="small" variant="ghost" onClick={() => ctx.layout.settings(tab())}>
+                    <ui.Button
+                      size="small"
+                      variant="ghost"
+                      onClick={() => (tab() === "catalog" ? router.openPage("catalog") : ctx.layout.settings(tab()))}
+                    >
                       {ctx.t("diagnostics.open", { name: ctx.t(`diagnostics.go.${tab()}`) })}
                     </ui.Button>
                   )}
