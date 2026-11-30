@@ -101,7 +101,6 @@ export function retainedServiceLogFiles(root: string, maxBytes: number) {
       const text = formatLogEntry(line)
       return { text, bytes: Buffer.byteLength(text) }
     })
-    const incoming = entries.reduce((sum, entry) => sum + entry.bytes, 0)
     try {
       const info = await lstat(target).catch((error: unknown) => {
         if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return
@@ -109,22 +108,43 @@ export function retainedServiceLogFiles(root: string, maxBytes: number) {
       })
       if (info && !info.isFile()) return
       const expired = info && info.mtimeMs < Date.now() - 7 * LOG_DAY_MS
-      const rotate = info && info.size + incoming > FILE_BYTES
       if (expired) await unlink(target)
-      else if (rotate) await rename(target, target.replace(/\.log$/, ".old.log"))
+      let fileSize = expired ? 0 : (info?.size ?? 0)
+      let create = !info || expired
+      const keep = resolve(target)
+      let offset = 0
+      while (offset < entries.length) {
+        if (fileSize + entries[offset].bytes > FILE_BYTES) {
+          await rename(target, target.replace(/\.log$/, ".old.log"))
+          fileSize = 0
+          create = true
+        }
 
-      if (!info || expired || rotate || used + incoming > maxBytes) await prune(resolve(target), incoming)
-      const retained: string[] = []
-      let written = 0
-      for (const entry of entries) {
-        if (used + written + entry.bytes > maxBytes) continue
-        retained.push(entry.text)
-        written += entry.bytes
+        // Reserve quota for the portion that can fit before the next rotation.
+        let incoming = 0
+        for (let i = offset; i < entries.length; i++) {
+          const bytes = entries[i].bytes
+          if (fileSize + incoming + bytes > FILE_BYTES) break
+          incoming += bytes
+        }
+        if (create || used + incoming > maxBytes) await prune(keep, incoming)
+
+        const retained: string[] = []
+        let written = 0
+        for (; offset < entries.length; offset++) {
+          const entry = entries[offset]
+          if (fileSize + written + entry.bytes > FILE_BYTES) break
+          if (used + written + entry.bytes > maxBytes) continue
+          retained.push(entry.text)
+          written += entry.bytes
+        }
+        if (written === 0) continue
+        if (create) await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+        await appendFile(target, retained.join(""), { mode: 0o600 })
+        used += written
+        fileSize += written
+        create = false
       }
-      if (retained.length === 0) return
-      if (!info || expired || rotate) await mkdir(dirname(target), { recursive: true, mode: 0o700 })
-      await appendFile(target, retained.join(""), { mode: 0o600 })
-      used += written
     } catch {
       // Logging must survive a concurrent rotation or a locked file.
     }

@@ -54,6 +54,33 @@ test("the dropped-entry marker fits within the batch byte limit", async () => {
   }
 })
 
+test("a service log batch fills the current file before rotating", async () => {
+  const root = mkdtempSync(join(tmpdir(), "service-log-rotation-"))
+  try {
+    const target = join(root, "service-busy.log")
+    const archive = join(root, "service-busy.old.log")
+    const logs = retainedServiceLogs(root)
+    const numbers = Array.from({ length: 156 }, (_, i) => String(i + 1).padStart(3, "0"))
+    const payload = "x".repeat(64 * 1024 - 3)
+    for (let offset = 0; offset < numbers.length; offset += 15) {
+      for (const number of numbers.slice(offset, offset + 15)) logs.append(target, number + payload)
+      await logs.flush()
+    }
+
+    const readNumbers = (path: string) =>
+      readFileSync(path, "utf8").trimEnd().split("\n").map((line) => line.slice(0, 3))
+    const archived = readNumbers(archive)
+    const current = readNumbers(target)
+    expect(archived.length + current.length).toBe(156)
+    expect(archived).toEqual(numbers.slice(0, 79))
+    expect(current).toEqual(numbers.slice(79))
+    expect(statSync(archive).size).toBeLessThanOrEqual(5 * MiB)
+    expect(statSync(target).size).toBeLessThanOrEqual(5 * MiB)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("two processes share the same service log quota while both keep writing", async () => {
   const root = mkdtempSync(join(tmpdir(), "service-log-quota-"))
   const fixture = `import { retainedServiceLogs } from ${JSON.stringify(join(import.meta.dir, "../src/service-logs.ts"))}
