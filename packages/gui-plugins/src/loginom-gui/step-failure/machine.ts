@@ -18,9 +18,13 @@ type Recovery = { failure: Failure; retry?: Retry }
 
 type TurnRecovery = { current?: Recovery; confirmed?: string; missing?: RetryOrigin }
 
-type Attempt = { messageID: string; call: SessionMessageAssistantTool; result: SessionMessageAssistantTool }
+export type OriginCall = { messageID: string; call: SessionMessageAssistantTool }
 
-type Source = { call: SessionMessageAssistantTool; failure: Failure }
+type Attempt = OriginCall & { result: SessionMessageAssistantTool }
+
+type Source = OriginCall & { failure: Failure }
+
+export type RecoveryMessage = Pick<Extract<SessionMessageInfo, { type: "assistant" }>, "type" | "id" | "content">
 
 export type RetryOrigin = { callID: string; messageID?: string; before: number }
 
@@ -67,27 +71,42 @@ function stepInput(input: Record<string, JsonValue>, tool: string, nodeKnown: bo
   const parameters = Predicate.isObject(input.parameters) ? input.parameters : undefined
   const read = Predicate.isObject(input.read) ? input.read : undefined
 
-  return JSON.stringify([
-    input.document_id ?? ref?.document_id,
-    input.workflow_id ?? workflow?.workflow_id ?? ref?.workflow_id,
-    input.node_id ?? ref?.node_id ?? target?.label,
-    target?.kind,
-    target?.type,
-    requestedPhase(input, tool),
-    input.action_key ?? input.kind,
-    input.mode,
-    nodeKnown ? undefined : input.source_operation_id,
-    input.package_path ?? parameters?.path,
-    read?.ports,
-    read?.variable_ports,
-    tool === "loginom_dock_workspace_observe" ? (input.scope ?? "all") : undefined,
-    input.root_ref,
-    input.cursor,
-    input.storage_name,
-    input.action_keys,
-    input.node_types,
-    input.modes,
-  ])
+  return JSON.stringify(
+    [
+      input.document_id ?? ref?.document_id,
+      input.workflow_id ?? workflow?.workflow_id ?? ref?.workflow_id,
+      input.node_id ?? ref?.node_id ?? target?.label,
+      target?.kind,
+      target?.type,
+      requestedPhase(input, tool),
+      input.action_key ?? input.kind,
+      input.mode,
+      nodeKnown ? undefined : input.source_operation_id,
+      input.package_path ?? parameters?.path,
+      read?.ports,
+      read?.variable_ports,
+      tool === "loginom_dock_workspace_observe" ? (input.scope ?? "all") : undefined,
+      input.root_ref,
+      input.cursor,
+      input.storage_name,
+      input.action_keys,
+      input.node_types,
+      input.modes,
+      input.parameters,
+      input.inputs,
+      input.variable_inputs,
+      input.mappings,
+      input.bindings,
+    ],
+    (_, value: JsonValue | undefined) =>
+      Predicate.isObject(value) && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]]),
+          )
+        : value,
+  )
 }
 
 function sameStep(original: SessionMessageAssistantTool, candidate: SessionMessageAssistantTool) {
@@ -119,15 +138,15 @@ function sameStep(original: SessionMessageAssistantTool, candidate: SessionMessa
   return stepInput(input, original.name, nodeKnown) === stepInput(candidate.state.input, candidate.name, nodeKnown)
 }
 
-function isPoll(tool: SessionMessageAssistantTool) {
+function isPoll(name: string) {
   return (
-    tool.name === "loginom_dock_node_wait" ||
-    tool.name === "loginom_dock_node_status" ||
-    tool.name === "loginom_dock_operation_inspect"
+    name === "loginom_dock_node_wait" ||
+    name === "loginom_dock_node_status" ||
+    name === "loginom_dock_operation_inspect"
   )
 }
 
-function attemptsIn(messages: readonly SessionMessageInfo[], writes: ReadonlyMap<string, WriteFailure>) {
+function attemptsIn(messages: readonly (SessionMessageInfo | RecoveryMessage)[], roots: Map<string, OriginCall>) {
   const attempts: Attempt[] = []
   const byOperation = new Map<string, Attempt>()
 
@@ -140,22 +159,26 @@ function attemptsIn(messages: readonly SessionMessageInfo[], writes: ReadonlyMap
       const value = facts(part)
       const current = { messageID: message.id, call: part, result: part }
 
-      if (isPoll(part)) {
+      if (isPoll(part.name)) {
         if (value?.state !== "settled") continue
 
         const attempt = byOperation.get(value.operationId)
+        const origin = attempt ?? roots.get(value.operationId)
+        const node = origin && facts(origin.call)?.node
 
-        if (attempt) {
-          const node = facts(attempt.call)?.node
+        if (node && value.node && node.guid !== value.node.guid) continue
 
-          if (!node || !value.node || node.guid === value.node.guid) attempt.result = part
-        } else if (writes.has(value.operationId) || writeFailure(current)) {
-          attempts.push(current)
-        }
+        if (attempt) attempt.result = part
+        else if (origin && !isRead(origin.call)) attempts.push({ ...origin, result: part })
+        else if (!origin && writeFailure(current)) attempts.push(current)
       } else {
         attempts.push(current)
 
-        if (value) byOperation.set(value.operationId, current)
+        if (value) {
+          byOperation.set(value.operationId, current)
+
+          if (!roots.has(value.operationId)) roots.set(value.operationId, current)
+        }
       }
     }
   }
@@ -210,7 +233,7 @@ function unresolvedWrite(attempt: Attempt) {
 }
 
 function failedRead(attempt: Attempt) {
-  if (!isRead(attempt.call) || isPoll(attempt.call) || receiptPending(attempt.result) || unresolvedWrite(attempt))
+  if (!isRead(attempt.call) || isPoll(attempt.call.name) || receiptPending(attempt.result) || unresolvedWrite(attempt))
     return false
 
   const value = facts(attempt.result)
@@ -245,37 +268,44 @@ function succeeded(result: SessionMessageAssistantTool) {
   )
 }
 
+function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: Failure) {
+  if (failure?.kind === "write") {
+    writes.set(failure.operationId, failure)
+
+    return
+  }
+
+  const value = facts(attempt.result)
+
+  if (value?.state !== "settled" || !(succeeded(attempt.result) || value.status === "NOT_APPLIED")) return
+
+  const unknown = writes.get(value.operationId)
+
+  if (unknown && (isPoll(attempt.result.name) || (unknown.tool === attempt.call.name && !isRead(attempt.call))))
+    writes.delete(value.operationId)
+}
+
 function recoverTurn(
   user: Extract<SessionMessageInfo, { type: "user" }> | undefined,
   turn: readonly SessionMessageInfo[],
   sources: Map<string, Source>,
   writes: Map<string, WriteFailure>,
-  older: ReadonlyMap<string, SessionMessageAssistantTool> | undefined,
+  roots: Map<string, OriginCall>,
+  older: ReadonlyMap<string, OriginCall> | undefined,
+  latest = false,
 ): TurnRecovery {
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
-  const original = source && sources.get(source)
-  const attempts = attemptsIn(turn, writes)
+  const original = source ? sources.get(source) : undefined
+  const attempts = attemptsIn(turn, roots)
   let failure: Failure | undefined
   let previous: Attempt | undefined
 
   for (const attempt of attempts) {
     failure = failureOf(attempt, previous)
 
-    if (failure) sources.set(failure.id, { failure, call: attempt.call })
+    if (failure) sources.set(failure.id, { failure, messageID: attempt.messageID, call: attempt.call })
 
-    if (failure?.kind === "write") {
-      writes.set(failure.operationId, failure)
-    } else {
-      const value = facts(attempt.result)
-
-      if (value?.state === "settled" && (succeeded(attempt.result) || value.status === "NOT_APPLIED")) {
-        const unknown = writes.get(value.operationId)
-
-        if (unknown && (isPoll(attempt.call) || (unknown.tool === attempt.call.name && !isRead(attempt.call))))
-          writes.delete(value.operationId)
-      }
-    }
-
+    recordWrite(writes, attempt, failure)
     previous = attempt
   }
 
@@ -283,22 +313,38 @@ function recoverTurn(
 
   if (!user || !source) return { current }
 
-  const call = (original && original.call) || older?.get(source)
+  const origin = original ?? older?.get(source)
 
-  if (!call) {
-    if (!attempts.some((attempt) => succeeded(attempt.result))) return { current }
+  if (!origin) {
+    if (!latest && !attempts.some((attempt) => succeeded(attempt.result))) return { current }
 
     const messageID = Option.getOrUndefined(retrySource(user.metadata?.loginomRetryMessage))
 
     return { current, missing: { callID: source, messageID, before: user.time.created } }
   }
 
-  const result = attempts.findLast((attempt) => sameStep(call, attempt.call))?.result
+  const matched = attempts.findLast((attempt) => sameStep(origin.call, attempt.call))
+  const result = matched?.result
 
   if (result && succeeded(result))
     return { confirmed: result.id, current: failure?.kind === "write" ? current : undefined }
 
-  if (!original || failure?.kind === "write") return { current }
+  if (failure?.kind === "write") return { current }
+
+  const restored = matched && failedRead(matched) && isRead(origin.call) && !isPoll(origin.call.name)
+
+  const failed: Failure | undefined =
+    original?.failure ??
+    (restored
+      ? {
+          kind: "read",
+          id: origin.call.id,
+          messageID: origin.messageID,
+          tool: origin.call.name,
+        }
+      : undefined)
+
+  if (!failed) return { current }
 
   const finished = turn.some(
     (message) =>
@@ -308,7 +354,7 @@ function recoverTurn(
 
   return {
     current: {
-      failure: original.failure,
+      failure: failed,
       retry: { id: user.id, status: finished && !(result && receiptPending(result)) ? "failed" : "pending" },
     },
   }
@@ -316,15 +362,31 @@ function recoverTurn(
 
 export function recoveryHistory(
   messages: readonly SessionMessageInfo[],
-  older?: ReadonlyMap<string, SessionMessageAssistantTool>,
+  older?: ReadonlyMap<string, OriginCall>,
+  preceding: readonly RecoveryMessage[] = [],
 ): History {
   const confirmed = new Set<string>()
   const attempted = new Set<string>()
   const writes = new Map<string, WriteFailure>()
   const missing: RetryOrigin[] = []
   const sources = new Map<string, Source>()
+  const roots = new Map<string, OriginCall>()
   let start = 0
   let user: Extract<SessionMessageInfo, { type: "user" }> | undefined
+
+  if (messages.length && preceding.length) {
+    const ids = new Set(messages.map((message) => message.id))
+    const boundary = preceding.findIndex((message) => ids.has(message.id))
+    const prior = boundary < 0 ? preceding : preceding.slice(0, boundary)
+
+    for (const attempt of attemptsIn(prior, roots)) {
+      const failure = unresolvedWrite(attempt)
+
+      if (failure) sources.set(failure.id, { failure, messageID: attempt.messageID, call: attempt.call })
+
+      recordWrite(writes, attempt, failure)
+    }
+  }
 
   for (const [index, message] of messages.entries()) {
     if (message.type !== "user") continue
@@ -333,7 +395,7 @@ export function recoveryHistory(
 
     if (source) attempted.add(source)
 
-    const turn = recoverTurn(user, messages.slice(start, index), sources, writes, older)
+    const turn = recoverTurn(user, messages.slice(start, index), sources, writes, roots, older)
 
     if (turn.confirmed) confirmed.add(turn.confirmed)
 
@@ -342,7 +404,7 @@ export function recoveryHistory(
     start = index + 1
   }
 
-  const latest = recoverTurn(user, messages.slice(start), sources, writes, older)
+  const latest = recoverTurn(user, messages.slice(start), sources, writes, roots, older, true)
 
   if (latest.confirmed) confirmed.add(latest.confirmed)
 
@@ -366,7 +428,7 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
 
       const check = checkedOperation(failure, state(failure))
 
-      return check ? check.kind === "not_applied" : failure.step?.outcome === "not_applied"
+      return check?.kind !== "applied" && (check?.kind === "not_applied" || failure.step?.outcome === "not_applied")
     })
 
     return failed ? { failure: failed } : undefined
@@ -440,11 +502,11 @@ export function canRetry(failure: Failure, state: State, retry?: Retry) {
 
   if (failure.kind === "read") return true
 
-  if (retry?.status === "failed") return false
+  if (retry?.status === "failed" || isPoll(failure.tool)) return false
 
   const check = checkedOperation(failure, state)
 
-  if (check) return check.kind === "not_applied" && check.retryAvailable
+  if (check && check.kind !== "unknown") return check.kind === "not_applied" && check.retryAvailable
 
   return failure.step?.outcome === "not_applied" && failure.step.retryAvailable
 }

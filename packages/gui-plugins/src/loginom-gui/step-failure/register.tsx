@@ -4,7 +4,7 @@ import { createMemo, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import type definition from "../index"
 import { checkedOperation, currentRecovery, recoveryHistory, pending, type Failure, type State } from "./machine"
-import { readRetryOrigins } from "./retry-origin"
+import { readRecoveryHistory, readRetryOrigins } from "./retry-origin"
 
 function failureKey(failure: Failure) {
   return failure.kind === "write" ? `write:${failure.operationId}` : `read:${failure.id}`
@@ -13,7 +13,10 @@ function failureKey(failure: Failure) {
 export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const Block = lazy(() => import("./block"))
   const [outcomes, setOutcome] = createStore<{ [session: string]: State | undefined }>({})
-  const [histories, setHistory] = createStore<{ [session: string]: (() => ReadonlySet<string>) | undefined }>({})
+
+  const [histories, setHistory] = createStore<{
+    [session: string]: (() => ReturnType<typeof recoveryHistory>) | undefined
+  }>({})
 
   const stateFor = (key: string, failure: Failure): State =>
     outcomes[`${key}\n${failureKey(failure)}`] ?? { kind: "idle" }
@@ -24,7 +27,34 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
     at: "session.timeline.end",
     render(input) {
       const messages = () => input.session.server.data.session.message.list(input.session.id)
-      const local = createMemo(() => recoveryHistory(messages()))
+      const hasOlder = () => input.session.server.data.session.message.more(input.session.id)
+
+      const olderRequest = createMemo(
+        () => {
+          const session = input.session
+
+          if (!input.active || !session.server.connected || !hasOlder()) return
+
+          return { key: session.key, sessionID: session.id, client: session.server.client }
+        },
+        undefined,
+        {
+          equals: (left, right) => left?.key === right?.key && left?.client === right?.client,
+        },
+      )
+
+      const older = createLatest(olderRequest, async (target, signal) => ({
+        owns: () => target.key === input.session.key && target.client === input.session.server.client,
+        messages: await readRecoveryHistory(target.client, target.sessionID, signal),
+      }))
+
+      const preceding = () => {
+        const fetched = older.latest
+
+        return hasOlder() && fetched?.owns() ? fetched.messages : undefined
+      }
+
+      const local = createMemo(() => recoveryHistory(messages(), undefined, preceding()))
 
       const request = createMemo(
         () => {
@@ -56,7 +86,9 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
       const history = createMemo(() => {
         const fetched = evidence.latest
 
-        return fetched?.owns() && fetched.origins.size ? recoveryHistory(messages(), fetched.origins) : local()
+        return fetched?.owns() && fetched.origins.size
+          ? recoveryHistory(messages(), fetched.origins, preceding())
+          : local()
       })
 
       const current = createMemo(() => {
@@ -74,10 +106,9 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
       createKeyed(
         () => input.session.key,
         (key) => {
-          const confirmed = () => history().confirmed
-          setHistory(key, () => confirmed)
+          setHistory(key, () => history)
           onCleanup(() => {
-            if (histories[key] === confirmed) setHistory(key, undefined)
+            if (histories[key] === history) setHistory(key, undefined)
           })
         },
       )
@@ -132,9 +163,8 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
         if (!server || !id) return false
         const key = `${server.id}\n${id}`
 
-        const current = currentRecovery(recoveryHistory(server.data.session.message.list(id)), (failure) =>
-          stateFor(key, failure),
-        )
+        const history = histories[key]?.() ?? recoveryHistory(server.data.session.message.list(id))
+        const current = currentRecovery(history, (failure) => stateFor(key, failure))
 
         if (!current) return false
 
@@ -159,5 +189,5 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
     },
   })
 
-  return (sessionKey: string, id: string) => histories[sessionKey]?.().has(id) === true
+  return (sessionKey: string, id: string) => histories[sessionKey]?.().confirmed.has(id) === true
 }

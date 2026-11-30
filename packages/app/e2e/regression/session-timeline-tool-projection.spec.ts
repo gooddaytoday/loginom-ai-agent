@@ -549,6 +549,258 @@ test("Loginom: an unknown write survives unrelated success and the next user mes
   await expect(attention).toHaveCount(0)
 })
 
+const recoveryNode = { guid: "recovery-node", label: "Калькулятор", type: "transform.calculator" }
+
+const unknownWrite = {
+  outcome: "check_required",
+  reason: "unknown_write",
+  retryAvailable: false,
+  persistence: "unknown",
+  save: null,
+} as const
+
+const unappliedWrite = {
+  outcome: "not_applied",
+  retryAvailable: true,
+  persistence: "step_unsaved",
+  save: null,
+} as const
+
+test("Loginom: finds an unresolved write before loading its timeline page", async ({ page }) => {
+  const operationId = "hidden-execute"
+
+  const old = assistantMessage([
+    toolPart(
+      "prt_hidden_execute",
+      readTool,
+      "error",
+      { execution: "execute", operation_id: operationId },
+      {
+        metadata: { loginom: { v: 1, operationId, state: "settled", step: unknownWrite } },
+      },
+    ),
+  ])
+
+  const recent = Array.from({ length: 24 }, (_, i) =>
+    userMessage([userText(`Обычное сообщение ${i + 1}`)], { id: `msg_cold_${i}`, created: 1700000002000 + i }),
+  )
+
+  const inspection = (partId: string, id: string) =>
+    toolPart(
+      partId,
+      "loginom_dock_operation_inspect",
+      "completed",
+      { operation_id: id },
+      {
+        metadata: { loginom: { v: 1, operationId: id, state: "settled", status: "SUCCEEDED" } },
+      },
+    )
+
+  const latest = assistantMessage([inspection("prt_cold_other", "different-operation")], {
+    id: "msg_cold_inspect",
+    created: 1700000003000,
+  })
+
+  let loadedOlderPage = 0
+  let checks = 0
+
+  const timeline = await setupTimeline(page, {
+    locale: "ru",
+    tabs: [sessionID],
+    pageMessages: (_, _limit, before, type) => {
+      if (!before) return { items: type === "assistant" ? [latest] : [...recent, latest], cursor: "older" }
+
+      if (type !== "assistant") loadedOlderPage++
+
+      return { items: [old] }
+    },
+    onRpc({ rpcID, method, body }) {
+      if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+
+      if (rpcID !== "loginom.write-outcome" || method !== "check") return
+      expect(body).toMatchObject({ input: { sessionID, operationId } })
+      checks++
+
+      return { output: { status: "unknown", operationId } }
+    },
+  })
+
+  const button = page.getByRole("button", { name: "Проверить состояние", exact: true })
+
+  const attention = page
+    .locator("[data-titlebar-tab]:visible")
+    .getByRole("img", { name: "Шаг Loginom требует внимания" })
+
+  await expect(button).toBeEnabled()
+  await expect(attention).toBeVisible()
+  await button.click()
+  await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
+  expect(checks).toBe(1)
+  await expect(page.locator('[data-timeline-part-id="prt_hidden_execute"]')).toHaveCount(0)
+  expect(loadedOlderPage).toBe(0)
+
+  await timeline.send(partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: latest.id }))
+  await expect(page.locator('[data-timeline-part-id="prt_cold_resolved"]')).toBeVisible()
+  await expect(button).toHaveCount(0)
+  await expect(attention).toHaveCount(0)
+})
+
+test("Loginom: a different Calculator formula cannot confirm a retry", async ({ page }) => {
+  const changed = (formula: string, operationId: string, failed = false) => {
+    const expression = failed ? { name: "Total", formula } : { formula, name: "Total" }
+
+    const input = {
+      operation_id: operationId,
+      mode: "expression",
+      finish: "done",
+      parameters: { expressions: [expression] },
+    }
+
+    const options = {
+      metadata: {
+        loginom: {
+          v: 1,
+          operationId,
+          node: recoveryNode,
+          kind: "configure",
+          state: "settled",
+          ...(failed ? { status: "NOT_APPLIED", step: unappliedWrite } : { status: "SUCCEEDED" }),
+        },
+      },
+    }
+
+    return failed
+      ? toolPart("prt_formula_origin", writeTool, "error", input, options)
+      : toolPart("prt_formula_retry", writeTool, "completed", input, options)
+  }
+
+  const retry = userMessage([userText("Запрос на повтор отправлен")], {
+    id: "msg_formula_retry",
+    created: 1700000003000,
+  })
+
+  retry.metadata = { loginomRetry: "prt_formula_origin" }
+  const source = assistantMessage([changed("Price * 2", "formula-first", true)])
+
+  const result = (formula: string) =>
+    assistantMessage([changed(formula, "formula-new")], {
+      id: "msg_formula_result",
+      parentID: retry.id,
+      created: 1700000004000,
+    })
+
+  let latest = result("Price * 3")
+
+  await setupTimeline(page, {
+    locale: "ru",
+    pageMessages: () => ({ items: [userMessage(), source, retry, latest] }),
+  })
+  const label = page.getByText("Вы повторили шаг", { exact: true })
+  await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
+  await expect(label).toHaveCount(0)
+
+  latest = result("Price * 2")
+  await page.reload()
+  await expect(label).toBeVisible()
+})
+
+test("Loginom: a late wait authorizes retry of the original Execute", async ({ page }) => {
+  const operationId = "op_late_execute"
+  const input = { execution: "execute", source_operation_id: "old-calculator" }
+
+  const launch = assistantMessage([
+    toolPart(
+      "prt_late_execute",
+      readTool,
+      "error",
+      { ...input, operation_id: operationId },
+      {
+        metadata: { loginom: { v: 1, operationId, node: recoveryNode, state: "settled", step: unknownWrite } },
+      },
+    ),
+  ])
+
+  const followup = userMessage([userText("Проверь исход")], { id: "msg_late_check", created: 1700000003000 })
+
+  const history: SessionMessageInfo[] = [
+    userMessage(),
+    launch,
+    followup,
+    assistantMessage(
+      [
+        toolPart(
+          "prt_late_wait",
+          "loginom_dock_node_wait",
+          "completed",
+          { operation_id: operationId },
+          {
+            metadata: {
+              loginom: {
+                v: 1,
+                operationId,
+                node: recoveryNode,
+                state: "settled",
+                status: "NOT_APPLIED",
+                step: unappliedWrite,
+              },
+            },
+          },
+        ),
+      ],
+      { id: "msg_late_wait", parentID: followup.id, created: 1700000004000 },
+    ),
+  ]
+
+  let sent: ReturnType<typeof decodeRetry> | undefined
+  await setupTimeline(page, {
+    locale: "ru",
+    pageMessages: () => ({ items: history }),
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+    onPrompt: ({ body }) => {
+      sent = decodeRetry(body)
+    },
+  })
+  const retryButton = page.getByRole("button", { name: "Повторить шаг", exact: true })
+  await expect(retryButton).toBeEnabled()
+  await retryButton.click()
+  await expect.poll(() => sent?.metadata.loginomRetry).toBe("prt_late_execute")
+  expect(sent?.text).toContain(readTool)
+  expect(sent?.metadata.loginomRetryMessage).toBe(launch.id)
+
+  if (!sent) throw new Error("Retry was not sent")
+
+  const retry = userMessage([], { id: sent.id, created: 1700000006000 })
+  retry.metadata = sent.metadata
+  history.push(
+    retry,
+    assistantMessage(
+      [
+        toolPart(
+          "prt_late_confirmed",
+          readTool,
+          "completed",
+          { ...input, operation_id: "op_retry_execute" },
+          {
+            metadata: {
+              loginom: {
+                v: 1,
+                operationId: "op_retry_execute",
+                node: recoveryNode,
+                state: "settled",
+                status: "SUCCEEDED",
+              },
+            },
+          },
+        ),
+      ],
+      { id: "msg_late_success", parentID: retry.id, created: 1700000007000 },
+    ),
+  )
+  await page.reload()
+  await expect(page.locator('[data-timeline-part-id="prt_late_confirmed"]').getByText("Вы повторили шаг")).toBeVisible()
+})
+
 for (const reference of ["message ID", "legacy cursor"] as const) {
   test(`Loginom: confirms a retry with its origin on an older page (${reference})`, async ({ page }) => {
     const node = { guid: "paged-node", label: "Импорт", type: "imports.text" }
@@ -580,24 +832,26 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
       }),
     )
 
-    const terminal = (guid: string) =>
-      assistantMessage(
-        [
-          toolPart("prt_paged_retry", readTool, "completed", input, {
-            metadata: {
-              loginom: {
-                v: 1,
-                operationId: "new-read",
-                node: { ...node, guid },
-                state: "settled",
-                status: "SUCCEEDED",
-                kind: "read",
-              },
-            },
-          }),
-        ],
-        { id: "msg_retry_receipt", parentID: retry.id, created: 1700000006000 },
-      )
+    const terminal = (guid: string, failed = false) => {
+      const options = {
+        metadata: {
+          loginom: {
+            v: 1,
+            operationId: "new-read",
+            node: { ...node, guid },
+            state: "settled",
+            status: failed ? "FAILED" : "SUCCEEDED",
+            kind: "read",
+          },
+        },
+      }
+
+      const part = failed
+        ? toolPart("prt_paged_retry", readTool, "error", input, options)
+        : toolPart("prt_paged_retry", readTool, "completed", input, options)
+
+      return assistantMessage([part], { id: "msg_retry_receipt", parentID: retry.id, created: 1700000006000 })
+    }
 
     let result = terminal("unrelated-node")
     let lookups = 0
@@ -620,8 +874,8 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
       pageMessages: (_, _limit, before, type) => {
         if (!before) return { items: type === "assistant" ? [result] : [...recent, retry, result], cursor: "older" }
 
-        if (type === "assistant") lookups++
-        else prepends++
+        if (type !== "assistant") prepends++
+        else if (reference === "legacy cursor") lookups++
 
         return { items: [source] }
       },
@@ -629,6 +883,8 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
       onMessage: ({ messageID }) => {
         if (reference === "message ID" && messageID === source.id) lookups++
       },
+      onRpc: ({ rpcID, method }) =>
+        rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
     })
 
     const row = page.locator('[data-timeline-part-id="prt_paged_retry"]')
@@ -645,6 +901,13 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
     expect(lookups).toBeGreaterThan(previousLookups)
     expect(prepends).toBe(0)
     expect(invalidCursorRequests).toBe(0)
+
+    result = terminal(node.guid, true)
+    await page.reload()
+    await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toBeEnabled()
+    await expect(confirmed).toHaveCount(0)
+    await expect(page.locator('[data-timeline-part-id="prt_old_read"]')).toHaveCount(0)
   })
 }
 
