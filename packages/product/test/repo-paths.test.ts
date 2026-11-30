@@ -178,8 +178,25 @@ describe("path literals in build and CI code", () => {
 })
 
 describe("upstream-sync documentation", () => {
+  const catalog: { against: string; entries: { id: string; paths: string[] }[] } = JSON.parse(
+    read("docs/upstream-sync/catalog.json"),
+  )
+
+  test.each([
+    "packages/gui-plugins/src/main.ts",
+    "packages/gui-plugins/src/renderer.ts",
+    "packages/app/test-browser/builtin-plugins.test.ts",
+  ])("CAT-10 owns the built-in plugin registration path %s", (path) => {
+    const matches = catalog.entries
+      .filter((entry) => entry.paths.some((glob) => new Bun.Glob(glob).match(path)))
+      .map((entry) => entry.id)
+
+    expect(matches[0]).toBe("CAT-10")
+    expect(matches).not.toContain("CAT-14")
+  })
+
   // The catalog compares against the upstream revision recorded in catalog.json; a shallow CI checkout does not have it.
-  const against: string = JSON.parse(read("docs/upstream-sync/catalog.json")).against
+  const against = catalog.against
   const hasBase = (() => {
     try {
       execFileSync("git", ["cat-file", "-e", `${against}^{commit}`], { cwd: root, stdio: "ignore" })

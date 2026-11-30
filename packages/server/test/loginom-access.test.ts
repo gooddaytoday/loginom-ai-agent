@@ -1192,6 +1192,46 @@ describe("loginom.product access and tool gate (G1)", () => {
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
+
+  it.live(
+    "a queued prompt sent as a steer during a granted step revokes the grant for the calls that step still makes",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        const session = yield* test.create("queued steer in flight")
+        const run = yield* test
+          .wizard(session, "loginom-automation", script({ tool: probe, gated: true }, { text: "granted end" }))
+          .pipe(Effect.forkScoped)
+        const [first] = yield* until(() =>
+          test.requests(session).pipe(Effect.map((all) => (all.length > 0 ? all : undefined))),
+        )
+        expect(names(first)).toContain(probe)
+        // The queue row's «Отправить»: no prompt hook runs, only the inbox moves the row to steer.
+        const row = yield* test.sessions.prompt({
+          sessionID: session,
+          text: script({ text: "steer end" }),
+          delivery: "queue",
+          resume: false,
+        })
+        const moved = yield* Effect.promise(() =>
+          test.handler(
+            new Request(`http://opencode.local/api/session/${session}/inbox/${row.id}`, {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ delivery: "steer" }),
+            }),
+          ),
+        )
+        expect(moved.status).toBe(204)
+        yield* Deferred.succeed(test.gate, undefined)
+        yield* Fiber.join(run)
+        yield* until(() => Effect.succeed(test.answered.includes(`${session} steer end`) ? true : undefined))
+        yield* test.sessions.wait(session)
+        expect(test.ran(session)).toBe(0)
+        expect(JSON.stringify((yield* test.requests(session))[1]?.messages)).toContain(denied)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
 })
 
 // The dashboard profile (G1, B2.9b): 0.4 `turn-lifecycle.test.ts` «a dashboard run never acquires a connected Loginom
