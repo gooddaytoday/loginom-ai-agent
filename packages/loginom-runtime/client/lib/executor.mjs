@@ -3896,6 +3896,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const binding=state=>[...owner(state),state.active_tab_ref,state.package_identity,state.file_storage?.directory??null];
         const quiet=state=>state?.authenticated===true&&!state.ui?.masks?.length&&!state.ui?.dialogs?.length;
         const strip='MF;cntMain;cntWorkspace;Workspace;t.br';
+        const filesButtonTid='MF;cntMain;tlbMainToolbar;btnFilestorage';
         const tabStrip=state=>detail(state,one(state.ui.elements.filter(e=>e.tid===strip)));
         const tabMatches=(tab,state)=>tab.tid===state.workflow_ref.tab_tid&&tab.ref===state.active_tab_ref;
         const sameTab=(a,b)=>a.active_tab_ref&&a.active_tab_ref===b.active_tab_ref&&same(owner(a),owner(b));
@@ -3952,13 +3953,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }
           }
           const original=binding(s),rootIdentity=s.observation_root?.identity??e.identity??{anchor_tid:e.tid,path:[]};let settled=null;
+          const workflowContext=e.tid===filesButtonTid&&s.navigation_context?.kind==='workflow'&&s.navigation_context.status==='observed'
+            ?s.navigation_context:null;
+          const matchesBinding=fresh=>same(binding(fresh),original)&&(!workflowContext||same(fresh.navigation_context,workflowContext));
           const matchesTarget=item=>item.tid===e.tid&&(!exactRef||item.ref===exactRef)&&same(item.identity,e.identity)&&same(item.signature,e.signature);
           for(let attempt=0;attempt<3;attempt++){
             let previous=null;
             s=await ready(async()=>{
               const fresh=await read({rootRef:e.ref,observationId:s.observation_id});
               const matches=fresh.ui.elements.filter(matchesTarget);
-              if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
+              if(!matchesBinding(fresh)||matches.length!==1)throw Error('Server storage navigation target changed');
               const item=matches[0],stamp=[fresh.dom_epoch,item.bounding_box,item.interaction];
               const interaction=item.interaction?.state;
               const canSettle=interaction==='point_observed'||exactRef&&['outside_viewport','point_not_observed'].includes(interaction);
@@ -3980,7 +3984,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             const root=one(discovered.ui.elements.filter(item=>same(item.identity??{anchor_tid:item.tid,path:[]},rootIdentity)));
             const fresh=await detail(discovered,root);
             const matches=fresh.ui.elements.filter(matchesTarget);
-            if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
+            if(!matchesBinding(fresh)||matches.length!==1)throw Error('Server storage navigation target changed');
             s=fresh;e=matches[0];
           }
         };
@@ -4062,11 +4066,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                 throw Error('Original workflow owner could not be verified');
               tabsBeforeFiles=tabs.ui.elements.filter(tab=>tab.tid?.startsWith(strip+';tb'));
             }
-            const before=await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnFilestorage'),'files_button'));
+            const before=await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid===filesButtonTid),'files_button'));
             if(before.navigation_context?.kind==='workflow'&&before.navigation_context.status==='observed'
               &&before.active_tab_ref&&before.package_identity){
               workflowBeforeFiles=before;
-              if(!same(before.navigation_context,toolbar.navigation_context))tabsBeforeFiles=[];
             }
           }
           let current=await directory();const destination=listing?path:path.slice(0,path.lastIndexOf('/'));

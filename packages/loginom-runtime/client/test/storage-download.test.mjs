@@ -245,19 +245,21 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
  const element=(tid,label='',allowed_actions=[])=>({ref:page.uiReference(tid),tid,label,allowed_actions,
   identity:{anchor_tid:tid,path:[]},signature:{tag:'div',tid},kind:'control',scope:'workspace',visible:true,enabled:true,
   bounding_box:{x:10,y:10,width:20,height:20},interaction:{state:'point_observed',point:{x:20,y:20}}});
+ const enterNestedGraph=initialStrip==='path changed',graphLabel=enterNestedGraph?'Outer':'Сценарий';
+ const graphTid=base.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>'+graphLabel;
  Object.assign(base,{active_tab_ref:page.uiReference(base.workflow_ref.tab_tid),
-  navigation_context:{status:'observed',kind:'workflow',path:[{tid:base.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Сценарий',label:'Сценарий'}]}});
+  navigation_context:{status:'observed',kind:'workflow',path:[{tid:graphTid,label:graphLabel}]}});
  let directory=startInFiles?'/worker':null,top=0,revision=0,attempts=0,scrolls=0,rowRef='ui-parent-row';
  let retrySamples=0,folderClicks=0,downloadStarts=0,mtime='native-time',returnDeadline,returnReceiptReadable=false,returnClicked=false,staleStrip=false;
  const initialStripRef=initialStrip?page.uiReference(strip):null;
- let initialStripChanged=false,initialStripRefreshes=0;
+ let initialStripChanged=false,initialStripRefreshes=0,filesClicks=0;
  const filesTab=page.app.Application.FInstance.FMainForm.Items.Workspace;
  const getActiveTab=filesTab.getActiveTab;
  filesTab.getActiveTab=()=>directory===null?getActiveTab():{};
  const evaluate=page.evaluate.bind(page),elements=page.elements.bind(page),click=page.click.bind(page);
  page.elements=()=>[...elements(),page.element(button),page.element(folder),...(nested?[page.element(nestedFolder)]:[])];
  page.click=async item=>{
-  if(item.tid===button){showFiles(firstFiles);directory='/';top=0;revision++;return;}
+  if(item.tid===button){filesClicks++;showFiles(firstFiles);directory='/';top=0;revision++;return;}
   if(item.tid===base.workflow_ref.tab_tid){
    returnClicked=true;
    if(fault==='return uncertain'||returnFault==='unknown click')throw Error('Return click outcome was lost');
@@ -330,6 +332,10 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
      return {ui_read_failure:{code:'UI_ROOT_STALE'}};
     }
     if(initialStrip==='still stale'&&arg.rootRef===page.uiReference(strip))return {ui_read_failure:{code:'UI_ROOT_STALE'}};
+    if(enterNestedGraph&&initialStripRefreshes===1&&arg.rootRef===page.uiReference(button)&&base.navigation_context.path.length===1){
+     base.navigation_context.path.push({tid:graphTid+'>Inner',label:'Inner'});
+     revision++;
+    }
    }
    if(directory!==null&&arg.rootRef===page.uiReference(strip)){
     abortReturn?.();
@@ -401,7 +407,7 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
  const request={operation_id:'scroll',path:listing?destination:destination+'/'+filename};
  if(listing&&restoredFiles)request.pattern='*.csv';
  const result=await r.serverDownload(request,listing?'dock_storage_list':'dock_storage_source',{signal,onWorkflowReturn});
- return {result,notices,returnDeadline,records,attempts,scrolls,retrySamples,folderClicks,initialStripRefreshes,r,page,downloadStarts:()=>downloadStarts,
+ return {result,notices,returnDeadline,records,attempts,scrolls,retrySamples,folderClicks,initialStripRefreshes,filesClicks,r,page,downloadStarts:()=>downloadStarts,
   changeFile:()=>{mtime='new-native-time';},failReturn:fault=>{returnFault=fault;returnClicked=false;},
   revealReturnReceipt:()=>{returnReceiptReadable=true;},
   workflow:{...base.workflow_ref,workflow_id:'flow',navigation_path:base.navigation_context.path},showGraph:()=>{directory=null;}};
@@ -471,6 +477,15 @@ for(const initialStrip of ['owner changed','still stale'])test('Files lookup ref
  assert.equal(f.result.effect_possible,false);
  assert.equal(f.initialStripRefreshes,1);
  assert.equal(f.page.events.filter(e=>e==='mouse_click').length,0);
+});
+
+test('Files lookup refuses Outer → Inner after a pre-click tab strip redraw',async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,initialStrip:'path changed'});
+ assert.equal(f.initialStripRefreshes,1);
+ assert.equal(f.filesClicks,0,'Files must not open after the graph path changes');
+ assert.equal(f.result.status,'FAILED',JSON.stringify(f.result));
+ assert.equal(f.result.error.code,'STORAGE_SOURCE_REFUSED');
+ assert.equal(f.result.effect_possible,false);
 });
 
 test('Files scroll waits for two stable observations before reissuing',async t=>{
