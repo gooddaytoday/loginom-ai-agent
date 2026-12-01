@@ -624,7 +624,6 @@ test("the free usage limit offers model connection without an upsell and restore
           : []),
       ],
       connected: state.authorized ? ["opencode", "opencode-go"] : ["opencode"],
-      default: { build: "opencode/big-pickle" },
     }),
     integrations: () => [
       {
@@ -782,7 +781,6 @@ for (const action of ["tray", "picker"] as const) {
           },
         ],
         connected: ["opencode", "opencode-go"],
-        default: { build: "opencode-go/glm-5-go" },
       }),
       pageMessages: () => ({
         items: [
