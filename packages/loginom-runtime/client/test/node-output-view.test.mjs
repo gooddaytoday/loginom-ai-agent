@@ -268,3 +268,23 @@ test('expanded read uses only the same execution, port, schema and confirmed cle
  assert.ok(bounded.rows.length>0&&bounded.rows.length<100);
  assert.deepEqual(JSON.parse(JSON.stringify(bounded.rows)),large.slice(0,bounded.rows.length));
 });
+
+test('fresh sample masks known secrets in JSON field names beyond the stored preview',()=>{
+ const firstSecret='synthetic-field-one';
+ const secondSecret='synthetic-field-two';
+ const preview=Array(10).fill('{"text":"\\u0410"}');
+ const port=readPort(makeReceipt({values:preview,rowCount:12}));
+ const rows=[...port.sample,
+  [makeCell(JSON.stringify({nested:[{[`prefix-${firstSecret}`]:'first',safe:'visible'}]}))],
+  [makeCell(JSON.stringify({[firstSecret]:'first',[secondSecret]:'second','[redacted]':'ordinary'}))],
+ ];
+ const output={...port,sample:rows,sample_rows:rows.length,sample_complete:true};
+ const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output},createRedactor([firstSecret,secondSecret]));
+ assert.equal(sample.rows.length,12);
+ assert.deepEqual(sample.rows.slice(0,10).map(row=>row[0].value),preview);
+ assert.deepEqual(JSON.parse(sample.rows[10][0].value),{nested:[{'prefix-[redacted]':'first',safe:'visible'}]});
+ const collision=JSON.parse(sample.rows[11][0].value);
+ assert.ok(Object.keys(collision).every(key=>!key.includes(firstSecret)&&!key.includes(secondSecret)));
+ assert.equal(collision['[redacted]'],'ordinary');
+ assert.deepEqual(Object.values(collision).sort(),['first','ordinary','second']);
+});

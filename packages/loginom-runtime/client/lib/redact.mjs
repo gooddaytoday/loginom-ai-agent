@@ -305,19 +305,27 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       const result = Object.create(null);
       for (const [key, item] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
+        const maskedKey = replaceKnown(key);
+        let outputKey = maskedKey;
+        if (maskedKey !== key) {
+          // Keep the value of every field, including any original key matching the mask.
+          for (let suffix = 2; Object.hasOwn(value, outputKey) || Object.hasOwn(result, outputKey); suffix++) {
+            outputKey = `${maskedKey} (${suffix})`;
+          }
+        }
         if (usageCounters.has(key)) {
           const count = scalar(item);
-          result[key] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
+          result[outputKey] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
         }
-        else if (secretField(key) || (logQueries && oauthField(value, key))) result[key] = marker;
+        else if (secretField(key) || (logQueries && oauthField(value, key))) result[outputKey] = marker;
         // A native failure and its native copy keep the nativeText form, so the
         // journal returns an already sanitized failure unchanged.
         else if (sanitizeNativeErrors && typeof item === 'string' && (key === 'error_details' || key === 'message'
             && (value.kind === 'error' || value.code === 'NODE_EXECUTION_FAILED' || /^(?:loginom|native)_/.test(value.source))))
-          result[key] = nativeText(item);
+          result[outputKey] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
-            && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
-        else result[key] = clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted);
+            && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[outputKey] = '[credential operation omitted]';
+        else result[outputKey] = clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted);
       }
       return result;
     } finally { seen.delete(value); }
