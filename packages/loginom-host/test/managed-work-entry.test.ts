@@ -60,6 +60,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       new URL("../../loginom-runtime/src/dashboard-storage.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/package-copy-source.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-copy-source.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/package-copy-storage.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-copy-storage.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/client/lib/package-copy.mjs": await readFile(
+      new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/protected-operation.mjs": await readFile(
       new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
     ),
@@ -82,7 +94,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
         const page = Object.assign(new EventEmitter(), {
           isClosed: () => false, context: () => context,
-          evaluate: async (_fn, { packagePath }) => ({ packages: [{ path: packagePath, readOnly: true }] }),
+          evaluate: async (_fn, { mode, packagePath }) =>
+            mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
         onContextCreated?.(context);
@@ -189,12 +202,14 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
       import { existsSync, readFileSync } from 'node:fs';
+      import { mkdir, readFile, writeFile } from 'node:fs/promises';
+      import { dirname } from 'node:path';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
       import { loginomFeedMetadata, loginomSaveMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
       export let saveReply;
-      export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
+      export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
        protect = protectOperation;
        saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
         const end = await protectOperation(operation_id);
@@ -208,6 +223,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
+        async packageCopy(action, input, signal) {
+          signal.throwIfAborted();
+          if (action === 'save-version' && typeof input.operationId === 'string') {
+            return JSON.parse(await readFile(packageCopy.file, 'utf8'));
+          }
+          if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
+          if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
+          const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp' };
+          await mkdir(dirname(packageCopy.file), { recursive:true });
+          await writeFile(packageCopy.file, JSON.stringify(replacement));
+          return replacement;
+        },
         hasReadCleanupPending: () => work().readCleanupPending === true,
         graphSnapshot: async () => work().graph ?? null,
         schemaSnapshot: async signal => {
@@ -280,7 +307,13 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           if (input.arguments.settleFixture) this.endPending();
           if (input.arguments.packageFacts) return {
             content: [{ type: 'text', text: 'package prepared' }],
-            _meta: { loginomFields: { agentCopy: { originalPath: '/original.lgp', path: '/copy.lgp' } } },
+            _meta: {
+              loginom: { v: 1, operationId: 'prepare-operation', state: 'settled', verificationStale: true },
+              loginomFields: {
+                agentCopy: { originalPath: '/original.lgp', path: '/copy.lgp' },
+                packageAccess: { packagePath: '/copy.lgp', kind: 'writable' },
+              },
+            },
           };
           if (input.arguments.progressFixture) {
             const { stepPhase } = await import('../../../../lib/step-progress.mjs');
@@ -317,15 +350,17 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   const startRuntime = (
     chat: string,
     window: { headless?: boolean; desktopWindow?: boolean },
+    generation = 1,
+    url = "http://example.test",
     onWindow?: (value: unknown) => void,
   ) => supervise({
     node,
     entry: join(src, "managed-entry.mjs"),
     resources: directory,
     stateDir: join(directory, "state"),
-    generation: 1,
+    generation,
     chat,
-    connection: { url: "http://example.test", username: "test", apiKey: "fixture", password: "private-password" },
+    connection: { url, username: "user", apiKey: "fixture", password: "private-password" },
     ...window,
     environment: {},
   }, undefined, onWindow)
@@ -344,7 +379,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     }
   }
   // Only the main runtime observes its window: the no-window runtimes above must not answer for it.
-  const runtime = await startRuntime("chat", { desktopWindow: true }, (value) => {
+  const runtime = await startRuntime("chat", { desktopWindow: true }, 1, "http://example.test", (value) => {
     if (Schema.is(WindowSnapshot)(value) && value.package) packageObserved.resolve(value)
   })
   try {
@@ -429,6 +464,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",
+    })
+    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp" })).toEqual({
+      output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
     })
     const transfer = {
       operation_id: "delivery",
@@ -670,6 +708,14 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
+    const updated = await startRuntime("chat", { desktopWindow: true }, 2, "http://example.test/?testable=true")
+    try {
+      expect(await updated.request("packageCopy", { action: "save-version", operationId: crypto.randomUUID() })).toEqual({
+        output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
+      })
+    } finally {
+      await updated.close()
+    }
   }
   // All error-producing admission, managed entry, supervision, HostPort,
   // transport and adapter code is production code. Only browser/Help are fixtures.
@@ -827,8 +873,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     })).toEqual({
       content: "package prepared",
       metadata: { generation: 1, loginom: {
-        v: 1, operationId: "package-facts", state: "settled",
+        v: 1, operationId: "prepare-operation", state: "settled", verificationStale: true,
         agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" },
+        packageAccess: { packagePath: "/copy.lgp", kind: "writable" },
       } },
     })
     await Bun.sleep(1_600)

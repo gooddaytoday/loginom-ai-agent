@@ -2294,7 +2294,11 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
   if(action.effect?.destination_policy==='session_storage'){
     const binding=options.storage_binding;
     if(!binding || !binding.document_id || !binding.loginom_account)throw Error('Session storage is not prepared');
-    options={...options,storage_destination:requireStorageDestination(parameters.path,binding.directories,'packages')};
+    const {sharedPackageDestination, ...capabilityOptions} = options;
+    const shared = action.action_key === 'package.save_as' && typeof sharedPackageDestination === 'string'
+      && sharedPackageDestination === parameters.path && sharedPackageDestination.startsWith('/common/');
+    const directories = shared ? {...binding.directories, packages:'/common'} : binding.directories;
+    options={...capabilityOptions,storage_destination:requireStorageDestination(parameters.path,directories,'packages')};
   }
   const {node_target_graph_reader:readNodeTargetGraph,...serializableOptions}=options;
   if(readNodeTargetGraph!==undefined&&(typeof readNodeTargetGraph!=='function'||!options.node_target_context))throw Error('Internal node graph reader requires a bound context');
@@ -2624,6 +2628,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       ...(saveReconciliation ? { save_receipt: operation.saveReceipt } : {}),
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
+      ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
     }), { timeout: operation.parentDeadline !== undefined && ['prepare', 'apply'].includes(mode)
@@ -5056,7 +5061,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return structuredClone(operation.outcome);
       }finally{running=false;}
     },
-    async run(actionKey, parameters, { signal, operationId, deadlineAt } = {}) {
+    async run(actionKey, parameters, { signal, operationId, deadlineAt, sharedPackageDestination } = {}) {
       signal?.throwIfAborted();
       // Host-only ceiling: preflight and evidence writes consume the caller's
       // original budget. No new full action allowance at mutation admission.
@@ -5068,7 +5073,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         throw new Error('operation_id must be a stable identifier with at most 128 characters');
       }
       if (running) throw new Error('Another Dock action is still running');
-      const signature = fingerprint(actionKey, parameters);
+      const signature = fingerprint(actionKey, sharedPackageDestination ? [parameters, sharedPackageDestination] : parameters);
       if (operationId && auxiliary.has(operationId)) throw new Error('Operation ID conflicts with a recovery or UI operation');
       if (operationId && operations.has(operationId) && operations.get(operationId).signature !== signature) {
         throw new Error('operation_id was already used with different parameters');
@@ -5094,6 +5099,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return structuredClone(previous.outcome);
         }
         const operation = { id: operationId ?? randomUUID(), action, signature, parameters: structuredClone(parameters),
+          ...(sharedPackageDestination && {sharedPackageDestination}),
           ...(deadlineAt !== undefined ? {parentDeadline: deadlineAt, deadline: Math.min(deadlineAt, now() + action.timeout_ms)} : {}) };
         if (deadlineAt !== undefined && now() >= operation.deadline) throw new Error('Action parent deadline expired');
         let prepared;
