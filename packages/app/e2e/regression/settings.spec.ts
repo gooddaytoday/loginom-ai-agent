@@ -20,6 +20,7 @@ import {
   loginomProductPlugin,
   loginomSettingsFixture,
   openLoginomSettings,
+  openNetworkSettings,
 } from "../utils/loginom-settings"
 
 const directory = "C:/Projects/settings-demo"
@@ -34,6 +35,101 @@ const override =
 const contributors = "https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1"
 
 test.use({ serviceWorkers: "block" })
+
+test("network settings show sanitized proxy details and save only an available port", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 1040 })
+  const screen = await openNetworkSettings(page, { proxy: "explicit" })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByRole("radio")).toHaveCount(0)
+  await expect(panel.getByText(/^(Обновления|Каталог)$/)).toHaveCount(0)
+  await expect(panel.getByText("Задан явно · переменные окружения")).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
+
+  const port = panel.getByRole("textbox", { name: "Новый порт" })
+  const save = panel.getByRole("button", { name: "Сохранить", exact: true })
+  await port.fill("32768")
+  await save.click()
+  await expect(panel.getByRole("alert")).toHaveText("Введите целое число от 1 до 32767.")
+  await port.fill("28289")
+  await save.click()
+  await expect(panel.getByRole("alert")).toHaveText("Этот порт уже занят. Выберите другой порт.")
+  await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
+  await port.fill("28291")
+  await save.click()
+  await expect(panel.getByText("Порт 28291 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible()
+  await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
+
+  await screen.getByRole("tab", { name: /^(Предпочтения|Общие)$/ }).press("Enter")
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await expect(port).toHaveValue("28291")
+  await page.screenshot({ path: info.outputPath("network-1280.png"), animations: "disabled" })
+})
+
+test("network settings fit a 390 px window and show the default port fallback", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 1000 })
+  const screen = await openNetworkSettings(page, { proxy: "system", fallback: true })
+  await screen.getByRole("button", { name: /^(Предпочтения|Общие)$/ }).click()
+  await page
+    .getByRole("group", { name: "Работа", exact: true })
+    .getByRole("menuitemradio", { name: "Сеть", exact: true })
+    .click()
+  await expect(screen.getByText("Системный · настройки Windows")).toBeVisible()
+  await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
+  await expect(
+    screen.getByText("Сохранённый порт 28289 недоступен. Служба использует порт по умолчанию 28288."),
+  ).toBeVisible()
+  const panel = screen.getByRole("tabpanel")
+  await expect
+    .poll(() =>
+      panel.evaluate((element) =>
+        Math.max(element.scrollWidth - element.clientWidth, document.documentElement.scrollWidth - window.innerWidth),
+      ),
+    )
+    .toBe(0)
+  await expect(screen.getByRole("textbox", { name: "Новый порт" })).toBeInViewport()
+  await page.screenshot({ path: info.outputPath("network-390.png"), animations: "disabled" })
+})
+
+test("network settings use the canonical service connection in the web app", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "direct", web: true })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await expect(screen.getByText("Без прокси · прямое подключение")).toBeVisible()
+  await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
+})
+
+test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "bypassed" })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByText("Прямое подключение · заданный прокси обходится (NO_PROXY=*)")).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
+})
+
+test("network settings confirm a saved port using status after the save request times out", async ({ page }) => {
+  const stall = Promise.withResolvers<void>()
+
+  try {
+    const screen = await openNetworkSettings(page, { proxy: "direct", stallSave: stall.promise })
+    await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+    const port = screen.getByRole("textbox", { name: "Новый порт" })
+    const save = screen.getByRole("button", { name: "Сохранить", exact: true })
+    await port.fill("28290")
+    await save.click()
+    await expect(save).toBeDisabled()
+    await expect(screen.getByText("Порт 28290 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible({
+      timeout: 18_000,
+    })
+    await expect(screen.getByRole("alert")).toHaveCount(0)
+    await expect(port).toBeEnabled()
+    await expect(port).toHaveValue("28290")
+    await expect(save).toBeDisabled()
+  } finally {
+    stall.resolve()
+  }
+})
 
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
   const draft = "Новые инструкции"
@@ -471,6 +567,54 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
 }
 
 for (const width of [1280, 390]) {
+  test(`Loginom replaces a lost Secret Service key after Retry at width ${width}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 })
+    let unlocked = false
+    const replacement = "replacement-password"
+    const identity = { url: loginomAddress, username: "analyst", folder: "/analyst" }
+    const form = await openLoginomSettings(page, ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.connection") return
+      if (method === "status") {
+        if (!unlocked || JSON.stringify(body) !== '{"input":{"retryProfile":true}}')
+          return { output: { ok: false, issue: "secretServiceUnavailable" } }
+        return { output: { ok: true, value: {
+          ...identity, revision: 7, generation: 0, hasPassword: false, state: "recoverable-error",
+          failed: true, secretServiceKeyMissing: true,
+        } } }
+      }
+      if (method === "check") {
+        expect(body).toEqual({
+          input: { revision: 7, url: loginomAddress, username: "analyst", password: { operation: "replace", value: replacement } },
+        })
+        return { output: { ok: true, value: { validationId: "replacement-verified", expiresAt: Date.now() + 60_000 } } }
+      }
+      if (method === "save") {
+        expect(body).toEqual({ input: { revision: 7, validationId: "replacement-verified" } })
+        return { output: { ok: true, value: {
+          ...identity, revision: 8, generation: 5, hasPassword: true, state: "ready", failed: false,
+        } } }
+      }
+    })
+    const password = form.getByLabel("Password", { exact: true })
+    const save = form.getByRole("button", { name: "Save", exact: true })
+    await expect(form.getByRole("alert")).toContainText("unlock your session’s keyring, then click Reload connection.")
+    await expect(form.getByText("Loginom service unavailable", { exact: true })).toHaveCount(0)
+    await expect(save).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath("keyring-locked.png"), animations: "disabled" })
+
+    unlocked = true
+    await form.getByRole("button", { name: "Reload connection", exact: true }).click()
+    await expect(form.getByRole("status")).toContainText("Enter your password again and save the connection.")
+    await expect(form.getByRole("textbox", { name: "Address" })).toHaveValue(loginomAddress)
+    await expect(password).toBeEditable()
+    await expect(password).toHaveValue("")
+    await page.screenshot({ path: testInfo.outputPath("keyring-key-missing.png"), animations: "disabled" })
+    await password.fill(replacement)
+    await save.click()
+    await expect(form.getByRole("status")).toContainText("Connected as analyst")
+    await expect(password).toHaveValue("")
+  })
+
   test(`Loginom keeps polling with a saved warning and acknowledges it at width ${width}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 })
     const directory = "/test/loginom"
@@ -741,7 +885,7 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
   await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "stopped", "grouped-settings": "1" })}`)
   const settings = page.getByTestId("settings-screen")
   const tabs = settings.getByRole("tab")
-  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения"]
+  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения", "Сеть"]
   const application = ["Общие", "Горячие клавиши", "Справка", "Диагностика", "Внешний вид", "Уведомления", "Серверы"]
 
   await expect(settings.getByText("Работа", { exact: true })).toBeVisible()
@@ -3800,15 +3944,30 @@ for (const viewport of [
     await expect(main).toHaveJSProperty("scrollTop", 0)
 
     if (viewport.name === "desktop") {
-      // Wheel over the settings gutter or the page list scrolls the page beside it.
+      // The gutter scrolls the page even when the sidebar list overflows.
       await settings.hover({ position: { x: 16, y: 200 } })
       await page.mouse.wheel(0, 200)
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
       const top = await scroller.evaluate((element) => element.scrollTop)
-      await settings.getByRole("tab", { name: "General", exact: true }).hover()
+      const list = settings.getByRole("tablist")
+      const general = list.getByRole("tab", { name: "General", exact: true })
+
+      await expect(list.getByRole("tab", { name: "Network", exact: true })).toBeVisible()
+      await general.hover()
       await page.mouse.wheel(0, 200)
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(top)
+      await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+      await expect(scroller).toHaveJSProperty("scrollTop", top)
+
+      // Once the list fits, the wheel over it scrolls the page again.
+      await page.setViewportSize({ width: viewport.width, height: 768 })
+      await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0)
+      const resizedTop = await scroller.evaluate((element) => element.scrollTop)
+
+      await general.hover()
+      await page.mouse.wheel(0, 200)
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(resizedTop)
       await expect(settings.getByRole("button", { name: "Back to app" })).toBeInViewport()
+      await page.setViewportSize(viewport)
     }
 
     const pages = ["General", "Appearance", "Notifications", "Shortcuts", "Providers", "Models", "Server", "Help"]
