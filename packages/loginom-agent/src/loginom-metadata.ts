@@ -3,7 +3,7 @@ import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
 import { LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
-import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
+import { Step, type StepFields } from "@loginom-ai-agent/loginom-host/step-state"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -153,6 +153,7 @@ const Upload = Schema.Struct({
   issue: Schema.optional(Schema.Literals(["open_unconfirmed", "response_budget"])),
 }).check(Schema.makeFilter((upload) => loginomMetadataBytes(upload) <= LOGINOM_METADATA_FIELD_MAX_BYTES.upload))
 const isUpload = Schema.is(Upload)
+const readOutputs = Schema.Struct({ ports: Schema.Array(count), variablePorts: Schema.Array(count) })
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"]),
   upload: Upload,
@@ -164,6 +165,7 @@ const extensionFields = {
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
   verificationRequest,
+  readSelection: Schema.Struct({ ...readOutputs.fields, defaults: Schema.optional(readOutputs) }),
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
@@ -323,9 +325,10 @@ function readFields(value: Record<string, unknown>, extensionOnly = false) {
 export function decodeLoginomMetadata(
   value: unknown,
   input?: LoginomMetadataInput,
-  writeStep?: typeof StepMetadata.Type,
+  writeStep?: typeof StepFields.Type,
 ): LoginomMetadata | undefined {
   const base = Option.getOrUndefined(decodeIdentity(value))
+  const manualOperationId = input?.operation?.operationId ?? base?.operationId
   const hostFields: Record<string, unknown> =
     typeof input?.host === "object" && input.host !== null ? { ...input.host } : {}
   const { error: runtimeError, ...host } = hostFields
@@ -352,12 +355,14 @@ export function decodeLoginomMetadata(
     })
   }
   if (writeStep) {
-    result = withLoginomMetadata(result, { receipt: writeStep, step: writeStep.step })
+    result = withLoginomMetadata(result, { ...writeStep })
   }
   for (const source of [host, input?.agent]) {
     if (typeof source !== "object" || source === null) continue
     const { accepted, dropped, omitted } = readFields({ ...source }, true)
-    if (!base && !writeStep && !input?.operation && "manualEdits" in source) {
+    // A blocked write keeps its original step identity. The current call can
+    // show its manual-edit notice in text without attributing it to that step.
+    if ("manualEdits" in source && (!manualOperationId || (writeStep && manualOperationId !== writeStep.operationId))) {
       delete accepted.manualEdits
       delete accepted.verificationStale
     }

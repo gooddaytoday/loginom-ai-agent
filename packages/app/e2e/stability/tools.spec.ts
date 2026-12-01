@@ -1,3 +1,4 @@
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test } from "@playwright/test"
 import {
   defineVisualRegions,
@@ -8,6 +9,8 @@ import {
 } from "../utils/visual-stability"
 import {
   assistantMessage,
+  completedAssistantInfo,
+  messageUpdated,
   directory,
   partUpdated,
   session,
@@ -45,18 +48,24 @@ test.describe("timeline tool state stability", () => {
     const questionID = "prt_state_question"
     const todoID = "prt_state_todo"
 
+    const todos = toolPart(todoID, "todowrite", "streaming", { todos: [{ content: "Hidden", status: "pending" }] })
+    const following = textPart("prt_state_following", "Following lightweight tools")
     const initial = [
       ...ids.map((id) => toolPart(`prt_state_${id}`, names[id], "streaming", inputs[id])),
       toolPart(questionID, "question", "streaming", questionInput()),
-      toolPart(todoID, "todowrite", "streaming", { todos: [{ content: "Hidden", status: "pending" }] }),
-      textPart("prt_state_following", "Following lightweight tools"),
+      todos,
+      following,
     ]
 
     const childID = "ses_timeline_child"
+    const user = userMessage()
+    let assistant = assistantMessage(initial, { completed: false })
 
     const timeline = await setupTimeline(page, {
-      messages: [userMessage(), assistantMessage(initial, { completed: false })],
+      messages: [user, assistant],
+      pageMessages: () => ({ items: [user, assistant] }),
       sessions: [session(), session({ id: childID, parentID: sessionID, title: "Inspect timeline" })],
+      settings: { timelineDetail: { ...timelinePresets[2].value, tools: { placement: "separate" } } },
       cpuRate: 4,
     })
 
@@ -96,24 +105,30 @@ test.describe("timeline tool state stability", () => {
       websearch: { provider: "exa" },
     }
 
-    for (const [index, key] of (["skill", "webfetch", "custom", "subagent", "websearch"] as const).entries()) {
-      const output = key === "websearch" ? "Result https://example.com/result" : "Completed"
-      await timeline.send(
-        partUpdated(
-          toolPart(`prt_state_${key}`, names[key], "completed", inputs[key], { metadata: metadata[key] ?? {}, output }),
-        ),
-        [110, 70, 280, 130, 420][index],
-      )
+    const result = (key: (typeof ids)[number]) =>
+      toolPart(`prt_state_${key}`, names[key], "completed", inputs[key], {
+        metadata: metadata[key],
+        output: key === "websearch" ? "Result https://example.com/result" : "Completed",
+      })
+    for (const [key, delay] of [
+      ["skill", 110],
+      ["webfetch", 70],
+      ["custom", 280],
+      ["subagent", 130],
+      ["websearch", 420],
+    ] as const) {
+      await timeline.send(partUpdated(result(key)), delay)
     }
 
-    await timeline.send(
-      partUpdated(
-        toolPart(questionID, "question", "completed", questionInput(), { metadata: { answers: [["Keep it stable"]] } }),
-      ),
-      350,
-    )
+    const question = toolPart(questionID, "question", "completed", questionInput(), {
+      metadata: { answers: [["Keep it stable"]] },
+    })
+    await timeline.send(partUpdated(question))
     await timeline.waitForPart(questionID)
-    await timeline.send(status("idle"), 500)
+    assistant = assistantMessage([...ids.map(result), question, todos, following])
+    await timeline.send(messageUpdated(completedAssistantInfo(assistant)))
+    await timeline.send(status("idle"))
+    await expect(page.getByRole("button", { name: "Send", exact: true })).toBeVisible()
     const trace = await stopVisualProbe<keyof typeof regions>(page)
     await reportVisualStability(
       testInfo,
@@ -165,15 +180,13 @@ test.describe("timeline tool state stability", () => {
     await timeline.send(status("busy"), 100)
     const groupSelector = `[data-timeline-part-ids="${ids.join(",")}"]`
     const group = page.locator(groupSelector)
+    const trigger = group.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
     await expect(group).toBeVisible()
-    await group.locator('[data-slot="collapsible-trigger"]').click()
-    await expect(group.locator('[data-slot="collapsible-trigger"]')).toHaveAttribute("aria-expanded", "true")
+    await trigger.click()
+    await expect(trigger).toHaveAttribute("aria-expanded", "true")
 
     const regions = defineVisualRegions({
-      status: {
-        selector: `${groupSelector} [data-component="tool-status-title"]`,
-        opacitySelectors: ['[data-slot="tool-status-active"]', '[data-slot="tool-status-done"]'],
-      },
+      status: { selector: `${groupSelector} [data-component="context-tool-group-trigger"]` },
       context: { selector: groupSelector, closest: '[data-timeline-row="AssistantPart"]' },
       following: {
         selector: `[data-timeline-part-id="${renderedPartID("prt_ctx_following")}"]`,
@@ -194,7 +207,7 @@ test.describe("timeline tool state stability", () => {
       110,
     )
     await timeline.send(partUpdated(toolPart(ids[2]!, tools[2]!, "completed", inputs[2]!)), 250)
-    await expect(group.locator('[data-component="tool-status-title"]')).toHaveAttribute("aria-label", "Explored")
+    await expect(page.locator(regions.status.selector)).toHaveAttribute("aria-label", "Used 4 Read, Glob, Grep, List")
     await timeline.send(status("idle"), 700)
     const trace = await stopVisualProbe<keyof typeof regions>(page)
     await reportVisualStability(
@@ -212,14 +225,16 @@ test.describe("timeline tool state stability", () => {
         { type: "flow", regions: ["context", "following"] },
       ]),
     )
-    await expect(group.locator('[data-component="tool-status-title"]')).toHaveAttribute("aria-label", "Explored")
-    await expect(group.locator('[data-slot="collapsible-trigger"]')).toHaveAttribute("aria-expanded", "true")
-    await group.locator('[data-slot="collapsible-trigger"]').click()
-    await expect(group.locator('[data-slot="collapsible-trigger"]')).toHaveAttribute("aria-expanded", "false")
-    await timeline.send(partUpdated(textPart("prt_ctx_late_sibling", "Later sibling content")), 200)
-    await expect(group.locator('[data-slot="collapsible-trigger"]')).toHaveAttribute("aria-expanded", "false")
-    await group.locator('[data-slot="collapsible-trigger"]').click()
-    await expect(group.locator('[data-slot="collapsible-trigger"]')).toHaveAttribute("aria-expanded", "true")
+    await expect(page.locator(regions.status.selector)).toHaveAttribute("aria-label", "Used 4 Read, Glob, Grep, List")
+    await expect(trigger).toHaveAttribute("aria-expanded", "true")
+    await expect(group.getByRole("button", { name: "Read a.ts Read interrupted", exact: true })).toBeVisible()
+    await trigger.click()
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await timeline.send(partUpdated(textPart("prt_ctx_late_sibling", "Later sibling content")))
+    await expect(page.getByText("Later sibling content", { exact: true })).toBeVisible()
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await trigger.click()
+    await expect(trigger).toHaveAttribute("aria-expanded", "true")
   })
 })
 

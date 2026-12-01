@@ -602,6 +602,99 @@ test("a killed runtime requires an explicit prepare before the next scenario cal
   }
 }, 15000)
 
+test("a verified continuation settles the original desktop write record", async () => {
+  const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+  if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+  const directory = await mkdtemp(join(tmpdir(), "loginom-desktop-resume-"))
+  const resources = join(directory, "resources")
+  await mkdir(join(resources, "runtime/src"), { recursive: true })
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(node, join(resources, "bin/node"))
+  await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `
+    const owner = '10000000-0000-4000-8000-000000000000';
+    const path = '/user/package.lgp';
+    const original = 'original';
+    const pending = {outcome:'check_required',retryAvailable:false,persistence:'unknown',save:null};
+    const complete = {...pending,outcome:'completed'};
+    let checked = false;
+    process.on('message', ({id,operation,input}) => {
+      const send = result => process.send({id,result});
+      if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
+      if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
+      if (operation === 'list') return send({prepared:true,tools:['dock_node_apply','dock_node_resume']
+        .map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} : {
+        effect:'node', operation:input.name, paths:[path],
+        receipt:{owner,operationID:input.arguments.operation_id,fresh:input.name==='dock_node_apply'},
+        baseline:{document:'doc',workflow:'wf',packagePath:path,savedDigest:null,draft:false},
+      });
+      if (operation === 'checkStepState' && input.operationId === original && input.owner === owner) {
+        checked = true;
+        return send({state:'observed',retryAvailable:false,resumeAvailable:true,
+          window:{path,modified:true,nodeCount:null,linkCount:null},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown',step:pending});
+      }
+      if (operation !== 'call') return;
+      if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+      const operationId = input.arguments.operation_id;
+      const completed = input.name === 'dock_node_resume' && checked && input.writeReceipt?.operationID === original;
+      checked = false;
+      const step = completed ? complete : pending;
+      return send({result:{_meta:{loginomFields:{operationId,state:'settled',step}}},
+        recoveryPending:!completed,activeWork:!completed});
+    });
+  `)
+  const root = join(directory, "profile")
+  const codec = credentials("linux")
+  const store = connectionStore(join(root, "connection"), codec)
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
+  await store.activate(1)
+  const host = await createLoginomHost({ root, resources, codec, environment: {}, desktopWriteOutcomes: true })
+  const requests = new EventEmitter()
+  const replies = new EventEmitter()
+  const port = loginomHostPort({
+    postMessage: (value) => replies.emit("message", { data: value }),
+    on: requests.on.bind(requests),
+    start() {},
+  }, host)
+  const client = transport({
+    postMessage: (value) => requests.emit("message", { data: value }),
+    on: replies.on.bind(replies),
+    start() {},
+  })
+  const chat = createHash("sha256").update("chat").digest("hex")
+  const call = (name: string, operation_id: string) =>
+    client.request("call", { run: "one", name, args: { operation_id }, userMessage: "original" })
+  try {
+    await waitForKnowledge(host)
+    await client.request("acquire", { run: "one", session: "chat" })
+    await prepareRun(client, "one")
+    await expect(call("dock_node_apply", "original")).resolves.toMatchObject({
+      _meta: { loginomFields: { operationId: "original", step: { outcome: "check_required" } } },
+    })
+    const original = host.writes!.pending(chat)[0]
+    expect(original?.receipt.operationID).toBe("original")
+    await expect(call("dock_node_apply", "replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await expect(call("dock_node_resume", "original")).resolves.toMatchObject({
+      _meta: { loginomFields: { step: { outcome: "check_required" } } },
+    })
+    expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id])
+    await expect(client.request("checkStepState", { sessionID: "chat", operationId: "original" }))
+      .resolves.toMatchObject({ resumeAvailable: true, retryAvailable: false, window: { nodeCount: null, linkCount: null } })
+    await expect(call("dock_node_resume", "original")).resolves.toMatchObject({
+      _meta: { loginomFields: { operationId: "original", step: { outcome: "completed" } } },
+    })
+    expect(host.writes!.pending(chat)).toEqual([])
+    expect(host.writes!.find(chat, original.id)?.status).toBe("applied")
+  } finally {
+    client.close()
+    await port.close()
+    await host.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 15000)
+
 test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch"])(
   "a chat runtime restarts at most twice in one turn: %s",
   async (exitAt) => {

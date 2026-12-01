@@ -96,9 +96,10 @@ test('feed describes the admitted variable snapshot before the node produces any
   const tool = 'dock_node_read';
   const reply = nodeResultReply(runner.start(read), {userProfile:true, tool});
   const result = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool,
-    facts:{verificationRequest:runner.verificationRequest(operationId)}})});
+    facts:{verificationRequest:runner.verificationRequest(operationId),readSelection:runner.readSelection(operationId)}})});
   assert.equal(result._meta.loginom.operationId, operationId);
   assert.deepEqual(result._meta.loginom.verificationRequest, {kind:'node', execute:false, tableRead:false});
+  assert.deepEqual(result._meta.loginom.readSelection, {ports:[], variablePorts:[4]});
   assert.equal(result._meta.loginom.evidence, undefined);
   await runner.close();
 });
@@ -331,6 +332,34 @@ test('v1 keeps ordinary native diagnostics, captions and bare file names unchang
   assert.deepEqual(nativeErrorPlainTexts.map(message => verifiedNativeError(message).error.message), nativeErrorPlainTexts);
 });
 
+for (const [label, message, expected] of [
+  ['quote-heavy field', 'token=«qz7left ' + '«x» '.repeat(17_070) + 'qz7right» — отказ', 'token= [redacted] — отказ'],
+  ['unfinished key blocks', '-----BEGIN PRIVATE KEY-----\n'.repeat(3_658), '-----BEGIN PRIVATE KEY-----'],
+  ['near-miss JWT segments', 'eyJa-'.repeat(20_480), 'eyJa-'],
+  ['near-miss user info', 'user:!'.repeat(17_067), 'user:!'],
+]) test(`native diagnostics scan 100 KiB of ${label} within one second`, () => {
+  const redact = createRedactor().nativeText;
+  assert.ok(Buffer.byteLength(message) >= 100 * 1024);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `100 KiB took ${elapsed.toFixed(1)} ms`);
+  assert.ok(masked.startsWith(expected));
+  if (label === 'quote-heavy field') assert.equal(masked, expected);
+  assert.equal(redact(masked), masked);
+});
+
+test('native diagnostics preserve the baseline mask across repeated address fields', () => {
+  const redact = createRedactor().nativeText;
+  const message = 'Server=https://fixture.example.test;'.repeat(32_000);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `Repeated address fields took ${elapsed.toFixed(1)} ms`);
+  assert.equal(masked, 'Server=[URL скрыт]');
+  assert.equal(redact(masked), masked);
+});
+
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {
   const tool = 'dock_node_wait';
   const sensitive = {...port([[cell('abc')], [{type:'string', is_null:true, value:null}]]), schema:[{...column, name:'Password'}]};
@@ -408,6 +437,16 @@ test('the block budget also applies to results without previews', () => {
   assert.ok(metadata.limitations.length > 0 && metadata.limitations.length < 8);
   assert.equal(metadata.omitted.limitations, warnings.length - metadata.limitations.length);
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
+});
+
+test('Save receipt identifies the action without claiming a successful write after uncertainty', () => {
+  const reply={content:[{type:'text',text:'original Save receipt'}]};
+  const save={action_key:'package.save_checkpoint',operation_id:'save-id',status:'AMBIGUOUS'};
+  const verificationRequest={kind:'save',original:true,runtimeId:'runtime',documentId:'document',startSequence:1};
+  const result=withLoginomMetadata(reply,{receipt:loginomSaveMetadata(save,{verificationRequest})});
+  assert.deepEqual(result._meta.loginom,
+    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save',verificationRequest});
+  assert.deepEqual(result.content,reply.content);
 });
 
 test('the Save projector distinguishes confirmed absence from unknown presence without changing the receipt', () => {

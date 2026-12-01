@@ -235,6 +235,7 @@ class Page extends EventEmitter {
       ui: { elements, dialogs: [], messages: [], masks: [], table_cells: [], truncated: {} } };
   }
   async evaluate(fn, arg) {
+    if (arg?.workflowRef && typeof arg.inspectState === 'boolean') return fn(arg);
     if (fn.toString().includes('return {document:state.epoch,revision:state.revision}')) return this.uiSnapshot().dom_epoch;
     if (fn.toString().includes("Symbol.for('loginom-dock.workspace-ui.identity.v1')")) return this.uiSnapshot();
     return fn(arg);

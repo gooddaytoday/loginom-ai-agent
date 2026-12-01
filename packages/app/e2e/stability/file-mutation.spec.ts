@@ -1,3 +1,4 @@
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test } from "@playwright/test"
 import { createTwoFilesPatch } from "diff"
 import {
@@ -18,7 +19,7 @@ import {
   waitForVisualSettle,
 } from "../utils/timeline"
 
-test("adds patch files incrementally without resetting outer expansion", async ({ page }, testInfo) => {
+test("adds patch files incrementally without closing the first diff", async ({ page }, testInfo) => {
   const patchID = "prt_incremental_01_patch"
   const followingID = "prt_incremental_02_following"
   const first = patchFile("src/a.ts", "modified")
@@ -34,15 +35,17 @@ test("adds patch files incrementally without resetting outer expansion", async (
         { completed: false },
       ),
     ],
-    settings: { editToolPartsExpanded: true },
+    settings: {
+      timelineDetail: { ...timelinePresets[2].value, edit: { placement: "separate", details: "collapsed" } },
+    },
     cpuRate: 4,
     seedHistory: true,
   })
 
-  const trigger = page
-    .locator(`[data-timeline-part-id="${renderedPartID(patchID)}"] [data-slot="collapsible-trigger"]`)
-    .first()
-
+  const patch = page.locator(`[data-timeline-part-id="${renderedPartID(patchID)}"]`)
+  const trigger = patch.locator('[data-slot="accordion-trigger"]').filter({ hasText: "a.ts" })
+  await expect(trigger).toHaveAttribute("aria-expanded", "false")
+  await trigger.click()
   await expect(trigger).toHaveAttribute("aria-expanded", "true")
   await waitForVisualSettle(page, [
     `[data-timeline-part-id="${renderedPartID(patchID)}"]`,
@@ -67,8 +70,9 @@ test("adds patch files incrementally without resetting outer expansion", async (
     partUpdated(
       toolPart(patchID, "patch", "running", { patchText: "Update files" }, { metadata: { files: [first, second] } }),
     ),
-    240,
   )
+  await expect(patch.getByText("b.ts", { exact: true })).toBeVisible()
+  await expect(trigger).toHaveAttribute("aria-expanded", "true")
   await timeline.send(
     partUpdated(
       toolPart(
@@ -79,8 +83,8 @@ test("adds patch files incrementally without resetting outer expansion", async (
         { metadata: { files: [first, second, third] } },
       ),
     ),
-    800,
   )
+  await expect(patch.locator('[data-type="delete"]').getByText("old.ts", { exact: true })).toBeVisible()
   const trace = await stopVisualProbe<keyof typeof regions>(page)
   await reportVisualStability(
     testInfo,
@@ -103,7 +107,6 @@ test("adds patch files incrementally without resetting outer expansion", async (
     ),
   )
   await expect(trigger).toHaveAttribute("aria-expanded", "true")
-  await expect(page.locator('[data-scope="apply-patch"] [data-type="delete"]')).toBeVisible()
 })
 
 function patchFile(file: string, status: "added" | "modified" | "deleted") {

@@ -15,7 +15,7 @@ import {
   type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
+import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { registerComposer } from "./composer"
 import {
@@ -40,8 +40,10 @@ import PermissionPrompt from "./permission-dock"
 import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
+import { profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
+import { registerStepFailure } from "./step-failure/register"
 import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
@@ -60,6 +62,7 @@ function Navigation(props: {
   text: SidebarText
   actions: SidebarActions
   create(name: string, signal: AbortSignal): Promise<void>
+  renderAttention: ComponentProps<typeof ConversationSidebar>["renderAttention"]
 }) {
   const loose = createMemo(() => props.input.sessions.filter((session) => session.hiddenProject))
 
@@ -100,6 +103,7 @@ function Navigation(props: {
       onLoadProjectSessions={props.input.loadProjectSessions}
       onOpenProject={props.input.openProject}
       onOpenConversation={props.input.openSession}
+      renderAttention={props.renderAttention}
     />
   )
 }
@@ -109,7 +113,8 @@ function packageInput(selection: PackageSelection): PackageInput {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  setupSteps(ctx)
+  const failure = registerStepFailure(ctx)
+  setupSteps(ctx, failure.confirmed)
   setupPackageSchema(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
@@ -435,6 +440,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   if (ctx.desktop) {
     const folders = ctx.main(ManagedFolders)
     const ProjectPage = lazy(() => import("./project-page"))
+    const server = createMemo(() => profileService(ctx))
 
     ctx.add(ShellNavigation, {
       get newSessionTitle() {
@@ -473,6 +479,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             input={input}
             text={(key) => ctx.t(key)}
             actions={actions}
+            renderAttention={(session) => (
+              <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
+            )}
             create={async (name, signal) => {
               await create(name, signal, true)
             }}
