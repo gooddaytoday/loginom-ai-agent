@@ -18,7 +18,12 @@ export const Reference = Schema.Struct({
   target: Node,
   copy: Schema.Literals(["node_and_outputs_present", "node_missing", "outputs_missing", "outputs_unknown"]),
 })
-export const ReferencingPackage = Schema.Struct({ path: StoragePackagePath, name: Schema.String, references: Schema.Array(Reference) })
+export const ReferencingPackage = Schema.Struct({
+  path: StoragePackagePath,
+  name: Schema.String,
+  targetMatch: Schema.Literals(["path", "same_bytes"]),
+  references: Schema.Array(Reference),
+})
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const unchecked = ["inaccessible_folders", "version_compatibility", "schedules", "open_users"] as const
 const Counters = {

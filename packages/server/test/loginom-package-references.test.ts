@@ -28,7 +28,7 @@ it.live("only reads package references for a conversation in the caller's Locati
       complete: true,
       timedOut: false,
       replacementSelection: { sourcePath: "/user/Version2.lgp", fingerprint: "a".repeat(64) },
-      packages: [{ path: "/common/Consumer.lgp", name: "Consumer", references: [] }],
+      packages: [{ path: "/common/Consumer.lgp", name: "Consumer", targetMatch: "same_bytes", references: [] }],
       packagesScanned: 1,
       foldersWithoutAccess: 0,
       notChecked: referenceChecksExcluded,

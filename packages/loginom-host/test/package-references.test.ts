@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
@@ -26,7 +26,7 @@ async function archive(id: number, nodes: string, hint?: string, binary?: "Packa
   await zip.add("PackageInfo.xml", new TextReader(`<PackageInfo Guid="${guid(id)}"/>`), options)
   if (binary) await zip.add(binary + ".bin", new Uint8ArrayReader(Uint8Array.of(1, 2, 3)), options)
   if (binary !== "References") {
-    await zip.add("References.xml", new TextReader(hint
+    await zip.add("References.xml", new TextReader(hint !== undefined
       ? `<References><Item Guid="${guid(31)}" HintPath="${hint}"><Name Guid="${guid(1)}" Name="original" VersionMask="^1.0.0"/></Item></References>`
       : "<References/>"), options)
   }
@@ -46,7 +46,7 @@ async function fixture(hint = originalPath) {
     [copyPath, await archive(2, node(10, "Переименован") + node(12, "Порт заменён", undefined, guid(21)))],
     [dependentPath, await archive(3, node(41, "Первая ссылка", 10) + node(42, "Вторая ссылка", 11)
       + node(43, "Третья ссылка", 12) + node(44, "Локальный", 19) + node(19, "Местный источник"), hint)],
-    [unrelated, await archive(4, node(45, "Ссылка не сюда", 10), "/analyst/Исходный — v2.lgp")],
+    [unrelated, await archive(4, node(45, "Локальный источник"))],
   ])
   const folders = new Map<string, FolderListing["entries"]>([
     ["/", [folderEntry(target.homeFolder), folderEntry("/common")]],
@@ -87,7 +87,7 @@ test("reports cross-package links by GUID, including removed nodes and changed o
     status: "scanned", complete: true, timedOut: false, packagesScanned: 2, foldersWithoutAccess: 0,
     replacementSelection: { sourcePath: copyPath, fingerprint },
     notChecked: ["inaccessible_folders", "version_compatibility", "schedules", "open_users"],
-    packages: [{ path: dependentPath, name: "Отчёт.lgp", references: [
+    packages: [{ path: dependentPath, name: "Отчёт.lgp", targetMatch: "path", references: [
       { node: { guid: guid(41), label: "Первая ссылка" }, target: { guid: guid(10), label: "Сохранённый" },
         copy: "node_and_outputs_present" },
       { node: { guid: guid(42), label: "Вторая ссылка" }, target: { guid: guid(11), label: "Удалённый" },
@@ -195,6 +195,40 @@ const scratch: string[] = []
 afterEach(async () => {
   await Promise.all(scratch.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
+
+test.each(["symlink", "separate file"] as const)("reports matching bytes without claiming file identity for a %s", async (kind) => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-reference-alias-"))
+  scratch.push(root)
+  const backing = join(root, "Original.lgp")
+  const alias = join(root, "ReportSource.lgp")
+  const hint = "/common/ReportSource.lgp"
+  const sample = await fixture(hint)
+  const read = sample.storage.read
+  await writeFile(backing, await read(originalPath, new AbortController().signal))
+  if (kind === "symlink") await symlink(backing, alias, "file")
+  else await writeFile(alias, await readFile(backing))
+  sample.storage.read = (path, signal) =>
+    path === hint || path === originalPath ? readFile(path === hint ? alias : backing, { signal }) : read(path, signal)
+  sample.folders.set("/common", [pkg(dependentPath), pkg(hint), pkg(sample.unrelated)])
+  expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
+    status: "scanned", complete: false, timedOut: false, packagesScanned: 3,
+    packages: [{ path: dependentPath, targetMatch: "same_bytes", references: [
+      { copy: "node_and_outputs_present" }, { copy: "node_missing" }, { copy: "outputs_missing" },
+    ] }],
+  })
+})
+
+test.each(["missing path", "different bytes", "missing hint"] as const)(
+  "makes coverage incomplete without asserting a dependency for %s with the same package GUID",
+  async (kind) => {
+    const hint = "/common/OtherSource.lgp"
+    const sample = await fixture(kind === "missing hint" ? "" : hint)
+    if (kind === "different bytes") sample.files.set(hint, await archive(1, node(10, "Другая версия")))
+    expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
+      status: "scanned", complete: false, timedOut: false, packagesScanned: 2, packages: [],
+    })
+  },
+)
 
 test("reads the selected replacement source only from the bound account and session journal", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-references-"))

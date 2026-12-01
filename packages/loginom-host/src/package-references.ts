@@ -96,6 +96,7 @@ export async function scanPackageReferences(
         originalHash: createHash("sha256").update(originalBytes).digest("hex"),
         copyHash,
       })
+      const alternateMatches = new Map<string, boolean>()
       const folders = new Set(["/"])
       for (const folder of folders) {
         stop.throwIfAborted()
@@ -124,12 +125,28 @@ export async function scanPackageReferences(
             const candidate = await read(entry.path)
             stop.throwIfAborted()
             packagesScanned++
-            const pointsToOriginal = candidate.dependencies.some(({ guid, hint }) => {
-              if (guid !== original.guid || !hint) return false
-              const path = hint.replaceAll("\\", "/")
-              return posix.resolve("/", path) === target.originalPath
-            })
-            if (!pointsToOriginal) continue
+            const hints = new Set(candidate.dependencies.flatMap(({ guid, hint }) =>
+              guid === original.guid ? [hint ? posix.resolve("/", hint.replaceAll("\\", "/")) : undefined] : []))
+            let targetMatch: (typeof ReferencingPackage.Type)["targetMatch"] | undefined =
+              hints.delete(target.originalPath) ? "path" : undefined
+            if (hints.size) complete = false
+            for (const path of hints) {
+              if (targetMatch) break
+              if (!Schema.is(StoragePackagePath)(path)) continue
+              let sameBytes = alternateMatches.get(path)
+              if (sameBytes === undefined) {
+                try {
+                  sameBytes = Buffer.compare(await storage.read(path, stop), originalBytes) === 0
+                } catch {
+                  stop.throwIfAborted()
+                  sameBytes = false
+                }
+                stop.throwIfAborted()
+                alternateMatches.set(path, sameBytes)
+              }
+              if (sameBytes) targetMatch = "same_bytes"
+            }
+            if (!targetMatch) continue
             const local = new Set(candidate.nodes.flatMap(({ guid, globalID }) => globalID ? [guid, globalID] : [guid]))
             const references = candidate.nodes.flatMap((node): (typeof Reference.Type)[] => {
               if (!node.targetGuid || local.has(node.targetGuid)) return []
@@ -140,7 +157,7 @@ export async function scanPackageReferences(
                 copy: !replacement ? "node_missing" : !node.outputGuids.length ? "outputs_unknown" :
                   node.outputGuids.every((guid) => replacement.outputGuids.includes(guid)) ? "node_and_outputs_present" : "outputs_missing" }]
             })
-            if (references.length) packages.push({ path: entry.path, name: entry.name, references })
+            if (references.length) packages.push({ path: entry.path, name: entry.name, targetMatch, references })
           } catch {
             stop.throwIfAborted()
             complete = false
