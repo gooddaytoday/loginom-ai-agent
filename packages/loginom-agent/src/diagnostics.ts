@@ -34,12 +34,9 @@ export async function diagnostics(
       sessionID ? context?.session.get({ sessionID }, { signal }).catch(() => undefined) : undefined,
     ])
     const { selected: defaultModel, keys } = configuration
-    if (
-      sessionID &&
-      (!session || !context ||
-        session.location.directory !== context.location.directory ||
-        session.location.workspaceID !== context.location.workspaceID)
-    ) return { model: null, keys }
+    if (sessionID && (!session || session.location.directory !== context?.location.directory)) {
+      return { model: null, keys }
+    }
     const selected = session?.model
       ? { providerID: session.model.providerID, modelID: session.model.id }
       : defaultModel
