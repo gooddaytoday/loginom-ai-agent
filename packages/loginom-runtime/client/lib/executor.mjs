@@ -5079,8 +5079,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const expiresAt=Math.min(state.deadline,state.configure_deadline??Infinity,state.pending?.deadline??Infinity);
       if(now()>=expiresAt)return;
       const graphConflict=phase==='target'&&operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT';
-      const mapping=state.request.target.type==='transform.calculator'
-        &&(phase==='input_mapping'?'inputMappingRecovery':phase==='output_mapping'?'outputMappingRecovery':null);
+      const drivers=operation.nodeApplyDrivers;
+      const mapping=phase==='input_mapping'&&typeof drivers?.inspectInputMapping==='function'
+        ||phase==='output_mapping'&&typeof drivers?.inspectOutputMapping==='function';
       if(graphConflict||mapping)await inspectApply(operation,signal,{graphConflict,checkedGraph,expiresAt});
       else if(state.target_reconciled&&!phase&&!state.node&&operation.targetPhase){
         running=true;
@@ -5094,10 +5095,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       signal?.throwIfAborted();
       const current=operation.outcome;
-      // Mapping inspection authenticates the original Done. Resume owns the
-      // separate live probe and may still refuse before performing more work.
+      // The step guard admits exactly the continuation that inspection offers.
+      // Resume reverifies its phase receipt and may still refuse before any effect.
+      const advice=dockRecoveryAdvice(operation);
+      const offered=advice.internal_resume_available===true||advice.next_steps.some(next=>next.tool==='dock_node_resume');
       if(pending===operation&&now()<expiresAt&&(current?.error?.code==='NODE_PHASE_RECOVERED'&&current.cleanup_complete===true
-        ||mapping&&operation[mapping]?.available===true))return {receipt:current,expiresAt};
+        ||offered))return {receipt:current,expiresAt};
     },
     stepCheckBusy:()=>!!(running||nodeJobs.busy||leased||storageNavigating||serverDownloads?.unsettled||delivery.unsettled||sourceReads.unsettled),
     async settleUnappliedStep(id,graph,{signal,deadline}){

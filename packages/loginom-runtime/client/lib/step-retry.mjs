@@ -41,6 +41,13 @@ function recoveredFailure(reply,args) {
   return original?.operation_id===args.operation_id&&failedWithCleanup(original);
 }
 
+// Inspection of a pending operation can offer to continue it under its original ID.
+function offersResume(reply,id) {
+  const result=replyReceipt(reply,id);
+  return result?.action_key==='operation.inspect'&&result.output?.state==='pending'
+    &&(result.output.internal_resume_available===true||result.output.next_steps?.some(next=>next.tool==='dock_node_resume'));
+}
+
 function inspectedOutcome(reply,id) {
   const result=replyReceipt(reply,id);
   const original=result?.output?.outcome;
@@ -140,8 +147,9 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         ||inspected&&(failedWithCleanup(current)&&failedWithCleanup(inspected)||noEffect(current)&&noEffect(inspected)
           ||step.save&&saveConflict(current)&&saveConflict(inspected));
       if(released)step.releasedReceipt=current;
-      // Inspection can recheck a window that was changing after a confirmed release.
-      if(released||name==='dock_operation_inspect'&&step.releasedReceipt===current&&current)
+      // Inspection can recheck a window that was changing after a confirmed release,
+      // and its offered continuation needs the same window check as the Desktop RPC.
+      if(released||name==='dock_operation_inspect'&&(step.releasedReceipt===current&&current||offersResume(reply,id)))
         await check(id,signal);
     }
     return reply?withStepFields(reply,facts(step)):reply;

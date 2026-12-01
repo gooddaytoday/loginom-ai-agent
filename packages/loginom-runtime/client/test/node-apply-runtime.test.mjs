@@ -302,6 +302,78 @@ for(const phase of ['input_mapping','output_mapping'])test('step check accepts o
  assert.equal(f.calls.filter(name=>name==='create').length,1);
 });
 
+// Every phase whose inspection offers dock_node_resume must pass the step guard:
+// in CLI after that inspection, in Desktop after Check Step State. New writes stay blocked.
+const guardedSteps={
+ open:f=>{
+  let opens=0;const ref={id:'apply:n1',signature:'sig'};
+  f.drivers.openWizard=async()=>{
+   f.calls.push('open');if(++opens>1)return {verified:true,cleanup_complete:true};
+   f.operation.lastReceipt=ref;const error=Error('UI_EPOCH_CHANGED');error.receipt={error:{code:'UI_EPOCH_CHANGED'}};throw error;
+  };
+  f.drivers.verifyPendingOpen=async()=>({verified:true,wizard_open:false,cleanup_complete:true,effect_possible:false});
+ },
+ finish:f=>{
+  let finishes=0;
+  f.drivers.finish=async mode=>{
+   f.calls.push('finish');if(++finishes===1)throw Error('Wizard Done was not confirmed');
+   return {verified:true,cleanup_complete:true,mode,execution_started:false,execution_id:null};
+  };
+  f.drivers.verifyPendingFinish=async()=>({verified:true,launch_effect:false,receipts:[]});
+ },
+ input_mapping:f=>mappingStop(f,'input_mapping','transform.filter_data'),
+ output_mapping:f=>mappingStop(f,'output_mapping','transform.calculator'),
+};
+function mappingStop(f,phase,type){
+ const direction=phase==='input_mapping'?'Input':'Output';let mapped=0;
+ f.handlers.set(type,{...f.handler,output_wizard:'separate'});f.type=type;
+ f.drivers.mapPorts=async()=>{
+  f.calls.push('mapping');
+  if(++mapped===(phase==='input_mapping'?1:2))throw Error('Lost mapping Done response');
+  return {verified:true,cleanup_complete:true};
+ };
+ f.drivers[`inspect${direction}Mapping`]=async()=>({available:true,phase});
+ f.drivers[`recover${direction}Mapping`]=async()=>({verified:true,cleanup_complete:true,
+  finish:{settings_applied:true,execution_started:false},recovery:{verified:true}});
+ f.drivers.finishGraph=f.drivers.finish;
+ f.drivers.finish=async()=>({verified:true,cleanup_complete:true,mode:'done',settings_applied:true,execution_started:false});
+}
+for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])test('step guard admits the continuation inspection offers: '+phase+' via '+path,async()=>{
+ const f=fixture({wrapDrivers:(context,drivers)=>{f.operation=context.operation;return drivers;}});
+ guardedSteps[phase](f);
+ const r=request();r.target.type=f.type??r.target.type;
+ const signal=AbortSignal.timeout(5000),scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ let reads=0;
+ const guard=createStepRetry({workspace:()=>scope,
+  observe:async()=>{reads++;return {status:'READY',...scope,package_ref:{path:null},modified:true,
+   graph:{...structuredClone(f.graph),nodes:f.graph.nodes.map(node=>({...node,locked:false}))}};},
+  busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+  settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
+  confirmedSave:()=>null,label:()=>r.target.label});
+ const reply=value=>({content:[{type:'text',text:JSON.stringify(compactActionResult(value))}]});
+ const resume={operation_id:r.operation_id};
+ const admitted=guard.admit('dock_node_apply',r);
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.status,'AMBIGUOUS');assert.equal(stopped.output.pending_phase,phase);
+ await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
+ assert.ok(guard.admit('dock_node_resume',resume).blocked);
+ const inspected=await f.runtime.inspect({operationId:r.operation_id});
+ assert.equal(inspected.output.state,'pending');
+ assert.ok(inspected.output.next_steps.some(next=>next.tool==='dock_node_resume'),JSON.stringify(inspected.output.next_steps));
+ if(path==='cli')await guard.finish('dock_operation_inspect',resume,reply(inspected),undefined,signal);
+ else assert.equal((await guard.check(r.operation_id,signal)).resumeAvailable,true);
+ assert.equal(reads,2);
+ assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'other'}).blocked);
+ assert.equal(guard.admit('dock_node_resume',resume),undefined);
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+ await guard.finish('dock_node_resume',resume,reply(result),undefined,signal);
+ assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'})?.step);
+});
+
 test('interrupting Wait does not cancel Apply or clear its busy signal',async()=>{
  const tracker=createProtectedOperation(undefined,'http://loginom.test');
  const entered=Promise.withResolvers(),release=Promise.withResolvers();
@@ -378,6 +450,8 @@ for(const variant of ['absent','opened','missing-node','unknown-receipt','change
  if(variant==='changed-graph')f.graph.links.push({source:'foreign',target:'new',input:0});
  if(variant==='expired')time=40000;
  if(variant==='journal')f.failRecord('node_open_recovery_checked');
+ // The step guard admits the offered continuation; resume itself refuses an unproven boundary.
+ assert.equal(!!await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000)),variant!=='expired');
  f.runtime.startNodeApply({operation_id:'apply'},{resume:true});const resumed=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  if(['absent','opened'].includes(variant)){
   assert.equal(resumed.outcome.status,'SUCCEEDED',JSON.stringify(resumed));assert.equal(opens,variant==='opened'?1:2);
