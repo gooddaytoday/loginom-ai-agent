@@ -343,6 +343,14 @@ function SessionScreenContent(props: {
     </Show>
   )
 
+  const mobileHeader = {
+    get session() {
+      return props.view()
+    },
+    screen: props.screen,
+    active: true,
+  }
+
   const sessionPanelContent = () => (
     <>
       <ComposerDropzone
@@ -369,18 +377,11 @@ function SessionScreenContent(props: {
               screen: props.screen,
             }}
           />
-          <div class="ms-auto flex shrink-0 items-center">
-            <PluginSlot
-              at="session.header.mobile"
-              input={{
-                get session() {
-                  return props.view()
-                },
-                screen: props.screen,
-              }}
-            />
+          <div class="ms-auto flex shrink-0 items-center gap-2">
+            <PluginSlot at="session.header.mobile" input={mobileHeader} />
           </div>
         </div>
+        <PluginSlot at="session.header.below" input={mobileHeader} />
       </Show>
       {/* Surface query errors without suspending session metadata while messages load. */}
       <Show when={timeline.resource.error}>

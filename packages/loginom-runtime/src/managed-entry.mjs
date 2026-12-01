@@ -378,6 +378,7 @@ async function handle(message) {
           protocol: 1,
           generation: input.generation,
           chat: input.chat,
+          windowOpenedAt: !login.headless && state.windowPage ? openedAt : undefined,
           manifestHash: resources.manifestHash,
           browserHash: resources.browserHash,
           clientRevision: session.metadata.clientRevision,

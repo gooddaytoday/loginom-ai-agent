@@ -178,6 +178,14 @@ const permission = {
 
 export const pluginID = "loginom.product"
 
+export function usesSessionRpcLocation(rpcID: string, method: string) {
+  return (
+    (rpcID === packageStateRpc.id && method === "snapshot") ||
+    (rpcID === packageAccessRpc.id && method === "recheck") ||
+    (rpcID === work.id && method === "busy")
+  )
+}
+
 export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -765,12 +773,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(packageStateRpc, {
-      snapshot: async (value, call) => {
-        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
-          return call.error("invalid_session", "A conversation ID is required", {})
-        if (!(await ownsSession(value.sessionID).catch(() => false)))
+      snapshot: async ({ sessionID }, call) => {
+        if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return ServiceHost.packageState(value.sessionID)
+        call.signal.throwIfAborted()
+        return ServiceHost.packageState(sessionID, call.signal)
       },
     })
     await ctx.rpc.register(permission, {
