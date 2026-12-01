@@ -1,3 +1,4 @@
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import { Option, Schema } from "effect"
@@ -372,6 +373,8 @@ test("sends one permission reply and closes the dock when it lands, before permi
 })
 
 test("asks for every terminal permission with auto-accept enabled", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
+
   const initialShell = { id: "per_manual_shell", sessionID, action: "shell", resources: ["git status"] }
   const nextShell = { id: "per_next_shell", sessionID, action: "shell", resources: ["git diff"] }
   const edit = { id: "per_auto_edit", sessionID, action: "edit", resources: ["notes.md"] }
@@ -419,6 +422,7 @@ test("asks for every terminal permission with auto-accept enabled", async ({ pag
 })
 
 test("shows an auto-accepted permission in the dock once its replies stop answering", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const permissionID = "permission-hung"
   const attempts = { count: 0 }
   await page.clock.install()
