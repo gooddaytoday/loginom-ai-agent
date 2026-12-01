@@ -19,6 +19,7 @@ const manualEditsInput = Schema.Union([
 
 const savedPackageIdentity = { saveOperationId: id, packagePath: Schema.String }
 const savedChange = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("node_added"), nodeId: id }),
   Schema.Struct({ kind: Schema.Literal("node_missing"), nodeId: id, before: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("node_renamed"),
@@ -76,6 +77,7 @@ export const LoginomEvidence = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("executed"), executionId: id, scope: graphScope }),
   Schema.Struct({ kind: Schema.Literal("saved"), path: id }),
   Schema.Struct({ kind: Schema.Literal("reopenedGraphRead"), nodeCount: count, scope: graphScope }),
+  Schema.Struct({ kind: Schema.Literal("savedFilePresence"), fileExists: Schema.NullOr(Schema.Boolean) }),
   Schema.Struct({
     kind: Schema.Literal("savedFileRead"),
     nodeCount: count,
