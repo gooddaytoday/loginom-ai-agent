@@ -1277,6 +1277,7 @@ function mockHandlers(
             if (response) return response
 
             if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return { output: null }
+
             return yield* Effect.fail(
               new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
             )
