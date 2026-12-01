@@ -232,7 +232,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       return current
     }
     const deliveredDocumentation = async (sessionID: string) => {
-      const active = await activePrompt(sessionID)
+      const active = await ctx.session.experimental.activePrompt({ sessionID })
       const user = active.user
       if (!user || active.inherited || user.metadata?.[token] !== true) return
       const run = await ctx.storage.get(documentationKey(sessionID, user.id))
