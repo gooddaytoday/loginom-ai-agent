@@ -25,7 +25,7 @@ it.live("only reads package references for a conversation in the caller's Locati
     let connected = true
     const result = {
       status: "scanned",
-      complete: true,
+      complete: false,
       timedOut: false,
       replacementSelection: { sourcePath: "/user/Version2.lgp", fingerprint: "a".repeat(64) },
       packages: [{ path: "/common/Consumer.lgp", name: "Consumer", targetMatch: "same_bytes", references: [] }],
