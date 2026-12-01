@@ -5,7 +5,7 @@
     "save": "#1484 632435e9c0a3a14b7d7099440a1a44406add82b8: loginomSaveMetadata",
     "node, output, failure, save": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: withLoginomMetadata, decodeLoginomMetadata",
     "waiting, configuring, reading": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: withStepProgress",
-    "saveGraph": "#1477 7e86ab91a5e093ac0280e4d61916ef578c63247b: compareSavedPackageGraph, loginomSaveMetadata, withSavedPackageGraph; decoded with metadata v1"
+    "saveGraph": "#1477 38d96ed29d72d2c51829470e768637abb1261ddf: compareSavedPackageGraph, loginomSaveMetadata, withSavedPackageGraph; decoded with metadata v1"
   },
   "node": {
     "v": 1,

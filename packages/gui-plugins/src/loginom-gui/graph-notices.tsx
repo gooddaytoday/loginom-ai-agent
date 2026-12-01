@@ -43,10 +43,6 @@ const decodeRename = Schema.decodeUnknownOption(
   Schema.Struct({ ...renameFields, nodeId: Schema.NonEmptyString, observedBeforeSave: Schema.String }),
 )
 
-const decodeLegacyRename = Schema.decodeUnknownOption(
-  Schema.Struct({ ...renameFields, node_id: Schema.NonEmptyString, observed_before_save: Schema.String }),
-)
-
 const comparedGraph = {
   status: Schema.Literal("compared"),
   changes: Schema.Array(Schema.Unknown),
@@ -55,10 +51,6 @@ const comparedGraph = {
 const attribution = Schema.Literals(["observed_during_save", "unconfirmed"])
 
 const decodeSavedGraph = Schema.decodeUnknownOption(Schema.Struct({ ...comparedGraph, renameAttribution: attribution }))
-
-const decodeLegacySavedGraph = Schema.decodeUnknownOption(
-  Schema.Struct({ ...comparedGraph, rename_attribution: attribution }),
-)
 
 const editList = Schema.Array(Edit)
 
@@ -69,14 +61,11 @@ const decodeManualEdits = Schema.decodeUnknownOption(
   }),
 )
 
-const decodeLegacyEdits = Schema.decodeUnknownOption(editList)
-
 const readGraphFields = Schema.decodeUnknownOption(
   Schema.Struct({
-    v: Schema.optional(Schema.Number),
+    v: Schema.Literal(1),
     manualEdits: Schema.optional(Schema.Unknown),
     savedPackageGraph: Schema.optional(Schema.Unknown),
-    saved_package_graph: Schema.optional(Schema.Unknown),
   }),
 )
 
@@ -84,44 +73,24 @@ export function GraphNotices(props: { ctx: Context; metadata: ToolRendererProps[
   const t = props.ctx.t
   const fields = createMemo(() => Option.getOrUndefined(readGraphFields(props.metadata.loginom)))
 
-  const editsReport = createMemo(() => {
-    const facts = fields()
-
-    if (facts?.v === 1) {
-      const report = Option.getOrUndefined(decodeManualEdits(facts.manualEdits))
-
-      if (report) return report
-    }
-
-    return { edits: Option.getOrElse(decodeLegacyEdits(facts?.manualEdits), () => []), omitted: 0 }
-  })
-
-  const edits = () => editsReport().edits
-  const omitted = () => editsReport().omitted
+  const editsReport = createMemo(() => Option.getOrUndefined(decodeManualEdits(fields()?.manualEdits)))
+  const edits = () => editsReport()?.edits ?? []
+  const omitted = () => editsReport()?.omitted ?? 0
 
   const renames = createMemo(() => {
-    const facts = fields()
-    const current = facts?.v === 1 ? Option.getOrUndefined(decodeSavedGraph(facts.savedPackageGraph)) : undefined
+    const graph = Option.getOrUndefined(decodeSavedGraph(fields()?.savedPackageGraph))
 
-    // Older histories received the save report directly from the runtime.
-    const legacy =
-      facts?.savedPackageGraph === undefined
-        ? Option.getOrUndefined(decodeLegacySavedGraph(facts?.saved_package_graph))
-        : undefined
+    if (!graph) return []
 
-    const changes = current?.changes ?? legacy?.changes ?? []
-    const duringSave = (current?.renameAttribution ?? legacy?.rename_attribution) === "observed_during_save"
-
-    return changes.flatMap((change) => {
-      const rename = current
-        ? Option.getOrUndefined(decodeRename(change))
-        : Option.getOrUndefined(decodeLegacyRename(change))
+    return graph.changes.flatMap((change) => {
+      const rename = Option.getOrUndefined(decodeRename(change))
 
       if (!rename) return []
 
-      const observed = "observedBeforeSave" in rename ? rename.observedBeforeSave : rename.observed_before_save
-
-      return { ...rename, byLoginom: duringSave && rename.before === observed }
+      return {
+        ...rename,
+        byLoginom: graph.renameAttribution === "observed_during_save" && rename.before === rename.observedBeforeSave,
+      }
     })
   })
 

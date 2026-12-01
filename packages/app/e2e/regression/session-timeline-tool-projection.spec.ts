@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
+import { Schema } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
@@ -107,6 +108,8 @@ function questionInput() {
   return { questions: [{ header: "Stability", question: "Keep it stable?", options: [] }] }
 }
 
+const wireJson = Schema.decodeUnknownSync(Schema.MutableJson)
+
 for (const mode of ["detailed", "compact"] as const) {
   test(`shows manual Loginom edits in the ${mode} timeline`, async ({ page }, testInfo) => {
     const position = { x: 10, y: 20 }
@@ -135,17 +138,21 @@ for (const mode of ["detailed", "compact"] as const) {
 
     const host = { manualEdits, verificationStale: true }
 
-    const running = decodeLoginomMetadata(undefined, {
-      toolCallId: "edit-step",
-      host,
-      operation: { operationId: "edit-step", state: "running" },
-    })!
+    const running = wireJson(
+      decodeLoginomMetadata(undefined, {
+        toolCallId: "edit-step",
+        host,
+        operation: { operationId: "edit-step", state: "running" },
+      }),
+    )
 
-    const settled = decodeLoginomMetadata(undefined, {
-      toolCallId: "edit-step",
-      host,
-      operation: { operationId: "edit-step", state: "settled" },
-    })!
+    const settled = wireJson(
+      decodeLoginomMetadata(undefined, {
+        toolCallId: "edit-step",
+        host,
+        operation: { operationId: "edit-step", state: "settled" },
+      }),
+    )
 
     const editID = "prt_graph_manual_edits"
     const emptyID = "prt_graph_no_edits"
@@ -155,7 +162,16 @@ for (const mode of ["detailed", "compact"] as const) {
 
     let submitted = 0
 
-    const timeline = await setupTimeline(page, {
+    const historyRequested = Promise.withResolvers<void>()
+    const releaseHistory = Promise.withResolvers<void>()
+
+    const opening = setupTimeline(page, {
+      beforeMessagesResponse: async () => {
+        if (mode === "compact") {
+          historyRequested.resolve()
+          await releaseHistory.promise
+        }
+      },
       locale: "ru",
       onPrompt: () => {
         submitted += 1
@@ -167,13 +183,39 @@ for (const mode of ["detailed", "compact"] as const) {
       },
       messages: [
         userMessage([userText("Запусти схему с моими правками и сохрани пакет.")]),
-        assistantMessage([toolPart(editID, tool, "running", { action_key: "workflow.run" })], { completed: false }),
+        assistantMessage(
+          [
+            toolPart(
+              editID,
+              tool,
+              "running",
+              { action_key: "workflow.run" },
+              {
+                metadata: { loginomStep: receipts.waiting },
+              },
+            ),
+          ],
+          { completed: false },
+        ),
       ],
     })
 
     const edits = page.locator(`[data-timeline-part-id="${renderedPartID(editID)}"]`)
     const saved = page.locator(`[data-timeline-part-id="${renderedPartID(saveID)}"]`)
     const empty = page.locator(`[data-timeline-part-id="${renderedPartID(emptyID)}"]`)
+
+    if (mode === "compact") {
+      try {
+        await Promise.race([historyRequested.promise, opening.then(() => historyRequested.promise)])
+        await expect(edits).toHaveCount(0)
+      } finally {
+        releaseHistory.resolve()
+      }
+    }
+
+    const timeline = await opening
+    await timeline.waitForPart(editID)
+
     const notice = page.getByText(/^Учёл ваши правки/)
     await expect(notice).toHaveCount(0)
     await timeline.send(partUpdated(toolPart(editID, tool, "running", {}, { metadata: { loginom: running } })))
