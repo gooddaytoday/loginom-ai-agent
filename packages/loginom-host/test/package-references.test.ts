@@ -120,6 +120,14 @@ test("reports incomplete coverage and does not count a dependency with binary re
   })
 })
 
+test("does not offer a replacement selection if the saved version's bytes changed", async () => {
+  const sample = await fixture()
+  expect(await scanPackageReferences({ ...target, versionHash: "0".repeat(64) }, sample.using,
+    new AbortController().signal)).toMatchObject({
+    status: "not_checked", reason: "unavailable", complete: false, packages: [],
+  })
+})
+
 test("counts only explicit folder denials and retains results from readable folders", async () => {
   const sample = await fixture()
   sample.folders.set("/common", [
@@ -172,14 +180,18 @@ test("reads the selected replacement source only from the bound account and sess
   const signal = new AbortController().signal
   await mkdir(dirname(file), { recursive: true })
   const version = "/analyst/Version2.lgp"
+  const versionHash = "a".repeat(64)
   const copy = { original: originalPath, path: copyPath }
   await writeFile(file, JSON.stringify({ copy }))
   expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath })
   await writeFile(file, JSON.stringify({ copy: { ...copy, version } }))
-  expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath: version })
-  await writeFile(file, JSON.stringify({ copy: { ...copy, version, discarded: true } }))
+  expect(await readReferenceTarget(root, sessionID, connection, signal)).toBeUndefined()
+  const versions = { [version]: { original: originalPath, hash: versionHash } }
+  await writeFile(file, JSON.stringify({ copy: { ...copy, version }, versions }))
+  expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath: version, versionHash })
+  await writeFile(file, JSON.stringify({ copy: { ...copy, version, discarded: true }, versions }))
   expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://app.loginom.ai/app/?testable=true" }, signal))
-    .toEqual({ originalPath, copyPath: version })
+    .toEqual({ originalPath, copyPath: version, versionHash })
   expect(await readReferenceTarget(root, sessionID, { ...connection, username: "other" }, signal)).toBeUndefined()
   expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://other.example/app/" }, signal)).toBeUndefined()
   expect(await readReferenceTarget(root, SessionID.create(), connection, signal)).toBeUndefined()

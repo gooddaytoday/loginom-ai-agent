@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join, posix } from "node:path"
 import { Schema } from "effect"
-import { packageCopyJournal, replacementFingerprint, replacementSource } from "../../loginom-runtime/src/package-copy-source.mjs"
+import { packageCopyJournal, replacementCard, replacementFingerprint } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { extractPackageReferences } from "./package-docs/extract"
 import { StoragePackagePath, type FolderListing } from "./package-folder"
 import {
@@ -16,6 +16,12 @@ import {
 
 const CopyState = Schema.Struct({
   pending: Schema.optional(Schema.Unknown),
+  versions: Schema.optional(Schema.Record(Schema.String, Schema.Struct({
+    original: Schema.optional(StoragePackagePath),
+    hash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+    undone: Schema.optional(Schema.Boolean),
+    replacement: Schema.optional(Schema.Unknown),
+  }))),
   copy: Schema.optional(Schema.Struct({
     original: StoragePackagePath,
     path: StoragePackagePath,
@@ -38,11 +44,13 @@ export async function readReferenceTarget(
     throw error
   })
   if (content === undefined) return undefined
-  const { pending, copy } = Schema.decodeUnknownSync(CopyState)(JSON.parse(content))
-  if (pending !== undefined) throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
-  if (!copy || copy.replacement !== undefined) return undefined
-  const copyPath = replacementSource(copy)
-  if (copyPath) return { originalPath: copy.original, copyPath }
+  const state = Schema.decodeUnknownSync(CopyState)(JSON.parse(content))
+  if (state.pending !== undefined) throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
+  if (state.copy?.replacement !== undefined) return undefined
+  const card = replacementCard(state)
+  if (card && card.version?.replacement === undefined)
+    return { originalPath: card.originalPath, copyPath: card.sourcePath,
+      ...(card.version && { versionHash: card.version.hash }) }
 }
 
 type Storage = {
@@ -51,7 +59,7 @@ type Storage = {
 }
 
 export async function scanPackageReferences(
-  target: { originalPath: string; copyPath: string; homeFolder: string },
+  target: { originalPath: string; copyPath: string; homeFolder: string; versionHash?: string },
   withStorage: (work: (storage: Storage) => Promise<void>, signal: AbortSignal, deadline: number) => Promise<void>,
   signal: AbortSignal,
   timeoutMs = 60_000,
@@ -73,6 +81,8 @@ export async function scanPackageReferences(
       const originalBytes = await storage.read(target.originalPath, stop)
       const original = await extractPackageReferences(originalBytes, stop)
       const copyBytes = await storage.read(target.copyPath, stop)
+      const copyHash = createHash("sha256").update(copyBytes).digest("hex")
+      if (target.versionHash !== undefined && target.versionHash !== copyHash) throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
       const copy = await extractPackageReferences(copyBytes, stop)
       stop.throwIfAborted()
       const targets = new Map(original.nodes.flatMap((node) => [node.guid, node.globalID].flatMap((guid) =>
@@ -81,7 +91,7 @@ export async function scanPackageReferences(
       fingerprint = replacementFingerprint({
         ...target,
         originalHash: createHash("sha256").update(originalBytes).digest("hex"),
-        copyHash: createHash("sha256").update(copyBytes).digest("hex"),
+        copyHash,
       })
       const folders = new Set([target.homeFolder, "/common"])
       for (const folder of folders) {
