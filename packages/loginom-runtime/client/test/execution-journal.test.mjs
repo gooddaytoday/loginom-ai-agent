@@ -5,17 +5,76 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createExecutionJournal } from '../lib/execution-journal.mjs';
+import { createExecutionJournal, journalCopy } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 
 test('JSON business text retains its exact whitespace in durable evidence and ACK',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dock-json-text-'));
  t.after(()=>rm(directory,{recursive:true,force:true}));
  const record=createExecutionJournal({directory,metadata:{}});
- const value=' {\n  "args": {"Code": "CHK12", "Route": "west"},\n  "message": "quoted \\\" space ",\n  "method": "GET"\n}\n';
+ const value=' {\n  "args": {"Code": "CHK12", "Route": "west"},\n  "message": "quoted \\\" space ",\n  "ui": {"messages": [{"text": "business text"}]},\n  "method": "GET"\n}\n';
  const saved=await record({phase:'node_phase_completed',receipt:{value}});
  assert.equal(saved.receipt.value,value);
  assert.equal(JSON.parse((await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim()).receipt.value,value);
+});
+
+test('LAB-2760 journal strips UI blocker text from every receipt while keeping readback evidence',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'dock-ui-text-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=createExecutionJournal({directory,metadata:{}});
+  const output={ui:{
+    dialogs:[{ref:'window',title:'popup-title-canary',text:'popup-body-canary',
+      error_toast:{kind:'error',caption:'popup-title-canary',message:'popup-body-canary'}}],
+    messages:[{ref:'message',text:'popup-message-canary'}],
+    masks:[{ref:'mask',kind:'modal_background',text:'popup-mask-canary'}],
+    elements:[{ref:'message',label:'popup-message-canary',signature:{label:'popup-message-canary',dialog_ref:'window'}},
+      {ref:'field',label:'Field',value:'business readback'}],
+  },wizard:{root_ref:'owner'}};
+  for(const [status,phase] of [['SUCCEEDED','node_step_completed'],['AMBIGUOUS','browser_recovery_receipt'],
+    ['NOT_APPLIED','node_observation_context_refused']]){
+    const receipt={status,output};
+    const event={phase,receipt,nested:{outcome:JSON.stringify(receipt)}};
+    const ack=await record(event);
+    assert.deepEqual(Object.fromEntries(Object.keys(event).map(key=>[key,ack[key]])),{...journalCopy(event)});
+    assert.equal(ack.receipt.status,status);
+    assert.deepEqual(JSON.parse(ack.nested.outcome),JSON.parse(JSON.stringify(ack.receipt)));
+    assert.equal(ack.receipt.output.ui.dialogs[0].ref,'window');
+    assert.equal(ack.receipt.output.ui.masks[0].kind,'modal_background');
+    assert.equal(ack.receipt.output.ui.elements[1].value,'business readback');
+    assert.equal(ack.receipt.output.wizard.root_ref,'owner');
+  }
+  const saved=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  assert.doesNotMatch(saved,/popup-(?:title|body|message|mask)-canary/);
+  assert.equal(output.ui.dialogs[0].title,'popup-title-canary');
+});
+
+test('calculator dialog text is omitted from the rollback proof and propagated error',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'calculator-proof-journal-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=createExecutionJournal({directory,metadata:{},redactor:createRedactor([],{sanitizeNativeErrors:true})});
+  const message='calculator-dialog-canary',code='WIZARD_CALCULATOR_VALIDATION_FAILED';
+  const validation_receipt={
+    error:{code,message},
+    output:{wizard:{calculator_validation:{source:'loginom_calculator_preview_error_dialog',field_name:'Expr1',message}}},
+    trace:['wizard_calculator_preview_error_dismissed','wizard_calculator_validation_failed'].map(event=>({event,root_ref:'owner',message})),
+  };
+  const refusal={phase:'node_phase_refused',receipt:{proof:{validation_receipt}}};
+  const saved=await record(refusal);
+  assert.deepEqual(saved.receipt,journalCopy(refusal).receipt);
+  assert.equal(saved.receipt.proof.validation_receipt.error.code,code);
+  assert.equal(saved.receipt.proof.validation_receipt.output.wizard.calculator_validation.field_name,'Expr1');
+  assert.equal(saved.receipt.proof.validation_receipt.trace[1].root_ref,'owner');
+  const outcome={error:{code:'NODE_APPLY_STOPPED',message:'Node procedure refused: '+message,cause:{code,message}}};
+  await record({phase:'completed',outcome});
+  const inline=await record({phase:'node_step_completed',outcome:{
+    error:{code,message:'Unknown MID'},
+    output:{wizard:{calculator_validation:{source:'loginom_wizard_error_tooltip',message:'Unknown MID'}}},
+    trace:[{event:'wizard_calculator_validation_failed',message:'Unknown MID'}],
+  }});
+  assert.equal(inline.outcome.error.message,'Unknown MID');
+  assert.equal(inline.outcome.trace[0].message,'Unknown MID');
+  assert.doesNotMatch(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/calculator-dialog-canary/);
+  assert.equal(validation_receipt.trace[1].message,message);
 });
 
 for(const value of ['{ "password": "first-private", "password": "safe-value" }',

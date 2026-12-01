@@ -6,6 +6,8 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { createRedactor } from './redact.mjs';
 
+const redactJournalEvent=(redactor,event)=>redactor.redact(event,{preserveJsonText:true,omitWorkspaceUiText:true});
+
 const appendFlags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
 
 // A timer cannot withdraw a filesystem request: one still waiting in the libuv
@@ -33,7 +35,7 @@ async function appendDetached(path, line, signal) {
 
 // Match the journal representation while retaining the original live refs.
 export function journalCopy(event){
-  const cleaned=createRedactor().redact(event,{preserveJsonText:true});
+  const cleaned=redactJournalEvent(createRedactor(),event);
   if(cleaned?.type==='redaction_failure')throw Error('Node target evidence could not be redacted');
   return cleaned;
 }
@@ -121,12 +123,12 @@ export function createExecutionJournal({ directory, metadata, knownSecrets = [],
   let pending = Promise.resolve();
   return async (record, { terminal = false, signal, publish } = {}) => {
     const write = async () => {
-      const cleaned = redactor.redact({
+      const cleaned = redactJournalEvent(redactor,{
         recorded_at: new Date().toISOString(), session_id: metadata.sessionId,
         runtime_revision: metadata.clientRevision,
         manifest_sha256: metadata.actionManifestDigest,
         target: metadata.targetIdentity ?? null, ...record,
-      }, {preserveJsonText:true});
+      });
       const line = JSON.stringify(cleaned) + '\n';
       if (terminal) {
         if (cleaned.type !== 'redaction_failure') await sealJournal(path, line, { signal, publish });
