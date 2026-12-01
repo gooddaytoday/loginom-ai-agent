@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { addAbortListener } from "node:events"
+import { get as getHttp, type IncomingMessage } from "node:http"
+import { get as getHttps } from "node:https"
 import { Option, Schema } from "effect"
 import { Loginom } from "../loginom"
 import { Address, settingsAddress } from "../settings-rpc"
@@ -576,6 +578,17 @@ export async function connectionService(
       }
     },
     api,
+    async probe(signal: AbortSignal) {
+      const current = state.active
+      const ready = () => {
+        const status = view()
+        return !state.closing && status.state === "ready" && !status.failure
+      }
+      if (!current || !ready() || signal.aborted) return { reachable: false }
+      const lifetime = AbortSignal.any([signal, switching.signal, AbortSignal.timeout(3500)])
+      const reachable = await probeLoginom(current.url, lifetime).catch(() => false)
+      return { reachable: reachable && !lifetime.aborted && state.active === current && ready() }
+    },
     turn(id: string, task: string, active: boolean) {
       if (active) turns.set(id, task)
       else {
@@ -644,6 +657,31 @@ export async function connectionService(
       if (state.checkCleanupFailed) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
     },
   }
+}
+
+// Target the saved web entry point without opening a browser, a Loginom session or a package.
+async function probeLoginom(address: string, signal: AbortSignal) {
+  const saved = settingsAddress(address)
+  if (!Schema.is(Address)(saved)) return false
+  let url = new URL(saved)
+  for (let hop = 0; hop < 4; hop++) {
+    const get = url.protocol === "https:" ? getHttps : getHttp
+    // Loginom Chromium connects directly. A per-request agent avoids Node's global proxy.
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      get(url, { agent: false, signal, headers: { "cache-control": "no-cache" } }, resolve).once("error", reject)
+    })
+    const status = response.statusCode ?? 0
+    const location = response.headers.location
+    response.destroy()
+    if (status >= 200 && status < 300) return true
+    if (!location || ![301, 302, 303, 307, 308].includes(status)) return false
+    const next = new URL(location, url)
+    const upgraded = url.protocol === "http:" && next.protocol === "https:" &&
+      url.hostname === next.hostname && !url.port && !next.port
+    if (next.username || next.password || (next.origin !== url.origin && !upgraded)) return false
+    url = next
+  }
+  return false
 }
 
 // The browser adds its automation flag privately; old saved URLs may contain it.

@@ -13,12 +13,14 @@ import { projectUploadSteps } from "./upload-timeline"
 
 const modes = ["compact", "detailed"] as const
 
+type StepConfirmation = (sessionKey: string, id: string) => boolean
+
 type OutputSelection = {
   current(turn: string): string | undefined
   toggle(turn: string, port: string): void
 }
 
-const setup: Plugin.Setup<typeof definition> = (ctx) => {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: StepConfirmation) {
   const timeline = builtinContext(ctx).timeline
 
   const [openPorts, setOpenPorts] = createSignal(new Map<string, string>())
@@ -78,11 +80,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
       return Boolean(completedUpload(facts) || failureReason(ctx, facts))
     },
-    render: (props) => <Step {...props} selection={selection} />,
+    render: (props) => <Step {...props} confirmed={confirmed} selection={selection} />,
   })
 }
 
-function Step(props: ToolRendererProps & { selection: OutputSelection }) {
+function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selection: OutputSelection }) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
@@ -233,6 +235,11 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
       <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
         <For each={details()}>{(detail) => <li>{detail}</li>}</For>
       </ul>
+      <Show when={props.sessionKey && props.id && props.confirmed(props.sessionKey, props.id)}>
+        <p role="status" class="ps-7">
+          {ctx.t("failure.retried")}
+        </p>
+      </Show>
       <Show when={output()}>
         {(receipt) => (
           <For each={ports()}>
