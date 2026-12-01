@@ -36,7 +36,7 @@ const surfaces = [
           time: { created: 1700000000000 - index - 1, updated: 1700000000000 - index - 1 },
         })),
       ])
-      await page.getByRole("banner").getByRole("button", { name: "Search sessions", exact: true }).click()
+      await page.getByRole("banner").getByRole("button", { name: "Search", exact: true }).click()
       const dialog = page.getByRole("dialog")
       await dialog.getByRole("combobox").fill("Overflowing")
       await expect(dialog.getByRole("option")).toHaveCount(23)
