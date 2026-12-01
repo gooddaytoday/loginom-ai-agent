@@ -2,7 +2,7 @@
 // summary half of `loginom-truncation.test.ts`: OpenCode 2 truncates outside the plugin, so the truncation service is
 // not part of this case (the Dock tool's own truncation is covered in `packages/server/test/loginom-dock-catalog.test.ts`).
 import { expect, test } from "bun:test"
-import { loginomResultState, loginomResultSummary } from "../src/loginom-result"
+import { loginomResultState, loginomResultSummary } from "@loginom-ai-agent/loginom-host/loginom-result"
 
 const reply = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 

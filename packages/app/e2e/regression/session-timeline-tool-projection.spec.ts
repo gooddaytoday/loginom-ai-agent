@@ -147,7 +147,7 @@ for (const mode of ["detailed", "compact"] as const) {
     }
 
     const step = graphSteps()
-    step("chat", "previous-turn", 1).settle(before)
+    step("chat", "previous-turn", 1).settle(null, before)
     const manualEdits = step("chat", "current-turn", 1).edits(after)
 
     if (!manualEdits) throw Error("The manual edits producer returned no report")
@@ -386,11 +386,11 @@ test("shares one window schema check across manual edit notices", async ({ page 
   const withBoth = { ...before, nodes: [filter, sort] }
 
   const step = graphSteps()
-  step("chat", "baseline", 1).settle(before)
+  step("chat", "baseline", 1).settle(null, before)
   const first = step("chat", "filter-turn", 1)
-  const firstEdits = first.edits(withFilter)
-  first.settle(withFilter)
-  const secondEdits = step("chat", "sort-turn", 1).edits(withBoth)
+  const firstEdits = first.settle(withFilter, withFilter)
+  first.delivered()
+  const secondEdits = step("chat", "sort-turn", 1).settle(withBoth, withBoth)
 
   if (!firstEdits || !secondEdits) throw Error("The manual edits producer returned no report")
 
@@ -494,7 +494,7 @@ for (const newTimeline of [false, true]) {
     }
 
     const step = graphSteps()
-    step("chat", "previous-turn", 1).settle(before)
+    step("chat", "previous-turn", 1).settle(null, before)
     const manualEdits = step("chat", "current-turn", 1).edits({ ...before, nodes: [filter] })
 
     if (!manualEdits) throw Error("The manual edits producer returned no report")
@@ -560,7 +560,7 @@ test("shows the omitted manual edits count only once in the detailed timeline", 
   }
 
   const next = graphSteps()
-  next("chat", "previous-turn", 1).settle(before)
+  next("chat", "previous-turn", 1).settle(null, before)
   const manualEdits = next("chat", "current-turn", 1).edits({ ...before, nodes: [] })
 
   if (!manualEdits) throw Error("The manual edits producer returned no report")
