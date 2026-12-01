@@ -1015,9 +1015,11 @@ for (const width of [1280, 390]) {
 
 test("Loginom package state leaves the menu hidden without the windows RPC", async ({ page }) => {
   await page.clock.install()
+
   const reply = page.waitForResponse((response) =>
     new URL(response.url()).pathname === "/api/rpc/loginom.windows/list",
   )
+
   const loginom = await openLoginomWindowFixture(page, 1, { noWindowList: true, accessFailures: 10 })
   expect((await reply).ok()).toBe(false)
   await expect(page.getByRole("status", { name: "Рабочий пакет" }).getByText("Продажи.lgp", { exact: true })).toBeVisible()
@@ -1066,3 +1068,34 @@ test("Loginom package state stays in the header at the newest message of a long 
   await expect(row).toBeInViewport()
   await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
 })
+
+// Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
+for (const entry of ["header", "sidebar pencil"] as const) {
+  test(`the Loginom ${entry} opens the project page`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    // The sidebar lists the projects this client has used; these scenarios opt into Loginom's navigation.
+    await seed(page, {
+      usedProjects: { local: [fixture.project.id] },
+      storage: { "opencode.e2e.loginom-navigation": "1" },
+    })
+    await openLoginomWindowFixture(page)
+    const name = fixture.project.name
+    // Both entries act from the loaded conversation, as the reviewed scenario does.
+    await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
+
+    if (entry === "header") {
+      await page.locator('[data-slot="session-location-trigger"]').click()
+      await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
+    } else {
+      const projects = page.getByRole("region", { name: "Проекты", exact: true })
+      await projects.getByRole("button", { name, exact: true }).hover()
+      await projects.getByRole("button", { name: "Открыть страницу проекта", exact: true }).click()
+    }
+
+    await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
+    await expect(page.getByRole("region", { name: `Новый разговор в проекте «${name}»`, exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Инструкции для агента", exact: true })).toBeVisible()
+    await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+    await expect(page.getByRole("tab", { name: "Источники", exact: true })).toBeVisible()
+  })
+}
