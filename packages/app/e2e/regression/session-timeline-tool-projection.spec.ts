@@ -643,11 +643,17 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
 
   await expect(button).toBeEnabled()
   let rejected = 0
+  const requestedCursors: string[] = []
 
   await page.route(`**/api/session/${sessionID}/message?**`, async (route) => {
     const query = new URL(route.request().url()).searchParams
+    const cursor = query.get("cursor")
 
-    if (rejected || query.get("limit") !== "100" || !query.has("cursor")) return route.fallback()
+    if (query.get("limit") !== "100" || !cursor) return route.fallback()
+
+    requestedCursors.push(cursor)
+
+    if (rejected === 3) return route.fallback()
 
     rejected++
     await route.fulfill({ status: 503, json: { message: "Temporary history refusal" } })
@@ -656,7 +662,9 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
   const priorRequests = olderRequests
   await page.reload()
   await expect(button).toBeEnabled()
-  expect(rejected).toBe(1)
+  expect(rejected).toBe(3)
+  expect(requestedCursors).toHaveLength(4)
+  expect(new Set(requestedCursors).size).toBe(1)
   expect(olderRequests - priorRequests).toBe(1)
   await expect(attention).toBeVisible()
   await button.click()
@@ -669,6 +677,43 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
   await expect(page.locator('[data-timeline-part-id="prt_cold_resolved"]')).toBeVisible()
   await expect(button).toHaveCount(0)
   await expect(attention).toHaveCount(0)
+
+  const olderPage = (url: URL) =>
+    url.pathname === `/api/session/${sessionID}/message` &&
+    url.searchParams.get("limit") === "100" &&
+    url.searchParams.has("cursor")
+
+  const requested = Promise.withResolvers<void>()
+  const respond = Promise.withResolvers<void>()
+
+  await page.route(
+    olderPage,
+    async (route) => {
+      requested.resolve()
+      await respond.promise
+      await route.fulfill({ status: 503, json: { message: "Temporary history refusal" } }).catch(() => undefined)
+    },
+    { times: 1 },
+  )
+
+  try {
+    await page.reload()
+    await requested.promise
+
+    const tab = page.locator("[data-titlebar-tab]:visible").filter({ hasText: "Timeline visual stability" })
+
+    await tab.getByRole("button", { name: "Закрыть вкладку" }).click()
+    await expect(tab).toHaveCount(0)
+
+    const noRetry = expect(
+      page.waitForRequest((request) => olderPage(new URL(request.url())), { timeout: 1_250 }),
+    ).rejects.toThrow("Timeout")
+
+    respond.resolve()
+    await noRetry
+  } finally {
+    respond.resolve()
+  }
 })
 
 test("Loginom: never offers a successful historical write retry again", async ({ page }) => {

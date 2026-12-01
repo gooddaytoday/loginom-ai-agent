@@ -1,5 +1,5 @@
-import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client/promise"
-import { retry } from "@opencode/util/retry"
+import { ClientError, isUnknownError, type OpenCodeClient, type SessionMessageInfo } from "@opencode/client/promise"
+import { Effect, Predicate, Schedule } from "effect"
 import type { OriginCall, RecoveryMessage, RetryOrigin } from "./machine"
 
 async function* messagePages(
@@ -12,15 +12,35 @@ async function* messagePages(
   let cursor: string | undefined
 
   while (!lifetime.aborted) {
-    const page = await retry(
-      () =>
-        client.message.list(
-          { sessionID, limit, cursor, type },
-          {
-            signal: AbortSignal.any([lifetime, AbortSignal.timeout(12_000)]),
+    const page = await Effect.runPromise(
+      Effect.tryPromise({
+        try: (signal) =>
+          client.message.list(
+            { sessionID, limit, cursor, type },
+            { signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
+          ),
+        catch: (error) => error,
+      }).pipe(
+        Effect.retry({
+          schedule: Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("5 seconds")]),
+          while: (error) => {
+            if (isUnknownError(error)) return true
+
+            if (!(error instanceof ClientError)) return false
+
+            if (error.reason === "Transport") return true
+
+            const status = Predicate.isObject(error.cause) ? error.cause.status : undefined
+
+            return (
+              error.reason === "UnexpectedStatus" &&
+              Predicate.isNumber(status) &&
+              (status === 408 || status === 429 || (status >= 500 && status < 600))
+            )
           },
-        ),
-      { delay: 250, retryIf: () => !lifetime.aborted },
+        }),
+      ),
+      { signal: lifetime },
     )
 
     if (lifetime.aborted) return
