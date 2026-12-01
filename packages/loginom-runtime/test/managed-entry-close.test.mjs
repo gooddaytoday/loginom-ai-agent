@@ -1,15 +1,19 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 
-for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log"]) test(`checked managed close: ${scenario}`, async (t) => {
+for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log", "terminal-log"]) test(`checked managed close: ${scenario}`, {
+  skip: scenario === "terminal-log" && process.platform !== "linux" && "Linux FIFO fixture",
+}, async (t) => {
   const heldSocket = scenario === "foreign-socket"
   const stalledStage = scenario === "browser-log" ? "browser" : scenario === "reply-log" ? "bridge" : null
+  const terminalLog = scenario === "terminal-log"
+  const auditError = Boolean(stalledStage) || terminalLog
   const directory = await mkdtemp(join(tmpdir(), "managed-exit-fallback-"))
   // Entry, input validation and resource closure remain byte-identical. Only
   // external browser/MCP boundaries are fixtures, as in managed-work-entry.
@@ -36,9 +40,9 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     "client/lib/artifacts.mjs": "export const admitStartupArtifacts=async()=>[]; export const artifactFailure=()=>undefined",
     "client/lib/bridge.mjs": `export async function createBridge(){return {
       server:{connect:async()=>{}},close:async({closeOuterBrowser})=>{
-        if (${Boolean(stalledStage)}) await closeOuterBrowser();
+        if (${auditError}) await closeOuterBrowser();
         return {browser_transport_closed:true,browser_process_terminated:true,clipboard_leases_retained:0,
-          ...(${Boolean(stalledStage)}?{package_cleanup:{policy:'last_confirmed_own_save',status:'BLOCKED',
+          ...(${auditError}?{package_cleanup:{policy:'last_confirmed_own_save',status:'BLOCKED',
             audit_error:{code:'CLEANUP_AUDIT_DEADLINE'}}}:{})};
       }}}`,
     "client/node_modules/@modelcontextprotocol/sdk/package.json": '{"type":"commonjs"}',
@@ -86,26 +90,33 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     stateDir: join(directory, "state"), resources: directory, endpoint: "http://example.test",
     connection: { url: "http://example.test", username: "fixture", password: "", apiKey: "fixture" } } })
   assert.equal((await ready)[0].result?.ready, true)
-  const reply = once(child, "message", { signal: AbortSignal.timeout(stalledStage ? 2500 : 5000) })
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(4500) })
+  const attempts = join(directory, "state/generations/1/chats/fixture/attempts")
+  const [attempt] = await readdir(attempts)
+  const trace = join(attempts, attempt, "terminal-close.jsonl")
+  if (terminalLog) {
+    // The writer cannot open this FIFO until a reader connects. This holds
+    // synchronous and asynchronous writes without racing two real timers.
+    const fifo = spawnSync("mkfifo", [trace], { encoding: "utf8" })
+    assert.equal(fifo.status, 0, fifo.stderr)
+  }
+  const reply = once(child, "message", { signal: AbortSignal.timeout(terminalLog ? 1000 : stalledStage ? 2500 : 5000) })
+  const exited = once(child, "exit", { signal: AbortSignal.timeout(terminalLog ? 1000 : 4500) })
   void exited.catch(() => undefined)
   const started = performance.now()
-  child.send({ id: "close", operation: "close", ...(stalledStage ? { input: { deadline: Date.now() + 2000 } } : {}) })
-  if (stalledStage) {
+  child.send({ id: "close", operation: "close", ...(auditError ? { input: { deadline: Date.now() + (terminalLog ? 1000 : 2000) } } : {}) })
+  if (auditError) {
     assert.deepEqual((await reply)[0], { id: "close", error: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: { code: "CLEANUP_AUDIT_DEADLINE" } })
     assert.deepEqual(await exited, [1, null])
-    assert.equal(await readFile(join(directory,"journal-stalled"),"utf8"), "stalled")
+    if (stalledStage) assert.equal(await readFile(join(directory,"journal-stalled"),"utf8"), "stalled")
     assert.equal(await readFile(join(directory,"window-closed"),"utf8"), "closed")
-    t.diagnostic(`Close error and exit observed after ${Math.round(performance.now()-started)} ms with ${stalledStage} diagnostics stalled`)
+    t.diagnostic(`Close error and exit observed after ${Math.round(performance.now()-started)} ms with ${stalledStage ?? "terminal"} diagnostics stalled`)
     return
   }
   assert.deepEqual((await reply)[0], { id: "close", result: { closed: true } })
   t.diagnostic(`Close ACK received; foreign TCP listener=${heldSocket}`)
   assert.deepEqual(await exited, [0, null])
   assert.ok(performance.now() - started < 5000)
-  const attempts = join(directory, "state/generations/1/chats/fixture/attempts")
-  const [attempt] = await readdir(attempts)
-  const stages = (await readFile(join(attempts, attempt, "terminal-close.jsonl"), "utf8"))
+  const stages = (await readFile(trace, "utf8"))
     .trim().split("\n").map(line => JSON.parse(line).stage)
   assert.equal(stages.includes("exit_fallback"), heldSocket)
   assert.equal(stages.at(-1), "exit_event")

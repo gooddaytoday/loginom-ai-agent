@@ -135,9 +135,12 @@ class ExternalClient {
   }
 }
 class ExternalTransport{}
+const lstatFile=fsPromises.lstat, unlinkFile=fsPromises.unlink;
 mock.module('node:fs/promises',{exports:{...fsPromises,default:fsPromises,
   writeFile:(file,data,options)=>current?.writeCleanupReceipt?.(file,data)??writeFile(file,data,options),
   rename:(from,to)=>current?.renameCleanupReceipt?.(from,to)??renameFile(from,to),
+  lstat:(file,options)=>current?.observeCleanupJournal?.(file)??lstatFile(file,options),
+  unlink:file=>current?.revokeCleanupDraft?.(file)??unlinkFile(file),
 }});
 mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:ExternalClient}});
 mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
@@ -986,7 +989,8 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
   'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
   'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled',
-  'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled','terminal-rename-error',
+  'terminal-rename-witness-eio','terminal-rename-witness-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1075,16 +1079,25 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       const original=await readFile(journalPath,'utf8');
       const renameReached=Promise.withResolvers(), release=Promise.withResolvers();
       const stalled=scenario==='terminal-rename-stalled';
-      const failed=scenario==='terminal-rename-ack-failed';
-      let publication;
+      const failed=scenario==='terminal-rename-error';
+      const ackFailed=scenario==='terminal-rename-ack-failed';
+      const committed=!failed&&!stalled;
+      if(scenario==='terminal-rename-witness-eio'){
+        f.observeCleanupJournal=file=>file===journalPath?
+          Promise.reject(Object.assign(Error('Journal observation failed'),{code:'EIO'})):undefined;
+      }
+      if(scenario==='terminal-rename-witness-stalled'){
+        f.revokeCleanupDraft=file=>file.startsWith(journalPath+'.')?release.promise.then(()=>unlinkFile(file)):undefined;
+      }
+      let publication, settledJournal;
       f.renameCleanupReceipt=(from,to)=>{
         if(to!==journalPath)return;
         publication=(async()=>{
-          if(!stalled)await renameFile(from,to);
+          if(committed)await renameFile(from,to);
           renameReached.resolve();
           await release.promise;
           if(stalled)await renameFile(from,to);
-          if(failed)throw Object.assign(Error('Journal publication reply failed'),{code:'EIO'});
+          if(ackFailed||failed)throw Object.assign(Error('Journal publication reply failed'),{code:'EIO'});
         })();
         return publication;
       };
@@ -1095,20 +1108,28 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         await Promise.race([renameReached.promise,closing.then(()=>assert.fail('Close skipped terminal publication'))]);
         assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
           ['package-cleanup','browser-close','outer-browser-close']);
-        if(failed)release.resolve();
+        if(ackFailed||failed)release.resolve();
         else t.mock.timers.tick(900);
         const result=await closing;
+        const cleanup=result.package_cleanup;
         assert.equal(result.browser_transport_closed,true);
-        assert.equal(result.package_cleanup.status,'BLOCKED');
-        assert.equal(result.package_cleanup.audit_error?.code,failed?'CLEANUP_AUDIT_WRITE_FAILED':'CLEANUP_AUDIT_DEADLINE');
-        assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),result.package_cleanup);
-        assert.equal(await readFile(journalPath,'utf8'),original,'the journal still shows an unconfirmed terminal success');
+        assert.equal(cleanup.status,committed?'SUCCEEDED':'BLOCKED');
+        assert.equal(cleanup.audit_error?.code,committed?undefined:failed?'CLEANUP_AUDIT_WRITE_FAILED':'CLEANUP_AUDIT_DEADLINE');
+        assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),cleanup);
+        settledJournal=await readFile(journalPath,'utf8');
+        if(committed){
+          assert.ok(settledJournal.startsWith(original),'publication changed earlier evidence');
+          const terminal=settledJournal.slice(original.length).trim().split('\n').map(JSON.parse);
+          assert.equal(terminal.length,1);
+          assert.equal(terminal[0].event,'managed_saved_package_cleanup');
+          assert.deepEqual(terminal[0].cleanup,cleanup);
+        }else assert.equal(settledJournal,original,'an unpublished result changed the journal');
       }finally{
         release.resolve();
         await publication?.catch(()=>{});
         await closing;
       }
-      assert.equal(await readFile(journalPath,'utf8'),original,'late publication changed the journal after the reply');
+      assert.equal(await readFile(journalPath,'utf8'),settledJournal,'late acknowledgement changed the journal after the reply');
       return;
     }
     if(scenario.startsWith('probe-terminal-sync-')){

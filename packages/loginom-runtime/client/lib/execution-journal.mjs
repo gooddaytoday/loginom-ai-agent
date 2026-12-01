@@ -1,4 +1,4 @@
-import { open, rename, rm, truncate, unlink } from 'node:fs/promises';
+import { lstat, open, rename, rm, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
@@ -16,7 +16,7 @@ export function journalCopy(event){
 async function sealJournal(path, line, { signal, publish = commit => commit() }) {
   const draft = path + '.' + randomUUID() + '.tmp';
   const discard = () => { void rm(draft, { force: true }).catch(() => {}); };
-  let originalBytes = null;
+  let identity;
   signal?.addEventListener('abort', discard, { once: true });
   try {
     signal?.throwIfAborted();
@@ -27,11 +27,9 @@ async function sealJournal(path, line, { signal, publish = commit => commit() })
       if (source) {
         try {
           if (!(await source.stat()).isFile()) throw Error('Execution journal is not a regular file');
-          originalBytes = 0;
           for await (const chunk of source.createReadStream({ autoClose: false })) {
             signal?.throwIfAborted();
             await handle.writeFile(chunk);
-            originalBytes += chunk.length;
           }
         } finally { await source.close(); }
       }
@@ -39,20 +37,23 @@ async function sealJournal(path, line, { signal, publish = commit => commit() })
       await handle.writeFile(line);
       signal?.throwIfAborted();
       await handle.sync();
+      identity = await handle.stat({ bigint: true });
     } finally { await handle.close(); }
     signal?.throwIfAborted();
     signal?.removeEventListener('abort', discard);
-    await publish(() => rename(draft, path), async () => {
-      // Revoking the draft fences a pending rename. If it already moved, the
-      // published file is our sealed copy, with the original journal as prefix.
-      try {
-        await unlink(draft);
-        return;
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-      if (originalBytes === null) await unlink(path);
-      else await truncate(path, originalBytes);
+    await publish(() => rename(draft, path), () => {
+      // A synced inode at the destination proves commit even if rename's reply
+      // is lost. Otherwise revoking the exclusive draft fences a pending rename.
+      return Promise.any([
+        lstat(path, { bigint: true }).then(destination => {
+          if (identity.ino !== 0n && destination.dev === identity.dev && destination.ino === identity.ino) return true;
+          throw Error('Terminal journal publication is unconfirmed');
+        }),
+        unlink(draft).then(() => false, error => {
+          if (error.code === 'ENOENT') return true; // Only the rename can consume the exclusive draft.
+          throw error;
+        }),
+      ]);
     });
   } catch (error) {
     discard();
