@@ -4,7 +4,7 @@ import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
-import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
+import { canRecover, initial, transition, type Action, type Outcome } from "./package-changes-machine"
 import { comparisonRows, type PackageChanges } from "./package-changes-data"
 import {
   decodeEmpty,
@@ -40,8 +40,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       if (controller.signal.aborted) return
       const known = decodeStatus(reply)
       const loaded: Outcome = known.kind !== "pending" ? known
-        : { kind: known.action === "discard" ? "pendingDiscard"
-          : known.action === "save-version" ? "pendingSave" : "unavailable" }
+        : known.action === "discard" ? { kind: "pendingDiscard", recorded: true }
+        : { kind: known.action === "save-version" ? "pendingSave" : "unavailable" }
       send({ kind: "loaded", outcome: loaded })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
@@ -61,11 +61,12 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     const value = state()
     if (value.kind === "ready") return value.failure
   }
+  const discardWarning = () => outcome().kind === "pendingDiscard" && failure() === "unconfirmed"
   const [opening, setOpening] = createSignal(false)
   const [openFailed, setOpenFailed] = createSignal(false)
   const disabled = (action?: Action) =>
     !session() || loading() || opening() || state().kind === "working" || failure() === "stale" ||
-    (failure() === "unconfirmed" && action !== "checkSave")
+    (failure() === "unconfirmed" && !canRecover(outcome(), action))
 
   async function openPackage(path: string) {
     const current = session()
@@ -110,7 +111,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       const sessionID = current.id
       const revision = card().revision
       const mutatesCopy = action === "save" || (action === "replace" && working.outcome.kind === "draft") ||
-        (action === "discard" && working.outcome.kind !== "pendingDiscard")
+        (action === "discard" && !(working.outcome.kind === "pendingDiscard" && working.outcome.recorded))
       let outdated = false
       if (mutatesCopy) {
         const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
@@ -242,10 +243,10 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           </ul>
         </Show>
       </header>
-      <p role="status" class="break-words text-text-weak">
+      <p role={discardWarning() ? "alert" : "status"} class="break-words text-text-weak">
         {status()}
       </p>
-      <Show when={failure()}>
+      <Show when={discardWarning() ? undefined : failure()}>
         {(issue) => (
           <p role="alert" class="text-text-danger-base">
             {ctx.t(`changes.error.${issue()}`)}
@@ -303,7 +304,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           </Show>
           <Switch>
             <Match when={outcome().kind === "pendingDiscard"}>
-              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("discard")}>
+              <Button size="small" variant="ghost" disabled={disabled("discard")} onClick={() => void act("discard")}>
                 {ctx.t("changes.resumeDiscard")}
               </Button>
             </Match>

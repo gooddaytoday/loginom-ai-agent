@@ -25,29 +25,33 @@ export function reviewGraph(bytes: Uint8Array) {
     const nodes = new Map<string, { guid: string; label: string; x: number; y: number; settings: string }>()
     const links = new Map<string, SavedWorkflow["links"][number]>()
 
+    function register(node: SavedNode) {
+      const component = child(node.element, "Component")
+      const engine = child(component, "Engine")
+      const { guid, label } = nodeIdentity(node, engine)
+      const position = child(node.element, "Position")
+      const x = Number(position?.getAttribute("Left") ?? 0)
+      const y = Number(position?.getAttribute("Top") ?? 0)
+
+      if (!guid || nodes.has(guid) || !Number.isFinite(x) || !Number.isFinite(y))
+        throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+      const settings = createHash("sha256")
+        .update(JSON.stringify(Array.from(engine?.attributes ?? [])
+          .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()))
+        .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
+        .update(JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()))
+        .digest("hex")
+      nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings })
+    }
+
     function visit(graph: SavedWorkflow) {
       if (!graph.root) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
       for (const node of graph.nodes) {
-        const component = child(node.element, "Component")
-        const engine = child(component, "Engine")
-        const { guid, label } = nodeIdentity(node, engine)
-        const position = child(node.element, "Position")
-        const x = Number(position?.getAttribute("Left") ?? 0)
-        const y = Number(position?.getAttribute("Top") ?? 0)
-
-        if (!guid || nodes.has(guid) || !Number.isFinite(x) || !Number.isFinite(y))
-          throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
-        const settings = createHash("sha256")
-          .update(JSON.stringify(Array.from(engine?.attributes ?? [])
-            .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()))
-          .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
-          .update(JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()))
-          .digest("hex")
-        nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings })
-
+        register(node)
         if (node.submodel) visit(node.submodel)
       }
+      for (const element of items(child(graph.root, "ServiceNodes"))) register(readSavedNode(element))
 
       for (const link of graph.links) {
         const key = JSON.stringify([link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid])

@@ -35,6 +35,7 @@ export async function setupPackageChanges(
     changed?: boolean
     schema?: boolean
     interrupted?: "saved" | "draft"
+    interruptedDiscard?: boolean
     truncated?: boolean
     renames?: number
     newTimeline?: boolean
@@ -147,6 +148,10 @@ export async function setupPackageChanges(
       if (method === "restore-previous") {
         outcome = { kind: "restored", path: original }
         return { output: { path: original } }
+      }
+      if (method === "discard" && options.interruptedDiscard && outcome.kind === "draft") {
+        outcome = { kind: "pending", action: "discard" }
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
       }
       if (method === "undo-save" || method === "discard") {
         outcome = { kind: method === "undo-save" ? "draft" : "discarded" }

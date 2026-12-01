@@ -213,6 +213,29 @@ test("returns to the draft when the interrupted save was not applied", async ({ 
   ])
 })
 
+for (const reload of [false, true]) {
+  test(`finishes an interrupted discard ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
+    const { card, calls, revision, sessionID, statusReads } = await setupPackageChanges(page, {
+      interruptedDiscard: true,
+      width: reload ? 1280 : 390,
+    })
+    await card.getByRole("button", { name: "Отменить изменения" }).click()
+    await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены прервалось.")
+    if (reload) await page.reload()
+    await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
+    const resume = card.getByRole("button", { name: "Завершить отмену" })
+    await expect(resume).toBeEnabled()
+    if (!reload) await page.screenshot({ path: testInfo.outputPath("package-changes-discard-390.png"), animations: "disabled" })
+    await resume.click()
+    await expect(card.getByRole("status")).toHaveText("Изменения отменены.")
+    expect(calls).toEqual([
+      { method: "discard", input: { sessionID, revision } },
+      { method: "discard", input: { sessionID, revision } },
+    ])
+    expect(statusReads()).toBe(reload ? 2 : 1)
+  })
+}
+
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })

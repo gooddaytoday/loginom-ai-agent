@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
+import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from "@zip.js/zip.js"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
 
@@ -114,6 +114,65 @@ test("publishes the review for the pair of archives that exceeded the MCP respon
 })
 
 const reviewTarget = { originalPath: "/user/original.lgp", copyPath: "/user/agent/copy.lgp", revision: "c".repeat(64) }
+
+async function campaignCopy(original: Uint8Array, update: (xml: string) => string) {
+  const zip = new ZipReader(new Uint8ArrayReader(new Uint8Array(original)), { useWebWorkers: false })
+  const copy = new ZipWriter(new Uint8ArrayWriter())
+  try {
+    for (const entry of await zip.getEntries()) {
+      if (entry.directory || !entry.getData) continue
+      const bytes = await entry.getData(new Uint8ArrayWriter())
+      const data = entry.filename === "Unit_0/Unit.xml"
+        ? new TextReader(update(new TextDecoder().decode(bytes)))
+        : new Uint8ArrayReader(bytes)
+      await copy.add(entry.filename, data, { useWebWorkers: false })
+    }
+    return Buffer.from(await copy.close()).toString("base64")
+  } finally {
+    await zip.close()
+  }
+}
+
+test("publishes an ordinary rename from a saved Loginom package with a service node link", async () => {
+  const bytes = Buffer.from(await Bun.file(new URL("../../../dashboard/fixture/campaign.lgp", import.meta.url)).arrayBuffer())
+  const copy = await campaignCopy(bytes, (xml) => {
+    expect(xml).toContain('DisplayName="Импорт кампаний"')
+    return xml.replace('DisplayName="Импорт кампаний"', 'DisplayName="Импорт рекламных кампаний"')
+  })
+  const diff = await projectPackageReview({ ...reviewTarget, original: bytes.toString("base64"), copy })
+  const result = await dockToolResult(
+    { content: [{ type: "text", text: "Save complete" }], _meta: { packageCopyReview: diff } },
+    1,
+    { toolCallId: "call_save", packageReview: { sessionID: "ses_review", turnID: "msg_save" } },
+  )
+
+  expect(result.content).toBe("Save complete")
+  expect(result.metadata?.loginomPackageChanges).toMatchObject({
+    ...reviewTarget,
+    edits: [{ kind: "node_renamed", guid: "14fcb00b-979e-4a46-8e21-c23d7390e522",
+      from: "Импорт кампаний", to: "Импорт рекламных кампаний" }],
+  })
+})
+
+test("reports the label and port when a real service node link is removed", async () => {
+  const bytes = Buffer.from(await Bun.file(new URL("../../../dashboard/fixture/campaign.lgp", import.meta.url)).arrayBuffer())
+  const copy = await campaignCopy(bytes, (xml) => {
+    const updated = xml.replace(/<Item Guid="22d61a26-fef8-4501-add4-02c40a70c5ae">[\s\S]*?<\/Item>/, "")
+    expect(updated).not.toBe(xml)
+    return updated
+  })
+  const diff = await projectPackageReview({ ...reviewTarget, original: bytes.toString("base64"), copy })
+
+  expect(diff?.edits).toEqual([{
+    kind: "link_removed",
+    link: {
+      source: "6620f9de-e585-39c7-88a9-35255088ebb7", output: "8f72d2e6-ba56-3732-b12e-98badbeafe47",
+      target: "3ddde215-467c-423c-bead-76beb7e610b7", input: "455b65c3-0587-3a9c-b47e-9b0d285bff3c",
+    },
+    sourceLabel: "Переменные сценария",
+    targetLabel: "Порог бюджета",
+  }])
+})
 
 test("publishes a settings change when only the export variable binding differs", async () => {
   const file = (name: string) => packageFile(

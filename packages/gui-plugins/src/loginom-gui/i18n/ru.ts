@@ -365,7 +365,7 @@ export default {
   "changes.discarded": "Изменения отменены.",
   "changes.loading": "Проверяем состояние пакета…",
   "changes.unavailable": "Не удалось подтвердить состояние пакета в Loginom.",
-  "changes.pendingDiscard": "Отмена прервалась. Завершите удаление оставшихся файлов копии.",
+  "changes.pendingDiscard": "Подтверждение отмены прервалось.",
   "changes.resumeDiscard": "Завершить отмену",
   "changes.pendingSave": "Подтверждение сохранения прервалось.",
   "changes.checkSave": "Проверить сохранение",

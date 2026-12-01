@@ -6,7 +6,7 @@ export type Outcome =
   | { kind: "discarded" }
   | { kind: "stale" }
   | { kind: "unavailable" }
-  | { kind: "pendingDiscard" }
+  | { kind: "pendingDiscard"; recorded: boolean }
   | { kind: "pendingSave" }
 
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
@@ -24,26 +24,32 @@ type Event =
 
 export const initial: State = { kind: "ready", outcome: { kind: "unavailable" } }
 
+export function canRecover(outcome: Outcome, action?: Action) {
+  return (outcome.kind === "pendingSave" && action === "checkSave") ||
+    (outcome.kind === "pendingDiscard" && action === "discard")
+}
+
 export function transition(state: State, event: Event): State {
   if (event.kind === "loaded") return { kind: "ready", outcome: event.outcome }
   if (event.kind === "start") {
     if (state.kind !== "ready" || state.failure === "stale" ||
-        (state.failure === "unconfirmed" && event.action !== "checkSave")) return state
+        (state.failure === "unconfirmed" && !canRecover(state.outcome, event.action))) return state
     const outcome = state.outcome.kind
     const allowed =
       (outcome === "draft" && ["save", "replace", "discard"].includes(event.action)) ||
       (outcome === "saved" && ["undo", "replace"].includes(event.action)) ||
-      (outcome === "pendingSave" && event.action === "checkSave") ||
-      (outcome === "pendingDiscard" && event.action === "discard") ||
+      canRecover(state.outcome, event.action) ||
       (outcome === "replaced" && event.action === "restore")
     return allowed ? { kind: "working", outcome: state.outcome, action: event.action } : state
   }
   if (state.kind === "ready") return state
   if (event.kind === "success") return { kind: "ready", outcome: event.outcome }
   if (event.kind === "failure") {
-    const outcome: Outcome = state.action === "save" && event.failure === "unconfirmed"
-      ? { kind: "pendingSave" }
-      : state.outcome
+    let outcome = state.outcome
+    if (event.failure === "unconfirmed") {
+      if (state.action === "save") outcome = { kind: "pendingSave" }
+      if (state.action === "discard" && outcome.kind !== "pendingDiscard") outcome = { kind: "pendingDiscard", recorded: false }
+    }
     return { kind: "ready", outcome, failure: event.failure }
   }
   return { kind: "ready", outcome: state.outcome }

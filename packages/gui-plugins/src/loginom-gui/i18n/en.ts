@@ -358,7 +358,7 @@ export default {
   "changes.discarded": "Changes discarded.",
   "changes.loading": "Checking package status…",
   "changes.unavailable": "Could not confirm the package status in Loginom.",
-  "changes.pendingDiscard": "Discard was interrupted. Finish discarding this copy to clear the remaining files.",
+  "changes.pendingDiscard": "Confirmation that changes were discarded was interrupted.",
   "changes.resumeDiscard": "Finish discarding",
   "changes.pendingSave": "We lost confirmation of the save.",
   "changes.checkSave": "Check save",
