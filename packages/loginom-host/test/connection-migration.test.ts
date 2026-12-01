@@ -735,17 +735,93 @@ test.skipIf(process.platform !== "linux")("Desktop: an upgraded profile with a d
   }
 })
 
-test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key permits a new encrypted save even after a failed activation", async () => {
+async function desktopSecretFixture() {
   const keyring = await mkdtemp(join(tmpdir(), "loginom-keyring-"))
   const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  const tool = await secretTool(keyring)
   const f = await fixture(cliCredentials("linux", { root: keyring, resources: keyring, desktop: true }))
+  Object.assign(process.env, tool.environment)
+  return {
+    ...f,
+    vault: tool.vault,
+    async removeKey() {
+      for (const item of await readdir(tool.vault)) await rm(join(tool.vault, item))
+    },
+    async close() {
+      try {
+        await f.close()
+      } finally {
+        for (const [key, value] of Object.entries(environment)) {
+          if (value === undefined) delete process.env[key]
+          if (value !== undefined) process.env[key] = value
+        }
+        await rm(keyring, { recursive: true, force: true })
+      }
+    },
+  }
+}
+
+for (const keyLost of [false, true]) {
+  test.skipIf(process.platform !== "linux")(`Desktop: saves accepted during a turn survive clean shutdown (key lost: ${keyLost})`, async () => {
+    const f = await desktopSecretFixture()
+    const replacement = "replacement-password"
+    try {
+      await f.store.stage(original)
+      await f.store.activate(original.generation)
+      if (keyLost) await f.removeKey()
+      f.runtime.check = async () => ({ state: "verified" })
+      const first = await f.start()
+      first.turn("run", "task", true)
+      const checked = await first.api.check({
+        revision: original.revision,
+        url: original.url,
+        username: original.username,
+        password: { operation: "replace", value: replacement },
+      }, true)
+      expect(await first.api.save({ revision: original.revision, validationId: checked.validationId }, true))
+        .toMatchObject({ state: "pending", revision: 2, application: { state: "pending", tasks: 1 } })
+      await first.close()
+      expect(await f.store.pending()).toMatchObject({ generation: 2, password: replacement })
+
+      const restarted = await f.start()
+      const status = await restarted.api.status()
+      expect(status).toMatchObject({ state: "ready", generation: 2, revision: 2, hasPassword: true })
+      expect(status).not.toHaveProperty("failure")
+      expect(await f.store.read()).toMatchObject({ generation: 2, password: replacement })
+      expect(await f.store.pending()).toBeUndefined()
+    } finally {
+      await f.close()
+    }
+  })
+}
+
+test.skipIf(process.platform !== "linux")("Desktop: damaged active settings do not leave readable plaintext history", async () => {
+  const f = await desktopSecretFixture()
+  try {
+    const legacy = connectionStore(f.directory, cliCredentials("linux"))
+    await legacy.stage(original)
+    await legacy.activate(original.generation)
+    expect(await f.history()).toContain(original.password)
+    await writeFile(join(f.directory, "connection.json"), "{not a record")
+
+    const service = await f.start()
+    expect(await service.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_STORE_READ_FAILED" })
+    const history = await f.history()
+    expect(history).not.toContain(original.password)
+    expect(history).toContain('"protection":"secret-service"')
+    expect(await f.store.staged(original.generation)).toMatchObject({ password: original.password })
+  } finally {
+    await f.close()
+  }
+})
+
+test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key permits a new encrypted save even after a failed activation", async () => {
+  const f = await desktopSecretFixture()
   const replacement = "replacement-password"
   try {
-    const tool = await secretTool(keyring)
-    Object.assign(process.env, tool.environment)
     await f.store.stage(original)
     await f.store.activate(original.generation)
-    for (const item of await readdir(tool.vault)) await rm(join(tool.vault, item))
+    await f.removeKey()
 
     f.runtime.check = async () => ({ state: "verified" })
     const prepare = f.runtime.prepare
@@ -761,7 +837,7 @@ test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key pe
       .rejects.toThrow("LOGINOM_PASSWORD_REQUIRED")
     const input = { ...candidate, password: { operation: "replace" as const, value: replacement } }
     const initial = await first.api.check(input, true)
-    const locked = join(tool.vault, "locked")
+    const locked = join(f.vault, "locked")
     const active = join(f.directory, "connection.json")
     const before = await readFile(active, "utf8")
     await writeFile(locked, "")
@@ -778,7 +854,12 @@ test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key pe
 
     f.runtime.prepare = prepare
     const restarted = await f.start()
-    expect(await restarted.api.read()).toMatchObject(missing)
+    const restored = await restarted.api.read()
+    expect(restored).toMatchObject(missing)
+    if (!restored.pendingNotice) throw Error("Missing failed activation notice")
+    const acknowledged = await restarted.api.acknowledgePendingNotice({ id: restored.pendingNotice })
+    expect(acknowledged).not.toHaveProperty("pendingNotice")
+    expect(acknowledged).toMatchObject(missing)
     const checked = await restarted.api.check(input, true)
     await restarted.api.save({ revision: candidate.revision, validationId: checked.validationId }, true)
     await restarted.settled()
@@ -792,11 +873,6 @@ test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key pe
       expect(text).not.toContain(replacement)
     }
   } finally {
-    for (const [key, value] of Object.entries(environment)) {
-      if (value === undefined) delete process.env[key]
-      if (value !== undefined) process.env[key] = value
-    }
     await f.close()
-    await rm(keyring, { recursive: true, force: true })
   }
 })

@@ -422,8 +422,16 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       return decodeRecord(record)
     },
     async restore() {
-      const restored = await restoreActive()
+      const restored = await restoreActive().catch((error: unknown) => ({ kind: "failed", error }) as const)
       if (restored.kind === "key-missing") return { missingKey: restored.identity }
+      if (
+        restored.kind === "failed" &&
+        restored.error instanceof Error &&
+        restored.error.message === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE"
+      )
+        throw restored.error
+      await protectDesktopCredentials()
+      if (restored.kind === "failed") throw restored.error
       return { active: restored.kind === "active" ? restored.active : undefined }
     },
     async stage(value: ActiveConnection) {
