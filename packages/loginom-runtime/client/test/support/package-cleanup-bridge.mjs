@@ -75,7 +75,8 @@ class ExternalClient {
         this.f.events.push('prepare:'+o.intent+(o.bindOpenOnly?':bind':''));
         if(o.bindOpenOnly)this.f.bindBudget={timeoutMs:o.timeoutMs,timeout:options?.timeout};
         value={...value,operation_id:o.operationId,created_draft:false,ownership_verified:false,effect_possible:false,
-          workflow_ref:{...value.workflow_ref,tab_tid:this.f.activeTab,prefix:'MF;TF-5'},package_ref:{path:o.packagePath,persisted:true},
+          workflow_ref:{...value.workflow_ref,tab_tid:this.f.activeTab,prefix:'MF;TF-5',
+            navigation_path:o.workflowRef?.navigation_path??value.workflow_ref.navigation_path},package_ref:{path:o.packagePath,persisted:true},
           ...(o.bindOpenOnly?this.f.rebind:{})};
       }
       if(this.f.drafts){

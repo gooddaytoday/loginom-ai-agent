@@ -21,7 +21,7 @@ import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
-import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
+import {makeWorkspacePrepareCode,makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
 
@@ -1322,6 +1322,54 @@ test('ordinary Save As rebinds preparation before the next workflow activation',
  assert.equal(saved.trace.some(e=>e.event==='rest_package_normalization'),false);
 });
 
+test('checkpoint binds the current workflow on the reopened tab with two Save continuations',async()=>{
+ const page=await restSavePage([false]);
+ const prep=page.context.__loginomDockPreparationV1;
+ const current=prep.receipts.get('prepared');
+ prep.receipts.clear();
+ prep.receipts.set('earlier',{...current,workflowId:'earlier'});
+ prep.receipts.set('prepared',current);
+ const path='/user/data/packages/continued.lgp',operationId='checkpoint';
+ const saved=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'},{operation_id:operationId});
+ assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+ assert.equal(saved.output.reopened,true);
+ assert.deepEqual(saved.output.workflow_continuations.map(c=>c.workflow_ref.workflow_id),['earlier','workflow']);
+ const [,continuation]=saved.output.workflow_continuations;
+ const {tab}=current;
+ tab.visible=true;tab.getBoundingClientRect=()=>({width:100,height:25});
+ const {document,location}=page.context;
+ location.pathname='/';
+ Object.assign(page.context,{innerWidth:1000,innerHeight:800,outerWidth:1000,outerHeight:800,screen:{availWidth:1000,availHeight:800}});
+ page.url=()=>location.origin+'/';
+ const query=document.querySelectorAll;
+ document.querySelectorAll=selector=>{
+  if(selector.startsWith('[data-tid^="MF;cntMain;cntWorkspace;Workspace;'))return [tab];
+  if(selector.includes(';ModelForm;pnlWorkarea'))return page.match(selector);
+  return query(selector);
+ };
+ page.model.FDiagram.FmxGraph.container.isConnected=true;
+ const bind=(bindId)=>page.execute(makeWorkspacePrepareCode({loginomUrl:page.url(),
+  compatibility:{loginom_build:build,platform:'linux',browser:'chromium'},platform:'linux',
+  intent:'open_package',packagePath:path,sessionId:page.storageBinding.session_id,
+  operationId:bindId,bindOpenOnly:true,saveOperationId:operationId,
+  workflowRef:{document_id:continuation.document_id,...continuation.workflow_ref}}));
+ const rebound=await bind('bind-checkpoint');
+ assert.equal(rebound.status,'READY',JSON.stringify(rebound));
+ assert.equal(rebound.effect_possible,false);
+ assert.deepEqual(rebound.workflow_ref,continuation.workflow_ref);
+ // Simulate replacing the REST connection by hand before the next request.
+ Object.assign(page.model.FDiagram.FNodes.FCollection[0],{FGuid:'manual-replacement',FIconCls:'bg-vendor-icon-importtextfile'});
+ page.nodes[0].label='Manual text import';
+ const stale=await bind('bind-old-checkpoint');
+ assert.equal(stale.status,'NOT_READY');
+ assert.equal(stale.reason,'WORKFLOW_CHANGED');
+ assert.equal(stale.effect_possible,false);
+ const next=await run(page,'package.save_checkpoint',{path,conflict_policy:'replace'},{operation_id:'next-checkpoint'});
+ assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
+ assert.equal(next.output.reopened,false);
+ assert.equal(page.storage.get(path).nodes[0].label,'Manual text import');
+});
+
 for(const fault of ['native-node','package-path'])test('ordinary Save As refuses a foreign reopened identity: '+fault,async()=>{
  const page=await restSavePage([false],false),reopen=page.onReopen;
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared'),oldTab=original.tab;
@@ -1874,6 +1922,27 @@ test('ordinary checkpoint avoids reopening without an observed dirty node type: 
  assert.equal(page.events.includes('package_closed'),false);assert.equal(outcome.output.reopened,false);
  assert.equal(page.events.includes('package_reopened'),false);
  assert.equal(outcome.trace.some(e=>e.event==='rest_package_normalization'),false);
+});
+
+for(const [input,reopened] of [['importtextfile',false],['sorting',true],['mixed',true],['foreign',true]])
+test('checkpoint preserves the active grouping result only with proven Text Import inputs: '+input,async()=>{
+ const page=await restSavePage([false],false);
+ const diagram=page.model.FDiagram;
+ const [source,group,sort]=diagram.FNodes.FCollection;
+ source.FIconCls='bg-vendor-icon-'+(input==='sorting'?'sorting':'importtextfile');
+ group.FIconCls='bg-vendor-icon-groupdata';
+ sort.FIconCls='bg-vendor-icon-sorting';
+ const link=(from,to)=>({FSourcePort:{parent:from},FTargetPort:{parent:to}});
+ diagram.FLinks={FCollection:[link(source,group),link(group,sort)]};
+ if(input==='mixed')diagram.FLinks.FCollection.push(link(sort,group));
+ if(input==='foreign')diagram.FLinks.FCollection.push(link({},group));
+ const tab=page.tabTid;
+ const saved=await run(page,'package.save_checkpoint',{path:'/user/data/packages/grouping.lgp',conflict_policy:'fail'});
+ assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved));
+ assert.equal(saved.output.reopened,reopened);
+ assert.equal(saved.output.workflow_preserved,!reopened);
+ assert.equal(page.tabTid===tab,!reopened);
+ assert.equal(page.saveWrites,1);
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])for(const modified of [[true,false],[false],[true,true]])
