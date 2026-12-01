@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createServer } from "node:http"
 import { runtimeEnvironment } from "../src/supervisor"
-import { desktopServiceProxy } from "../src/system-proxy"
+import { desktopServiceProxy, serviceProxyStatus } from "../src/system-proxy"
 
 const inherited = { NO_PROXY: "private.example", no_proxy: "another.example" }
 const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"]
@@ -19,12 +19,60 @@ test("WinINET reaches the Desktop service but not its Loginom runtime", async ()
     },
   })
   expect(proxy.state).toBe("applied")
+  expect(serviceProxyStatus(proxy.environment)).toEqual({
+    source: "windows",
+    hosts: ["proxy.example:8080", "secure.example:8080"],
+  })
   expect(proxy.environment.HTTPS_PROXY).toBe("http://secure.example:8080")
   expect(proxy.environment.NO_PROXY?.split(",")).toEqual(
     expect.arrayContaining([...loopback, "private.example", "another.example", "internal.example"]),
   )
   expect(runtimeEnvironment({ ...inherited, ...proxy.environment }, "win32")).toEqual({
     NO_PROXY: [...loopback, "private.example", "another.example"].join(","),
+  })
+})
+
+test("proxy status attributes only the configured routes selected by the service", () => {
+  const system = {
+    LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: "windows",
+    HTTP_PROXY: "http://proxy.example:8080",
+    HTTPS_PROXY: "http://secure.example:8080",
+  }
+  const configured = { ALL_PROXY: "http://fallback.example:8080" }
+
+  expect(serviceProxyStatus({ ...system, ...configured }, configured)).toEqual({
+    source: "windows",
+    hosts: ["proxy.example:8080", "secure.example:8080"],
+  })
+  expect(serviceProxyStatus({ ...system, ...configured, HTTPS_PROXY: "" }, configured)).toEqual({
+    source: "environment",
+    hosts: ["proxy.example:8080", "fallback.example:8080"],
+  })
+  const explicit = { HTTPS_PROXY: "http://sample-user:sample-pass@explicit.example:8080" }
+  expect(serviceProxyStatus({ ...system, ...explicit }, explicit)).toEqual({
+    source: "environment",
+    hosts: ["proxy.example:8080", "explicit.example:8080"],
+  })
+  expect(serviceProxyStatus({ ...system, ...explicit, https_proxy: system.HTTPS_PROXY }, explicit)).toEqual({
+    source: "windows",
+    hosts: ["proxy.example:8080", "secure.example:8080"],
+  })
+})
+
+test("proxy status reports a configured proxy as bypassed only for an effective wildcard", () => {
+  const HTTP_PROXY = "http://sample-user:sample-pass@proxy.example:8080"
+
+  expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "*" })).toEqual({
+    source: "bypassed",
+    hosts: ["proxy.example:8080"],
+  })
+  expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "*", no_proxy: "localhost" })).toEqual({
+    source: "environment",
+    hosts: ["proxy.example:8080"],
+  })
+  expect(serviceProxyStatus({ HTTP_PROXY, NO_PROXY: "localhost", no_proxy: "localhost, *" })).toEqual({
+    source: "bypassed",
+    hosts: ["proxy.example:8080"],
   })
 })
 
@@ -41,6 +89,10 @@ test("explicit HTTPS_PROXY skips system and PAC readers and survives in the runt
     },
   })
   expect(proxy.state).toBe("environment")
+  expect(serviceProxyStatus({ ...environment, ...proxy.environment })).toEqual({
+    source: "environment",
+    hosts: ["explicit.example:8080"],
+  })
   const noProxy = [...loopback, "private.example", "another.example"].join(",")
   expect(runtimeEnvironment({ ...environment, ...proxy.environment }, "linux")).toEqual({
     ...environment,
@@ -86,13 +138,19 @@ test("Desktop does not resolve system routes when the imported preference is off
   expect(result.environment.HTTPS_PROXY).toBeUndefined()
 })
 
-test("Desktop exposes SOCKS-only as an unsupported route", async () => {
+test("Desktop reports SOCKS-only as a direct service route", async () => {
   const result = await desktopServiceProxy({
     platform: "win32",
     windows: { ...windows, proxy: "socks=proxy.example:1080" },
     probe: async () => "other",
   })
+  expect(result.state).toBe("direct")
   expect(result.notices).toContain("socks-only")
+  expect(serviceProxyStatus(result.environment)).toEqual({ source: "none", hosts: [] })
+  expect(serviceProxyStatus({ LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: "windows" })).toEqual({
+    source: "none",
+    hosts: [],
+  })
   expect(result.environment.HTTPS_PROXY).toBeUndefined()
 })
 

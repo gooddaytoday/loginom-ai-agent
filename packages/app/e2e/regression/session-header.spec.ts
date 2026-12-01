@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { REMOTE_SERVER, seed, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
-import { chooseUserMessageAction, openUserMessageMenu } from "../utils/timeline"
+import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockRemoteServer, mockWorkspace, openSession } from "../utils/workspace"
 
@@ -13,12 +13,14 @@ const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
 for (const direction of ["ltr", "rtl"] as const) {
   test(`session header groups controls and exposes session details in ${direction}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
-    await mockStressTimeline(page)
-    await seed(page, {
-      tabs: [fixture.sourceID, fixture.targetID],
-      settings: { general: { showStatus: true } },
+    await openSession(page, {
+      name: fixture.project.name,
+      directory: fixture.directory,
+      project: fixture.project,
+      sessions: fixture.sessions,
+      sessionID: fixture.targetID,
+      seed: { tabs: [fixture.sourceID, fixture.targetID], settings: { general: { showStatus: true } } },
     })
-    await page.goto(sessionHref(fixture.targetID))
     const header = page.locator("[data-session-title]")
     const project = header.locator('[data-slot="session-location-trigger"]')
     const review = page.getByRole("button", { name: "Toggle review", exact: true })
@@ -33,8 +35,9 @@ for (const direction of ["ltr", "rtl"] as const) {
     const titleBounds = await header.getByRole("heading").boundingBox()
     expect(titleBounds).not.toBeNull()
 
-    // Every control in the header highlights the same 28px band on hover.
+    // The standard controls in the header highlight the same 28px band on hover.
     const usage = header.getByRole("button", { name: "Toggle session context", exact: true })
+    await expect(usage).toBeVisible()
 
     const heights = await Promise.all(
       [project, header.getByRole("heading"), options, usage, details, review].map(
@@ -137,7 +140,19 @@ for (const direction of ["ltr", "rtl"] as const) {
 for (const direction of ["ltr", "rtl"] as const) {
   test(`the desktop session header drags the window from the gap after the title in ${direction}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
-    await mockStressTimeline(page)
+    const promptCount = 18
+
+    const prompts = Array.from({ length: promptCount }, (_, index) =>
+      userMessage([userText(`Prompt ${index + 1}`)], { id: `msg_drag_${index + 1}`, created: T0 + index }),
+    )
+
+    await mockWorkspace(page, {
+      name: fixture.project.name,
+      directory: fixture.directory,
+      project: fixture.project,
+      sessions: [{ id: fixture.targetID, title: fixture.expected.targetTitle }],
+      pageMessages: () => ({ items: prompts }),
+    })
     await page.goto(
       `/e2e/utils/windows-menu.html?${new URLSearchParams({ server: fixture.serverKey, path: sessionHref(fixture.targetID, "sidecar") })}`,
     )
@@ -145,7 +160,12 @@ for (const direction of ["ltr", "rtl"] as const) {
     const area = page.locator('[data-slot="session-header-drag"]')
     const options = header.getByRole("button", { name: "More options", exact: true })
     const actions = header.locator(".session-header-actions")
+    const timeline = page.locator('[data-slot="session-timeline-scroll"] > .scroll-view__viewport')
     await expect(header.getByRole("heading")).toHaveText(fixture.expected.targetTitle)
+    // The last prompt is in view only after the cold timeline has laid out and scrolled to its tail.
+    const lastPrompt = timeline.getByText(`Prompt ${promptCount}`, { exact: true })
+    await expect(lastPrompt).toBeVisible()
+    await expect(lastPrompt).toBeInViewport()
     await page.evaluate((direction) => document.documentElement.setAttribute("dir", direction), direction)
     await expect(area).toHaveCSS("app-region", "drag")
     await expect(page.locator('[data-slot="shell-drag-inset"]')).toHaveCSS("app-region", "drag")
@@ -180,9 +200,12 @@ for (const direction of ["ltr", "rtl"] as const) {
     await expect.poll(aligned).toBe(true)
 
     // The area lives outside the timeline's scroller, so scrolling leaves it over the header.
-    const timeline = page.locator('[data-slot="session-timeline-scroll"]')
+    const scrollTop = () => timeline.evaluate((element) => element.scrollTop)
+    await expect.poll(scrollTop).toBeGreaterThan(0)
+    const offset = await scrollTop()
     await timeline.hover()
-    await page.mouse.wheel(0, -2000)
+    await page.mouse.wheel(0, -400)
+    await expect.poll(scrollTop).toBeLessThan(offset)
     await expect.poll(aligned).toBe(true)
 
     // The rename field takes the gap's place, so the area steps aside until the title is back.
@@ -190,7 +213,7 @@ for (const direction of ["ltr", "rtl"] as const) {
     await expect(header.getByRole("textbox")).toBeFocused()
     await expect(area).toBeHidden()
     await header.getByRole("textbox").press("Escape")
-    await expect(area).toBeVisible()
+    await expect.poll(aligned).toBe(true)
   })
 }
 
@@ -235,17 +258,23 @@ test.describe("location", () => {
     const usage = header.getByRole("button", { name: "Toggle session context", exact: true })
     const usageMenu = header.getByRole("button", { name: "View context usage", exact: true })
     await expect(header.getByRole("button", { name: "More options", exact: true })).toBeVisible()
+    await expect(header.getByRole("group", { name: "Timeline detail", exact: true })).toBeVisible()
     await expect(project).toHaveText("Location")
     await expect(worktreeName).toHaveText("quiet-falcon")
+
+    // Allow room for the Loginom timeline detail switch while testing the collapse order.
+    const worktreeHiddenWidth = 780
+    const projectHiddenWidth = 710
+    const titleTruncatedWidth = 575
 
     // Keep the viewport fixed: a pane can narrow a session independently of the window.
     for (const state of [
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
-      { width: 680, project: true, worktree: false, usage: true, truncated: false },
-      { width: 600, project: false, worktree: false, usage: true, truncated: false },
-      { width: 550, project: false, worktree: false, usage: false, truncated: false },
-      { width: 490, project: false, worktree: false, usage: false, truncated: true },
-      { width: 680, project: true, worktree: false, usage: true, truncated: false },
+      { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
+      { width: projectHiddenWidth, project: false, worktree: false, usage: true, truncated: false },
+      { width: 650, project: false, worktree: false, usage: false, truncated: false },
+      { width: titleTruncatedWidth, project: false, worktree: false, usage: false, truncated: true },
+      { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
     ]) {
       await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), state.width)
@@ -294,7 +323,7 @@ test.describe("location", () => {
 
     // Find takes room from the title, so the usage details give way, and come back once Find closes.
     const search = header.locator('[data-component="timeline-search-bar"] input')
-    await row.evaluate((element) => (element.style.inlineSize = "680px"))
+    await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), worktreeHiddenWidth)
     await expect(usage).toBeVisible()
     await page.keyboard.press("ControlOrMeta+f")
     await expect(search).toBeFocused()
@@ -314,7 +343,7 @@ test.describe("location", () => {
     await expect(worktreeName).toBeVisible()
 
     // A title change must refit even when the session container itself never resizes.
-    await row.evaluate((element) => (element.style.inlineSize = "600px"))
+    await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), projectHiddenWidth)
     await expect(project).toBeHidden()
     await header.getByRole("heading").click()
     await header.getByRole("textbox").fill("Short title")
@@ -334,7 +363,7 @@ test.describe("location", () => {
     await expect(page.locator('[data-slot="session-location-card"]')).toBeHidden()
 
     // The compact usage opens its details in a menu, which also opens the context panel.
-    await row.evaluate((element) => (element.style.inlineSize = "490px"))
+    await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), titleTruncatedWidth)
     await usageMenu.click()
     const details = page.getByRole("menu", { name: "View context usage", exact: true })
     await expect(details).toContainText("Tokens0")
@@ -941,7 +970,7 @@ for (const width of [1280, 390]) {
     const period = table.getByRole("row", { name: /Период/ })
     await expect(period).toContainText("Ноябрь")
     await expect(period.getByText("Фильтр продаж · Filter.Expression", { exact: true })).toBeVisible()
-    await expect(period.getByRole("link")).toHaveCount(0)
+    await expect(period.getByRole("button")).toHaveCount(0)
     await expect(table.getByRole("row", { name: /Режим/ }).getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
     expect(loginom.variableRequests).toEqual([
       { directory: fixture.directory, body: { input: { path: "/common/demo/Продажи.lgp", generation: 7 } } },
@@ -1003,6 +1032,30 @@ for (const width of [1280, 390]) {
   })
 }
 
+for (const width of [1280, 390]) {
+  test(`Loginom working package variables open schema nodes at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await openLoginomWindowFixture(page, 1, { savedSchema: true })
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+
+    for (const label of ["Фильтр продаж", "Внутренняя проверка"]) {
+      await page.getByText("Переменные", { exact: true }).click()
+      const table = page.getByRole("table", { name: "Переменные", exact: true })
+
+      await table.getByRole("button", { name: `${label} · Filter.Expression`, exact: true }).click()
+      await expect(page.getByRole("status", { name: "Рабочий пакет", exact: true })).toHaveCount(0)
+      await expect(graph.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true")
+      await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible()
+
+      if (label === "Внутренняя проверка")
+        await page.screenshot({ path: testInfo.outputPath(`conversation-schema-node-${width}.png`) })
+
+      await page.getByRole("button", { name: "Вернуться к разговору", exact: true }).click()
+      await expect(page.getByRole("status", { name: "Рабочий пакет", exact: true })).toBeVisible()
+    }
+  })
+}
+
 test("Loginom package state leaves the menu hidden without the windows RPC", async ({ page }) => {
   await page.clock.install()
 
@@ -1058,3 +1111,34 @@ test("Loginom package state stays in the header at the newest message of a long 
   await expect(row).toBeInViewport()
   await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
 })
+
+// Every way into a project opens the built-in navigation's project page, not Home filtered by the project.
+for (const entry of ["header", "sidebar pencil"] as const) {
+  test(`the Loginom ${entry} opens the project page`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    // The sidebar lists the projects this client has used; these scenarios opt into Loginom's navigation.
+    await seed(page, {
+      usedProjects: { local: [fixture.project.id] },
+      storage: { "opencode.e2e.loginom-navigation": "1" },
+    })
+    await openLoginomWindowFixture(page)
+    const name = fixture.project.name
+    // Both entries act from the loaded conversation, as the reviewed scenario does.
+    await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
+
+    if (entry === "header") {
+      await page.locator('[data-slot="session-location-trigger"]').click()
+      await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
+    } else {
+      const projects = page.getByRole("region", { name: "Проекты", exact: true })
+      await projects.getByRole("button", { name, exact: true }).hover()
+      await projects.getByRole("button", { name: "Открыть страницу проекта", exact: true }).click()
+    }
+
+    await expect(page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible()
+    await expect(page.getByRole("region", { name: `Новый разговор в проекте «${name}»`, exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Инструкции для агента", exact: true })).toBeVisible()
+    await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+    await expect(page.getByRole("tab", { name: "Источники", exact: true })).toBeVisible()
+  })
+}

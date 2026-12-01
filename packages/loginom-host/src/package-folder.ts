@@ -27,11 +27,16 @@ export const ReadFolder = Schema.Struct({
 })
 export type ReadFolder = typeof ReadFolder.Type
 
-export const ReadStoredPackage = Schema.Struct({
+export const StoredPackage = Schema.Struct({
   path: Package.fields.path,
   generation: ReadFolder.fields.generation,
 })
-export type ReadStoredPackage = typeof ReadStoredPackage.Type
+export type StoredPackage = typeof StoredPackage.Type
+
+export const StoredPackageSchemaErrors = {
+  session_limit: Schema.toStandardSchemaV1(Schema.Undefined),
+  unavailable: Schema.toStandardSchemaV1(Schema.Undefined),
+}
 
 const FolderReadResult = Schema.Struct({
   listings: Schema.Array(FolderListing),

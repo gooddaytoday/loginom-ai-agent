@@ -4,6 +4,7 @@ import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
 import type { watchPackageVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
+import { SelectedPackageDiagram } from "./package-schema/page"
 
 export default function Packages(props: {
   selected?: PackageSelection
@@ -17,6 +18,20 @@ export default function Packages(props: {
   const ui = ctx.ui
   const local = () => props.selected?.kind === "file" ? props.selected : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
+
+  const diagram = (entry: PackageSelection) => (
+    <SelectedPackageDiagram
+      entry={entry}
+      renderVariables={(nodeAction) => (
+        <PackageVariables
+          state={props.variables.state(entry)}
+          toggle={(open) => props.variables.toggle(entry, open)}
+          retry={() => props.variables.retry(entry)}
+          nodeAction={(usage) => nodeAction(usage.nodeId)}
+        />
+      )}
+    />
+  )
 
   return (
     <main class="h-full min-h-0 w-full overflow-auto">
@@ -33,16 +48,14 @@ export default function Packages(props: {
         <Switch fallback={<p class="text-text-weak">{ctx.t("packages.noSelection")}</p>}>
           <Match when={local()} keyed>
             {(entry) => (
-              <section class="rounded-lg border border-border-weak-base p-3">
+              <section class="rounded-xl border border-border-weak-base p-4">
                 <div class="flex flex-wrap items-center gap-2">
                   <h2 class="min-w-0 break-all">{entry.file.name}</h2>
                   <ui.Button onClick={() => props.upload(entry.file)}>{ctx.t("packages.copy")}</ui.Button>
                 </div>
-                <PackageVariables
-                  state={props.variables.state(entry)}
-                  toggle={(open) => props.variables.toggle(entry, open)}
-                  retry={() => props.variables.retry(entry)}
-                />
+                <div class="mt-4">
+                  {diagram(entry)}
+                </div>
               </section>
             )}
           </Match>
@@ -56,14 +69,9 @@ export default function Packages(props: {
                     <p class="text-12-regular text-text-weak">{entry.package.path}</p>
                   </div>
                 </div>
-                <div class="mt-4 grid min-h-40 place-items-center rounded-lg border border-dashed border-border-weak-base p-3 text-text-weak">
-                  {ctx.t("packages.diagram")}
+                <div class="mt-4">
+                  {diagram(entry)}
                 </div>
-                <PackageVariables
-                  state={props.variables.state(entry)}
-                  toggle={(open) => props.variables.toggle(entry, open)}
-                  retry={() => props.variables.retry(entry)}
-                />
               </section>
             )}
           </Match>

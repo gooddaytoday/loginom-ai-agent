@@ -5,7 +5,7 @@ import { createSignal, onCleanup, type Accessor } from "solid-js"
 import type { PackageSelection, RemotePackageSelection } from "./contract"
 import { initialVariables, transitionVariables, type VariablesSnapshot, type VariablesState } from "./machine"
 import { packageConnection, samePackageConnection } from "./package-rpc"
-import { loginomLocation, loginomServer } from "./server"
+import { profileDirectory, profileService } from "./profile-service"
 
 export function watchPackageSelection(
   ctx: Context,
@@ -15,7 +15,7 @@ export function watchPackageSelection(
 ) {
   const [confirmed, setConfirmed] = createSignal<RemotePackageSelection>()
   const lifetime = new AbortController()
-  const server = () => loginomServer(ctx)
+  const server = () => profileService(ctx)
   onCleanup(() => lifetime.abort())
 
   async function verify(entry: RemotePackageSelection, signal = lifetime.signal) {
@@ -85,7 +85,7 @@ export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof wat
   return watchVariables(guard.visible, async (entry, signal) => {
     if (entry.kind === "file") {
       if (entry.file.size > MAX_PACKAGE_BYTES) return null
-      const { extractPackageVariables } = await import("@loginom-ai-agent/loginom-host/package-docs/variables")
+      const { extractPackageVariables } = await import("@loginom-ai-agent/loginom-host/package-docs/extract-bytes")
       const bytes = new Uint8Array(await entry.file.arrayBuffer())
       signal.throwIfAborted()
 
@@ -96,14 +96,17 @@ export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof wat
     const server = ctx.servers.get(entry.connection.server)
 
     if (!server) return null
-    const location = await loginomLocation(server, signal)
+    const client = server.client
+    const directory = await profileDirectory(server, signal)
 
-    const { snapshot } = await server.client.rpc(packageVariablesRpc).stored(
+    if (!directory || ctx.servers.get(entry.connection.server)?.client !== client) return null
+
+    const { snapshot } = await client.rpc(packageVariablesRpc).stored(
       { path: entry.package.path, generation: entry.connection.generation },
-      { location, signal },
+      { location: { directory }, signal },
     )
 
-    return snapshot
+    return ctx.servers.get(entry.connection.server)?.client === client ? snapshot : null
   })
 }
 

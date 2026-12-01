@@ -710,6 +710,8 @@ export const dict = {
   "session.queue.alreadySent": "This message has already been sent",
   "session.queue.noLongerPending": "This message has already been sent or removed from the queue",
   "session.queue.undo": "Undo",
+  "session.queue.recoverRejected": "Restore rejected prompt",
+  "session.queue.noRejectedPrompt": "No rejected prompt to restore",
   "session.queue.undoShell": "Leave shell mode before undoing a queued prompt",
   "session.queue.reorder": "Reorder queued prompt",
   "session.queue.reverted": "Redo the revert before you reorder or edit queued prompts",
@@ -770,6 +772,7 @@ export const dict = {
   "session.new.worktree.creating": "Creating worktree",
   "session.new.starting": "Starting session",
   "session.new.timedOut": "The server took too long to respond. Send again to retry.",
+  "session.new.workspaceTimedOut": "Opening a new conversation took too long. Try again.",
   "session.new.workspace.runIn": "Run session in",
   "session.new.workspace.local": "Local repository",
   "session.new.workspace.existingLabel": "Worktree",
@@ -1074,7 +1077,7 @@ export const dict = {
   "settings.extensions.console.connect": "Connect {{name}} in Console",
   "settings.extensions.console.manage": "Manage {{name}} in Console",
   "project.settings.title": "Edit project",
-  "project.settings.autoAccept.description": "Approve this project's permission requests without asking",
+  "project.settings.autoAccept.description": "Approve this project's permission requests without asking. Terminal commands always require confirmation.",
   "project.settings.autoAccept.default.on": "Use default (On)",
   "project.settings.autoAccept.default.off": "Use default (Off)",
   "project.settings.autoAccept.on": "On",
@@ -1313,6 +1316,8 @@ export const dict = {
   "settings.models.disableAll": "Disable all models",
 
   "settings.permissions.tool.read.title": "Read",
+  "ui.permission.inputFile": "File",
+  "ui.permission.inputDestination": "Destination",
   "settings.permissions.tool.read.description": "Reading a file (matches the file path)",
   "settings.permissions.tool.edit.title": "Edit",
   "settings.permissions.tool.edit.description": "Modify files, including edits, writes, and patches",
@@ -1392,7 +1397,7 @@ export const dict = {
   "settings.workspaces.delete.blocked.linked":
     "Linked sessions will remain, but their working directory will no longer exist.",
   "settings.permissions.autoAccept.default.description":
-    "Approve permission requests without asking. Projects can override this in their settings.",
+    "Approve permission requests without asking. Projects can override this in their settings. Terminal commands always require confirmation.",
   "settings.workspaces.default.title": "Default environment",
   "settings.workspaces.default.description": "Choose where new sessions start",
   "settings.workspaces.default.lastUsed": "Last used per project",

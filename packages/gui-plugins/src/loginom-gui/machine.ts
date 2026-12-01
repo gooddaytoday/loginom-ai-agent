@@ -4,6 +4,7 @@ import {
   type Candidate,
   type CheckResult,
   type Issue,
+  type Recovery,
   type Status,
   type StatusResult,
   type Validation,
@@ -43,6 +44,89 @@ export function transitionVariables<Entry extends object>(
       return event.snapshot
         ? { kind: "ready", entry: state.entry, snapshot: event.snapshot }
         : { kind: "unavailable", entry: state.entry }
+  }
+}
+
+const conversationPageSize = 6
+
+type ProjectHistoryRequest = { type: "loading"; limit: number; requested: number }
+
+export type ProjectHistory =
+  | ProjectHistoryRequest
+  | { type: "ready"; limit: number; more: boolean }
+  | { type: "failed"; limit: number; requested: number }
+
+type ProjectHistoryEvent =
+  | { type: "open" | "toggle" | "more" }
+  | { type: "loaded"; request: ProjectHistoryRequest; more: boolean }
+  | { type: "failed"; request: ProjectHistoryRequest }
+
+export function projectHistoryView(state: ProjectHistory | undefined, known: number) {
+  const limit = state?.limit ?? 0
+
+  return {
+    limit,
+    request: state?.type === "loading" ? state : undefined,
+    more:
+      state?.type === "failed" ||
+      (state?.type === "ready" && state.more) ||
+      (state?.type === "loading" && state.requested > limit) ||
+      known > limit,
+  }
+}
+
+export function transitionProjectConversations(
+  state: ReadonlyMap<string, ProjectHistory>,
+  input: { id: string } & ProjectHistoryEvent,
+): ReadonlyMap<string, ProjectHistory> {
+  const previous = state.get(input.id)
+
+  if (input.type === "loaded" || input.type === "failed") {
+    if (previous !== input.request) return state
+    const { limit, requested } = input.request
+
+    return new Map(state).set(
+      input.id,
+      input.type === "loaded" ? { type: "ready", limit: requested, more: input.more } : { type: "failed", limit, requested },
+    )
+  }
+
+  if (input.type === "more") {
+    if (!previous || previous.type === "loading") return state
+    const requested = previous.type === "failed" ? previous.requested : previous.limit + conversationPageSize
+
+    return new Map(state).set(input.id, { type: "loading", limit: previous.limit, requested })
+  }
+
+  if (!previous)
+    return new Map(state).set(input.id, { type: "loading", limit: conversationPageSize, requested: conversationPageSize })
+
+  if (input.type === "open") return state
+
+  const next = new Map(state)
+  next.delete(input.id)
+
+  return next
+}
+
+export type ProjectForm =
+  | { type: "editing"; issue?: "failed" | "timedOut" }
+  | { type: "saving"; name: string }
+
+type ProjectFormEvent =
+  | { type: "failed" | "timedOut" }
+  | { type: "submit"; name: string }
+
+export function transitionProjectForm(state: ProjectForm, event: ProjectFormEvent): ProjectForm {
+  switch (state.type) {
+    case "editing":
+      if (event.type === "submit" && event.name.trim()) return { type: "saving", name: event.name.trim() }
+
+      return state
+    case "saving":
+      if (event.type === "failed" || event.type === "timedOut") return { type: "editing", issue: event.type }
+
+      return state
   }
 }
 
@@ -86,51 +170,65 @@ type Draft = { url: string; username: string; password: string; noPassword: bool
 
 type Form = { status: Status; draft: Draft }
 
+type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword"> & { kind: "save" }
+
+type Submitted = SavedIdentity | { kind: "recovery"; revision: number }
+
 type State = { attempt: number } & (
   | { type: "disposed" }
   | { type: "unavailable"; issue?: "secretServiceUnavailable" }
   | { type: "loading"; until: number; starting: boolean }
-  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut" })
+  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: Submitted })
   | (Form & { type: "checking"; submit: "check" | "save" })
   | (Form & { type: "verified"; validation: Validation })
-  | (Form & { type: "saving" })
-  | (Form & { type: "refreshing"; issue?: Issue; edited: boolean })
-  | (Form & { type: "applying"; until: number; edited: boolean })
+  | (Form & { type: "saving"; submitted: SavedIdentity })
+  | (Form & { type: "refreshing"; issue?: Issue; edited: boolean; background?: boolean; submitted?: Submitted })
+  | (Form & { type: "applying"; until: number; edited: boolean; submitted?: Submitted })
 )
 
 type Event =
   | { type: "target"; available: boolean; now: number }
   | { type: "disposed" }
-  | { type: "refresh"; now: number }
+  | { type: "refresh"; now: number; background?: boolean; preserveDraft?: boolean; retryProfile?: true }
+  | { type: "reset"; blank?: boolean }
   | { type: "acknowledge" }
+  | { type: "recover"; input: Recovery }
   | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
   | { type: "submit"; submit: "check" | "save"; now: number }
   | { type: "status"; attempt: number; result: StatusResult | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
+  | { type: "recovered"; attempt: number; result: StatusResult | undefined; now: number }
   | { type: "checked"; attempt: number; result: CheckResult }
 
 type Effect =
   | { type: "cancel" }
-  | { type: "status"; attempt: number; delay?: number; timeout?: number }
+  | { type: "status"; attempt: number; delay?: number; timeout?: number; retryProfile?: true }
   | { type: "acknowledge"; attempt: number; id: string }
+  | { type: "recover"; attempt: number; input: Recovery }
   | { type: "check"; attempt: number; input: Candidate }
   | { type: "save"; attempt: number; input: { revision: number; validationId: string } }
+  | { type: "activated"; status: Status }
 
 type Transition = { state: State; effects: Effect[] }
 
 const applicationWait = 15_000
 
-const startupWait = 180_000
+export const startupWait = 180_000
 
-const statusPollDelay = 1_000
+export const statusPollDelay = 1_000
 
 export const initial: State = { type: "unavailable", attempt: 0 }
 
 function form(status: Status): Form {
   return {
     status,
-    draft: { url: status.url, username: status.username, password: "", noPassword: !status.hasPassword },
+    draft: {
+      url: status.url,
+      username: status.username,
+      password: "",
+      noPassword: !status.hasPassword && !status.secretServiceKeyMissing,
+    },
   }
 }
 
@@ -178,31 +276,59 @@ export function transition(state: State, event: Event): Transition {
 
   function save(current: Form, validationId: string) {
     return {
-      state: { type: "saving", attempt, status: current.status, draft: current.draft },
+      state: {
+        type: "saving", attempt, status: current.status, draft: current.draft,
+        submitted: {
+          kind: "save",
+          revision: current.status.revision + 1,
+          url: new URL(current.draft.url.trim()).href,
+          username: current.draft.username.trim(),
+          hasPassword: !current.draft.noPassword,
+        },
+      },
       effects: [{ type: "save", attempt, input: { revision: current.status.revision, validationId } }],
     } satisfies Transition
+  }
+
+  function load(now: number, retryProfile?: true): Transition {
+    return {
+      state: { type: "loading", attempt, until: now + startupWait, starting: false },
+      effects: [{ type: "cancel" }, statusEffect(attempt, retryProfile)],
+    }
   }
 
   switch (event.type) {
     case "disposed":
       return { state: { type: "disposed", attempt }, effects: [{ type: "cancel" }] }
     case "target":
-      return event.available
-        ? {
-            state: { type: "loading", attempt, until: event.now + startupWait, starting: false },
-            effects: [{ type: "cancel" }, { type: "status", attempt }],
-          }
-        : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
+      return event.available ? load(event.now) : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
     case "refresh":
-      if (state.type === "unavailable") return transition(state, { type: "target", available: true, now: event.now })
+      if (state.type === "unavailable") return load(event.now, event.retryProfile)
 
       if (state.type !== "editing") return keep
 
-      return refresh(state, attempt)
+      return refresh(state, attempt, {
+        background: event.background,
+        edited: event.preserveDraft ?? false,
+        submitted: state.submitted,
+        issue: event.background && state.issue !== "restoreTimedOut" ? state.issue : undefined,
+      }, event.retryProfile)
+    case "reset": {
+      if (!("draft" in state) || state.type === "saving") return keep
+      const draft = event.blank ? { url: "", username: "", password: "", noPassword: false } : form(state.status).draft
+
+      if (state.type === "applying" || state.type === "refreshing")
+        return { state: { ...state, draft, edited: true, submitted: undefined }, effects: [] }
+
+      return {
+        state: { type: "editing", attempt, status: state.status, draft },
+        effects: state.type === "checking" ? [{ type: "cancel" }] : [],
+      }
+    }
+
     case "acknowledge": {
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
       const issue = state.issue === "restoreTimedOut" ? undefined : state.issue
-
 
       return {
         state: { ...state, type: "refreshing", attempt, issue, edited: false },
@@ -210,6 +336,22 @@ export function transition(state: State, event: Event): Transition {
       }
     }
 
+    case "recover":
+      if (state.type !== "editing" || !state.status.recoveryPending || state.status.revision !== event.input.revision ||
+        state.status.recoveryToken !== event.input.token)
+        return keep
+
+      return {
+        state: {
+          ...state,
+          type: "refreshing",
+          attempt,
+          edited: false,
+          issue: undefined,
+          submitted: state.submitted ?? { kind: "recovery", revision: event.input.revision },
+        },
+        effects: [{ type: "recover", attempt, input: event.input }],
+      }
     case "application":
       if (state.type !== "applying" && state.type !== "editing") return keep
 
@@ -219,7 +361,7 @@ export function transition(state: State, event: Event): Transition {
       return {
         state: {
           type: "applying", attempt, status: state.status, draft: state.draft,
-          until: event.now + applicationWait, edited: state.type === "editing" || state.edited,
+          until: event.now + applicationWait, edited: state.type === "editing" || state.edited, submitted: state.submitted,
         },
         effects: [{ type: "cancel" }, { type: "status", attempt, timeout: applicationWait }],
       }
@@ -234,13 +376,15 @@ export function transition(state: State, event: Event): Transition {
       if (state.type === "refreshing") return { state: { ...state, draft, edited: true }, effects: [] }
 
       return {
-        state: { type: "editing", attempt, draft, status: state.status },
+        state: { type: "editing", attempt, draft, status: state.status, submitted: state.type === "editing" ? state.submitted : undefined },
         effects: state.type === "checking" ? [{ type: "cancel" }] : [],
       }
     }
 
     case "submit": {
       if (state.type !== "editing" && state.type !== "verified") return keep
+
+      if (state.status.recoveryPending) return keep
 
       if (event.submit === "save" && state.type === "verified" && event.now < state.validation.expiresAt)
         return save(state, state.validation.validationId)
@@ -269,11 +413,14 @@ export function transition(state: State, event: Event): Transition {
       }
 
       return failed(state, event.result.issue)
+    case "recovered":
     case "saved":
     case "status": {
       if (event.attempt !== state.attempt) return keep
 
       if (event.type === "saved" && state.type !== "saving") return keep
+
+      if (event.type === "recovered" && state.type !== "refreshing") return keep
 
       if (
         event.type === "status" &&
@@ -304,12 +451,17 @@ export function transition(state: State, event: Event): Transition {
       }
 
       if (!result.ok) {
-        if (state.type === "saving" && result.issue === "saveFailed") return refresh(state, attempt, "saveFailed")
+        if (state.type === "saving" && result.issue === "saveFailed")
+          return refresh(state, attempt, { issue: "saveFailed", submitted: state.submitted })
 
         if (state.type === "loading") return { state: { type: "unavailable", attempt }, effects: [] }
 
         if (state.type === "applying")
           return pollApplication({ ...state, attempt }, event.now, result.issue)
+
+        if (state.type === "refreshing" && event.type === "recovered" &&
+          state.submitted?.kind === "recovery")
+          return failed({ ...state, submitted: undefined }, result.issue)
 
         if ("draft" in state)
           return failed(state, state.type === "refreshing" ? (state.issue ?? result.issue) : result.issue)
@@ -319,11 +471,22 @@ export function transition(state: State, event: Event): Transition {
 
       const status = result.value
 
+      const submitted =
+        "submitted" in state && state.submitted?.revision === status.revision ? state.submitted : undefined
+
+      const confirmed =
+        submitted && (submitted.kind === "recovery" || (
+          submitted.url === status.url &&
+          submitted.username === status.username &&
+          submitted.hasPassword === status.hasPassword
+        ))
+
       const recovered =
-        state.type === "refreshing" && state.issue === "saveFailed" && state.status.revision !== status.revision
+        state.type === "refreshing" && (confirmed || (submitted && (waiting(status) || status.recoveryPending)))
 
       const edited =
-        (state.type === "applying" && state.edited) || (state.type === "refreshing" && (state.edited || !recovered))
+        (state.type === "applying" && state.edited) ||
+        (state.type === "refreshing" && (state.edited || (!state.background && !recovered)))
 
       const draft = "draft" in state && edited ? state.draft : form(status).draft
 
@@ -339,12 +502,24 @@ export function transition(state: State, event: Event): Transition {
             ? state.until
             : event.now + (restoring(status) ? startupWait : applicationWait)
 
-        return pollApplication({ type: "applying", attempt, status, draft: pendingDraft, until, edited }, event.now)
+        if (state.type === "refreshing" && state.background && !waitingTasks(status))
+          return { state: { type: "editing", attempt, status, draft: pendingDraft, submitted }, effects: [] }
+
+        return pollApplication({ type: "applying", attempt, status, draft: pendingDraft, until, edited, submitted }, event.now)
       }
 
       const issue = state.type === "refreshing" && !recovered ? state.issue : undefined
 
-      return { state: { type: "editing", attempt, status, draft, issue }, effects: [] }
+      const activated = status.state === "ready" && !status.failed && !status.recoveryPending && confirmed
+      const pendingRecovery = status.recoveryPending && submitted?.kind === "save"
+
+      return {
+        state: {
+          type: "editing", attempt, status, draft, issue,
+          submitted: pendingRecovery ? submitted : undefined,
+        },
+        effects: activated ? [{ type: "activated", status }] : [],
+      }
     }
   }
 }
@@ -354,7 +529,7 @@ function pollApplication(state: Extract<State, { type: "applying" }>, now: numbe
   const timeout = until - now - statusPollDelay
 
   if (timeout <= 0)
-    return { state: { type: "editing", attempt, status, draft, issue: restoring(status) ? "restoreTimedOut" : issue }, effects: [] }
+    return { state: { type: "editing", attempt, status, draft, issue: restoring(status) ? "restoreTimedOut" : issue, submitted: state.submitted }, effects: [] }
 
   return { state, effects: [{ type: "status", attempt, delay: statusPollDelay, timeout }] }
 }
@@ -363,16 +538,29 @@ function waitingTasks(status: Status) {
   return status.application?.state === "pending" ? status.application.tasks : 0
 }
 
-function refresh(state: Form, attempt: number, issue?: Issue): Transition {
+function statusEffect(attempt: number, retryProfile?: true): Effect {
+  const effect: Effect = { type: "status", attempt }
+
+  if (retryProfile) effect.retryProfile = retryProfile
+
+  return effect
+}
+
+function refresh(
+  state: Form,
+  attempt: number,
+  options: Pick<Extract<State, { type: "refreshing" }>, "issue" | "submitted" | "background"> & { edited?: boolean },
+  retryProfile?: true,
+): Transition {
   return {
-    state: { type: "refreshing", attempt, status: state.status, draft: state.draft, issue, edited: false },
-    effects: [{ type: "status", attempt }],
+    state: { type: "refreshing", attempt, status: state.status, draft: state.draft, edited: false, ...options },
+    effects: [statusEffect(attempt, retryProfile)],
   }
 }
 
-function failed(state: Form & { attempt: number }, issue: Issue): Transition {
+function failed(state: Form & { attempt: number; submitted?: Submitted }, issue: Issue): Transition {
   return {
-    state: { type: "editing", attempt: state.attempt, draft: state.draft, status: state.status, issue },
+    state: { type: "editing", attempt: state.attempt, draft: state.draft, status: state.status, issue, submitted: state.submitted },
     effects: [],
   }
 }
@@ -382,15 +570,19 @@ function message(state: State) {
 
   if (state.type === "loading") return state.starting ? "serviceStarting" : "loading"
 
-  if (state.type === "refreshing") return "loading"
+  if (state.type === "refreshing" && !state.background) return "loading"
 
-  if (state.type === "unavailable") return "serviceUnavailable"
+  if (state.type === "unavailable") return state.issue ? undefined : "serviceUnavailable"
 
   if (state.type === "verified") return "verified"
 
   if (!("status" in state)) return
 
+  if (state.status.recoveryPending) return "recoveryPending"
+
   if (state.status.pendingOutcome) return state.status.pendingOutcome
+
+  if (state.status.secretServiceKeyMissing) return "secretServiceKeyMissing"
 
   if (state.status.failed) return "activationFailed"
 
@@ -410,7 +602,11 @@ export function view(state: State) {
 
   return {
     draft: form?.draft,
-    connected: form?.status.state === "ready" ? form.status : undefined,
+    status: form?.status,
+    awaitingActivation: "submitted" in state && !!state.submitted,
+    connected: form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
+      ? form.status
+      : undefined,
     message: message(state),
     pendingCleanupFailed: form?.status.pendingCleanupFailed,
     canAcknowledge: state.type === "editing" && !!state.status.pendingNotice,
@@ -428,6 +624,7 @@ export function view(state: State) {
       issue === "expired" ||
       issue === "saveFailed" ||
       issue === "acknowledgeFailed" ||
+      issue === "recoverFailed" ||
       issue === "knowledgeAuthFailed" ||
       issue === "checkFailed" ||
       issue === "logoutUnconfirmed"
@@ -442,6 +639,34 @@ export function view(state: State) {
     retry:
       state.type === "unavailable" ||
       (state.type === "editing" &&
-        (waiting(state.status) || issue === "unavailable" || issue === "changed" || issue === "saveFailed")),
+        (state.status.recoveryPending ||
+          state.status.secretServiceKeyMissing ||
+          waiting(state.status) ||
+          issue === "secretServiceUnavailable" ||
+          issue === "unavailable" ||
+          issue === "changed" ||
+          issue === "saveFailed")),
+  }
+}
+
+type PermissionState = {
+  readonly type: "ready" | "pending" | "failed" | "in_progress"
+  readonly locked: boolean
+}
+
+export const initialPermission: PermissionState = { type: "ready", locked: false }
+
+export function permissionTransition(
+  state: PermissionState,
+  event: "submit" | "failed" | "in_progress" | "not_grantable",
+): PermissionState {
+  switch (event) {
+    case "submit":
+      return state.type === "pending" ? state : { ...state, type: "pending" }
+    case "failed":
+    case "in_progress":
+      return { ...state, type: event }
+    case "not_grantable":
+      return { type: "ready", locked: true }
   }
 }

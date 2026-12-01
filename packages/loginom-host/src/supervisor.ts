@@ -25,7 +25,7 @@ export type Launch = {
   packageFolder?: string
   packageQuery?: string
   packageUpload?: UploadInput
-  packageDownload?: { path: string; maxBytes: number }
+  packagePath?: string
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -185,7 +185,7 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   const ready = runtime.ready
   if (
     input.packageFolder !== undefined
-      ? !((input.packageDownload ? "downloaded" : input.packageUpload ? "uploaded" : "listings") in ready)
+      ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
       : input.validation
         ? !("checked" in ready) || ready.checked !== true
         : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat

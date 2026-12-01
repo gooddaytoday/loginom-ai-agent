@@ -2,7 +2,7 @@ import { packageAccessRpc } from "@loginom-ai-agent/loginom-agent/package-access
 import { PackageSnapshot, packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { PackageAccess, PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
-import { ReadStoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { createKeyed, createLatest, Slot, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
@@ -13,6 +13,8 @@ import { Effect, Schema } from "effect"
 import { batch, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import type definition from "./index"
+import { PackageSchema } from "./package-schema/contract"
+import { locateSavedNode, type SessionRequest } from "./package-schema/machine"
 import { watchVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
 import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
@@ -248,7 +250,10 @@ function observe(session: MountedSession) {
   }
 }
 
-export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+export function registerPackageWindows(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  openStoredNode: (session: MountedSession, target: NonNullable<SessionRequest["storedNode"]>) => void,
+) {
   const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
   const ipc = ctx.use(LoginomWindow)
   createKeyed(
@@ -305,7 +310,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
 
           const stored = { path, generation: item.generation }
 
-          if (!Schema.is(ReadStoredPackage)(stored)) return
+          if (!Schema.is(StoredPackage)(stored)) return
 
           return {
             input: stored,
@@ -338,6 +343,25 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
 
         return snapshot
       })
+
+      const schema = createLatest(
+        () => {
+          const target = variableTarget()
+
+          if (!target) return
+          const state = variables.state(target)
+
+          if (state.kind === "ready" && state.snapshot.usages.some((usage) => usage.scope === "package")) return target
+        },
+        async (target, signal) => {
+          const { snapshot } = await target.client.rpc(PackageSchema).storedSchema(target.input, {
+            location: target.location,
+            signal: AbortSignal.any([signal, target.signal, AbortSignal.timeout(145_000)]),
+          })
+
+          return { snapshot, target: () => target }
+        },
+      )
 
       const saved = () => {
         const value = snapshot()
@@ -413,6 +437,16 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                   state={variables.state(target)}
                   toggle={(open) => variables.toggle(target, open)}
                   retry={() => variables.retry(target)}
+                  nodeAction={(usage) => {
+                    const diagram = schema.latest
+
+                    if (schema.loading || schema.error || diagram?.target() !== target || !diagram.snapshot ||
+                      !locateSavedNode(diagram.snapshot, usage.nodeId)) return
+
+                    return () => {
+                      if (variableTarget() === target) openStoredNode(input.session, { package: target.input, guid: usage.nodeId })
+                    }
+                  }}
                 />
               </div>
             )}

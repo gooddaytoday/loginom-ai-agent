@@ -12,15 +12,17 @@ import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
-import { decodeFolderListings, packageConnectionError, type ReadFolder, type ReadStoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
-import { decodeStoredPackage, type UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
+import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
 
@@ -34,6 +36,7 @@ export type Connection = {
 type Started = {
   readonly directory: string
   readonly network?: NetworkMode.Mode
+  readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
@@ -69,6 +72,7 @@ const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExce
  */
 export async function start(input: {
   data: string
+  networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
@@ -96,6 +100,7 @@ export async function start(input: {
   const current: Started = {
     directory,
     network: input.network,
+    networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
@@ -206,6 +211,8 @@ export async function checkStepState(input: typeof StepCheckRequest.Type): Promi
     .catch(() => ({ state: "unavailable", retryAvailable: false }))
 }
 
+export const networkSettings = () => state.current?.networkSettings
+
 export const connectionSettings = {
   request,
   startup() {
@@ -226,15 +233,15 @@ export const connectionSettings = {
   },
 }
 
-async function connectionView(signal?: AbortSignal) {
-  const view = Option.getOrUndefined(decodeView(await request("connection.status", {}, undefined, signal)))
+async function connectionView() {
+  const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
   if (!view) throw new Error("LOGINOM_REPLY_INVALID")
   return view
 }
 
 export const packageFolders = {
-  async generation(signal?: AbortSignal) {
-    const view = await connectionView(signal)
+  async generation() {
+    const view = await connectionView()
     const reason = packageConnectionError(view)
     if (reason) throw Error(reason)
     return view.generation
@@ -255,18 +262,26 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-export async function assertPackageGeneration(expected: number, signal: AbortSignal) {
+async function storedPackage(method: "packages.schema" | "packages.variables", input: StoredPackage, signal: AbortSignal) {
   signal.throwIfAborted()
-  const generation = await packageFolders.generation(signal)
+  const view = await connectionView()
+  if (view.generation !== input.generation) return null
+  if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  const snapshot = await request(method, input, 145_000, signal)
   signal.throwIfAborted()
-  if (generation !== expected) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+  const after = await connectionView()
+  signal.throwIfAborted()
+  if (after.generation !== input.generation) return null
+  if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  return snapshot
 }
 
-export async function readStoredPackage(input: ReadStoredPackage, signal: AbortSignal) {
-  await assertPackageGeneration(input.generation, signal)
-  const reply = await request("packages.download", input, 145_000, signal)
-  signal.throwIfAborted()
-  return decodeStoredPackage(reply)
+export function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
+  return storedPackage("packages.schema", input, signal)
+}
+
+export function storedPackageVariables(input: StoredPackage, signal: AbortSignal) {
+  return storedPackage("packages.variables", input, signal)
 }
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink } from "node:fs/promises"
 import { MessageChannel } from "node:worker_threads"
 import { Schema } from "effect"
@@ -7,7 +8,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
 import { createLoginomHost } from "../src/host"
@@ -167,9 +168,25 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           get workspaceReady() { return JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).prepared === true; }
         } };
       }`,
-    "runtime/client/lib/artifacts.mjs": `const artifacts=await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)});
-       export const admitStartupArtifacts=artifacts.admitStartupArtifacts;
-       export const artifactFailure=artifacts.artifactFailure ?? (()=>null);`,
+    "runtime/client/lib/artifacts.mjs": `
+      import { lstatSync, promises } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      // Root can open mode-000 files. Inject the OS error only for those files in this fixture.
+      if (process.geteuid?.() === 0) {
+        const open = promises.open;
+        promises.open = async (path, ...args) => {
+          if (typeof path === 'string' && path.startsWith(${JSON.stringify(directory + sep)})) {
+            const info = lstatSync(path, { throwIfNoEntry: false });
+            if (info?.isFile() && (info.mode & 0o777) === 0)
+              throw Object.assign(new Error('fixture open denied'), { code: 'EACCES' });
+          }
+          return open(path, ...args);
+        };
+        syncBuiltinESMExports();
+      }
+      const artifacts = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)});
+      export const admitStartupArtifacts = artifacts.admitStartupArtifacts;
+      export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
       import { existsSync, readFileSync } from 'node:fs';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
@@ -220,12 +237,16 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
           step: { outcome: 'not_applied', retryAvailable: true, persistence: 'step_unsaved', save: null },
         },
-        prepareLocalPackage: async (args, pair, { signal }) => {
+        prepareLocalPackage: async (args, pair, { signal, onUploadVerified }) => {
           signal.throwIfAborted();
+          const proof = { status: 'SUCCEEDED', upload_operation_id: 'package:upload',
+            destination: '/user/demo.lgp', upload_completion_verified: true, cleanup_complete: true };
+          onUploadVerified?.(proof);
           session.metadata.workspacePreparation = { state: {
             status: 'READY', document_id: 'new-document', workflow_ref: { workflow_id: 'new-workflow' }
           } };
-          return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }] };
+          return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }],
+            structuredContent: { local_package_upload: proof } };
         },
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
@@ -238,6 +259,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
+          if (input.name === 'dock_artifact_delivery_status') return input.arguments.reply;
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
@@ -360,20 +382,84 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
     expect(await runtime.request("packageSchema")).toEqual(snapshot)
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
+    const sourcePath = join(directory, "sales_2025.csv")
+    const csv = "amount\n42\n"
+    await Bun.write(sourcePath, csv)
+    const admitted = await runtime.request("admit", {
+      userMessage: "msg_upload",
+      files: [{
+        sourcePath, name: "sales_2025.csv", originalName: "sales#2025.csv", bytes: Buffer.byteLength(csv),
+        sha256: createHash("sha256").update(csv).digest("hex"),
+        upload: { directory: "/user", overwrite: "reject" },
+      }],
+    }) as { artifact_id: string; upload: { grant_id: string } }[]
+    const [{ artifact_id: artifactId, upload: { grant_id: grantId } }] = admitted
+    await expect(runtime.request("artifactUploadTarget", { artifactId, grantId })).resolves.toEqual({
+      name: "sales#2025.csv", destination: "/user/sales_2025.csv",
+    })
+    await expect(runtime.request("artifactUploadTarget", { artifactId, grantId: `typo-${grantId}` })).rejects.toMatchObject({
+      message: "LOGINOM_UPLOAD_GRANT_NOT_FOUND",
+      details: { reason: expect.stringContaining("dock_action_describe") },
+    })
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
-    expect(await runtime.request("call", {
-      name: "dock_prepare", arguments: args, packageArtifact, writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
-    })).toEqual({
+    const uploadProgress: unknown[] = []
+    const packageResult = await runtime.request("call", {
+      name: "dock_prepare", arguments: args, packageArtifact, stepProgress: true,
+      writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
+    }, undefined, (progress) => uploadProgress.push(progress))
+    const [verified] = uploadProgress.flatMap((progress) =>
+      progress && typeof progress === "object" && "upload" in progress ? [progress.upload] : [],
+    )
+    expect(verified).toMatchObject({
+      operationId: "package:upload", name: "demo.lgp", folder: "/user", destination: "/user/demo.lgp",
+      runtimeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    })
+    expect(packageResult).toEqual({
       result: {
         content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }],
-        _meta: { loginomFields: { package_schema: {
+        structuredContent: { local_package_upload: {
+          status: "SUCCEEDED", upload_operation_id: "package:upload", destination: "/user/demo.lgp",
+          upload_completion_verified: true, cleanup_complete: true,
+        } },
+        _meta: { loginomFields: { upload: verified, package_schema: {
           source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
         } } },
       },
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",
+    })
+    const transfer = {
+      operation_id: "delivery",
+      status: "SUCCEEDED",
+      output: {
+        status: "SUCCEEDED",
+        upload_operation_id: "delivery:upload",
+        destination: "/user/sales.tsv",
+        upload_completion_verified: true,
+        cleanup_complete: true,
+      },
+    }
+    const statusArgs = (state: string) => ({
+      name: "dock_artifact_delivery_status",
+      arguments: { reply: { content: [], structuredContent: { ...transfer, state } } },
+    })
+    expect(await runtime.request("call", statusArgs("running"))).toEqual({
+      result: statusArgs("running").arguments.reply,
+      recoveryPending: false,
+      activeWork: false,
+    })
+    expect(await runtime.request("call", statusArgs("settled"))).toEqual({
+      result: {
+        ...statusArgs("settled").arguments.reply,
+        _meta: { loginomFields: { upload: {
+          operationId: "delivery:upload", name: "sales.tsv", folder: "/user", destination: "/user/sales.tsv",
+          runtimeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        } } },
+      },
+      recoveryPending: false,
+      activeWork: false,
     })
     const savedPath = "/account/saved.lgp"
     const savedFileRead = {
@@ -456,6 +542,39 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       },
     })
     expect(updates).toEqual([{ busy: { ...busy, active: true } }, { busy }])
+    const nativeMessage = "ODBC: PWD=sample phrase with spaces;UID=reader"
+    const failure = {
+      ...receipt,
+      operation_id: "native-failure",
+      status: "FAILED",
+      error: {
+        code: "NODE_EXECUTION_FAILED",
+        message: nativeMessage,
+        native: { source: "native_group_error_details", message: nativeMessage },
+      },
+    }
+    const terminal = await runtime.request("call", {
+      name: "dock_node_apply",
+      arguments: { content, structuredContent: failure },
+      scanReceipt: {},
+    })
+    expect(terminal).toMatchObject({
+      result: {
+        _meta: {
+          loginom: { operationId: "native-failure", status: "FAILED" },
+          loginomFields: {
+            busy: { ...busy, operationId: "native-failure" },
+            error: {
+              code: "NODE_EXECUTION_FAILED",
+              source: "loginom",
+              attribution: "after_launch",
+              message: "ODBC: [redacted];UID=reader",
+            },
+          },
+        },
+      },
+    })
+    expect(terminal).not.toMatchObject({ result: { _meta: { loginom: { error: expect.any(Object) } } } })
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
       arguments: { content, structuredContent: { ...receipt, operation_id: "projection-error", projectionError: true } },

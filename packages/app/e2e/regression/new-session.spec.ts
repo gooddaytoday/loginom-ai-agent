@@ -3,6 +3,7 @@ import type { OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@open
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { draftHref, expectPath, holdRoute, NO_PROVIDER, project, provider, seed, sessionHref, T0 } from "../utils/app"
 import { openWithDirection } from "../utils/direction"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import {
   mockWorkspace,
@@ -546,7 +547,6 @@ test("the dialog chooses the base branch for a new worktree", async ({ page }) =
   const screen = page.locator('[data-component="new-session"]')
   const dialog = page.getByRole("dialog")
   const search = dialog.getByRole("combobox", { name: "Search branches", exact: true })
-  const options = dialog.getByRole("option")
 
   await expect(newSessionBranch(page)).toHaveText("timeline-quotes")
   await expect(page.locator('[data-slot="new-session-location-path"]')).toHaveText(view.directory)
@@ -859,7 +859,7 @@ test("a pending worktree session keeps Session as its mobile title until the gen
 })
 
 test("the title and message stay stable through worktree creation", async ({ page }) => {
-  const mock = await openWorktreeDraft(page, pendingDraft)
+  const mock = await openWorktreeDraft(page, { ...pendingDraft, onRpc: idleLoginomHeaderRpc })
   const pending = await submitPending(page, mock)
   await draftFollowUp(page)
   await editor(page).press("ControlOrMeta+Home")

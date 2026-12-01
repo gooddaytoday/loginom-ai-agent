@@ -1,4 +1,4 @@
-import { ReadStoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { Schema } from "effect"
 import { LoginomPackageVariables } from "./loginom-metadata"
 
@@ -38,7 +38,7 @@ export const packageVariablesRpc = {
       },
     },
     stored: {
-      input: Schema.toStandardSchemaV1(ReadStoredPackage),
+      input: Schema.toStandardSchemaV1(StoredPackage),
       output: Schema.toStandardSchemaV1(Schema.Struct({ snapshot: PackageVariablesSnapshot })),
       errors: { unreadable_package: empty },
     },

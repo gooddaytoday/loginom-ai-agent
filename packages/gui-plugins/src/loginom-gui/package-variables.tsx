@@ -6,6 +6,8 @@ import type { VariablesSnapshot, VariablesState } from "./machine"
 
 type Usage = VariablesSnapshot["usages"][number]
 
+type NodeAction = (usage: Usage) => (() => void) | undefined
+
 type VariableLabel = keyof typeof dict
 
 const columns = ["variables.name", "variables.type", "variables.value", "variables.usedIn"] as const
@@ -16,7 +18,7 @@ export function PackageVariables(props: {
   state: VariablesState
   toggle: (open: boolean) => void
   retry: () => void
-  nodeHref?: (usage: Usage) => string | undefined
+  nodeAction: NodeAction
 }) {
   const ctx = usePlugin<typeof definition>()
   const ready = () => props.state.kind === "ready" ? props.state.snapshot : undefined
@@ -41,7 +43,7 @@ export function PackageVariables(props: {
               <ctx.ui.Button class="w-fit" onClick={props.retry}>{ctx.t("packages.retry")}</ctx.ui.Button>
             </Match>
             <Match when={ready()}>
-              {(snapshot) => <VariablesTable snapshot={snapshot()} nodeHref={props.nodeHref} />}
+              {(snapshot) => <VariablesTable snapshot={snapshot()} nodeAction={props.nodeAction} />}
             </Match>
           </Switch>
         </div>
@@ -50,7 +52,7 @@ export function PackageVariables(props: {
   )
 }
 
-function VariablesTable(props: { snapshot: VariablesSnapshot; nodeHref?: (usage: Usage) => string | undefined }) {
+function VariablesTable(props: { snapshot: VariablesSnapshot; nodeAction: NodeAction }) {
   const ctx = usePlugin<typeof definition>()
 
   const typeLabels = new Map<string, VariableLabel>([
@@ -142,11 +144,11 @@ function VariablesTable(props: { snapshot: VariablesSnapshot; nodeHref?: (usage:
 
                       return (
                         <div>
-                          <Show when={props.nodeHref?.(usage)} fallback={label()}>
-                            {(href) => (
-                              <a class="underline" href={href()}>
+                          <Show when={props.nodeAction(usage)} fallback={label()} keyed>
+                            {(action) => (
+                              <button type="button" class="cursor-pointer text-start underline" onClick={action}>
                                 {label()}
-                              </a>
+                              </button>
                             )}
                           </Show>
                         </div>

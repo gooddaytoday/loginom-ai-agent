@@ -1,6 +1,7 @@
 import type {
   FileDiffInfo,
   SessionInfo,
+  SessionMessageInfo,
   SessionStatus,
   ShellOutputInput,
   ShellOutputOutput,
@@ -82,6 +83,7 @@ export type ToolRenderers = {
     stopped?: boolean,
   ): ToolRenderContribution | undefined
   separate(): ToolSeparation | undefined
+  project?(messages: SessionMessageInfo[]): SessionMessageInfo[]
 }
 
 export const {

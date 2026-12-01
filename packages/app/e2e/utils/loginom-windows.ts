@@ -2,6 +2,8 @@ import type { Page } from "@playwright/test"
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { Predicate } from "effect"
 import { pageMessagesFrom, seed, SERVER, sessionHref, T0 } from "./app"
+import { packageNodeGuids, savedPackageFixture } from "./loginom-schema"
+import type { MockServerConfig } from "./mock-server"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
 const path = "/common/demo/Продажи.lgp"
@@ -23,10 +25,28 @@ const otherWindow = {
   state: "minimized",
 }
 
+export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ rpcID, method }) => {
+  if (rpcID === "loginom.package-state" && method === "snapshot")
+    return {
+      output: {
+        open: false,
+        path: null,
+        modified: null,
+        modifiedDetectedAt: null,
+        lastSave: null,
+        staleForSeconds: null,
+      },
+    }
+
+  if (rpcID === "loginom.work" && method === "busy") return { output: { busy: null } }
+
+  if (rpcID === "loginom.windows" && method === "list") return { output: [] }
+}
+
 export async function openLoginomWindowFixture(
   page: Page,
   messageCount = 1,
-  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number } = {},
+  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number; savedSchema?: boolean } = {},
 ) {
   let open = true
   let modified: boolean | null = true
@@ -151,14 +171,29 @@ export async function openLoginomWindowFixture(
                 name: "Период",
                 module: "Unit1",
                 branch: [],
-                nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125e",
+                nodeId: packageNodeGuids.filter,
                 nodeLabel: "Фильтр продаж",
                 parameter: "Filter.Expression",
-              }],
+              }, ...(options.savedSchema ? [{
+                kind: "binding",
+                scope: "package",
+                name: "Период",
+                module: "Unit1",
+                branch: ["Контроль качества"],
+                nodeId: packageNodeGuids.nested,
+                nodeLabel: "Внутренняя проверка",
+                parameter: "Filter.Expression",
+              }] : [])],
             },
           },
         }
       }
+
+      if (
+        rpcID === "loginom.package" && method === "storedSchema" && directory === fixture.directory &&
+        Predicate.hasProperty(body, "input") && Predicate.hasProperty(body.input, "path") &&
+        Predicate.hasProperty(body.input, "generation") && body.input.path === path && body.input.generation === 7
+      ) return { output: { snapshot: options.savedSchema ? savedPackageFixture : null } }
 
       if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
     },

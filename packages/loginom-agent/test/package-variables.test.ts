@@ -7,6 +7,9 @@ import { decodeLoginomMetadata } from "../src/loginom-metadata"
 import { packageVariablesHandler } from "../src/package-variables"
 import { packageVariablesRpc } from "../src/package-variables-contract"
 
+// @ts-expect-error The saved-package reader must not expose browser globals to the Node program.
+export type BrowserDocument = typeof document
+
 const fixture = new URL("../../../evals/tasks/node-evals/crosstable-local-variable-bindings/reference.lgp", import.meta.url)
 
 test("variables RPC reads a saved file only in the conversation's location and honors read denials", async () => {

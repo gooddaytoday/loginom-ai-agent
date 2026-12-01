@@ -9,6 +9,7 @@ import { WorkspaceID } from "@opencode/schema/workspace-id"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
+import { savedPackageSchema } from "../../loginom-host/src/package-schema"
 import { LanguageModel, LLMClient } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
@@ -35,6 +36,9 @@ test("loginom.package.schema reads the requested source and confines it to the c
     await copyFile(fixture, path)
     const host = scriptedHost()
     const requests: unknown[] = []
+    const storedRequests: unknown[] = []
+    const stored = await savedPackageSchema("Archive.lgp", await readFile(fixture))
+    let generation = 1
     const seen = {
       source: "window",
       observed_at: "2026-11-27T00:00:00.000Z",
@@ -71,6 +75,13 @@ test("loginom.package.schema reads the requested source and confines it to the c
             connect: async () => ({
               ...(await host.connect()),
               request: async (method, input) => {
+                if (method === "connection.status") return { generation, state: "ready", url: "https://loginom.test" }
+                if (method === "packages.schema") {
+                  storedRequests.push(input)
+                  if (storedRequests.length === 1) throw Error("LOGINOM_SESSION_LIMIT")
+                  if (storedRequests.length === 3) generation++
+                  return stored
+                }
                 expect(method).toBe("package.schema")
                 requests.push(input)
                 return seen
@@ -146,20 +157,22 @@ test("loginom.package.schema reads the requested source and confines it to the c
       const handler = Context.get(context, HttpRouter.HttpRouter)
         .asHttpEffect()
         .pipe(HttpEffect.toWebHandlerWith(context))
-      const call = (directory: string, source?: "window" | "saved", sessionID = session.id) =>
+      const rpc = (directory: string, method: "schema" | "storedSchema", input: object) =>
         Effect.promise(async () => {
           const response = await handler(
             new Request(
-              `http://opencode.local/api/rpc/loginom.package/schema?location[directory]=${encodeURIComponent(directory)}`,
+              `http://opencode.local/api/rpc/loginom.package/${method}?location[directory]=${encodeURIComponent(directory)}`,
               {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ input: { sessionID, source } }),
+                body: JSON.stringify({ input }),
               },
             ),
           )
           return { status: response.status, body: await response.json() }
         })
+      const call = (directory: string, source?: "window" | "saved", sessionID = session.id) =>
+        rpc(directory, "schema", { sessionID, source })
 
       expect(yield* call(other, "window")).toEqual({ status: 200, body: { output: { snapshot: null } } })
       expect(yield* call(project, "window", otherWorkspace.id)).toEqual({
@@ -228,6 +241,17 @@ test("loginom.package.schema reads the requested source and confines it to the c
       yield* Effect.promise(() => writeFile(path, Buffer.concat([original, Buffer.of(0)])))
       expect(yield* call(project, "saved")).toEqual({ status: 200, body: { output: { snapshot: null } } })
       expect(requests).toEqual([{ sessionID: session.id }])
+      const selected = { path: "/user/Archive.lgp", generation: 1 }
+      const readStored = (input: typeof selected) => rpc(project, "storedSchema", input)
+      expect(yield* readStored({ ...selected, path: "/user/../Archive.lgp" })).toEqual(unavailable)
+      expect(yield* readStored({ ...selected, generation: 2 })).toEqual(unavailable)
+      expect(storedRequests).toEqual([])
+      expect(yield* readStored(selected)).toMatchObject({
+        status: 400, body: { _tag: "RpcError", type: "session_limit" },
+      })
+      expect(yield* readStored(selected)).toEqual({ status: 200, body: { output: { snapshot: stored } } })
+      expect(yield* readStored(selected)).toEqual(unavailable)
+      expect(storedRequests).toEqual([selected, selected, selected])
     })
     await Effect.runPromise(run.pipe(Effect.scoped))
   } finally {
