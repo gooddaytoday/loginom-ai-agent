@@ -35,11 +35,10 @@ import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInv
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
 import { createPackageStateReader } from './package-state.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
-import {compareSavedPackageGraph,makeSavedPackageGraphCode,parseSavedPackageBytes,savedGraphMessage,savedGraphMetadata} from './saved-package-graph.mjs';
+import {makeSavedPackageSnapshotCode,parseSavedPackageBytes} from './saved-package-snapshot.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createStepRetry} from './step-retry.mjs';
-import {withLoginomMetadata} from './loginom-feed-metadata.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
 // Keep the runtime receipt byte-for-byte meaningful to reconciliation/journal
@@ -919,7 +918,6 @@ export async function createBridge(config, session, { browserTransport: managedB
               instruction:'Save rebound the saved package. Issued document/workflow/node identities remain valid; this is their current tab and navigation.'})});
             if(workspaceBindingAdvice)reply.content.push({type:'text',text:JSON.stringify(workspaceBindingAdvice)});
             if(savedOutcome.status==='SUCCEEDED'&&['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key)&&savedOutcome.output?.package_ref?.path){
-              let savedState;
               // Save As can reopen a package that Loginom immediately marks
               // modified. Report this while the model can still checkpoint it,
               // rather than discovering it only during isolated shutdown.
@@ -930,7 +928,6 @@ export async function createBridge(config, session, { browserTransport: managedB
                   loginomUrl:config.loginomUrl,loginomBuild:session.metadata.targetIdentity.loginom_build};
                 const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code:makeSavedPackageStateCode(options)}},undefined,{timeout:15000});
                 const state=parseSavedPackageState(response,options),advice=savedPackageStateAdvice(state,savedOutcome);
-                savedState=state;
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state,advice});
                 reply.content.push({type:'text',text:JSON.stringify(advice)});
               }catch{
@@ -943,32 +940,6 @@ export async function createBridge(config, session, { browserTransport: managedB
                   instruction:'The save receipt remains valid, but the current open package dirty state could not be verified. Do not claim that session cleanup is confirmed.',
                   ...(recovery.enabled?{next_step:{tool:'dock_browser_recovery',arguments:{action:'start',operation_id:savedOutcome.operation_id},
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
-              }
-              if(admission?.confirmed && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
-                if(!admission.savedGraph) {
-                  const prepared=session.metadata.workspacePreparation?.state;
-                  const identity={save_operation_id:savedOutcome.operation_id,package_path:admission.path};
-                  try {
-                    const before=savedOutcome.trace?.findLast(entry=>entry.event==='save_graph_before_write')?.graph;
-                    if(!before||!savedState||workspaceBindingAdvice||prepared?.document_id!==admission.document_id
-                      ||savedOutcome.cleanup_complete!==true) throw Error('Saved graph binding unavailable');
-                    if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
-                    const workflow=normalizedWorkspace?.workflow_ref??prepared.workflow_ref;
-                    const intent=actionRuntime.saveNodeIntent(prepared.document_id,workflow.workflow_id);
-                    const code=makeSavedPackageGraphCode({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
-                      path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,account:savedState.account});
-                    const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:15000});
-                    const graph=await compareSavedPackageGraph({bytes:parseSavedPackageBytes(response),before,...intent});
-                    admission.savedGraph={...identity,status:'compared',...graph,
-                      rename_attribution:savedState.modified?'unconfirmed':'observed_during_save'};
-                  } catch {
-                    admission.savedGraph={...identity,status:'unavailable'};
-                  }
-                }
-                const annotated=withLoginomMetadata(reply,{operationId:savedOutcome.operation_id,state:'settled',
-                  savedPackageGraph:savedGraphMetadata(admission.savedGraph)});
-                if(annotated!==reply)reply._meta=annotated._meta;
-                reply.content.push({type:'text',text:savedGraphMessage(admission.savedGraph)});
               }
             }
             try {
@@ -1070,37 +1041,42 @@ export async function createBridge(config, session, { browserTransport: managedB
       return presentDeliveredNode(delivered,request.params.name);
     });
     return { server, catalog,
-      async graphSnapshot(signal,{details=false}={}) {
+      async graphSnapshot(signal) {
+        const prepared=session.metadata.workspacePreparation?.state;
+        if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
+          ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||recovery.unsettled()||clipboardUncertain)
+          return null;
+        const state=await observeStep(prepared,signal,true);
+        const graph=state?.graph;
+        if(state?.status!=='READY'||graph?.complete!==true||graph.interaction_ready!==true||!graph.native_links)
+          return null;
+        return redactor.redact({
+          name:state.package_ref.name, navigation_path:state.workflow_ref.navigation_path.slice(3).map(crumb=>crumb.label),
+          document:graph.document_id,workflow:graph.workflow_ref.workflow_id,
+          nodes:graph.nodes.map(({ref,type,label,position,boundary_role})=>({
+            guid:ref.node_id,type,label,position:boundary_role==='output'?{x:0,y:0}:position,
+          })),
+          links:graph.native_links,
+        });
+      },
+      async schemaSnapshot(signal) {
         const prepared=session.metadata.workspacePreparation?.state;
         if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
           ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||actionRuntime?.hasActiveWork()
           ||recovery.unsettled()||clipboardUncertain||heldLeases.size>0)
           return null;
-        if (!details) {
-          const state=await observeStep(prepared,signal,true);
-          const graph=state?.graph;
-          if(state?.status!=='READY'||graph?.complete!==true||graph.interaction_ready!==true||!graph.native_links)
-            return null;
-          return redactor.redact({
-            name:state.package_ref.name, navigation_path:state.workflow_ref.navigation_path.slice(3).map(crumb=>crumb.label),
-            document:graph.document_id,workflow:graph.workflow_ref.workflow_id,
-            nodes:graph.nodes.map(({ref,type,label,position,boundary_role})=>({
-              guid:ref.node_id,type,label,position:boundary_role==='output'?{x:0,y:0}:position,
-            })),
-            links:graph.native_links,
-          });
-        }
         const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
           sessionId:session.metadata.sessionId,workflowRef:{...prepared.workflow_ref,document_id:prepared.document_id},
-          readGraph,types:NODE_TYPES,snapshotOnly:true,snapshotDetails:details});
+          readGraph,types:NODE_TYPES,snapshotDetails:true});
         const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{
           code:config.storageDirectories?withStorageIdentity(code,session.metadata.storageBinding):code,
         }},undefined,{timeout:3000,signal});
         const snapshot=parseCapabilityResult(response,{redactor}).output?.snapshot;
-        return snapshot?redactor.redact(snapshot):null;
+        // The product already displays the package name ahead of branch breadcrumbs.
+        return snapshot ? redactor.redact({...snapshot,navigation_path:snapshot.navigation_path.slice(3)}) : null;
       },
       async packageSchema(context, target, signal) {
-        const window = await this.graphSnapshot(signal, {details:true}).catch(() => null);
+        const window = await this.schemaSnapshot(signal).catch(() => null);
         if (!target || window?.document === target.document_id && window.workflow === target.workflow_id) return window;
         const preparation = session.metadata.workspacePreparation;
         const prepared = preparation?.state;
@@ -1118,7 +1094,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (current.modified !== false) return window;
           signal.throwIfAborted();
           requireStorageDestination(path, config.storageDirectories, 'packages');
-          const code = makeSavedPackageGraphCode({
+          const code = makeSavedPackageSnapshotCode({
             origin: new URL(config.loginomUrl).origin, build: session.metadata.targetIdentity.loginom_build,
             path, documentId: prepared.document_id,
             sessionId: session.metadata.sessionId, account: prepared.loginom_account,

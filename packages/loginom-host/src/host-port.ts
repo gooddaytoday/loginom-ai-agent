@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto"
-import { chatId, type createLoginomHost } from "./host"
+import { createHash, randomUUID } from "node:crypto"
+import type { createLoginomHost } from "./host"
 import type { InputFile } from "./inputs"
 import type { FileReference } from "./file-reference"
 import { hostException, hostFailure, uncertainCall } from "./errors"
@@ -68,6 +68,10 @@ export type HostPort = {
   on(event: "message", listener: (event: { data: unknown }) => void): void
   on(event: "close", listener: () => void): void
   start(): void
+}
+
+export function chatId(session: string) {
+  return createHash("sha256").update(session).digest("hex")
 }
 
 export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<typeof createLoginomHost>>) {
@@ -202,7 +206,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     if (data.method === "busy") {
       try {
         const { session } = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString }))(input)
-        const chat = chatId(session)
+        const chat = createHash("sha256").update(session).digest("hex")
         const generation = [...runs.values()].find((run) => run.chat === chat)?.lease?.generation
           ?? service.recoveries.get(chat)?.generation ?? (await service.api.status()).generation
         reply({ id: data.id, result: await service.busySnapshot(generation, chat) })
@@ -214,7 +218,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     if (data.method === "checkStepState") {
       try {
         const check = Schema.decodeUnknownSync(StepCheckRequest)(input)
-        const chat = chatId(check.sessionID)
+        const chat = createHash("sha256").update(check.sessionID).digest("hex")
         if ([...runs.values()].some((run) => run.chat === chat && run.dispatching)) {
           reply({ id: data.id, result: { state: "busy", retryAvailable: false } })
           return

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { lstat, realpath } from "node:fs/promises"
 import { basename } from "node:path"
 import { maxPackageBytes, PackageWorkflow, savedPackageSchema } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Plugin } from "@opencode/plugin"
@@ -46,7 +47,11 @@ const Request = Schema.Struct({
   target: Schema.optionalKey(PackageWorkflow),
   source: Schema.optionalKey(Schema.Literals(["window", "saved"])),
 })
-const SavedRef = Schema.Struct({ path: Schema.NonEmptyString, sha256: Schema.NonEmptyString })
+const SavedRef = Schema.Struct({
+  path: Schema.NonEmptyString,
+  sourcePath: Schema.optionalKey(Schema.NonEmptyString),
+  sha256: Schema.NonEmptyString,
+})
 const decodeSavedRef = Schema.decodeUnknownOption(SavedRef)
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const storageKey = (sessionID: string) => "package-schema:" + sessionID
@@ -54,17 +59,19 @@ const storageKey = (sessionID: string) => "package-schema:" + sessionID
 export async function rememberSavedPackage(
   storage: Pick<Plugin.Context["storage"], "set">,
   sessionID: string,
-  source: { canonicalPath: string; file: { data: string } } | undefined,
+  source: { canonicalPath: string; sourcePath: string; file: { data: string } } | undefined,
 ) {
   await storage.set(
     storageKey(sessionID),
-    source ? { path: source.canonicalPath, sha256: digest(Buffer.from(source.file.data, "base64")) } : null,
+    source
+      ? { path: source.canonicalPath, sourcePath: source.sourcePath, sha256: digest(Buffer.from(source.file.data, "base64")) }
+      : null,
   )
 }
 
 export async function registerPackageSchema(
-  ctx: Pick<Plugin.Context, "rpc" | "storage">,
-  files: Pick<Awaited<ReturnType<typeof localFiles>>, "attachedPackage">,
+  ctx: Pick<Plugin.Context, "location" | "rpc" | "session" | "storage">,
+  files: Pick<Awaited<ReturnType<typeof localFiles>>, "attachedPackage" | "checkPackagePath">,
   ownsSession: (sessionID: string) => Promise<boolean>,
 ) {
   await ctx.rpc.register(rpc, {
@@ -72,7 +79,14 @@ export async function registerPackageSchema(
       const input = Schema.decodeUnknownSync(Request)(value)
       const denied = () => error("invalid_session", "The conversation is unavailable in this location", {})
 
-      if (!(await ownsSession(input.sessionID))) return denied()
+      const owns = async () => {
+        const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
+        return (
+          session?.projectID === ctx.location.project.id &&
+          (await ownsSession(input.sessionID).catch(() => false))
+        )
+      }
+      if (!(await owns())) return denied()
       signal.throwIfAborted()
 
       const window =
@@ -86,15 +100,24 @@ export async function registerPackageSchema(
               if (stored === null) return null
               const ref = decodeSavedRef(stored)
               if (ref._tag === "Some") {
-                const bytes = await fileSnapshot(ref.value.path, maxPackageBytes)
-                if (digest(bytes) !== ref.value.sha256) return null
-                return savedPackageSchema(basename(ref.value.path), bytes)
+                const { path, sourcePath = path, sha256 } = ref.value
+                await files.checkPackagePath(input.sessionID, sourcePath, signal)
+                if (await realpath(sourcePath) !== path) return null
+                if (path !== sourcePath) await files.checkPackagePath(input.sessionID, path, signal)
+                const bytes = await fileSnapshot(path, maxPackageBytes, async (opened) => {
+                  signal.throwIfAborted()
+                  if (await realpath(path) !== path) throw Error("LOGINOM_FILE_CHANGED")
+                  const current = await lstat(path, { bigint: true })
+                  if (current.dev !== opened.dev || current.ino !== opened.ino) throw Error("LOGINOM_FILE_CHANGED")
+                })
+                if (digest(bytes) !== sha256) return null
+                return savedPackageSchema(basename(path), bytes)
               }
               const attached = await files.attachedPackage(input.sessionID, signal)
               return attached && savedPackageSchema(attached.name, attached.bytes)
             })().catch(() => null))
       signal.throwIfAborted()
-      if (!(await ownsSession(input.sessionID))) return denied()
+      if (!(await owns())) return denied()
 
       if (snapshot && typeof snapshot === "object" && "source" in snapshot && snapshot.source === "save_required")
         return { snapshot: null, reason: "saveRequired" }

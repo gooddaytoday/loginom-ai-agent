@@ -16,12 +16,15 @@ import { llmClient } from "../../core/src/effect/app-node-platform"
 import { LocationServiceMap } from "../../core/src/location-service-map"
 import { Plugin } from "../../core/src/plugin"
 import { Rpc } from "../../core/src/rpc"
+import { KV } from "../../core/src/kv"
+import { PluginHost } from "../../core/src/plugin/host"
 import { Session } from "../../core/src/session"
 import { SessionRunnerModel } from "../../core/src/session/runner/model"
-import { createEmbeddedRoutes } from "../../server/src/routes"
-import { scriptedHost } from "../../server/test/fixture/loginom-dock-host"
-import { pluginsLoaded } from "../../server/test/fixture/routes"
-import { ServiceHost } from "../src/host"
+import { createEmbeddedRoutes } from "../src/routes"
+import { scriptedHost } from "./fixture/loginom-dock-host"
+import { pluginsLoaded } from "./fixture/routes"
+import { ServiceHost } from "../../loginom-agent/src/host"
+import { rememberSavedPackage } from "../../loginom-agent/src/package-schema"
 
 const fixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
 
@@ -31,7 +34,7 @@ test("package RPCs confine window, path and saved snapshots to the full Location
     const project = join(root, "project")
     const other = join(root, "other")
     await Promise.all([mkdir(project), mkdir(other), mkdir(join(root, "config"))])
-    const path = join(project, "attached.lgp")
+    const path = join(other, "attached.lgp")
     await copyFile(fixture, path)
     const host = scriptedHost()
     const requests: unknown[] = []
@@ -132,7 +135,11 @@ test("package RPCs confine window, path and saved snapshots to the full Location
       const handler = Context.get(context, HttpRouter.HttpRouter)
         .asHttpEffect()
         .pipe(HttpEffect.toWebHandlerWith(context))
-      const call = (directory: string, rpc: string, input: { sessionID: string; source?: "window" | "saved" }) =>
+      const call = (
+        directory: string,
+        rpc: string,
+        input: { sessionID: string; source?: "window" | "saved"; target?: { document_id: string; workflow_id: string } },
+      ) =>
         Effect.promise(async () => {
           const response = await handler(
             new Request(
@@ -206,14 +213,49 @@ test("package RPCs confine window, path and saved snapshots to the full Location
           },
         },
       })
+      const permissions = (action?: "external_directory" | "read") =>
+        sessions.setPermissions({
+          sessionID: session.id,
+          permissions: action ? [{ action, resource: "*", effect: "deny" }] : [],
+        })
+      const unavailable = { status: 200, body: { output: { snapshot: null } } }
+      for (const action of ["external_directory", "read"] as const) {
+        yield* permissions(action)
+        expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual(unavailable)
+      }
+      yield* permissions()
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toMatchObject({
+        status: 200, body: { output: { snapshot: { source: "saved" } } },
+      })
       const original = yield* Effect.promise(() => readFile(path))
+      const preparedPath = join(other, "prepared.lgp")
+      yield* Effect.promise(() => copyFile(fixture, preparedPath))
+      const storage = PluginHost.storage(Context.get(context, KV.Service), "loginom.product")
+      yield* Effect.promise(() => rememberSavedPackage(
+        { set: (key, value) => Effect.runPromise(storage.set(key, value)) },
+        session.id,
+        { canonicalPath: preparedPath, sourcePath: preparedPath, file: { data: original.toString("base64") } },
+      ))
+      for (const action of ["external_directory", "read"] as const) {
+        yield* permissions(action)
+        expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual(unavailable)
+      }
+      yield* permissions()
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toMatchObject({
+        status: 200, body: { output: { snapshot: { source: "saved" } } },
+      })
+      yield* Effect.promise(() => writeFile(preparedPath, Buffer.concat([original, Buffer.of(0)])))
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual(unavailable)
+      yield* storage.remove("package-schema:" + session.id)
       yield* Effect.promise(() => writeFile(path, Buffer.concat([original, Buffer.of(0)])))
       expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual({ status: 200, body: { output: { snapshot: null } } })
       expect(requests).toHaveLength(count)
       schemaReply = { source: "save_required" }
-      expect(yield* call(project, schema, own)).toEqual({
+      const target = { document_id: "doc", workflow_id: "historical-workflow" }
+      expect(yield* call(project, schema, { ...own, target })).toEqual({
         status: 200, body: { output: { snapshot: null, reason: "saveRequired" } },
       })
+      expect(requests.at(-1)).toEqual({ method: "package.schema", input: { ...own, target } })
     })
     await Effect.runPromise(run.pipe(Effect.scoped))
   } finally {

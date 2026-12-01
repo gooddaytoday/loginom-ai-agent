@@ -27,10 +27,7 @@ import { decodeBusy } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
-
-export function chatId(sessionID: string) {
-  return createHash("sha256").update(sessionID).digest("hex")
-}
+import { chatId } from "./host-port"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
 export async function verifyInstallationResources(options: {

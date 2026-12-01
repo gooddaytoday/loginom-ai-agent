@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { normalizePackageGuid } from "../../loginom-runtime/client/lib/saved-package-reader.mjs"
+import { normalizePackageGuid } from "./package-docs/saved-package-reader.mjs"
 import type { PackageStructure } from "./package-docs/extract"
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
@@ -61,7 +61,7 @@ function normalizedLink(value: typeof link.Type) {
 
 type Workflow = Pick<PackageStructure["modules"][number], "workflow_nodes" | "links" | "submodels">
 type SavedNode = typeof node.Type &
-  Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields">
+  Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields" | "text_import">
 type SavedWorkflow = {
   key: string[]
   label: string
@@ -70,11 +70,45 @@ type SavedWorkflow = {
   submodels: SavedWorkflow[]
 }
 
+function redactTextImportSource(value: string) {
+  const sources = value.split("|")
+  const safeSources: string[] = []
+  for (const [index, source] of sources.entries()) {
+    const candidate = source.replace(/[\t\n\r]/g, "").trim()
+    const url = URL.parse(candidate)
+    if (url?.protocol !== "http:" && url?.protocol !== "https:" && !/^https?:/i.test(candidate)) {
+      safeSources.push(source)
+      continue
+    }
+
+    // A pipe before the end of the authority can split the username or password.
+    const ambiguousAuthority = index < sources.length - 1 && !/^https?:[\\/]*[^\\/?#]+[\\/?#]/i.test(candidate)
+    if (!url || ambiguousAuthority) {
+      safeSources.push("[URL omitted]")
+      break
+    }
+
+    url.username = ""
+    url.password = ""
+    url.search = ""
+    url.hash = ""
+    safeSources.push(url.href)
+    // Any later pipe may be part of the query or fragment, including unknown secret parameters.
+    if (/[?#]/.test(candidate)) break
+  }
+  return safeSources.join("|")
+}
+
 function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedWorkflow {
   return {
     key,
     label,
     nodes: workflow.workflow_nodes.map((entry) => {
+      const fileOrUrl = entry.text_import?.file_or_url
+      const textImport =
+        fileOrUrl === undefined
+          ? entry.text_import
+          : { ...entry.text_import, file_or_url: redactTextImportSource(fileOrUrl) }
       const ports = (entries: typeof entry.input_ports, direction: "input" | "output", kind: "workflow" | "service") =>
         entries.map((port, index) => ({ direction, kind, index, name: port.display_name, guid: guid(port.guid) }))
       return {
@@ -90,6 +124,7 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
         ],
         ...(entry.filter_conditions ? { filter_conditions: entry.filter_conditions } : {}),
         ...(entry.grouping_fields ? { grouping_fields: entry.grouping_fields } : {}),
+        ...(textImport ? { text_import: textImport } : {}),
       }
     }),
     links: workflow.links.map((link) =>
@@ -107,7 +142,7 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
 export async function savedPackageSchema(name: string, bytes: Uint8Array) {
   if (bytes.byteLength > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
   const { extractPackageBytes } = await import("./package-docs/extract")
-  const structure = await extractPackageBytes(name, bytes, { xmlBudget: maxPackageBytes })
+  const structure = await extractPackageBytes(name, bytes, { xmlBudget: maxPackageBytes, includeTextImport: true })
   const snapshot = {
     source: "saved" as const,
     observed_at: new Date().toISOString(),

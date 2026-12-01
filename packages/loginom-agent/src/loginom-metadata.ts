@@ -20,6 +20,11 @@ const stepNode = Schema.Struct({
   label: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(2048))),
 })
 
+const manualEditsInput = Schema.Union([
+  Schema.Struct({ edits: ManualEdits.fields.edits, omitted: Schema.optional(count) }),
+  ManualEdits.fields.edits,
+])
+
 const savedPackageIdentity = { saveOperationId: id, packagePath: Schema.String }
 const savedChange = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("node_missing"), nodeId: id, before: Schema.String }),
@@ -134,6 +139,13 @@ export const LoginomPackageVariables = Schema.Struct({
 })
 const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
 
+export const PackageSchemaRef = Schema.Struct({
+  source: Schema.Literal("window"),
+  generation: count,
+  document_id: id,
+  workflow_id: id,
+})
+
 const identity = Schema.Struct({
   v: Schema.Literal(1),
   operationId: id,
@@ -153,6 +165,7 @@ const extensionFields = {
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
+  package_schema: PackageSchemaRef,
 }
 const fields = {
   ...extensionFields,
@@ -197,9 +210,10 @@ const fields = {
   }),
   files: Schema.Array(Schema.Struct({ artifactId: Schema.NonEmptyString, name: Schema.String, bytes: count })),
 }
+const omittedPath = Schema.String.check(Schema.isMaxLength(64))
 const diagnostics = {
   dropped: Schema.Array(id),
-  omitted: Schema.Record(Schema.String.check(Schema.isMaxLength(64)), count),
+  omitted: Schema.Record(omittedPath, count),
 }
 const rawFields = { ...fields, ...diagnostics }
 const optional = Object.fromEntries(
@@ -236,12 +250,15 @@ const decodeIdentity = Schema.decodeUnknownOption(identity)
 const decodeBlock = Schema.decodeUnknownOption(LoginomMetadata)
 const fieldDecoders = Object.entries(rawFields).map(([key, schema]) => ({
   key,
-  decode: Schema.decodeUnknownOption(schema),
+  decode: Schema.decodeUnknownOption(
+    key === "manualEdits" ? manualEditsInput : schema,
+    key === "packageVariables" ? { onExcessProperty: "error" } : undefined,
+  ),
   limit: LOGINOM_METADATA_FIELD_MAX_BYTES[key as Extension],
 }))
 
 const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
-const decodeOmitted = Schema.decodeUnknownOption(diagnostics.omitted)
+const decodeOmittedEntry = Schema.decodeUnknownOption(Schema.Tuple([omittedPath, count]))
 
 function readFields(value: Record<string, unknown>, extensionOnly = false) {
   const accepted: Record<string, unknown> = {}
@@ -252,7 +269,14 @@ function readFields(value: Record<string, unknown>, extensionOnly = false) {
       key !== "omitted" &&
       key !== "dropped",
   )
-  let omitted = Option.getOrUndefined(decodeOmitted(value.omitted))
+  const omittedEntries =
+    typeof value.omitted === "object" && value.omitted !== null && !Array.isArray(value.omitted)
+      ? Object.entries(value.omitted).flatMap((entry) => {
+          const decoded = decodeOmittedEntry(entry)
+          return Option.isSome(decoded) ? [decoded.value] : []
+        })
+      : []
+  let omitted = omittedEntries.length ? Object.fromEntries(omittedEntries) : undefined
   for (const { key, decode, limit } of fieldDecoders) {
     if (key === "omitted" || (extensionOnly && !Object.hasOwn(extensionFields, key))) continue
     if (!Object.hasOwn(value, key)) continue

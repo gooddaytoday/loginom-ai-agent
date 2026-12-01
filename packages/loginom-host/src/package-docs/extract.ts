@@ -1,11 +1,9 @@
-import { DOMParser } from "@xmldom/xmldom"
-import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { readFile } from "node:fs/promises"
 import { basename, extname } from "node:path"
 import {
   child, children, items, readSavedNode, readSavedWorkflow, withSavedPackage,
   type SavedNode, type SavedWorkflow, type XmlElement,
-} from "../../../loginom-runtime/client/lib/saved-package-reader.mjs"
+} from "./saved-package-reader.mjs"
 
 const portNames: Record<string, string> = {
   "58f7e6c3-511e-39d7-8853-036e0a1a7612": "DataSet",
@@ -28,7 +26,7 @@ export async function extractPackage(path: string) {
 export async function extractPackageBytes(
   fileName: string,
   bytes: Uint8Array,
-  { xmlBudget }: { xmlBudget?: number } = {},
+  { xmlBudget, includeTextImport = false }: { xmlBudget?: number; includeTextImport?: boolean } = {},
 ) {
   return withSavedPackage(bytes, xmlBudget, async ({ xml, units }) => {
     const info = await xml("PackageInfo.xml")
@@ -45,6 +43,7 @@ export async function extractPackageBytes(
       const body = workflow(
         readSavedWorkflow(child(unit, "WorkFlow"), xmlBudget === undefined ? undefined : 32),
         base,
+        includeTextImport,
       )
       const stats = statistics(body)
       const views = items(child(child(unit, "ModelViews"), "Nodes")).map((node) => {
@@ -68,59 +67,21 @@ export async function extractPackageBytes(
   })
 }
 
-function normalized(name: string) { return name.replaceAll("\\", "/").replace(/^\/+/, "").toLowerCase() }
-
-type ReadXml = (name: string) => Promise<Element | undefined>
-
-class BoundedXmlWriter extends Uint8ArrayWriter {
-  constructor(private remaining: number) { super() }
-
-  override writeUint8Array(chunk: Uint8Array) {
-    if (chunk.byteLength > this.remaining) throw Error("PACKAGE_VARIABLES_XML_LIMIT")
-    this.remaining -= chunk.byteLength
-    return super.writeUint8Array(chunk)
+function readTextImport(engine: XmlElement | undefined) {
+  if (!engine) return
+  const file_or_url = engine.hasAttribute("FileName") ? engine.getAttribute("FileName") : null
+  const column_separator = engine.hasAttribute("DelimiterChar") ? engine.getAttribute("DelimiterChar") : null
+  if (file_or_url === null && column_separator === null) return
+  return {
+    ...(file_or_url !== null ? { file_or_url } : {}),
+    ...(column_separator !== null ? { column_separator } : {}),
   }
-}
-
-async function withPackageXml<Result>(
-  bytes: Uint8Array,
-  read: (xml: ReadXml, entries: readonly string[]) => Promise<Result>,
-  remaining?: number,
-) {
-  // zip.js slices must own their buffers; Buffer.slice retains the original byte offset.
-  const zip = new ZipReader(new Uint8ArrayReader(new Uint8Array(bytes)), { useWebWorkers: false })
-  try {
-    const entries = await zip.getEntries()
-    const members = new Map(entries.map((entry) => [normalized(entry.filename), entry]))
-    async function xml(name: string) {
-      const entry = members.get(normalized(name))
-      if (!entry?.getData || entry.directory) return undefined
-      const budget = remaining
-      if (budget !== undefined && entry.uncompressedSize > budget) throw Error("PACKAGE_VARIABLES_XML_LIMIT")
-      const writer = budget === undefined ? new Uint8ArrayWriter() : new BoundedXmlWriter(budget)
-      const decoded = await entry.getData(writer, { checkSignature: budget !== undefined })
-      if (budget !== undefined) remaining = budget - decoded.byteLength
-      const fail = () => { throw Error("PACKAGE_DOCS_XML_INVALID") }
-      return new DOMParser({ errorHandler: { warning: fail, error: fail, fatalError: fail } })
-        .parseFromString(new TextDecoder("utf-8", { fatal: true }).decode(decoded), "application/xml").documentElement
-    }
-    return await read(xml, entries.map((entry) => entry.filename))
-  } finally { await zip.close() }
-}
-
-function unitPaths(index: Element | undefined, entries: readonly string[]) {
-  const indexed = items(child(index, "Units")).map((unit) => (unit.getAttribute("BasePath") ?? "").replaceAll("\\", "/").replace(/^\/+|\/+$/g, ""))
-    .filter(Boolean)
-  return indexed.length ? indexed : [...new Set(entries.flatMap((name) => {
-    const match = /^(Unit_\d+)\/Unit\.xml$/i.exec(name.replaceAll("\\", "/"))
-    return match ? [match[1]] : []
-  }))].toSorted()
 }
 
 const packageVariablesProjectionLimit = 256 * 1024
 
 export async function extractPackageVariables(bytes: Uint8Array) {
-  return withPackageXml(bytes, async (xml, entries) => {
+  return withSavedPackage(bytes, 16 * 1024 * 1024, async ({ xml, units }) => {
     if ((await xml("PackageInfo.xml"))?.localName !== "PackageInfo") throw Error("PACKAGE_DOCS_PACKAGE_INFO_MISSING")
     const registry = await xml("Variables.xml")
     const elements = registry?.localName === "Variables" ? child(registry, "Elements") : undefined
@@ -162,7 +123,7 @@ export async function extractPackageVariables(bytes: Uint8Array) {
       }
     }
 
-    const modules = unitPaths(await xml("PackageIndex.xml"), entries)
+    const modules = await units()
     const usages: { name: string; kind: "template" | "binding"; scope: "package" | "control" | "unknown"; module: string; branch: string[];
       nodeId: string; nodeLabel: string; parameter: string }[] = []
     let usagesTruncated = false
@@ -178,7 +139,7 @@ export async function extractPackageVariables(bytes: Uint8Array) {
         for (const node of items(child(flow.root, "Nodes"))) {
           const component = child(node, "Component")
           const engine = child(component, "Engine")
-          const { guid: nodeId, label: nodeLabel } = nodeIdentity(node, engine)
+          const { guid: nodeId, label: nodeLabel } = nodeIdentity(readSavedNode(node), engine)
           if (!nodeId) continue
           const controlPort = namedPort(child(component, "InputSockets"), "ControlVariables")
           const controlPortID = controlPort?.getAttribute("Guid")
@@ -219,19 +180,19 @@ export async function extractPackageVariables(bytes: Uint8Array) {
       definitions: elements ? definitions : null,
       defaultsCoverage: defaultsWithheld || defaultsTruncated ? "partial" as const : registryCoverage,
       defaults: elements ? defaults : null, usages, truncated: definitionsTruncated || defaultsTruncated || usagesTruncated }
-  }, 16 * 1024 * 1024)
+  }, "PACKAGE_VARIABLES_XML_LIMIT")
 }
 
-function explicitlyVisible(entry: Element) {
+function explicitlyVisible(entry: XmlElement) {
   const flags = ["Hidden", "IsHidden"].filter((name) => entry.hasAttribute(name)).map((name) => entry.getAttribute(name))
   return flags.length > 0 && flags.every((flag) => flag === "false" || flag === "0")
 }
 
-function namedPort(ports: Element | undefined, name: string) {
+function namedPort(ports: XmlElement | undefined, name: string) {
   return items(ports).find((port) => port.getAttribute("Name") === name)
 }
 
-function packageVariableTargets(flow: Element | undefined) {
+function packageVariableTargets(flow: XmlElement | undefined) {
   const targets = new Map<string, Set<string>>()
   const variables = items(child(flow, "ServiceNodes")).find((node) => node.getAttribute("Name") === "VariablesNode")
   const nodeID = variables?.getAttribute("Guid")
@@ -249,22 +210,17 @@ function packageVariableTargets(flow: Element | undefined) {
   return targets
 }
 
-function nodeIdentity(node: Element, engine?: Element) {
+function nodeIdentity(identity: SavedNode, engine?: XmlElement) {
   const engine_type = engine?.getAttributeNS("http://www.w3.org/2001/XMLSchema-instance", "type") || engine?.getAttribute("type") || ""
-  const guid = node.getAttribute("Guid") ?? ""
-  const name = node.getAttribute("Name") ?? ""
-  const display_name = node.getAttribute("DisplayName") ?? ""
-  const label = display_name || name || engine_type || guid.slice(0, 8)
-  return { guid, name, display_name, label, engine_type }
+  const { guid, name, display_name } = identity
+  return { guid, name, display_name, label: identity.label || engine_type || guid.slice(0, 8), engine_type }
 }
 
-function nodeEntry(identity: SavedNode, path: string, depth: number) {
+function nodeEntry(identity: SavedNode, path: string, depth: number, includeTextImport = false) {
   const node = identity.element
   const component = child(node, "Component")
   const engine = child(component, "Engine") ?? component
-  const engine_type = engine?.getAttributeNS("http://www.w3.org/2001/XMLSchema-instance", "type") || engine?.getAttribute("type") || ""
-  const { guid, name, display_name } = identity
-  const label = identity.label || engine_type || guid.slice(0, 8)
+  const { guid, name, display_name, label, engine_type } = nodeIdentity(identity, engine)
   const service_name = engine_type === "TBGModelGenericComponentEngine" ? "Подмодель" : engine_type.replace(/^TBG/, "") || name || "Узел"
   const ports = (section: string) => items(child(node, section)).map((port) => {
     const guid = port.getAttribute("Guid") ?? ""
@@ -297,7 +253,9 @@ function nodeEntry(identity: SavedNode, path: string, depth: number) {
         functions: extension?.getAttribute("GroupFunctions") || null }]
     }),
   ) : undefined
+  const text_import = includeTextImport && engine_type === "TBGImportTextFile" ? readTextImport(engine) : undefined
   return { guid, name, display_name, label, service_name, engine_type,
+    ...(text_import ? { text_import } : {}),
     ...(position ? { position } : {}),
     ...(filter_conditions ? { filter_conditions } : {}),
     ...(grouping ? { grouping_fields: grouping } : {}),
@@ -321,8 +279,8 @@ type Workflow = {
   submodels: (Workflow & { label: string; guid: string; depth: number; path: string })[]
 }
 
-function workflow(graph: SavedWorkflow, path: string, depth = 0): Workflow {
-  const workflow_nodes = graph.nodes.map((node) => nodeEntry(node, path, depth))
+function workflow(graph: SavedWorkflow, path: string, includeTextImport: boolean, depth = 0): Workflow {
+  const workflow_nodes = graph.nodes.map((node) => nodeEntry(node, path, depth, includeTextImport))
   const nodes = new Map(workflow_nodes.map((node) => [node.guid, node]))
   const portName = (node: ReturnType<typeof nodeEntry> | undefined, guid: string) =>
     node && [...node.input_ports, ...node.output_ports, ...node.service_input_ports, ...node.service_output_ports].find((port) => port.guid.toLowerCase() === guid.toLowerCase())?.display_name || portNames[guid.toLowerCase()] || ""
@@ -342,7 +300,7 @@ function workflow(graph: SavedWorkflow, path: string, depth = 0): Workflow {
     const entry = workflow_nodes[index]
     if (entry.engine_type !== "TBGModelGenericComponentEngine") return []
     const nested = path + "/" + entry.label
-    return [{ label: entry.label, guid: entry.guid, depth: depth + 1, path: nested, ...workflow(node.submodel ?? readSavedWorkflow(), nested, depth + 1) }]
+    return [{ label: entry.label, guid: entry.guid, depth: depth + 1, path: nested, ...workflow(node.submodel ?? readSavedWorkflow(), nested, includeTextImport, depth + 1) }]
   })
   const noteFields = ["Text", "Caption", "Comment", "Description"]
   const notes = children(child(graph.root, "Annotations")).flatMap((item) => {

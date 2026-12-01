@@ -16,7 +16,7 @@ export async function readGraph(page, task) {
     .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
   return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
-    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, snapshot_only=false, snapshot_details=false, reopened }) => {
+    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, snapshot_details=false, reopened }) => {
     const fail = message => { throw new Error(message); };
     const preparation = globalThis.__loginomDockPreparationV1;
     if (location.origin !== origin || globalThis.bg?.app?.Version !== build || preparation?.document !== document
@@ -59,7 +59,7 @@ export async function readGraph(page, task) {
     const collection = diagram.FNodes?.FCollection;
     if (!Array.isArray(collection) || collection.length > 200) fail('Graph node bound exceeded');
     const nodeTypes=Object.values(types);
-    if(snapshot_only){
+    if(read_only&&snapshot_details){
       const nativeLinks=diagram.FLinks?.FCollection;
       if(model.FCreateDraggedNodeStarted!==false||model.FDraggingOverGraph!==false||model.FDraggedNode
         ||!Array.isArray(nativeLinks)||nativeLinks.length>400)return null;
@@ -70,12 +70,12 @@ export async function readGraph(page, task) {
           ||typeof nativeLabel.FRawValue!=='string'||!Number.isFinite(geometry?.x)||!Number.isFinite(geometry?.y))
           fail('Native snapshot node identity unavailable');
         const descriptors=[], ordinals=new Map();
-        const body=snapshot_details&&graph.view.getState(node.FCell)?.shape?.node;
+        const body=graph.view.getState(node.FCell)?.shape?.node;
         const tid=body&&containers[0].contains(body)?body.getAttribute('data-tid'):null;
         for(const group of node.FPorts??[])for(const port of group.FCollection??[]){
           if(port.parent!==node)continue;
           ports.set(port,node.FGuid);
-          if(!snapshot_details||!port.FGuid||port.FCell?.parent!==node.FCell||![0,1].includes(port.FType))continue;
+          if(!port.FGuid||port.FCell?.parent!==node.FCell||![0,1].includes(port.FType))continue;
           const direction=port.FType===0?'input':'output';
           const rendered=graph.view.getState(port.FCell)?.shape?.node;
           const portTid=rendered&&containers[0].contains(rendered)?rendered.getAttribute('data-tid'):null;
@@ -89,8 +89,8 @@ export async function readGraph(page, task) {
         }
         const boundary=diagram.FIsSubmodel===true&&(diagram.GenericInputNode===node?'input':diagram.GenericOutputNode===node?'output':null);
         const type=boundary==='output'?'control.supernode_output':nodeTypes.find(t=>t.type!=='control.supernode_output'&&t.icon_class===node.FIconCls)?.type??node.FIconCls;
-        return {guid:node.FGuid,type,label:nativeLabel.FRawValue,position:{x:boundary==='output'?0:geometry.x,y:geometry.y},
-          ...(snapshot_details?{ports:descriptors,...(boundary?{boundary_role:boundary}:{})}:{})};
+        return {guid:node.FGuid,type,label:nativeLabel.FRawValue,position:{x:geometry.x,y:geometry.y},
+          ports:descriptors,...(boundary?{boundary_role:boundary}:{})};
       });
       const links=nativeLinks.map(({FSourcePort:output,FTargetPort:input})=>{
         const source=ports.get(output),target=ports.get(input);

@@ -26,10 +26,10 @@ import { local, type Profile } from "./access"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
-import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
+import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
-import { rememberSavedPackage } from "./package-schema"
 import { manualEditNotice } from "./manual-edits"
+import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
 type Lease = ServiceHost.Lease
@@ -53,9 +53,7 @@ const Reply = Schema.Struct({
 })
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(Reply)
-const decodeSchemaRef = Schema.decodeUnknownOption(
-  Schema.Struct({ document_id: Schema.NonEmptyString, workflow_id: Schema.NonEmptyString }),
-)
+const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepMetadata)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
@@ -316,7 +314,7 @@ export async function dockTools(input: {
         })
         throw Error(message)
       })
-    const schemaRef = name === "dock_prepare" ? decodeSchemaRef(result._meta?.packageSchema) : undefined
+    const schemaRef = name === "dock_prepare" ? decodeSchemaRef(result._meta?.loginomFields) : undefined
     if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
       // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
       await rememberSavedPackage(plugin.storage, call.sessionID, packageSource).catch(() => undefined)
@@ -390,7 +388,7 @@ export async function dockToolResult(
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
     feed && {
-      toolCallId: feed.toolCallId,
+      toolCallId: prepareOperationId(feed.toolCallId),
       agent: feed.agent,
       host,
       operation:

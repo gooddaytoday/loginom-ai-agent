@@ -16,11 +16,15 @@ import { loginBrowser, loginomAddress, reauthenticateReloadedPage } from "./conn
 import { admitStartupArtifacts, artifactFailure } from "../client/lib/artifacts.mjs"
 import { startupDiagnostic } from "../client/lib/catalog.mjs"
 import { browserDownloadsPath } from "../client/lib/browser-downloads.mjs"
-import { normalizePackageGuid } from "../client/lib/saved-package-reader.mjs"
 import { placeBrowserWindow, prepareBrowserWindow, showBrowserWindow } from "./browser-window.mjs"
 import { observeLoginomReplies, withStepProgress } from "../client/lib/step-progress.mjs"
 import { createProtectedOperation } from "./protected-operation.mjs"
 import { withLoginomMetadata } from "../client/lib/loginom-feed-metadata.mjs"
+
+function normalizePackageGuid(value) {
+  const bare = value.replace(/^\{([^{}]+)\}$/, "$1")
+  return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(bare) ? bare.toLowerCase() : value
+}
 
 // The node identity comes from the bounded runtime receipt. Captions come from
 // the owned workflow snapshot and are optional when the window cannot be read.
@@ -174,6 +178,17 @@ process.on("message", (message) => {
       process.exitCode = 1
     })
 })
+function reserveBrowserCall() {
+  const schemaRead = state.schemaRead
+  if (schemaRead) {
+    state.controller.abort()
+    state.schemaRead = undefined
+  }
+  const controller = new AbortController()
+  state.controller = controller
+  return { controller, schemaRead }
+}
+
 async function handle(message) {
   if (!message || typeof message !== "object" || typeof message.id !== "string" || typeof message.operation !== "string") return
   try {
@@ -452,19 +467,27 @@ async function handle(message) {
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
     if (message.operation === "write-outcome.prepare") {
-      if (state.controller) throw Error("LOGINOM_CALL_BUSY")
-      const { writeIntent } = await import("../client/lib/write-outcome.mjs")
-      const pair = message.input.packageArtifact
-      const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
-      const workspace = state.session.metadata.workspacePreparation?.state
-      const intent = writeIntent(message.input, workspace, {
-        owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
-      })
-      if (intent.effect === "save") {
-        const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-        intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+      if (state.controller && !state.schemaRead) throw Error("LOGINOM_CALL_BUSY")
+      const { controller, schemaRead } = reserveBrowserCall()
+      try {
+        if (schemaRead) await schemaRead
+        controller.signal.throwIfAborted()
+        const { writeIntent } = await import("../client/lib/write-outcome.mjs")
+        const pair = message.input.packageArtifact
+        const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
+        const workspace = state.session.metadata.workspacePreparation?.state
+        const intent = writeIntent(message.input, workspace, {
+          owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
+        })
+        if (intent.effect === "save") {
+          const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
+          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+        }
+        controller.signal.throwIfAborted()
+        send({ id: message.id, result: intent })
+      } finally {
+        state.controller = undefined
       }
-      send({ id: message.id, result: intent })
       return
     }
     if (message.operation === "write-outcome.readback") {
@@ -604,13 +627,7 @@ async function handle(message) {
     if (message.operation !== "call" || (state.controller && !state.schemaRead)) throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
-    const schemaRead = state.schemaRead
-    if (schemaRead) {
-      state.controller?.abort()
-      state.schemaRead = undefined
-    }
-    const controller = new AbortController()
-    state.controller = controller
+    const { controller, schemaRead } = reserveBrowserCall()
     const unsubscribeBusy = message.input.stepProgress === true
       ? state.protectedOperation.subscribe(busy => send({ id: message.id, progress: { busy } }))
       : undefined
@@ -644,8 +661,9 @@ async function handle(message) {
       }, controller.signal))
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
-      const schemaRef = message.input.name === "dock_prepare" && !result.isError && preparation !== before
+      const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before
         && prepared?.status === "READY" && state.session.metadata.workspaceReady === true ? {
+          source: "window", generation: state.owner.generation,
           document_id: prepared.document_id, workflow_id: prepared.workflow_ref.workflow_id,
         } : null
       const outputFiles = result._meta?.loginom && Array.isArray(result._meta.outputFiles)
@@ -665,8 +683,11 @@ async function handle(message) {
         result: {
           result: outputFiles.length || schemaRef || node ? { ...result, _meta: { ...result._meta,
             ...(outputFiles.length ? { outputFiles } : {}),
-            ...(schemaRef ? { packageSchema: schemaRef } : {}),
-            ...(node ? { loginomFields: { ...result._meta?.loginomFields, stepNode: node } } : {}),
+            ...(schemaRef || node ? { loginomFields: {
+              ...result._meta?.loginomFields,
+              ...(schemaRef ? { package_schema: schemaRef } : {}),
+              ...(node ? { stepNode: node } : {}),
+            } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending,

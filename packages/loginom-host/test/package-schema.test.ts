@@ -30,39 +30,81 @@ test("saved schema reads positions, endpoints and filter conditions from evaluat
   ).toContainEqual({ field: "current_ratio", relation: "frtLess", join: "ctAnd", value: "1" })
 })
 
-test("saved schema omits settings even when a text-import URL contains user credentials and query data", async () => {
-  const url = "https://reader:demo-pass@example.invalid/orders.csv?token=demo-query"
+test("saved schema reports text-import settings without attributing them to other nodes", async () => {
+  const schema = await saved("tasks/filter-active-rows/reference.lgp")
+  const nodes = schema.workflows[0].nodes
+  expect(nodes.find((node) => node.type === "TBGImportTextFile")?.text_import).toEqual({
+    file_or_url: "data/orders.csv",
+    column_separator: ",",
+  })
+  expect(nodes.find((node) => node.type === "TBGExportTextFile")).not.toHaveProperty("text_import")
+})
+
+async function savedWithTextImports(nodes: string) {
   const zip = new ZipWriter(new Uint8ArrayWriter())
   await zip.add("PackageInfo.xml", new TextReader('<PackageInfo Name="Fixture"/>'), { useWebWorkers: false })
   await zip.add(
     "Unit_0/Unit.xml",
     new TextReader(`
     <Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-      <WorkFlow><Nodes>
-        <Item Name="With source">
-          <Component><Engine xsi:type="TBGImportTextFile" FileName="${url}" DelimiterChar="&#9;"/></Component>
-        </Item>
-        <Item Name="With separator">
-          <Component><Engine xsi:type="TBGImportTextFile" DelimiterChar=""/></Component>
-        </Item>
-        <Item Name="Unconfigured">
-          <Component><Engine xsi:type="TBGImportTextFile"/></Component>
-        </Item>
-      </Nodes></WorkFlow>
+      <WorkFlow><Nodes>${nodes}</Nodes></WorkFlow>
     </Unit>
   `),
     { useWebWorkers: false },
   )
-  const schema = await savedPackageSchema("import.lgp", await zip.close())
-  const nodes = schema.workflows[0].nodes
-  expect(nodes).toHaveLength(3)
+  return savedPackageSchema("import.lgp", await zip.close())
+}
 
-  for (const node of nodes) {
-    expect(node.type).toBe("TBGImportTextFile")
-    expect(node).not.toHaveProperty("text_import")
-  }
-  expect(JSON.stringify(schema)).not.toContain("demo-pass")
-  expect(JSON.stringify(schema)).not.toContain("demo-query")
+test("saved schema keeps the file URL and explicit separator without inferring missing settings", async () => {
+  const url = "https://example.invalid/" + "a".repeat(500)
+  const schema = await savedWithTextImports(`
+    <Item Name="With source">
+      <Component><Engine xsi:type="TBGImportTextFile" FileName="${url}" DelimiterChar="&#9;"/></Component>
+    </Item>
+    <Item Name="With separator">
+      <Component><Engine xsi:type="TBGImportTextFile" DelimiterChar=""/></Component>
+    </Item>
+    <Item Name="Unconfigured">
+      <Component><Engine xsi:type="TBGImportTextFile"/></Component>
+    </Item>
+  `)
+  const nodes = schema.workflows[0].nodes
+  expect(nodes[0].text_import).toEqual({ file_or_url: url, column_separator: "\t" })
+  expect(nodes[1].text_import).toEqual({ column_separator: "" })
+  expect(nodes[2]).not.toHaveProperty("text_import")
+})
+
+test("saved schema omits URL secrets and discards the ambiguous tail after a query or fragment", async () => {
+  const local = "data/Вход #1/*.csv"
+  const sources = [
+    [
+      local,
+      "https://fixture-sensitive-user:fixture-sensitive-password@example.invalid/orders.csv?token=part|fixture-sensitive-query#fixture-sensitive-fragment",
+    ].join("|"),
+    "HTTP://example.invalid/clients.tsv#part|fixture-sensitive-fragment",
+    "https://fixture-sensitive-user|fixture-sensitive-password@example.invalid/customers.csv",
+    "https://[invalid]/malformed.csv?token=fixture-sensitive-malformed",
+    ["https://example.invalid/public.csv", local].join("|"),
+  ]
+  const schema = await savedWithTextImports(
+    sources
+      .map(
+        (source, index) => `
+    <Item Name="Import ${index}">
+      <Component><Engine xsi:type="TBGImportTextFile" FileName="${source}" DelimiterChar="&#9;"/></Component>
+    </Item>
+  `,
+      )
+      .join(""),
+  )
+  expect(JSON.stringify(schema)).not.toContain("fixture-sensitive")
+  expect(schema.workflows[0].nodes.map((node) => node.text_import)).toEqual([
+    { file_or_url: `${local}|https://example.invalid/orders.csv`, column_separator: "\t" },
+    { file_or_url: "http://example.invalid/clients.tsv", column_separator: "\t" },
+    { file_or_url: "[URL omitted]", column_separator: "\t" },
+    { file_or_url: "[URL omitted]", column_separator: "\t" },
+    { file_or_url: `https://example.invalid/public.csv|${local}`, column_separator: "\t" },
+  ])
 })
 
 test("saved schema reports grouping keys and measures and keeps the nested workflow keys", async () => {
