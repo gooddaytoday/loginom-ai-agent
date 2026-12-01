@@ -1011,9 +1011,22 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           .filter(t=>t && t!=='Переменные_сценария'),
         ...(linkedVariables && tids.includes(native+'Переменные_сценария')?['Переменные_сценария']:[])
       ])].sort();
-      const actionable=tids.filter(t=>{charge();const body=t.slice(native.length);return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)
-        || labels.some(label=>body===label || body===label+';Label;Label' || body===label+';Setting'
-          || body.startsWith(label+';') && /;(?:Input|Output)_[^;]+$/.test(body));});
+      const portsByLabel=new Map(labels.map(label=>[label,[]])),links=[];
+      const actionable=tids.filter(t=>{
+        charge();
+        const body=t.slice(native.length);
+        if(portsByLabel.has(body)||portsByLabel.has(body.replace(/(?:;Label;Label|;Setting)$/,'')))return true;
+        if(/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)){
+          links.push(t);
+          return true;
+        }
+        // Captions can contain semicolons. The final separator delimits the port.
+        if(!/;(?:Input|Output)_[^;]+$/.test(body))return false;
+        const ports=portsByLabel.get(body.slice(0,body.lastIndexOf(';')));
+        if(!ports)return false;
+        ports.push(t);
+        return true;
+      });
       const seen=new Set(),duplicates=[];for(const t of actionable){if(seen.has(t)&&!duplicates.includes(t))duplicates.push(t);seen.add(t);}
       // Name the first duplicates with owner chain, geometry and style so a
       // live refusal is diagnosable from the journal alone. Still a refusal.
@@ -1041,8 +1054,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           else if(redraw)redraw.nodeKeys.push([label.FRawValue.replace(/\s/g,'_').replace(/,/g,''),key]);
         }
       }
-      return {native_prefix:native,node_keys:nodeKeys,nodes:labels.map(label=>({label,ports:tids.filter(t=>t.startsWith(native+label+';') && /;(?:Input|Output)_[^;]+$/.test(t)).sort()})),
-        links:tids.filter(t=>{const body=t.slice(native.length);return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body);}).sort()};
+      return {native_prefix:native,node_keys:nodeKeys,nodes:labels.map(label=>({label,ports:portsByLabel.get(label).sort()})),links:links.sort()};
     };
     const snapshot = (captured,endpointDiagnostics) => {
       const sorted = values => [...values].sort();
@@ -1053,8 +1065,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if(new Set(nodes.map(key)).size!==nodes.length)throw Error('Saved graph node keys are ambiguous');
       const mappings = new Map();
       const canonicalPorts = new Map();
-      for (const node of nodes) {
-        const rawPorts = captured.nodes.find(item=>item.label===node).ports.map(value => value.split(';Graph;')[1].slice((node+';').length));
+      for (const {label:node,ports} of captured.nodes) {
+        const rawPorts = ports.map(value => value.slice(value.lastIndexOf(';')+1));
         const groups = new Map(), mapping = new Map();
         for (const port of rawPorts) {
           const match = /^(.*)-(\d+)$/.exec(port);
@@ -1073,7 +1085,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // Preserve type/direction/count and ordinal, and remap each link endpoint
       // through the same bijection. A different ordinal still changes the graph.
       const canonicalLinks = captured.links.map(value => {
-        const [source, output, target, input] = value.split(';Graph;')[1].split('|');
+        const [source, output, target, input] = value.slice(captured.native_prefix.length).split('|');
         const sourcePorts=mappings.get(source),targetPorts=mappings.get(target);
         const sourcePort=sourcePorts?.get(output),targetPort=targetPorts?.get(input);
         if (!sourcePort || !targetPort) {
@@ -1097,15 +1109,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       const {graph,bound_node_keys}=snapshot(data,endpoints);
       return {...data,snapshot:graph,bound_node_keys,incomplete_link_endpoints:endpoints?.missingEndpoints===true};
     }
-    const snapshotMismatch=(element,ownerPrefix,expectedGraph,nativePrefix,allowPartialRedraw)=>{
+    const snapshotMismatch=(element,ownerPrefix,expectedGraph,nativePrefix,{allowPartialRedraw,allowIncompleteSnapshot})=>{
       const redraw=allowPartialRedraw?{nodeKeys:[],comparisonLinks:[],missingEndpoints:false}:null;
+      const endpoints=redraw??(allowIncompleteSnapshot?{missingEndpoints:false}:null);
       const current=scan(element,{ownerPrefix,saveSnapshot:true,redraw});
-      const {graph:actualGraph,bound_node_keys}=snapshot(current,redraw);
-      if(!redraw?.missingEndpoints&&(nativePrefix===null||current.native_prefix===nativePrefix)
+      const {graph:actualGraph,bound_node_keys}=snapshot(current,endpoints);
+      if(!endpoints?.missingEndpoints&&(nativePrefix===null||current.native_prefix===nativePrefix)
         &&JSON.stringify(actualGraph)===JSON.stringify(expectedGraph))return null;
       return {graph_mismatch:{expected_graph:expectedGraph,actual_graph:actualGraph,
         expected_native_prefix:nativePrefix,actual_native_prefix:current.native_prefix,
-        ...(redraw?.missingEndpoints?{incomplete_link_endpoints:true}:{})},bound_node_keys,redraw};
+        ...(endpoints?.missingEndpoints?{incomplete_link_endpoints:true}:{})},bound_node_keys,redraw};
     };
     if(target.reopen){
       const {current,path,binding,mode,graph:expectedGraph,nativePrefix,deferNavigationChange,restNormalization,allowPartialRedraw}=target.reopen;
@@ -1162,7 +1175,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         return [];
       }
       try {
-        const mismatch=snapshotMismatch(graph[0],current.prefix,expectedGraph,nativePrefix,allowPartialRedraw);
+        const mismatch=snapshotMismatch(graph[0],current.prefix,expectedGraph,nativePrefix,{allowPartialRedraw});
         if(mismatch)return mismatch;
       } catch(error) {
         if(mode==='recover')return null;
@@ -1230,7 +1243,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const path=packageNode?.PackageFileName;
     if(typeof path!=='string'||!path.trim()||('/'+path.replaceAll('\\','/')).replace(/\/+/g,'/')!==publication.path)
       throw Error('Saved destination changed while refreshing navigation');
-    const mismatch=snapshotMismatch(graph[0],binding.prefix,publication.graph,publication.nativePrefix);
+    const mismatch=snapshotMismatch(graph[0],binding.prefix,publication.graph,publication.nativePrefix,{allowIncompleteSnapshot:true});
     if(mismatch)return mismatch;
     for(const record of records)record.crumbs=crumbs;
     return continuations.map((value,index)=>({...value,previous_workflow_ref:previous[index].workflow_ref}));
@@ -1785,6 +1798,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const stage=target.reopen?.mode??'publication';
     recordSavedGraphMismatch(stage,observed.graph_mismatch,(target.reopen??target.publication)?.boundNodeKeys,observed.bound_node_keys);
     if(stage==='recover')return null;
+    if(stage==='publication'&&observed.graph_mismatch.incomplete_link_endpoints)throw Error('Graph link endpoint is absent from its node port snapshot');
     throw Error(stage==='publication'?'Saved graph changed while refreshing navigation':'Saved graph changed before rebinding');
   };
   const packageContinuations = (binding, publication = null) => inspectSavedContinuations({binding,publication});
