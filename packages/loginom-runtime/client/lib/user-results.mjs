@@ -2,7 +2,7 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 import {createRedactor} from './redact.mjs';
-import {LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
+import {LOGINOM_METADATA_FIELD_MAX_BYTES, LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
@@ -201,6 +201,46 @@ export function compactKnowledgeBundle(description) {
 }
 
 const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
+const SAVED_GRAPH_MAX_BYTES = LOGINOM_METADATA_FIELD_MAX_BYTES.savedPackageGraph;
+const SAVE_ACTIONS = ['package.save_as', 'package.save_checkpoint'];
+
+export function withSavedPackageGraph(reply, save, graph, text) {
+  if (!graph || !SAVE_ACTIONS.includes(save.action_key) || save.status !== 'SUCCEEDED' || graph.save_operation_id !== save.operation_id
+    || graph.package_path !== save.output?.package_ref?.path) return reply;
+  const packagePath = text(graph.package_path).toWellFormed();
+  const identity = {saveOperationId:graph.save_operation_id, packagePath};
+  const result = graph.status === 'unavailable' ? {status:'unavailable', ...identity} : {
+    status:'compared', ...identity, scope:'activeWorkflow', renameAttribution:'unconfirmed',
+    changes:[], savedLabels:[], uncheckedSorting:[],
+  };
+  const fields = reply._meta?.loginomFields;
+  const attach = omitted => ({...reply, _meta:{...reply._meta, loginomFields:{
+    ...fields, savedPackageGraph:result, ...(Object.keys(omitted).length ? {omitted:{...fields?.omitted,...omitted}} : {}),
+  }}});
+  if (loginomMetadataBytes(result) > SAVED_GRAPH_MAX_BYTES) return reply;
+  if (result.status === 'unavailable') return attach({});
+  const safe = value => Array.isArray(value) ? value.map(safe) : text(value).toWellFormed();
+  const append = (target, value) => {
+    target.push(value);
+    if (loginomMetadataBytes(result) > SAVED_GRAPH_MAX_BYTES) target.pop();
+  };
+  const labelsWithChanges = new Set(graph.changes.map(change => change.node_id));
+  const labels = graph.saved_labels.toSorted((left, right) =>
+    Number(labelsWithChanges.has(right.node_id)) - Number(labelsWithChanges.has(left.node_id)));
+  for (const change of graph.changes.slice(0, 16)) {
+    const {kind, node_id:nodeId, endpoints, label, before, saved, observed_before_save:observedBeforeSave, repair} = change;
+    append(result.changes, endpoints ? {kind, endpoints} : {kind, nodeId, label:label && safe(label), before:safe(before),
+      ...(saved === undefined ? {} : {saved:safe(saved)}),
+      ...(repair ? {observedBeforeSave:safe(observedBeforeSave), repair:{label:repair.label, prompt:safe(repair.prompt)}} : {})});
+  }
+  for (const item of labels.slice(0, 32)) append(result.savedLabels, {nodeId:item.node_id, label:safe(item.label)});
+  for (const id of graph.unchecked_sorting.slice(0, 32)) append(result.uncheckedSorting, id);
+  const counts = {changes:graph.changes.length, savedLabels:labels.length, uncheckedSorting:graph.unchecked_sorting.length};
+  return attach(Object.fromEntries(Object.entries(counts).flatMap(([key, count]) => {
+    const omitted = count - result[key].length;
+    return omitted ? [['savedPackageGraph.'+key, omitted]] : [];
+  })));
+}
 
 export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest} = {}) {
   if (verificationRequest && outcome.status === 'AMBIGUOUS')
