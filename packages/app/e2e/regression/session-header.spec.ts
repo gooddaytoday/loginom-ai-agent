@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test"
 import { REMOTE_SERVER, seed, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
-import { chooseUserMessageAction, openUserMessageMenu } from "../utils/timeline"
+import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockRemoteServer, mockWorkspace, openSession } from "../utils/workspace"
 
@@ -140,7 +140,19 @@ for (const direction of ["ltr", "rtl"] as const) {
 for (const direction of ["ltr", "rtl"] as const) {
   test(`the desktop session header drags the window from the gap after the title in ${direction}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
-    await mockStressTimeline(page)
+    const promptCount = 18
+
+    const prompts = Array.from({ length: promptCount }, (_, index) =>
+      userMessage([userText(`Prompt ${index + 1}`)], { id: `msg_drag_${index + 1}`, created: T0 + index }),
+    )
+
+    await mockWorkspace(page, {
+      name: fixture.project.name,
+      directory: fixture.directory,
+      project: fixture.project,
+      sessions: [{ id: fixture.targetID, title: fixture.expected.targetTitle }],
+      pageMessages: () => ({ items: prompts }),
+    })
     await page.goto(
       `/e2e/utils/windows-menu.html?${new URLSearchParams({ server: fixture.serverKey, path: sessionHref(fixture.targetID, "sidecar") })}`,
     )
@@ -148,7 +160,12 @@ for (const direction of ["ltr", "rtl"] as const) {
     const area = page.locator('[data-slot="session-header-drag"]')
     const options = header.getByRole("button", { name: "More options", exact: true })
     const actions = header.locator(".session-header-actions")
+    const timeline = page.locator('[data-slot="session-timeline-scroll"] > .scroll-view__viewport')
     await expect(header.getByRole("heading")).toHaveText(fixture.expected.targetTitle)
+    // The last prompt is in view only after the cold timeline has laid out and scrolled to its tail.
+    const lastPrompt = timeline.getByText(`Prompt ${promptCount}`, { exact: true })
+    await expect(lastPrompt).toBeVisible()
+    await expect(lastPrompt).toBeInViewport()
     await page.evaluate((direction) => document.documentElement.setAttribute("dir", direction), direction)
     await expect(area).toHaveCSS("app-region", "drag")
     await expect(page.locator('[data-slot="shell-drag-inset"]')).toHaveCSS("app-region", "drag")
@@ -183,9 +200,12 @@ for (const direction of ["ltr", "rtl"] as const) {
     await expect.poll(aligned).toBe(true)
 
     // The area lives outside the timeline's scroller, so scrolling leaves it over the header.
-    const timeline = page.locator('[data-slot="session-timeline-scroll"]')
+    const scrollTop = () => timeline.evaluate((element) => element.scrollTop)
+    await expect.poll(scrollTop).toBeGreaterThan(0)
+    const offset = await scrollTop()
     await timeline.hover()
-    await page.mouse.wheel(0, -2000)
+    await page.mouse.wheel(0, -400)
+    await expect.poll(scrollTop).toBeLessThan(offset)
     await expect.poll(aligned).toBe(true)
 
     // The rename field takes the gap's place, so the area steps aside until the title is back.
@@ -193,7 +213,7 @@ for (const direction of ["ltr", "rtl"] as const) {
     await expect(header.getByRole("textbox")).toBeFocused()
     await expect(area).toBeHidden()
     await header.getByRole("textbox").press("Escape")
-    await expect(area).toBeVisible()
+    await expect.poll(aligned).toBe(true)
   })
 }
 
