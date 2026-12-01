@@ -339,26 +339,54 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   r=await roots();const refreshRoot=one(r.ui.elements.filter(e=>e.tid===r.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
   const details=await read({root_ref:refreshRoot.ref}),refresh=one(details.ui.elements.filter(e=>e.tid===details.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
   if(refresh.interaction?.state==='outside_viewport'){
-   const geometry=await execute(`async page=>page.evaluate(({tid,ref})=>{
+   const sameStorage=(before,after)=>quiet(after)&&after.file_storage?.status==='observed'&&after.file_storage.directory===directory
+    &&before.active_tab_ref&&after.active_tab_ref===before.active_tab_ref
+    &&['workflow_ref','package_identity'].every(k=>JSON.stringify(after[k])===JSON.stringify(before[k]));
+   need(sameStorage(s,details),'Export refresh storage context changed');
+   guard();
+   const geometry=await execute(`async page=>page.evaluate(({tid,ref,epoch,tabTid,tabRef,origin})=>{
     const elements=document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
     const element=elements.length===1?elements[0]:null;
-    if(!element||globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]?.ids.get(element)!==ref)return null;
+    const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+    const tabs=document.querySelectorAll('[data-tid='+JSON.stringify(tabTid)+'].x-tab-active');
+    if(location.origin!==origin||state?.document!==document||state.epoch!==epoch||!element||state.ids.get(element)!==ref
+     ||tabs.length!==1||state.ids.get(tabs[0])!==tabRef)return null;
+    const button=element.getBoundingClientRect();
     const ancestors=[];
+    let scroll=null;
     for(let p=element;p&&ancestors.length<24;p=p.parentElement){
      const r=p.getBoundingClientRect(),s=getComputedStyle(p);
      ancestors.push({tag:p.tagName,tid:p.getAttribute('data-tid'),box:{x:r.x,y:r.y,width:r.width,height:r.height},
       client_width:p.clientWidth,scroll_width:p.scrollWidth,scroll_left:p.scrollLeft,overflow_x:s.overflowX,min_width:s.minWidth});
+     if(scroll||p===element||p===document.body||p===document.scrollingElement||!['auto','scroll','hidden'].includes(s.overflowX)
+      ||button.left<innerWidth||button.top>=innerHeight||button.bottom<=0)continue;
+     const from=p.scrollLeft,right=Math.min(innerWidth,r.left+p.clientLeft+p.clientWidth);
+     const delta=Math.min(Math.ceil(button.right-right),p.scrollWidth-p.clientWidth-from);
+     if(delta<=0)continue;
+     p.scrollTo({left:from+delta,behavior:'instant'});
+     scroll={from,to:p.scrollLeft};
     }
-    return {viewport:{width:innerWidth,height:innerHeight},ancestors};
-   },${JSON.stringify({tid:refresh.tid,ref:refresh.ref})})`);
+    return {viewport:{width:innerWidth,height:innerHeight},ancestors,scroll};
+   },${JSON.stringify({tid:refresh.tid,ref:refresh.ref,epoch:details.dom_epoch.document,tabTid:details.workflow_ref.tab_tid,
+    tabRef:details.active_tab_ref,origin:targetOrigin})})`);
    await record('export_file_refresh_geometry',{geometry});
-   // Files shrinks, but toolbar children overflow its hidden body. Re-enter the same
-   // assigned directory through visible native navigation to reload its list.
-   const current=await inDirectory(directory);
-   await act(current,one(current.ui.elements.filter(e=>e.tid===current.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Файлы')));
-   await inDirectory('/',current);
-   await navigateExportDirectory({directory,inDirectory,row,act});
-   await record('export_file_directory_refreshed',{directory,via:'native_directory_navigation'});
+   need(geometry,'Export refresh control changed before revealing it');
+   if(geometry.scroll&&geometry.scroll.to>geometry.scroll.from){
+    // The toolbar scroll changes the hit point. Click only from a new
+    // observation of the same control and Files context.
+    const revealed=await read({root_ref:refresh.ref});
+    need(sameStorage(details,revealed),'Export refresh storage context changed');
+    const button=one(revealed.ui.elements.filter(e=>e.ref===refresh.ref&&e.tid===refresh.tid));
+    need(button.interaction?.state==='point_observed','Export refresh control still has no interaction point');
+    await act(revealed,button);
+   }else{
+    const current=await inDirectory(directory);
+    need(sameStorage(details,current),'Export refresh storage context changed');
+    await act(current,one(current.ui.elements.filter(e=>e.tid===current.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Файлы')));
+    await inDirectory('/',current);
+    await navigateExportDirectory({directory,inDirectory,row,act});
+    await record('export_file_directory_refreshed',{directory,via:'native_directory_navigation'});
+   }
   }else await act(details,refresh);
   await inDirectory(directory);
   s=await row(name);need(s.file_storage?.directory===directory,'Export file directory differs');
