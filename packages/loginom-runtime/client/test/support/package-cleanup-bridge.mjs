@@ -992,7 +992,7 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
   'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
   'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled',
   'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled','terminal-rename-error',
-  'terminal-rename-witness-eio','terminal-rename-witness-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'terminal-rename-witness-eio','terminal-rename-witness-stalled','terminal-rename-both-witnesses-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1091,6 +1091,20 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       if(scenario==='terminal-rename-witness-stalled'){
         f.revokeCleanupDraft=file=>file.startsWith(journalPath+'.')?release.promise.then(()=>unlinkFile(file)):undefined;
       }
+      const bothStalled=scenario==='terminal-rename-both-witnesses-stalled';
+      const metadataStarted=Promise.withResolvers(), unlinkStarted=Promise.withResolvers();
+      if(bothStalled){
+        f.observeCleanupJournal=file=>{
+          if(file!==journalPath)return;
+          metadataStarted.resolve();
+          return new Promise(()=>{});
+        };
+        f.revokeCleanupDraft=file=>{
+          if(!file.startsWith(journalPath+'.'))return;
+          unlinkStarted.resolve();
+          return new Promise(()=>{});
+        };
+      }
       let publication, settledJournal;
       f.renameCleanupReceipt=(from,to)=>{
         if(to!==journalPath)return;
@@ -1112,8 +1126,24 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
           ['package-cleanup','browser-close','outer-browser-close']);
         if(ackFailed||failed)release.resolve();
         else t.mock.timers.tick(900);
+        if(bothStalled){
+          await Promise.race([Promise.all([metadataStarted.promise,unlinkStarted.promise]),
+            closing.then(()=>assert.fail('Close skipped publication checks'))]);
+          t.mock.timers.tick(40);
+          release.resolve();
+          await publication;
+          t.mock.timers.tick(60);
+        }
         const result=await closing;
         const cleanup=result.package_cleanup;
+        if(bothStalled){
+          const rows=(await readFile(journalPath,'utf8')).trim().split('\n').map(JSON.parse);
+          const terminal=rows.find(row=>row.event==='managed_saved_package_cleanup');
+          const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});
+          t.diagnostic(JSON.stringify({reply:cleanup.status,audit:cleanup.audit_error?.code,
+            journal:terminal?.cleanup?.status,receipt:receipt?.status??'missing',windowClosed:result.browser_transport_closed}));
+          assert.equal(cleanup.status,terminal?.cleanup?.status);
+        }
         assert.equal(result.browser_transport_closed,true);
         assert.equal(cleanup.status,committed?'SUCCEEDED':'BLOCKED');
         assert.equal(cleanup.audit_error?.code,committed?undefined:failed?'CLEANUP_AUDIT_WRITE_FAILED':'CLEANUP_AUDIT_DEADLINE');

@@ -7,13 +7,14 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 
-for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log", "terminal-log"]) test(`checked managed close: ${scenario}`, {
-  skip: scenario === "terminal-log" && process.platform !== "linux" && "Linux FIFO fixture",
+for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log", "terminal-log", "resource-fifo-audit-error", "resource-fifo-success"]) test(`checked managed close: ${scenario}`, {
+  skip: (scenario === "terminal-log" || scenario.startsWith("resource-fifo")) && process.platform !== "linux" && "Linux FIFO fixture",
 }, async (t) => {
   const heldSocket = scenario === "foreign-socket"
   const stalledStage = scenario === "browser-log" ? "browser" : scenario === "reply-log" ? "bridge" : null
   const terminalLog = scenario === "terminal-log"
-  const auditError = Boolean(stalledStage) || terminalLog
+  const resourceFifo = scenario.startsWith("resource-fifo")
+  const auditError = Boolean(stalledStage) || terminalLog || scenario === "resource-fifo-audit-error"
   const directory = await mkdtemp(join(tmpdir(), "managed-exit-fallback-"))
   // Entry, input validation and resource closure remain byte-identical. Only
   // external browser/MCP boundaries are fixtures, as in managed-work-entry.
@@ -60,17 +61,18 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     import { createServer } from 'node:net';
     import { syncBuiltinESMExports } from 'node:module';
     import fs from 'node:fs';
+    import processes from 'node:child_process';
     const stalledStage = ${JSON.stringify(stalledStage)};
     if (stalledStage) {
-      const append=fs.promises.appendFile;
-      fs.promises.appendFile=(path, data, options)=>{
-        if (typeof path==='string' && path.endsWith('resource-close.jsonl')
-          && data.split('\\n').filter(Boolean).map(JSON.parse).some(row=>row.stage===stalledStage
+      const spawn=processes.spawn;
+      processes.spawn=(executable,args,options)=>{
+        const path=args.findIndex(argument=>argument.endsWith('resource-close.jsonl'));
+        if (path!==-1 && args[path+1].trim().split('\\n').map(JSON.parse).some(row=>row.stage===stalledStage
             && row.status===(stalledStage==='browser'?'started':'fulfilled'))) {
-          void fs.promises.writeFile(${JSON.stringify(join(directory,"journal-stalled"))},'stalled');
-          return new Promise(()=>{});
+          fs.writeFileSync(${JSON.stringify(join(directory,"journal-stalled"))},'stalled');
+          return spawn(executable,['-e','setInterval(()=>{},1000)'],options);
         }
-        return append(path,data,options);
+        return spawn(executable,args,options);
       };
       syncBuiltinESMExports();
     }
@@ -93,28 +95,35 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   const attempts = join(directory, "state/generations/1/chats/fixture/attempts")
   const [attempt] = await readdir(attempts)
   const trace = join(attempts, attempt, "terminal-close.jsonl")
-  if (terminalLog) {
+  if (terminalLog || resourceFifo) {
     // The writer cannot open this FIFO until a reader connects. This holds
     // synchronous and asynchronous writes without racing two real timers.
-    const fifo = spawnSync("mkfifo", [trace], { encoding: "utf8" })
+    const fifoPath = resourceFifo ? join(attempts, attempt, "resource-close.jsonl") : trace
+    const fifo = spawnSync("mkfifo", [fifoPath], { encoding: "utf8" })
     assert.equal(fifo.status, 0, fifo.stderr)
   }
   const reply = once(child, "message", { signal: AbortSignal.timeout(terminalLog ? 1000 : stalledStage ? 2500 : 5000) })
   const exited = once(child, "exit", { signal: AbortSignal.timeout(terminalLog ? 1000 : 4500) })
   void exited.catch(() => undefined)
   const started = performance.now()
-  child.send({ id: "close", operation: "close", ...(auditError ? { input: { deadline: Date.now() + (terminalLog ? 1000 : 2000) } } : {}) })
+  child.send({ id: "close", operation: "close", ...(auditError || resourceFifo ? { input: { deadline: Date.now() + (terminalLog || resourceFifo ? 1000 : 2000) } } : {}) })
   if (auditError) {
     assert.deepEqual((await reply)[0], { id: "close", error: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: { code: "CLEANUP_AUDIT_DEADLINE" } })
     assert.deepEqual(await exited, [1, null])
     if (stalledStage) assert.equal(await readFile(join(directory,"journal-stalled"),"utf8"), "stalled")
     assert.equal(await readFile(join(directory,"window-closed"),"utf8"), "closed")
-    t.diagnostic(`Close error and exit observed after ${Math.round(performance.now()-started)} ms with ${stalledStage ?? "terminal"} diagnostics stalled`)
+    t.diagnostic(`Close error and exit observed after ${Math.round(performance.now()-started)} ms with ${stalledStage ?? (resourceFifo ? "resource" : "terminal")} diagnostics stalled`)
     return
   }
   assert.deepEqual((await reply)[0], { id: "close", result: { closed: true } })
-  t.diagnostic(`Close ACK received; foreign TCP listener=${heldSocket}`)
+  if (resourceFifo) {
+    assert.equal(await readFile(join(directory,"window-closed"),"utf8"), "closed")
+  } else t.diagnostic(`Close ACK received; foreign TCP listener=${heldSocket}`)
   assert.deepEqual(await exited, [0, null])
+  if (resourceFifo) {
+    t.diagnostic(`Close ACK, closed window and exit observed after ${Math.round(performance.now()-started)} ms`)
+    return
+  }
   assert.ok(performance.now() - started < 5000)
   const stages = (await readFile(trace, "utf8"))
     .trim().split("\n").map(line => JSON.parse(line).stage)

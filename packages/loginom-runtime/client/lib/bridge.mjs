@@ -1191,10 +1191,16 @@ export async function createBridge(config, session, { browserTransport: managedB
         const writeCloseAudit=event=>writeBeforeDeadline(()=>recordExecution(event),auditDeadline);
         const writeTerminalAudit=async event=>{
           const controller=new AbortController();
-          let publication;
+          let publication,renameAcknowledged=false;
           const publish=(commit,confirm)=>{
-            publication=writeBeforeDeadline(commit,auditDeadline).catch(async error=>{
-              if(!await confirm().catch(()=>false))throw error;
+            let renamed;
+            publication=writeBeforeDeadline(()=>renamed=commit().then(()=>{
+              renameAcknowledged=performance.now()<closeDeadline;
+            }),auditDeadline).catch(async error=>{
+              if(!renamed)throw error;
+              // Keep the original acknowledgement eligible while the filesystem checks run.
+              const committed=await Promise.any([renamed.then(()=>true),confirm()]).catch(()=>false);
+              if(!committed)throw error;
             });
             return publication;
           };
@@ -1204,7 +1210,12 @@ export async function createBridge(config, session, { browserTransport: managedB
             // A timed-out queue or draft cannot publish. A started rename
             // can still be resolved within the remaining close budget.
             if(!publication)throw error;
-            await writeBeforeDeadline(()=>publication,closeDeadline);
+            try { await writeBeforeDeadline(()=>publication,closeDeadline); }
+            catch(error) {
+              // The acknowledgement can arrive before the deadline even if
+              // forwarding it through the journal queue crosses the cutoff.
+              if(!renameAcknowledged)throw error;
+            }
           } finally {controller.abort();}
         };
         let lifecycleCleanupFailed=false;

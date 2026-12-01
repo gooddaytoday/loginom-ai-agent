@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process"
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
@@ -7,7 +6,7 @@ import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promise
 import { createHook } from "node:async_hooks"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput } from "./start-input.mjs"
-import { closeManagedResources } from "./managed-resources-close.mjs"
+import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
 import { observeLoginomWindow } from "./window-observer.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "./short-login-timeouts.mjs"
@@ -86,21 +85,7 @@ const terminalTrace = (stage) => {
 async function flushTerminalTrace() {
   if (!terminalRows.length) return
   terminalTrace("exit_event")
-  const rows = terminalRows.splice(0).join("")
-  const remaining = Math.min(100, (state.closeDeadline ?? Infinity) - Date.now())
-  if (remaining <= 0) return
-  // An outstanding filesystem request can keep even an exiting Node process
-  // alive. Isolate this diagnostic I/O from the checked IPC and exit path.
-  const writer = spawn(process.execPath, ["--input-type=module", "-e",
-    'import { appendFileSync } from "node:fs"; appendFileSync(process.argv[1], process.argv[2], { mode: 0o600 })',
-    join(state.session.directory, "terminal-close.jsonl"), rows], { stdio: "ignore", windowsHide: true })
-  writer.unref()
-  await new Promise(resolve => {
-    const done = () => { clearTimeout(timer); resolve() }
-    const timer = setTimeout(() => { writer.kill("SIGKILL"); done() }, remaining).ref()
-    writer.once("exit", done)
-    writer.once("error", done)
-  })
+  await writeCloseDiagnostics(state.session.directory, "terminal-close.jsonl", terminalRows.splice(0), state.closeDeadline)
 }
 let forcedExit = false
 const exitWithTerminalTrace = (code) => {

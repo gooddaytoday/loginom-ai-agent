@@ -1,5 +1,26 @@
-import { appendFile, rm } from "node:fs/promises"
+import { spawn } from "node:child_process"
+import { rm } from "node:fs/promises"
 import { join } from "node:path"
+
+export async function writeCloseDiagnostics(directory, filename, rows, deadline) {
+  const remaining = Math.min(100, Number.isSafeInteger(deadline) ? deadline - Date.now() : Infinity)
+  if (!directory || !rows.length || remaining <= 0) return
+  // An outstanding filesystem request can keep even an exiting Node process
+  // alive. Both close journals use a disposable writer for diagnostic I/O.
+  let writer
+  try {
+    writer = spawn(process.execPath, ["--input-type=module", "-e",
+      'import { appendFileSync } from "node:fs"; appendFileSync(process.argv[1], process.argv[2], { mode: 0o600 })',
+      join(directory, filename), rows.join("")], { stdio: "ignore", windowsHide: true })
+  } catch { return }
+  writer.unref()
+  await new Promise(resolve => {
+    const done = () => { clearTimeout(timer); resolve() }
+    const timer = setTimeout(() => { writer.kill("SIGKILL"); done() }, remaining).ref()
+    writer.once("exit", done)
+    writer.once("error", done)
+  })
+}
 
 // A fulfilled bridge reply can still report retained resources. It must not
 // become a successful private close ACK or erase the profile used for recovery.
@@ -9,21 +30,12 @@ export async function closeManagedResources(state, requests, { deadline } = {}) 
   const admitted = [...requests]
   // Private stage evidence only; a diagnostic write cannot certify or prevent
   // cleanup. Never persist exception messages or browser/credential contents.
-  let diagnostics = Promise.resolve()
+  const diagnostics = []
   const record = (stage, status, details = {}) => {
     if (!state.session?.directory) return
-    const path = join(state.session.directory, "resource-close.jsonl")
-    const row = JSON.stringify({ version: 1, stage, status, recorded_at: new Date().toISOString(), ...details }) + "\n"
-    diagnostics = diagnostics.then(() => appendFile(path, row, { mode: 0o600 })).catch(() => undefined)
+    diagnostics.push(JSON.stringify({ version: 1, stage, status, recorded_at: new Date().toISOString(), ...details }) + "\n")
   }
-  const flushDiagnostics = async () => {
-    const remaining = Math.min(100, Number.isSafeInteger(deadline) ? deadline - Date.now() : Infinity)
-    if (remaining <= 0) return
-    let timer
-    try {
-      await Promise.race([diagnostics, new Promise(resolve => { timer = setTimeout(resolve, remaining) })])
-    } finally { clearTimeout(timer) }
-  }
+  const flushDiagnostics = () => writeCloseDiagnostics(state.session?.directory, "resource-close.jsonl", diagnostics, deadline)
   record("drain", "started")
   await Promise.allSettled(admitted)
   record("drain", "fulfilled")
