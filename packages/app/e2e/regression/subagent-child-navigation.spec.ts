@@ -177,7 +177,8 @@ test("keeps the active nested session visible in a narrow desktop header", async
 })
 
 test("restores the project name after closing review in a nested session", async ({ page }) => {
-  await page.setViewportSize({ width: 890, height: 900 })
+  // Leave room for the Loginom timeline detail switch while the review pane is closed.
+  await page.setViewportSize({ width: 1200, height: 900 })
   await mockWorkspace(page, {
     name: "Project with a moderately long display name",
     directory,
@@ -193,6 +194,7 @@ test("restores the project name after closing review in a nested session", async
   const row = header.locator(".session-header-layout")
   const project = header.locator('[data-slot="session-location-project"]')
   const review = page.getByRole("button", { name: "Toggle review", exact: true })
+  await expect(header.getByRole("group", { name: "Timeline detail", exact: true })).toBeVisible()
   await expect(project).toBeVisible()
   const width = await row.evaluate((element) => element.getBoundingClientRect().width)
   await header.screenshot({ path: test.info().outputPath("nested-header-before-review.png") })

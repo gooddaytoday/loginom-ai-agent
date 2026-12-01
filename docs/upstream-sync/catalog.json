@@ -562,7 +562,7 @@
         "packages/app/e2e/utils/console.ts": "LAB-2676: Check the Console gateway config and its saved OAuth integration.",
         "packages/app/e2e/utils/app.ts": "LAB-2676: Type the shared project, session, and model seeds.",
         "packages/app/e2e/user-story/model-selection-flow.spec.ts": "LAB-2676: Type the mutable project inventory.",
-        "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload.",
+        "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload. LAB-2764: Keep review collapse and restoration covered with the timeline detail switch introduced in PR #1512 visible.",
         "packages/app/e2e/regression/session-websearch-dock.spec.ts": "LAB-2676: Check the non-empty web-search form fields.",
         "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2676: Check the elicitation forms against the client form type.",
