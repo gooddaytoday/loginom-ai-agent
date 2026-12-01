@@ -38,6 +38,7 @@ export async function setupPackageChanges(
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
     interruptedReplace?: boolean
+    interruptedRestore?: boolean
     truncated?: boolean
     renames?: number
     newTimeline?: boolean
@@ -159,6 +160,10 @@ export async function setupPackageChanges(
         return { output }
       }
       if (method === "restore-previous") {
+        if (options.interruptedRestore && outcome.kind === "replaced") {
+          outcome = { kind: "pending", action: "restore-previous", backupPath: backup }
+          return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+        }
         outcome = { kind: "restored", path: original }
         return { output: { path: original } }
       }

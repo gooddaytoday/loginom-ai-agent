@@ -50,8 +50,12 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
     const path = pending.paths[0]
     if (state.versions[path]?.review === revision) return { kind: "pending", action: "undo-save", path }
   }
-  const pendingBackup = pending?.action === "restore-previous" && state.backups[pending.nativeSave?.backupPath]
-  if (pending && pending.action !== "undo-save" && (pending.review === revision || pendingBackup?.review === revision)) {
+  if (pending?.action === "restore-previous") {
+    const backupPath = pending.nativeSave?.backupPath
+    if (backupPath && state.backups[backupPath]?.review === revision)
+      return { kind: "pending", action: "restore-previous", backupPath }
+  }
+  if (pending && pending.action !== "undo-save" && pending.action !== "restore-previous" && pending.review === revision) {
     if (pending.action === "replace-original") {
       const selection = pendingReplacement(pending)
       return selection?.fingerprint ? { kind: "pending", action: "replace-original", ...selection } : { kind: "unavailable" }

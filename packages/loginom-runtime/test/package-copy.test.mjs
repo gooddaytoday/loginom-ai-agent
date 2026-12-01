@@ -400,6 +400,41 @@ test('restore refuses to overwrite a later external save', async t => {
   assert.equal(files.get(backupPath), 'original package');
 });
 
+test('a restore with a lost reply confirms the same backup without another write', async t => {
+  const {copy, files, review, runtime, save, server, status, storage} = await fixture(t);
+  const {revision} = await review();
+  await server.execute('replace-original', {confirmed:true, sourcePath:copy, fingerprint:revision});
+  const prepareSave = save.prepareSave;
+  const digest = storage.digest;
+  let writes = 0;
+  save.prepareSave = async (...input) => {
+    const write = await prepareSave(...input);
+    return async () => {
+      writes++;
+      await write();
+      storage.digest = async () => { throw Error('connection lost during confirmation'); };
+      throw Error('Save reply lost');
+    };
+  };
+  await assert.rejects(server.execute('restore-previous', {backupPath}), {code:'state_check_required'});
+  storage.digest = digest;
+  assert.equal(files.get(original), 'original package');
+  assert.equal(writes, 1);
+
+  const expected = {kind:'pending', action:'restore-previous', backupPath};
+  assert.deepEqual(await status(revision), expected);
+  assert.deepEqual(await status('0'.repeat(64)), {kind:'stale'});
+  const restarted = runtime();
+  await assert.rejects(restarted.execute('restore-previous', {backupPath:original}), {code:'state_check_required'});
+  const pending = await status(revision);
+  assert.deepEqual(pending, expected);
+  assert.deepEqual(await restarted.execute('restore-previous', {backupPath:pending.backupPath}), {path:original});
+  assert.deepEqual(await status(revision), {kind:'restored', path:original});
+  assert.deepEqual(await restarted.execute('restore-previous', {backupPath}), {path:original});
+  assert.equal(files.get(backupPath), 'original package');
+  assert.equal(writes, 1);
+});
+
 test('undo preserves a competing update made just before the server moves the version', async t => {
   const {files, native, server} = await fixture(t);
   const version = await server.execute('save-version');

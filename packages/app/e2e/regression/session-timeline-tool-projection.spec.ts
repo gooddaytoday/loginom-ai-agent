@@ -297,6 +297,33 @@ for (const published of [false, true]) {
   }
 }
 
+for (const reload of [false, true]) {
+  test(`checks an interrupted restore ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
+    const { card, calls, revision, copy, sessionID, statusReads, backup } =
+      await setupPackageChanges(page, { interruptedRestore: true, width: reload ? 390 : 1280 })
+    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+    await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
+    const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
+    await restore.click()
+    await expect(card.getByRole("alert")).toHaveText("Подтверждение возврата прежней версии прервалось.")
+    if (reload) await page.reload()
+    const resume = card.getByRole("button", { name: "Завершить возврат" })
+    await expect(resume).toBeEnabled()
+    await expect(restore).toHaveCount(0)
+    if (reload)
+      await page.screenshot({ path: testInfo.outputPath("package-changes-restore-recovery-390.png"), animations: "disabled" })
+    await resume.click()
+    await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
+    expect(calls).toEqual([
+      { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+      { method: "restore-previous", input: { sessionID, backupPath: backup } },
+      { method: "restore-previous", input: { sessionID, backupPath: backup } },
+    ])
+    expect(statusReads()).toBe(reload ? 2 : 1)
+  })
+}
+
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })

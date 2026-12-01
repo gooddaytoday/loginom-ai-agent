@@ -512,6 +512,8 @@ export default {
   "changes.resumeUndo": "Finish undoing save",
   "changes.pendingReplace": "Confirmation that the package was replaced was interrupted.",
   "changes.resumeReplace": "Finish replacing",
+  "changes.pendingRestore": "Confirmation that the previous version was restored was interrupted.",
+  "changes.resumeRestore": "Finish restoring",
   "changes.pendingSave": "We lost confirmation of the save.",
   "changes.checkSave": "Check save",
   "changes.partialDetails": "Some details were omitted. The totals include all changes.",

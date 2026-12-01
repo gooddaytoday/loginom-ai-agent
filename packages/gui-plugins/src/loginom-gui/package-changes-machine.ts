@@ -10,6 +10,7 @@ export type Outcome =
   | { kind: "pendingSave" }
   | { kind: "pendingUndo"; path: string }
   | { kind: "pendingReplace"; selection: Replacement }
+  | { kind: "pendingRestore"; backupPath: string }
 
 export type Replacement = { sourcePath: string; fingerprint: string }
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
@@ -35,7 +36,8 @@ export function canRecover(outcome: Outcome, action?: Action) {
   return (outcome.kind === "pendingSave" && action === "checkSave") ||
     (outcome.kind === "pendingDiscard" && action === "discard") ||
     (outcome.kind === "pendingUndo" && action === "undo") ||
-    (outcome.kind === "pendingReplace" && action === "replace")
+    (outcome.kind === "pendingReplace" && action === "replace") ||
+    (outcome.kind === "pendingRestore" && action === "restore")
 }
 
 export function transition(state: State, event: Event): State {
@@ -66,6 +68,8 @@ export function transition(state: State, event: Event): State {
       if (state.action === "undo" && outcome.kind === "saved") outcome = { kind: "pendingUndo", path: outcome.path }
       if (state.action === "replace" && event.replacement)
         outcome = { kind: "pendingReplace", selection: event.replacement }
+      if (state.action === "restore" && outcome.kind === "replaced")
+        outcome = { kind: "pendingRestore", backupPath: outcome.backupPath }
     }
     return { ...ready, outcome, failure: event.failure }
   }

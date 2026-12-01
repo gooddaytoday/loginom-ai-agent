@@ -43,7 +43,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         : known.action === "undo-save" ? { kind: "pendingUndo", path: known.path }
         : known.action === "replace-original"
           ? { kind: "pendingReplace", selection: { sourcePath: known.sourcePath, fingerprint: known.fingerprint } }
-        : { kind: known.action === "save-version" ? "pendingSave" : "unavailable" }
+        : known.action === "restore-previous" ? { kind: "pendingRestore", backupPath: known.backupPath }
+        : { kind: "pendingSave" }
       send({ kind: "loaded", outcome: loaded })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
@@ -62,7 +63,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     if (value.kind === "ready" || value.kind === "opening") return value.failure
   }
   const recoveryWarning = () =>
-    ["pendingDiscard", "pendingUndo", "pendingReplace"].includes(outcome().kind) && failure() === "unconfirmed"
+    ["pendingDiscard", "pendingUndo", "pendingReplace", "pendingRestore"].includes(outcome().kind) && failure() === "unconfirmed"
   const ready = () => state().kind === "ready"
   const disabled = (action?: Action) =>
     !session() || !ready() || failure() === "stale" ||
@@ -165,7 +166,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             }
           }
           case "restore":
-            if (working.outcome.kind !== "replaced") return working.outcome
+            if (working.outcome.kind !== "replaced" && working.outcome.kind !== "pendingRestore") return working.outcome
             return {
               kind: "restored",
               ...decodeRestored(
@@ -208,6 +209,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         return ctx.t("changes.pendingUndo")
       case "pendingReplace":
         return ctx.t("changes.pendingReplace")
+      case "pendingRestore":
+        return ctx.t("changes.pendingRestore")
     }
   }
   const viewedPackage = () => {
@@ -279,6 +282,11 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             <Match when={outcome().kind === "pendingReplace"}>
               <Button size="small" variant="contrast" disabled={disabled("replace")} onClick={() => void act("replace")}>
                 {ctx.t("changes.resumeReplace")}
+              </Button>
+            </Match>
+            <Match when={outcome().kind === "pendingRestore"}>
+              <Button size="small" variant="contrast" disabled={disabled("restore")} onClick={() => void act("restore")}>
+                {ctx.t("changes.resumeRestore")}
               </Button>
             </Match>
             <Match when={outcome().kind === "saved"}>

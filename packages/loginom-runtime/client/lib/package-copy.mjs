@@ -88,6 +88,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       if (!selection || retry.input.confirmed !== true || retry.input.sourcePath !== selection.sourcePath ||
           retry.input.fingerprint !== selection.fingerprint) throw uncertain();
     }
+    if (pending.action === 'restore-previous' && retry?.action === pending.action &&
+        retry.input.backupPath !== pending.nativeSave?.backupPath) throw uncertain();
     let observed;
     try {
       observed = snapshot(...await Promise.all(Object.keys(pending.before).map(async path => [path, await storage.digest(path)])));
