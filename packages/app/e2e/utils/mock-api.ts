@@ -411,6 +411,18 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.post("sessionRpcCall", "/api/experimental/rpc/session/:sessionID/:rpcID/:method", {
+      params: { ...SessionParams, rpcID: Schema.String, method: Schema.String },
+      payload: JsonPayload,
+      success: Json,
+      error: [
+        Unsupported,
+        MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
+        MockRpcError,
+      ],
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("sessionGet", "/api/session/:sessionID", {
       params: SessionParams,
       success: Json,

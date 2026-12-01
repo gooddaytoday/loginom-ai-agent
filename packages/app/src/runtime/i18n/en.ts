@@ -710,6 +710,8 @@ export const dict = {
   "session.queue.alreadySent": "This message has already been sent",
   "session.queue.noLongerPending": "This message has already been sent or removed from the queue",
   "session.queue.undo": "Undo",
+  "session.queue.recoverRejected": "Restore rejected prompt",
+  "session.queue.noRejectedPrompt": "No rejected prompt to restore",
   "session.queue.undoShell": "Leave shell mode before undoing a queued prompt",
   "session.queue.reorder": "Reorder queued prompt",
   "session.queue.reverted": "Redo the revert before you reorder or edit queued prompts",

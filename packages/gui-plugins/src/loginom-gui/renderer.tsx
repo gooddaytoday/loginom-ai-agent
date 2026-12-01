@@ -30,6 +30,7 @@ import { transitionDashboard, type DashboardState, type DashboardStore } from ".
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
+import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
 import PermissionPrompt from "./permission-dock"
@@ -38,7 +39,6 @@ import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
-
 import setupSteps from "./step-renderer"
 import setupPackageChanges from "./package-changes-renderer"
 import { registerSystemProxy } from "./system-proxy"
@@ -107,6 +107,7 @@ function packageInput(selection: PackageSelection): PackageInput {
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupSteps(ctx)
   setupPackageChanges(ctx)
+  registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx)
 
