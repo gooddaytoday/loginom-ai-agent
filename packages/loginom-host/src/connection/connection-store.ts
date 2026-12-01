@@ -232,6 +232,17 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
     }
     await removeAbandonedWrites()
   }
+  async function erasePlaintextAfterKeyLoss() {
+    for (const file of [pendingPath, ...(await generations())]) {
+      const record = await readable(file)
+      if (!record) continue
+      const { secrets } = record
+      if (!("apiKey" in secrets) && !("protection" in secrets && secrets.protection === "plaintext")) continue
+      if (file === pendingPath) await removeRecords(file)
+      // Keep the generation reserved and prevent a sealed pending record from reusing this staged generation.
+      else await write(file, { ...record, secrets: { retired: true, at: Date.now() } }, true)
+    }
+  }
   async function abandonedWrites() {
     const parents = [directory, join(directory, "generations")]
     const names = await Promise.all(parents.map(async (parent) => ({ parent, names: await readdir(parent) })))
@@ -431,7 +442,10 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
     },
     async restore() {
       const restored = await restoreActive().catch((error: unknown) => ({ kind: "failed", error }) as const)
-      if (restored.kind === "key-missing") return { missingKey: restored.identity }
+      if (restored.kind === "key-missing") {
+        await erasePlaintextAfterKeyLoss()
+        return { missingKey: restored.identity }
+      }
       if (
         restored.kind === "failed" &&
         restored.error instanceof Error &&

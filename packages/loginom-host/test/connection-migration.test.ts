@@ -844,6 +844,35 @@ for (const sealedPending of [false, true]) {
   })
 }
 
+test.skipIf(process.platform !== "linux")("Desktop: a lost key erases plaintext pending and staged credentials at startup", async () => {
+  const f = await desktopSecretFixture()
+  try {
+    await f.store.stage(original)
+    await f.store.activate(original.generation)
+    await f.removeKey()
+    const pending = { ...original, generation: 2, revision: 2 }
+    const legacy = connectionStore(f.directory, credentials("linux"))
+    await legacy.savePending(pending)
+    await legacy.deferPending(pending)
+    await connectionStore(f.directory, cliCredentials("linux")).stage(pending)
+    const files = ["pending.json", "generations/2.json"].map((file) => Bun.file(join(f.directory, file)))
+    for (const file of files) expect(await file.text()).toContain(pending.password)
+
+    const service = await f.start()
+    expect(await service.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING" })
+    const plaintext = []
+    for (const file of files) {
+      if (!(await file.exists())) continue
+      const contents = await file.text()
+      if (contents.includes(pending.apiKey) || contents.includes(pending.password)) plaintext.push(file.name)
+    }
+    expect(plaintext).toEqual([])
+    expect(await readdir(f.vault)).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
+
 test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key permits a new encrypted save even after a failed activation", async () => {
   const f = await desktopSecretFixture()
   const replacement = "replacement-password"
@@ -878,7 +907,7 @@ test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key pe
     const unlocked = await first.api.check(input, true)
     await first.api.save({ revision: candidate.revision, validationId: unlocked.validationId }, true)
     await first.settled()
-    expect(await first.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_RUNTIME_START_FAILED" })
+    expect(await first.api.status()).toMatchObject({ ...missing, revision: 2, pendingNotice: expect.any(String) })
     await first.close()
 
     f.runtime.prepare = prepare
