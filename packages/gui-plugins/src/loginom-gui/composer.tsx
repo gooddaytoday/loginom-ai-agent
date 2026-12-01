@@ -1,10 +1,17 @@
-import { BuiltinSlot, ComposerAddItem, ComposerFileType, type ComposerSlotInput } from "@opencode/plugin/gui/builtin"
+import {
+  BuiltinSlot,
+  builtinContext,
+  ComposerAddItem,
+  ComposerFileType,
+  type ComposerSlotInput,
+} from "@opencode/plugin/gui/builtin"
 import type { Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
-import { createSignal, For, Show, type Accessor, type Signal } from "solid-js"
+import { getDirectory, getFilename } from "@opencode/util/path"
+import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
@@ -24,7 +31,8 @@ export function registerComposer(
     actions: Accessor<readonly PackageAction[]>
     refresh: Accessor<number>
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
-    showDiagram(selection: RemotePackageSelection): void
+    selected: Accessor<PackageSelection | undefined>
+    showDiagram(selection: PackageSelection): void
     run(action: PackageAction, selection: RemotePackageSelection): void
   },
 ) {
@@ -42,6 +50,41 @@ export function registerComposer(
   }
 
   const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
+  const router = builtinContext(ctx).router
+
+  // The latest diagram request wins across both attachment sources.
+  let reading: AbortController | undefined
+
+  // However it was attached, an .lgp in the draft is a path on the server that runs the draft, a new one included. Its
+  // bytes come back through that server's file API, scoped to the file's own folder like an attached image, and the
+  // packages page reads them as a file picked on this computer.
+  async function showAttached(input: ComposerSlotInput, file: ComposerSlotInput["files"][number], lifetime: AbortSignal) {
+    reading?.abort()
+    const attempt = new AbortController()
+    reading = attempt
+    const signal = AbortSignal.any([ctx.signal, attempt.signal, lifetime])
+
+    const bytes = await ctx.servers
+      .get(input.server)
+      ?.client.file.read(
+        { path: getFilename(file.path), location: { directory: getDirectory(file.path) } },
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) },
+      )
+      .catch(() => undefined)
+
+    if (reading === attempt) reading = undefined
+
+    if (signal.aborted) return
+
+    if (!bytes) {
+      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+
+      return
+    }
+
+    packages.showDiagram({ kind: "file", file: new File([new Uint8Array(bytes)], file.filename) })
+    input.openPage(ctx.id, "packages")
+  }
 
   function PackageCard(props: {
     input: ComposerSlotInput
@@ -203,6 +246,7 @@ export function registerComposer(
                   if ((await guard.verify(entry)) && selection() === entry) packages.run(action, entry)
                 }}
                 diagram={() => {
+                  reading?.abort()
                   packages.showDiagram(item())
                   input.openPage(ctx.id, "packages")
                 }}
@@ -211,16 +255,28 @@ export function registerComposer(
             )}
           </Show>
           <For each={input.files.filter((file) => file.mime === packageFile.mime)}>
-            {(file) => (
-              <PackageCard
-                input={input}
-                name={file.filename}
-                source="file"
-                actions={packages.actions().filter((action) => action.acceptsFile)}
-                run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
-                remove={() => input.removeFile(file.id)}
-              />
-            )}
+            {(file) => {
+              const lifetime = createMemo(() => {
+                router.path()
+                packages.selected()
+                const controller = new AbortController()
+                onCleanup(() => controller.abort())
+
+                return controller.signal
+              })
+
+              return (
+                <PackageCard
+                  input={input}
+                  name={file.filename}
+                  source="file"
+                  actions={packages.actions().filter((action) => action.acceptsFile)}
+                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
+                  diagram={() => void showAttached(input, file, lifetime())}
+                  remove={() => input.removeFile(file.id)}
+                />
+              )
+            }}
           </For>
         </>
       )
