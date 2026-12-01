@@ -3,13 +3,14 @@ import { ConfigIntegration } from "@opencode/core/config/integration"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
 import { Integration } from "@opencode/core/integration"
 import { Mcp } from "@opencode/core/mcp/index"
+import { Provider } from "@opencode/core/provider"
 import { Skill } from "@opencode/core/skill"
 import { Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { ID } from "@opencode/schema/event"
 import { Credential } from "@opencode/core/credential"
 import { WebSearch } from "@opencode/core/websearch"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { host } from "../plugin/host"
 
 /** A connected organization's policy as the OpenCode Console delivers it: an integration config document. */
@@ -50,11 +51,6 @@ export const registerIntegrationPolicy = Effect.fn(function* (input: {
         transform: () => Effect.succeed({ dispose: Effect.void }),
         reload: () => Effect.void,
       },
-      integration: {
-        ...host().integration,
-        transform: () => Effect.succeed({ dispose: Effect.void }),
-        reload: () => Effect.void,
-      },
       mcp: {
         list: () => Effect.die("unused mcp.list"),
         transform: (callback) => input.mcp?.transform(callback) ?? Effect.succeed({ dispose: Effect.void }),
@@ -74,6 +70,7 @@ export const registerIntegrationPolicy = Effect.fn(function* (input: {
       },
     }),
   ).pipe(
+    Effect.provide(Layer.mock(Provider.Service)({ transform: () => Effect.succeed({ dispose: Effect.void }) })),
     Effect.provideService(
       Credential.Service,
       Credential.Service.of({

@@ -2,11 +2,11 @@ export * as ConfigPolicyPlugin from "./policy.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream } from "effect"
-import { isDeepStrictEqual } from "node:util"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
+import { Provider } from "../../provider.js"
 import { State } from "../../state.js"
 import { Wildcard } from "../../util/wildcard.js"
 import { WebSearch } from "../../websearch.js"
@@ -18,30 +18,13 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const credentials = yield* Credential.Service
+    const providers = yield* Provider.Service
     const websearch = yield* WebSearch.Service
     const bus = yield* Bus.Service
-    const readModelPolicies = config
-      .entries()
-      .pipe(
-        Effect.map((entries) =>
-          ManagedPolicy.statements(entries).filter(
-            (policy) => policy.action === "provider.use" || policy.action === "integration.use",
-          ),
-        ),
-      )
-    let modelPolicies = yield* readModelPolicies
-    const reloadIntegrations = Effect.gen(function* () {
-      const next = yield* readModelPolicies
-      if (isDeepStrictEqual(modelPolicies, next)) return
-
-      modelPolicies = next
-      yield* ctx.integration.reload()
-    })
     const reload = State.batch(
-      Effect.all(
-        [reloadIntegrations, ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()],
-        { discard: true },
-      ),
+      Effect.all([ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()], {
+        discard: true,
+      }),
     )
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, reload)
     // Documents reverse so earlier-loaded policy wins: managed policy, then a Console config document, then user
@@ -60,59 +43,40 @@ export const Plugin = define({
           )
             return
           current.accounts = next
-          yield* State.batch(
-            Effect.all(
-              [
-                modelPolicies.some((policy) => policy.action === "integration.use")
-                  ? ctx.integration.reload()
-                  : Effect.void,
-                ctx.provider.reload(),
-                websearch.reload(),
-              ],
-              { discard: true },
-            ),
-          )
+          yield* State.batch(Effect.all([ctx.provider.reload(), websearch.reload()], { discard: true }))
         }),
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-    const integrationDenied = (statements: ReturnType<typeof policies>, integrationID: string) =>
+    const integrationDenied = (
+      statements: ReturnType<typeof policies>,
+      integrationID: string,
+      accounts = current.accounts,
+    ) =>
       ManagedPolicy.decision(
         statements,
         "integration.use",
-        ManagedPolicy.integrationResource(integrationID, current.accounts.get(integrationID)),
+        ManagedPolicy.integrationResource(integrationID, accounts.get(integrationID)),
       ) === "deny"
-    const providerDenied = (statements: ReturnType<typeof policies>, providerID: string, integrationID: string) =>
-      ManagedPolicy.decision(statements, "provider.use", providerID) === "deny" ||
-      integrationDenied(statements, integrationID)
-
-    yield* ctx.integration.transform((editor) => {
-      const statements = policies()
-      for (const integration of editor.list()) {
-        if (integration.metadata?.source === "mcp") continue
-        if (!providerDenied(statements, integration.id, integration.id)) continue
-        integration.metadata = { ...integration.metadata, modelUseDenied: true }
-      }
-    })
     const runSync = Effect.runSyncWith(yield* Effect.context())
-    yield* ctx.provider.transform((providers) => {
+    yield* providers.transform((editor) => {
       const statements = policies()
+      const accounts = current.accounts
       // A provider a well-known origin defines belongs to that origin; others to their own integration.
       const suppliers = ConfigIntegration.suppliers(loaded.entries)
-      const denied: string[] = []
-      for (const record of providers.list()) {
-        if (
-          !providerDenied(
-            statements,
-            record.provider.id,
-            suppliers.get(record.provider.id) ?? record.provider.integrationID ?? record.provider.id,
-          )
-        )
-          continue
-        providers.remove(record.provider.id)
-        // Skip unconfigured catalog entries; deny-all policies would otherwise log the whole catalog.
-        if (record.provider.activation === "enabled") denied.push(record.provider.id)
-      }
+      const supplierDenied = (id: string) => integrationDenied(statements, id, accounts)
+      const denied = editor.applyModelPolicy({
+        integrationDenied: supplierDenied,
+        provider: (provider) => {
+          const integrationID = suppliers.get(provider.id) ?? provider.integrationID ?? provider.id
+          return {
+            integrationID,
+            denied:
+              ManagedPolicy.decision(statements, "provider.use", provider.id) === "deny" ||
+              supplierDenied(integrationID),
+          }
+        },
+      })
       if (denied.length) runSync(Effect.logDebug("providers denied by policy", { providers: denied }))
     })
     // Every built-in web search provider shares its integration's ID.

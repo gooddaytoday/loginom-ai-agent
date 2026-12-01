@@ -88,8 +88,8 @@
       "paths": [
         "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
         "packages/core/src/config/plugin/policy.ts", "packages/core/test/fixture/policy.ts",
-        "packages/core/test/config/reload.test.ts",
-        "packages/plugin/src/effect/integration.ts", "packages/server/test/integration-policy.test.ts",
+        "packages/core/test/config/reload.test.ts", "packages/core/src/provider.ts",
+        "packages/server/src/handlers/integration.ts", "packages/server/test/integration-policy.test.ts",
         "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
         "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
         "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
@@ -102,11 +102,13 @@
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
       ],
       "notes": {
-        "packages/core/src/config/plugin/policy.ts": "LAB-2840: publish the existing provider-use policy decision with the integration catalog for model connection recommendations.",
-        "packages/core/test/fixture/policy.ts": "LAB-2840: supply the integration transform to the standalone policy fixture.",
+        "packages/core/src/config/plugin/policy.ts": "LAB-2840: associate each provider's policy decision with the integration that supplies it.",
+        "packages/core/src/provider.ts": "LAB-2840: compute model recommendation eligibility in the same provider catalog pass that removes denied definitions.",
+        "packages/core/test/fixture/policy.ts": "LAB-2840: supply the provider transform to the standalone policy fixture.",
         "packages/core/test/config/reload.test.ts": "LAB-2840: verify that a policy-only edit updates integration recommendations.",
-        "packages/plugin/src/effect/integration.ts": "LAB-2840: type the integration metadata already available to effect transforms.",
-        "packages/server/test/integration-policy.test.ts": "LAB-2840: verify that an integration can remain connectable while policy excludes it from model recommendations.",
+        "packages/server/src/handlers/integration.ts": "LAB-2840: include current recommendation eligibility in the integration response.",
+        "packages/server/test/integration-policy.test.ts": "LAB-2840: compare model availability and integration recommendations through HTTP, including a well-known gateway.",
+        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes.",
         "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",
         "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."

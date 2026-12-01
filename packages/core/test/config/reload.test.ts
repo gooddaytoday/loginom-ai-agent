@@ -333,6 +333,7 @@ describe("config plugin reloads", () => {
     Effect.gen(function* () {
       const bus = yield* Bus.Service
       const integrations = yield* Integration.Service
+      const providers = yield* Provider.Service
       const plugins = yield* Plugin.Service
       const websearch = yield* WebSearch.Service
       const baseHost = yield* PluginHost.make(plugins, "test")
@@ -480,6 +481,7 @@ describe("config plugin reloads", () => {
       })
 
       counts.clear()
+      tracked.add(Provider.Event.Updated.type)
       yield* test.setEntries([
         config("second"),
         new Document({
@@ -490,11 +492,10 @@ describe("config plugin reloads", () => {
       yield* bus.publish(Event.Updated, {})
       yield* waitUntil(
         Effect.gen(function* () {
-          const integration = yield* integrations.get(Integration.ID.make("second"))
-          return integration?.metadata?.modelUseDenied === true && count(Integration.Event.Updated.type) > 0
+          const modelUseDenied = yield* providers.modelUseDenied()
+          return modelUseDenied("second") && count(Provider.Event.Updated.type) > 0
         }),
       )
-      expect(count(Integration.Event.Updated.type)).toBe(1)
     }).pipe(
       Effect.provide(Config.testLayer([config("first")])),
       Effect.provideService(Global.Service, Global.Service.of(Global.make())),

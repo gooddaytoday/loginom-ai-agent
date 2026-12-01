@@ -3864,6 +3864,51 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
   })
 }
 
+test("providers: a policy edit refreshes the open picker and disables its old keyboard selection", async ({ page }) => {
+  const openAI = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] } satisfies IntegrationInfo
+  let denied = false
+
+  const view = await openSession(page, {
+    name: "ProviderPolicyUpdate",
+    integrations: () => [{ ...openAI, metadata: { modelUseDenied: denied } }],
+  })
+
+  await page.locator('[data-action="composer-model"]').click()
+  await page.getByRole("button", { name: "More providers", exact: true }).click()
+  const picker = page.getByRole("dialog", { name: "Connect provider", exact: true })
+  const provider = picker.getByRole("button", { name: "OpenAI", exact: true })
+  const search = picker.getByRole("searchbox", { name: "Search providers" })
+
+  await search.fill("OpenAI")
+  await expect(provider).toBeVisible()
+  await search.press("ArrowDown")
+  await expect(provider).toBeFocused()
+
+  const changePolicy = async (value: boolean) => {
+    denied = value
+
+    await view.push([
+      {
+        id: value ? "evt_providers_denied" : "evt_providers_allowed",
+        created: Date.now(),
+        type: "provider.updated",
+        location: { directory: view.directory },
+        data: {},
+      },
+    ])
+  }
+
+  await changePolicy(true)
+  await expect(provider).toHaveCount(0)
+  await search.press("Enter")
+  await expect(picker).toBeVisible()
+
+  await changePolicy(false)
+  await expect(provider).toBeVisible()
+  await provider.click()
+  await expect(page.getByRole("dialog", { name: "Connect OpenAI", exact: true })).toBeVisible()
+})
+
 test("providers: settings and the connect dialog list popular providers in the same order", async ({ page }) => {
   const popular = [
     { id: "opencode", name: "OpenCode Console" },

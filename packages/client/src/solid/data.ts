@@ -1430,6 +1430,7 @@ export function createData(config: CreateDataInput) {
     switch (event.type) {
       case "provider.updated":
         refreshLocation("provider", result.location.provider, location)
+        refreshLocation("integration", result.location.integration, location)
         break
       case "model.updated":
         refreshLocation("model", result.location.model, location)
