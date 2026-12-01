@@ -256,6 +256,7 @@
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching.",
         "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message.",
+        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
     },
