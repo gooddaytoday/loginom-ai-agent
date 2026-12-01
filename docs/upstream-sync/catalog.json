@@ -400,7 +400,7 @@
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff."
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation."
       }
     },
     {
@@ -418,7 +418,8 @@
         "packages/ui/src/icons/catalog.ts", "packages/plugin/src/gui/icon-name.ts", "packages/app/e2e/regression/tabs.spec.ts",
         "packages/app/e2e/regression/settings.spec.ts", "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/loginom-settings.ts",
-        "packages/app/src/composer/composer.tsx", "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
+        "packages/app/src/composer/composer.tsx", "packages/app/src/session/preparing-composer.tsx",
+        "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
         "packages/app/src/shell/shell.tsx",
         "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
         "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
@@ -430,6 +431,7 @@
       ],
       "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
       "notes": {
+        "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation.",
         "packages/app/e2e/regression/settings.spec.ts": "LAB-2595: the package picker waits for RPC registration and cold Host startup at desktop and narrow widths.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2595: the first package request can check connection readiness during the Host handshake; ordinary requests keep answering."
       }
