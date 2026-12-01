@@ -986,9 +986,11 @@ for (const width of [1280, 390]) {
 
 test("Loginom package state leaves the menu hidden without the windows RPC", async ({ page }) => {
   await page.clock.install()
+
   const reply = page.waitForResponse((response) =>
     new URL(response.url()).pathname === "/api/rpc/loginom.windows/list",
   )
+
   const loginom = await openLoginomWindowFixture(page, 1, { noWindowList: true, accessFailures: 10 })
   expect((await reply).ok()).toBe(false)
   await expect(page.getByRole("status", { name: "Рабочий пакет" }).getByText("Продажи.lgp", { exact: true })).toBeVisible()
@@ -1046,6 +1048,8 @@ for (const entry of ["header", "sidebar pencil"] as const) {
     await seed(page, { usedProjects: { local: [fixture.project.id] } })
     await openLoginomWindowFixture(page)
     const name = fixture.project.name
+    // Both entries act from the loaded conversation, as the reviewed scenario does.
+    await expect(page.getByText("Соберём отчёт по продажам.", { exact: true })).toBeVisible({ timeout: 30_000 })
 
     if (entry === "header") {
       await page.locator('[data-slot="session-location-trigger"]').click()
