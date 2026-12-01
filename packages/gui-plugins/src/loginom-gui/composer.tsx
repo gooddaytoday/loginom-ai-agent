@@ -4,10 +4,12 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
+import { getDirectory, getFilename } from "@opencode/util/path"
 import { createSignal, For, Show, type Accessor, type Signal } from "solid-js"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
+import { loginomServer } from "./server"
 
 const packageFile = {
   mime: "application/vnd.loginom.package",
@@ -24,7 +26,7 @@ export function registerComposer(
     actions: Accessor<readonly PackageAction[]>
     refresh: Accessor<number>
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
-    showDiagram(selection: RemotePackageSelection): void
+    showDiagram(selection: PackageSelection): void
     run(action: PackageAction, selection: RemotePackageSelection): void
   },
 ) {
@@ -42,6 +44,31 @@ export function registerComposer(
   }
 
   const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
+
+  // However it was attached, an .lgp in the draft is a path on the server that runs it. Its bytes come back through that
+  // server's file API, scoped to the file's own folder like an attached image, and the packages page reads them as a
+  // file picked on this computer.
+  async function showAttached(input: ComposerSlotInput, file: ComposerSlotInput["files"][number]) {
+    const server = ctx.sessions.current()?.server ?? loginomServer(ctx)
+
+    const bytes = await server?.client.file
+      .read(
+        { path: getFilename(file.path), location: { directory: getDirectory(file.path) } },
+        { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) },
+      )
+      .catch(() => undefined)
+
+    if (ctx.signal.aborted || !input.files.some((item) => item.id === file.id)) return
+
+    if (!bytes) {
+      ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+
+      return
+    }
+
+    packages.showDiagram({ kind: "file", file: new File([new Uint8Array(bytes)], file.filename) })
+    input.openPage(ctx.id, "packages")
+  }
 
   function PackageCard(props: {
     input: ComposerSlotInput
@@ -218,6 +245,7 @@ export function registerComposer(
                 source="file"
                 actions={packages.actions().filter((action) => action.acceptsFile)}
                 run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
+                diagram={() => void showAttached(input, file)}
                 remove={() => input.removeFile(file.id)}
               />
             )}

@@ -1,5 +1,6 @@
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { expect, test, type Page } from "@playwright/test"
+import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -39,11 +40,28 @@ for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
-  test(`Loginom local package card opens its diagram at ${viewport.width}px`, async ({ page }, testInfo) => {
+  test(`Loginom attached package cards open their diagrams at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
-    const workspace = await openSession(page, { name: "Packages", seed: { locale: "ru" } })
-    const packageFile = fileURLToPath(new URL("../../../../evals/tasks/filter-active-rows/reference.lgp", import.meta.url))
+
+    // An attached .lgp is uploaded to the server and read back from its folder by the file name.
+    const packages = new Map([
+      ["reference.lgp", new URL("../../../../evals/tasks/filter-active-rows/reference.lgp", import.meta.url)],
+      ["demo.lgp", new URL("../../../loginom-host/test/fixtures/package-docs/demo.lgp", import.meta.url)],
+    ])
+
+    const writes: string[] = []
     const packageRequests: string[] = []
+
+    const workspace = await openSession(page, {
+      name: "Packages",
+      seed: { locale: "ru" },
+      onFileWrite: (write) => void writes.push(write.path),
+      fileContent: async (path) => {
+        const file = packages.get(path)
+
+        return file && { content: (await readFile(file)).toString("base64"), encoding: "base64" }
+      },
+    })
 
     await page.route(/\/api\/rpc\/loginom\.(?:package|package-upload)\//, (route) => {
       packageRequests.push(new URL(route.request().url()).pathname)
@@ -51,18 +69,17 @@ for (const viewport of [
       return route.abort()
     })
     await expect(workspace.editor).toBeEditable()
-    await page
-      .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
-      .filter({ visible: true })
-      .click()
+    const plus = page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true })
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+
+    await plus.click()
     await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
-    await picker.locator('input[accept=".lgp"]').setInputFiles(packageFile)
-    await expect(page.getByText("reference.lgp", { exact: true })).toBeVisible()
+    await picker.locator('input[accept=".lgp"]').setInputFiles(fileURLToPath(packages.get("reference.lgp")!))
+    await expect(page.getByRole("button", { name: "Убрать пакет reference.lgp" })).toBeVisible()
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
-    const graph = page.getByRole("region", { name: "Схема пакета" })
     const exporter = graph.getByRole("button", { name: "Export", exact: true })
 
     await expect(exporter).toContainText("Экспорт в текстовый файл")
@@ -70,8 +87,23 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "Filter", exact: true })).toBeVisible()
     await expect(page.getByText("Условие", { exact: true }).locator("..")).toContainText("Active")
     await expect(page.getByRole("button", { name: "Загрузить копию и открыть" })).toBeVisible()
-    expect(packageRequests).toEqual([])
     await page.screenshot({ path: testInfo.outputPath("local-package.png") })
+
+    await page.goBack()
+    await page.getByRole("button", { name: "Убрать пакет reference.lgp" }).click()
+    await plus.click()
+    const chooser = page.waitForEvent("filechooser")
+    await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
+    await (await chooser).setFiles(fileURLToPath(packages.get("demo.lgp")!))
+    await expect(page.getByRole("button", { name: "Убрать пакет demo.lgp" })).toBeVisible()
+    await page.getByRole("button", { name: "Схема пакета" }).click()
+    await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+    await expect(graph.getByRole("button", { name: "Источник" }).locator("small")).toHaveText("Импорт из LGD-файла")
+    await expect(graph.getByRole("button", { name: "Калькулятор" }).locator("small")).toHaveText("Калькулятор")
+    await expect(graph).not.toContainText("TBG")
+    expect(writes.map((path) => path.split("/").at(-1))).toEqual(["reference.lgp", "demo.lgp"])
+    expect(packageRequests).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath("attached-package.png") })
   })
 
   test(`Loginom package picker and page at ${viewport.width}px`, async ({ page }, testInfo) => {
