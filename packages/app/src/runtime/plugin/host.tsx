@@ -27,6 +27,7 @@ import {
   BuiltinProviderSetup,
   BuiltinSlot,
   ComposerAddItem,
+  ComposerFileType,
   Page,
   PermissionDock,
   QuestionRenderer,
@@ -840,6 +841,9 @@ function createHost(input: HostInput) {
         if (registryID === ComposerAddItem.id && !builtin)
           throw new Error("Only built-in plugins can add composer menu items")
 
+        if (registryID === ComposerFileType.id && !builtin)
+          throw new Error("Only built-in plugins can add composer file types")
+
         if (registryID === QuestionRenderer.id && !builtin)
           throw new Error("Only built-in plugins can add question renderers")
 
@@ -860,8 +864,15 @@ function createHost(input: HostInput) {
         }
 
         const validate = (value: T | undefined) => {
-          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
-            throw new Error("Only built-in plugins can add narrow session header slots")
+          if (
+            restrictSlot &&
+            Predicate.hasProperty(value, "at") &&
+            (value.at === "session.header.mobile" || value.at === "session.header.below")
+          )
+            throw new Error("Only built-in plugins can add this session header slot")
+
+          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "composer.above")
+            throw new Error("Only built-in plugins can add composer content")
 
           if (!active) return value
 
