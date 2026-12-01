@@ -230,7 +230,7 @@ export function withSavedPackageGraph(reply, save, graph, text) {
     Number(labelsWithChanges.has(right.node_id)) - Number(labelsWithChanges.has(left.node_id)));
   for (const change of graph.changes.slice(0, 16)) {
     const {kind, node_id:nodeId, endpoints, label, before, saved, observed_before_save:observedBeforeSave, repair} = change;
-    append(result.changes, endpoints ? {kind, endpoints} : {kind, nodeId, label:label && safe(label), before:safe(before),
+    append(result.changes, endpoints ? {kind, endpoints} : kind === 'node_added' ? {kind, nodeId} : {kind, nodeId, label:label && safe(label), before:safe(before),
       ...(saved === undefined ? {} : {saved:safe(saved)}),
       ...(repair ? {observedBeforeSave:safe(observedBeforeSave), repair:{label:repair.label, prompt:safe(repair.prompt)}} : {})});
   }
@@ -243,17 +243,21 @@ export function withSavedPackageGraph(reply, save, graph, text) {
   })));
 }
 
-export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest} = {}) {
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest, savedFile} = {}) {
   if (verificationRequest && outcome.status === 'AMBIGUOUS')
     return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
   const path = outcome.output?.package_ref?.path;
-  if (outcome.status !== 'SUCCEEDED' || !['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key)
+  if (outcome.status !== 'SUCCEEDED' || !SAVE_ACTIONS.includes(outcome.action_key)
       || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
   const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
     && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
   const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets).text(path).toWellFormed()].slice(0, 1000).join('')}];
   if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
     evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
+  if (savedFile) {
+    evidence.push({kind:'savedFilePresence', fileExists:savedFile.fileExists});
+    if (savedFile.evidence) evidence.push(savedFile.evidence);
+  }
   return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
     ...(verificationRequest && {verificationRequest}),
     ...(receiptWindow?.documentId && {receiptWindow})};

@@ -86,7 +86,6 @@ export function NewSessionView(props: {
   const contributed = (at: BuiltinSlot["at"]) => host.items(BuiltinSlot).some((item) => item.value.at === at)
   const scrollable = () => !!props.projectPageDirectory || contributed("session.new.below")
   const projectInToolbar = () => contributed("session.new.composer.project")
-  const addMenu = { render: () => <PluginSlot at="session.new.composer.add.menu" input={{}} /> }
   const placeholder = { render: () => <PluginSlot at="session.new.composer.placeholder" input={{}} /> }
 
   const [wordmark, setWordmark] = createSignal(createWordmarkState(false))
@@ -120,7 +119,6 @@ export function NewSessionView(props: {
       <Composer
         model={props.composer}
         suggestionViewport={() => (scrollable() ? panel : undefined)}
-        addMenu={contributed("session.new.composer.add.menu") ? addMenu : undefined}
         placeholder={
           projectPlaceholder
             ? { render: () => projectPlaceholder }
