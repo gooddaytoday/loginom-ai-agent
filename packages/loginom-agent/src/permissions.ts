@@ -19,7 +19,8 @@
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import {
-  permissionEffect, permissionTable, settingRules, withPackageCopyRules, type Kind,
+  localPackageUploadPermission, permissionEffect, permissionTable, serverPackageCopyPermission,
+  settingRules, withPackageCopyRules, type Kind,
 } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
@@ -127,18 +128,23 @@ export function settle(
   return { effect }
 }
 
+const conversationPackagePermissions = [localPackageUploadPermission, serverPackageCopyPermission]
+
+export function conversationPackageAction({ action, resources }: Pick<Request, "action" | "resources">) {
+  if (resources.length !== 1) return
+  return conversationPackagePermissions.find((permission) =>
+    permission.action === action && permission.resource === resources[0],
+  )?.action
+}
+
 // В-75: the question before an agent copy names the package and the folder the copy goes to. `permission.assert` takes
 // no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
 const question = "loginomQuestion"
-const copy = "loginomCopy"
 
 export const copyQuestion = (packagePath: string) => ({
   [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
-  [copy]: true,
   input: { Пакет: packagePath, Папка: "Копии агента" },
 })
-
-export const isCopyQuestion = (metadata: Readonly<Record<string, unknown>> | undefined) => metadata?.[copy] === true
 
 export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
   const text = metadata?.[question]

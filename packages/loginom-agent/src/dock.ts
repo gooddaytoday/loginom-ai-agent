@@ -256,15 +256,16 @@ export async function dockTools(input: {
     if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
       throw Error("copy_for_edit requires open_package with a server package_path")
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
-    // Both ways of preparing an editable copy use the existing package-write permission.
+    // Both paths belong to the Save settings group.
     const target = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
     const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
     await input.files
       .ask(call, {
         action: permission?.action ?? key,
         resources: [permission?.resource ?? (typeof target === "string" ? target : "*")],
-        // «Allow always» on a copy covers this conversation only (В-75): nothing is saved for the project.
-        ...(editCopy ? { save: [], metadata: copyQuestion(String(args.package_path)) } : { save: ["*"] }),
+        // «Allow always» covers this conversation for package uploads and copies (В-75).
+        save: permission ? [] : ["*"],
+        ...(editCopy && { metadata: copyQuestion(String(args.package_path)) }),
       })
       .catch((error) => {
         throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error

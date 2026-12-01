@@ -1062,7 +1062,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   )
 
   it.live(
-    "a saved local upload approval leaves the first server copy in another conversation asking (В-75)",
+    "a local upload approval covers later uploads only in its conversation (В-75)",
     () =>
       Effect.gen(function* () {
         const host = saving()
@@ -1077,7 +1077,15 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         yield* test.sessions.wait(first)
         expect(host.requests("call")).toHaveLength(1)
 
-        const second = yield* test.create("server copy", true)
+        const nextUpload = { ...upload, input: { ...upload.input, local_package_path: "Отчёт.lgp" } }
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Отчёт.lgp"), "Another LGP package"))
+        yield* test.wizard(first, script(nextUpload, { text: "end" }), false)
+        expect(
+          yield* Effect.race(test.question(first), test.sessions.wait(first).pipe(Effect.as(undefined))),
+        ).toBeUndefined()
+        expect(host.requests("call")).toHaveLength(2)
+
+        const second = yield* test.create("another conversation", true)
         const copy = {
           tool: "loginom_dock_prepare",
           input: { intent: "open_package", package_path: "/user/План.lgp", copy_for_edit: true },
@@ -1087,13 +1095,24 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           test.question(second),
           test.sessions.wait(second).pipe(Effect.as(undefined)),
         )
-        expect(host.requests("call")).toHaveLength(1)
+        expect(host.requests("call")).toHaveLength(2)
         if (!pending) throw Error("expected permission to copy a server package")
         expect(
           (yield* test.call(`/api/session/${second}/permission/${pending.id}/reply`, { decision: "once" })).status,
         ).toBe(204)
         yield* test.sessions.wait(second)
-        expect(host.requests("call").slice(1)).toMatchObject([{ name: "dock_prepare", args: copy.input }])
+        expect(host.requests("call").slice(2)).toMatchObject([{ name: "dock_prepare", args: copy.input }])
+
+        yield* test.wizard(second, script(upload, { text: "end" }), false)
+        const again = yield* Effect.race(test.question(second), test.sessions.wait(second).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toHaveLength(3)
+        if (!again) throw Error("expected permission to upload in another conversation")
+        expect(again).toMatchObject({ action: "loginom_dock_prepare", resources: ["local_package"], save: [] })
+        expect(
+          (yield* test.call(`/api/session/${second}/permission/${again.id}/reply`, { decision: "reject" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(second)
+        expect(host.requests("call")).toHaveLength(3)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
