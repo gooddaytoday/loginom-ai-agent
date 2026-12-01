@@ -51,7 +51,10 @@ export const catalogSkill = {
   disabledReply: "Навык не предлагается в новом разговоре.",
   imported: "Порядок проверки сценария",
   importedInstructions: "Сверь правила из references/rules.md.",
-  folderReply: "Получил навык и ссылку на его справку.",
+  folderReference: "Для каждого узла сверь имена полей.",
+  folderReply: "Прочитал приложенную справку навыка.",
+  unrelatedRead: "Проверь, закрыта ли ссылка за пределами пробы.",
+  unrelatedReadReply: "Черновик недоступен для чтения в другом разговоре.",
 }
 
 export const packagePath = "/gate/Продажи.lgp"

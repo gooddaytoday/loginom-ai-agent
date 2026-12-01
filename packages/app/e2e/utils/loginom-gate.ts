@@ -37,7 +37,7 @@ const readStatus = Schema.decodeUnknownSync(
 )
 
 export async function withLoginomGate(
-  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo },
+  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean },
   run: (gate: Awaited<ReturnType<typeof openGate>>) => Promise<void>,
 ) {
   const { page, baseURL, scenario, info } = input
@@ -61,7 +61,11 @@ export async function withLoginomGate(
 
     const appOrigin = new URL(baseURL).origin
 
-    const child = spawn("bun", [server, scenario, root, appOrigin, "test/gate"], {
+    const args = [server, scenario, root, appOrigin, "test/gate"]
+
+    if (input.denyOwnSkills) args.push("deny-own-skills")
+
+    const child = spawn("bun", args, {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"],
       env: {

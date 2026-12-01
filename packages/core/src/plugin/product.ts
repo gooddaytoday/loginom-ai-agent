@@ -20,7 +20,7 @@ import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { ConfigManaged } from "../config/managed.js"
@@ -33,6 +33,7 @@ import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
+import { Skill } from "../skill.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 import type { Rpc } from "../rpc.js"
@@ -99,6 +100,8 @@ export const plugins: readonly InternalPlugin[] = [
             ),
           )
         const config = yield* Config.Service
+        const skills = yield* Skill.Service
+        const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
         const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
         const skillPolicy = (id: string, managedOnly: boolean) => {
           const entries = managedOnly
@@ -106,7 +109,13 @@ export const plugins: readonly InternalPlugin[] = [
             : loaded.entries
           return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
         }
-        const product = createLoginomAgent(readSession, policy.terminalDisabled, policy.ownSkills, skillPolicy)
+        const product = createLoginomAgent(readSession, {
+          terminalDisabled: policy.terminalDisabled,
+          readMessage: (input) => Effect.runPromise(sessions.message(input)),
+          bindOwnSkills: policy.ownSkills,
+          registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
+          skillPolicy,
+        })
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service

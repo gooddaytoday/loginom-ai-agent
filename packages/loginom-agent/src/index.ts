@@ -46,6 +46,7 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
+import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
@@ -74,7 +75,7 @@ import {
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
 import { OwnSkillsRpc } from "./own-skills-contract"
-import { ownSkillsProfile } from "./own-skills"
+import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
@@ -179,9 +180,13 @@ type PackageConversation = {
 
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
-  deviceOnly: boolean,
-  bindOwnSkills: ReturnType<typeof ownSkillsProfile>,
-  skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined,
+  options: {
+    terminalDisabled: boolean
+    readMessage: ReadNodeOutputMessage
+    bindOwnSkills: ReturnType<typeof ownSkillsProfile>
+    registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
+    skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
+  },
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -213,12 +218,12 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
-    const ownSkills = await bindOwnSkills(ctx, (id) => {
+    const ownSkills = await options.bindOwnSkills(ctx, (id) => {
+      if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
-      if (skillPolicy(id, false) === "deny") return false
-      return !deviceOnly || skillPolicy(id, true) === "allow"
+      return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
     })
-    await ctx.skill.transform((editor) => {
+    await options.registerSkills((editor) => {
       ownSkills.apply(editor)
       apply(editor, catalog, hub)
     })
@@ -443,11 +448,18 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
-      if (event.action === "skill" && event.source?.type === "tool" && event.resources.some((id) => !ownSkills.canInvoke(id))) {
-        event.effect = "deny"
-        return
+      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
+      if (event.action === "skill" && event.effect !== "deny" && event.source?.type === "tool" &&
+        event.resources.some((id) => !ownSkills.canInvoke(id))) {
+        // Only a reference read may use a draft from this turn's explicit user attachment.
+        const active = tool === "read" ? await ctx.session.experimental.activePrompt({ sessionID: event.sessionID }) : undefined
+        const attachments = active && !active.inherited && !active.steering ? active.user?.skills : undefined
+        if (event.resources.some((id) => !ownSkills.canInvoke(id, attachments?.some((skill) => skill.id === id)))) {
+          event.effect = "deny"
+          return
+        }
       }
-      if (deviceOnly && event.action === "shell" && event.effect !== "deny") {
+      if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
         event.message = terminalClosedText
         return
@@ -473,7 +485,6 @@ export default (
         if ("message" in word) event.message = word.message
         return
       }
-      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
       const packageAction = conversationPackageAction(event)
       const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
@@ -504,7 +515,7 @@ export default (
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: deviceOnly })
+    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
       (value.state !== "ready" && value.failed)
@@ -663,7 +674,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (deviceOnly) delete event.tools.shell
+      if (options.terminalDisabled) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -936,6 +947,10 @@ export default (
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    await ctx.rpc.register(nodeOutputRpc, {
+      sample: (value) => readNodeOutput(async (input) =>
+        (await ownsSession(input.sessionID)) ? options.readMessage(input) : undefined, value),
+    })
     const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({
       sessionID: Schema.String,
@@ -1006,7 +1021,7 @@ export default (
       },
     })
     await ctx.rpc.register(permission, {
-      terminalPolicy: async () => ({ disabled: deviceOnly }),
+      terminalPolicy: async () => ({ disabled: options.terminalDisabled }),
       conversation: async (value, call) => {
         const input = value as {
           sessionID: string

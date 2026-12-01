@@ -50,13 +50,28 @@ export const OwnSkillsRpc = Rpc.define({
   methods: {
     list: {
       input: standard(Schema.Struct({})),
-      output: standard(Schema.Struct({ skills: Schema.Array(card), importAvailable: Schema.Boolean })),
+      output: standard(
+        Schema.Struct({
+          skills: Schema.Array(card),
+          importAvailable: Schema.Boolean,
+          scratchAvailable: Schema.Boolean,
+        }),
+      ),
     },
     inspect: { input: standard(InspectSkill), output: standard(draft), errors: { ...refused, invalid } },
     create: {
-      input: standard(Schema.Struct({ request: identifier, origin, draft })),
+      input: standard(
+        Schema.Struct({
+          request: identifier,
+          origin,
+          draft,
+          use: Schema.optionalKey(
+            Schema.Struct({ action: Schema.Literals(["enable", "try"]), accept: Schema.Boolean }),
+          ),
+        }),
+      ),
       output: standard(card),
-      errors: { ...refused, invalid },
+      errors: { ...refused, invalid, consent: standard(Schema.Undefined) },
     },
     use: {
       input: standard(

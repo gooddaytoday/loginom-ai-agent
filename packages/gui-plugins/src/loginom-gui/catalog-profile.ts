@@ -1,5 +1,6 @@
-import { OwnSkillsRpc } from "@loginom-ai-agent/loginom-agent/own-skills"
+import { OwnSkillsRpc, type SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { usePlugin } from "@opencode/plugin/gui"
+import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { retry } from "@opencode/util/retry"
 import { Schema } from "effect"
 import { createResource, onCleanup } from "solid-js"
@@ -46,13 +47,36 @@ export function useCatalogProfile() {
     if (!current || !directory || current !== server()) throw new Error("Skill profile is unavailable")
     signal.throwIfAborted()
 
-    return retry(
-      () => run({ rpc: ownSkillClient(current), options: { location: { directory }, signal } }),
-      { attempts: 10, delay: 100, maxDelay: 1000, retryIf: (error) => !signal.aborted && isUnavailable(error) },
-    )
+    return retry(() => run({ rpc: ownSkillClient(current), options: { location: { directory }, signal } }), {
+      attempts: 10,
+      delay: 100,
+      maxDelay: 1000,
+      retryIf: (error) => !signal.aborted && isUnavailable(error),
+    })
   }
 
-  return { inventory, refresh: actions.refetch, request, server, signal: lifetime.signal }
+  const currentInventory = () => {
+    if (inventory.state === "ready" || inventory.state === "refreshing") return inventory.latest
+  }
+
+  function trySkill(current: ReturnType<typeof server>, skill: SkillCard) {
+    if (!current || current !== server() || lifetime.signal.aborted) return
+    builtinContext(ctx).layout.draft({
+      server: current.id,
+      prompt: ctx.t("catalog.own.prompt", { name: skill.name }),
+      skill: { id: skill.id, name: skill.name },
+    })
+  }
+
+  return {
+    inventory: currentInventory,
+    loading: () => inventory.loading,
+    refresh: actions.refetch,
+    request,
+    server,
+    trySkill,
+    signal: lifetime.signal,
+  }
 }
 
 function ownSkillClient(server: NonNullable<ReturnType<typeof profileService>>) {
