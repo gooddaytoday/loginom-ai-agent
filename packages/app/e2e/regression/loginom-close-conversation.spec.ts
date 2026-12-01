@@ -4,7 +4,7 @@ import { loginomProductPlugin } from "../utils/loginom-settings"
 import { MockServiceUnavailable } from "../utils/mock-api"
 import { userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
-import { mockWorkspace } from "../utils/workspace"
+import { mockWorkspace, type WorkspaceInput } from "../utils/workspace"
 
 const conversation = { id: "ses_loginom_close", title: "Импорт продаж" }
 
@@ -35,7 +35,7 @@ async function openConversation(
     legacy?: boolean
     dirtyDescendants?: boolean
     checkedDeletion?: boolean
-    plugins?: () => unknown[]
+    plugins?: WorkspaceInput["plugins"]
     timelineText?: string
     draft?: boolean
   } = {},
