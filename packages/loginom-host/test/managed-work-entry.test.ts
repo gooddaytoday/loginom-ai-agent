@@ -215,6 +215,7 @@ async function managedFixture() {
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
       export let saveReply;
+      export let nodeReply;
       export let markPrepared;
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
        protect = protectOperation;
@@ -225,6 +226,16 @@ async function managedFixture() {
         return presentNodeReply({content:[{type:'text',text:status}]}, options => status === 'SUCCEEDED'
           ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
           : {operationId:operation_id,state:'settled',status});
+       };
+       nodeReply = async reply => {
+          const end = await protectOperation(reply.structuredContent.operation_id);
+          end();
+          return presentNodeReply(
+            withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true}),
+            options => {
+              if (reply.structuredContent.projectionError) throw Error('Projection error with password: private-password');
+              return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
+            });
        };
        return {
         server: { connect: async () => {} }, close: async () => ({
@@ -258,16 +269,7 @@ async function managedFixture() {
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
           return { staleForSeconds: busy ? 2 : null };
         },
-        applyWithScanReceipt: async reply => {
-          const end = await protectOperation(reply.structuredContent.operation_id);
-          end();
-          return presentNodeReply(
-            withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true}),
-            options => {
-              if (reply.structuredContent.projectionError) throw Error('Projection error with password: private-password');
-              return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
-            });
-        },
+        applyWithScanReceipt: nodeReply,
         trackedStep: (_name, _args, dispatch) => dispatch(),
         knowsWriteOperation: id => id === work().checkId,
         checkStepState: async id => id!==work().checkId ? { state: 'unavailable', retryAvailable: false } : {
@@ -306,6 +308,10 @@ async function managedFixture() {
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
+          }
+          if (input.name === 'dock_node_apply' && input.arguments.fixtureNodeReply) {
+            const { nodeReply } = await import('../../../../lib/bridge.mjs');
+            return nodeReply(input.arguments.fixtureNodeReply);
           }
           if (input.name === 'dock_node_apply' && input.arguments.fixtureRename) {
             const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
@@ -1121,6 +1127,71 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       }
       await manualRun.release()
     }
+  } finally {
+    await close()
+  }
+}, 30_000)
+
+test("a structured node failure keeps the manual edits published before execution", async () => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, false)
+  try {
+    await waitForKnowledge(host)
+    const sessionID = Session.ID.make("ses_failed_with_manual_edits")
+    const baseline = SessionMessage.ID.make("msg_baseline")
+    const task = SessionMessage.ID.make("msg_execute")
+    const run = await LoginomHost.acquire(sessionID)
+    if (!run) throw Error("Adapter unavailable")
+    const fixture = await managedDock(directory, async () => run, async () => task)
+    const guid = "fc94c88b-6b37-451b-9d57-a9378122d8a3"
+    const graph = (label: string) => Bun.write(work, JSON.stringify({
+      activeWork: false, unsettledWork: false, prepared: true,
+      graph: {
+        document: "doc", workflow: "wf", links: [],
+        nodes: [{ guid, label, type: "imports.text", position: { x: 0, y: 0 } }],
+      },
+    }))
+    await graph("Импорт")
+    await fixture.dock.refresh(sessionID, "loginom-automation", undefined, baseline)
+    await run.call("dock_prepare", {}, baseline)
+    await fixture.dock.refresh(sessionID, "loginom-automation", undefined, task)
+    await graph("Продажи")
+
+    const apply = fixture.tools().get("loginom_dock_node_apply")
+    if (!apply) throw Error("Apply tool not registered")
+    const operationId = "native-failure"
+    const message = "Loginom не ответил"
+    const receipt = {
+      result_version: "user-v1", operation_id: operationId, state: "settled", status: "FAILED",
+      attempt: 1, execution: { execution_id: "execute-import", status: "failed" },
+      node: { node_id: guid, label: "Продажи", type: "imports.text" },
+      error: {
+        code: "NODE_EXECUTION_FAILED", message,
+        native: { source: "native_group_error_details", message },
+      },
+    }
+    const progress: unknown[] = []
+    const raw = JSON.stringify(receipt)
+    const error = await apply.execute({
+      operation_id: operationId,
+      fixtureNodeReply: { content: [{ type: "text", text: raw }], structuredContent: receipt },
+    }, {
+      sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("failed-tool"),
+      signal: new AbortController().signal, progress: async (update) => { progress.push(update) },
+    }).catch((cause: unknown) => cause)
+
+    const manualEdits = { edits: [{ kind: "node_renamed", guid, from: "Импорт", to: "Продажи" }], omitted: 0 }
+    expect(progress[0]).toMatchObject({ loginom: { operationId, state: "running", manualEdits, verificationStale: true } })
+    if (!(error instanceof Tool.Error)) throw error
+    expect(error.message).toBe(raw)
+    expect(error.metadata).toMatchObject({
+      generation: 1, isError: true,
+      loginom: {
+        v: 1, operationId, state: "settled", status: "FAILED", attempt: 1, executionId: "execute-import",
+        error: { code: "NODE_EXECUTION_FAILED", message, source: "loginom", attribution: "after_launch" },
+        manualEdits, verificationStale: true,
+      },
+    })
   } finally {
     await close()
   }

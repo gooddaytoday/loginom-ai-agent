@@ -17,6 +17,7 @@ import {
   loginomResultSummary,
 } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
+import type { DockProgress } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
@@ -40,6 +41,7 @@ import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
 type Lease = ServiceHost.Lease
+type ManualEditProgress = Extract<DockProgress, { loginomFields: object }>["loginomFields"]
 type Files = Awaited<ReturnType<typeof localFiles>>
 type Definition = (typeof Catalog.Type.tools)[number]
 
@@ -338,7 +340,7 @@ export async function dockTools(input: {
     const signal = call.signal
     let publishing = Promise.resolve()
     let progressMetadata: Tool.Metadata = {}
-    let editFields: LoginomMetadataInput["agent"]
+    let editFields: ManualEditProgress | undefined
     const operationId = typeof forwarded.operation_id === "string" && stepOperationIdPattern.test(forwarded.operation_id)
       ? forwarded.operation_id
       : prepareOperationId(call.id)
@@ -418,6 +420,7 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
+      failureEdits: editFields,
     })
   }
 
@@ -442,6 +445,7 @@ export async function dockTools(input: {
 
 type DockMetadataInput = LoginomMetadataInput & {
   hasSession?: (id: SessionID) => Promise<unknown>
+  failureEdits?: ManualEditProgress
 }
 
 export function prepareOperationId(callId: string) {
@@ -478,7 +482,8 @@ export async function dockToolResult(
     result._meta?.loginom,
     feed && {
       toolCallId: prepareOperationId(feed.toolCallId),
-      agent: feed.agent,
+      // A failure receipt replaces the progress block. Keep the edits already shown in the timeline.
+      agent: state === "failed" && feed.failureEdits ? { ...feed.failureEdits, ...feed.agent } : feed.agent,
       host,
       operation:
         typeof operationId === "string"

@@ -307,6 +307,7 @@
         "packages/app/component-tests/plugin-host.spec.ts",
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",
+        "packages/app/e2e/fixtures/loginom-native-failure.ts",
         "packages/app/e2e/regression/timeline-stream.spec.ts",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
         "packages/app/e2e/utils/timeline.ts"

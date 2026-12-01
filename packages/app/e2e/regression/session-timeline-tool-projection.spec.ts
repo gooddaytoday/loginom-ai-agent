@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { decodeLoginomMetadata, type LoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
 import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
@@ -543,6 +545,70 @@ for (const newTimeline of [false, true]) {
     await expect(notice).toBeVisible()
     await expect(row).toContainText(/^Учёл ваши правки[\s\S]*LOGINOM_RUNTIME_UNAVAILABLE/)
     await page.screenshot({ path: testInfo.outputPath(`manual-edits-failure-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const newTimeline of [false, true]) {
+  const view = newTimeline ? "new" : "classic"
+  test(`keeps manual Loginom edits and the native error in the ${view} timeline`, async ({ page }, testInfo) => {
+    const id = "prt_renamed_node_execution_failed"
+    const tool = "dock_node_apply"
+    const toolName = "loginom_" + tool
+    const operationId = "failed-import"
+    const input = { operation_id: operationId }
+    const guid = "fc94c88b-6b37-451b-9d57-a9378122d8a3"
+    const node = { guid, label: "Импорт", type: "imports.text", position: { x: 0, y: 0 } }
+    const before = { document: "sales-package", workflow: "sales", nodes: [node], links: [] }
+
+    const step = graphSteps()
+    step("chat", "previous-turn", 1).settle(null, before)
+    const manualEdits = step("chat", "execute-turn", 1).edits({ ...before, nodes: [{ ...node, label: "Продажи" }] })
+
+    if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+    const width = newTimeline ? 1280 : 390
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage([userText("Запусти узел «Продажи».")]),
+        assistantMessage(
+          [toolPart(id, toolName, "running", input, { metadata: { loginomStep: receipts.waiting } })],
+          { completed: false },
+        ),
+      ],
+    })
+
+    await timeline.waitForPart(id)
+    const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
+    const notice = row.getByText(/^Учёл ваши правки.*Импорт.*Продажи/)
+    const fixture = fileURLToPath(new URL("../fixtures/loginom-native-failure.ts", import.meta.url))
+    const json = execFileSync("bun", [fixture], { input: JSON.stringify({ id, guid, operationId, manualEdits }), encoding: "utf8" })
+    const record = Schema.Record(Schema.String, Schema.MutableJson)
+
+    const emitted = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+      progress: record,
+      failure: Schema.Struct({ error: Schema.Struct({ message: Schema.String }), metadata: record }),
+    })))(json)
+
+    await timeline.send(partUpdated(toolPart(id, toolName, "running", input, { metadata: emitted.progress })))
+    await expect(notice).toBeVisible()
+
+    await timeline.send([
+      ...partUpdated(toolPart(id, toolName, "error", input, {
+        error: emitted.failure.error.message,
+        metadata: emitted.failure.metadata,
+      })),
+      messageUpdated(assistantMessage([])),
+      status("idle"),
+    ])
+
+    await expect(row.getByText(/NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1/)).toBeVisible()
+    await expect(notice).toBeVisible()
+    await expect(row).toContainText(/^Учёл ваши правки[\s\S]*NODE_EXECUTION_FAILED/)
+    await page.screenshot({ path: testInfo.outputPath(`manual-edits-native-failure-${width}.png`), animations: "disabled" })
   })
 }
 
