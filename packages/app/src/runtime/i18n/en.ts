@@ -1314,6 +1314,8 @@ export const dict = {
   "settings.models.disableAll": "Disable all models",
 
   "settings.permissions.tool.read.title": "Read",
+  "ui.permission.inputFile": "File",
+  "ui.permission.inputDestination": "Destination",
   "settings.permissions.tool.read.description": "Reading a file (matches the file path)",
   "settings.permissions.tool.edit.title": "Edit",
   "settings.permissions.tool.edit.description": "Modify files, including edits, writes, and patches",

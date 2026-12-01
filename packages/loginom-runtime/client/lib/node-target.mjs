@@ -12,7 +12,7 @@ const digest = value => createHash('sha256').update(JSON.stringify(canonical(val
 // The native output boundary follows the diagram's right extent on repaint.
 // Its horizontal layout is not a graph edit; GUID, role, ports and y remain bound.
 const domainNode=({dom_epoch,...value})=>value.type==='control.supernode_output'&&value.boundary_role==='output'&&Number.isFinite(value.position?.x)?{...value,position:{...value.position,x:0}}:value;
-export const sameDomainGraph=(a,b)=>same({...a,nodes:a.nodes.map(domainNode)},{...b,nodes:b.nodes.map(domainNode)});
+export const sameDomainGraph=samePlacementGraph;
 
 export function proveReloadedNode(operation, first, second, {readOnly=false}={}) {
   const state=operation.nodeApply, target=operation.targetPhase;
@@ -307,7 +307,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
   };
   const sameTarget = (before,after) => before.document_id===after.document_id
     && before.workflow_ref.workflow_id===after.workflow_ref.workflow_id;
-  const graphRefusal = (before,after,message) => sameTarget(before,after)&&!samePlacementGraph(before,after,true)
+  const graphRefusal = (before,after,message,options) => sameTarget(before,after)&&!samePlacementGraph(before,after,{...options,contentOnly:true})
     ? conflict(message):Error(message);
   const lateNativeCaption = (checkpoint,graph) => {
     const prior=state.receipts.at(-1),edge=prior?.parameters?.edge;
@@ -330,8 +330,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     for(let refresh=0;refresh<3;refresh++){
       budget();
       const before=refresh===0?original:await observe();
-      if(!sameDomainGraph(before,original)&&!lateNativeCaption(original,before))
-        throw graphRefusal(original,before,'Graph target changed before local refresh');
+      const refreshOptions={allowOutputBoundaryRelayout:false};
+      if(!sameDomainGraph(original,before,refreshOptions)&&!lateNativeCaption(original,before))
+        throw graphRefusal(original,before,'Graph target changed before local refresh',refreshOptions);
       if(addOnly&&kind==='remove_link'&&![...before.links,...before.variable_links??[],...before.rest_connection_links??[]]
         .some(edge=>same(edge,parameters.edge)))throw Error('Owned add-only link identity changed before deletion');
       if(['remove_link','connect'].includes(kind)&&state.replacements?.some(r=>r.created.target===parameters.edge.target&&r.created.input===parameters.edge.input)){

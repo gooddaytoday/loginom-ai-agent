@@ -1,3 +1,4 @@
+import type { MockResponse } from "../../e2e/utils/mock-api"
 import { base64Encode } from "@opencode/util/encode"
 import type {
   JsonValue,
@@ -69,7 +70,7 @@ type TimelineOptions = {
   /** Reports the session as running, as while a reply streams. */
   busy?: boolean
   /** The workspace's changed files, for the review pane. */
-  vcsDiff?: unknown[]
+  vcsDiff?: MockResponse<"vcsDiff">["data"]
   /** Edits listed one per file and collapsed, each file opening on its own (by default they start open). */
   collapsedEdits?: boolean
   /** The last assistant turn's tool parts, in place of its one small edit. */

@@ -696,7 +696,8 @@ describe("loginom.product permissions (B2.6a)", () => {
     () =>
       Effect.gen(function* () {
         const test = yield* boot()
-        for (const request of asked.filter((item) => !["dashboard_delete", "external_directory"].includes(item.action))) {
+        const oneTime = ["dashboard_delete", "loginom_dock_prepare", "external_directory"]
+        for (const request of asked.filter((item) => !oneTime.includes(item.action))) {
           const id = yield* test.create(`conversation ${request.action}`)
           const first = yield* test.ask(id, request)
           expect(first.effect).toBe("ask")
@@ -708,8 +709,8 @@ describe("loginom.product permissions (B2.6a)", () => {
           ])
           expect(yield* test.open(id)).toEqual([])
           expect((yield* test.ask(id, request)).effect).toBe("allow")
-          // Every other kind still asks, so does a dashboard's deletion, and the terminal stays off.
-          for (const other of asked.filter((item) => item.kind !== request.kind || item.action === "dashboard_delete"))
+          // A per-request permission still asks even if the conversation grants its kind.
+          for (const other of asked.filter((item) => item.kind !== request.kind || oneTime.includes(item.action)))
             expect([other.action, (yield* test.ask(id, other)).effect]).toEqual([other.action, "ask"])
           expect((yield* test.ask(id, { action: "shell", resources: ["ls"], source })).effect).toBe("deny")
           // Another conversation of the same project asks again: unlike OpenCode's `always`, nothing is project-wide.
@@ -718,13 +719,14 @@ describe("loginom.product permissions (B2.6a)", () => {
         }
         expect(yield* test.saved).toEqual([])
 
-        // A dashboard's deletion is not granted on its own question, like a terminal command (В-31, В-102).
-        const deletion = yield* test.create("conversation dashboard_delete")
-        const remove = yield* test.ask(deletion, { action: "dashboard_delete", resources: ["*"] })
-        const refused = yield* test.conversation(deletion, remove.id)
-        expect(refused.status).not.toBe(200)
-        expect(refused.body).toMatchObject({ type: "not_grantable", data: { action: "dashboard_delete" } })
-        expect((yield* test.open(deletion)).map((item) => item.id)).toEqual([remove.id])
+        for (const request of asked.filter((item) => oneTime.includes(item.action))) {
+          const id = yield* test.create(`conversation ${request.action}`)
+          const pending = yield* test.ask(id, request)
+          const refused = yield* test.conversation(id, pending.id)
+          expect(refused.status).not.toBe(200)
+          expect(refused.body).toMatchObject({ type: "not_grantable", data: { action: request.action } })
+          expect((yield* test.open(id)).map((item) => item.id)).toEqual([pending.id])
+        }
 
         // A grant answers the session's other open questions it now covers, and only those.
         const id = yield* test.create("parallel")
@@ -832,6 +834,47 @@ describe("loginom.product permissions (B2.6a)", () => {
       timeout,
     )
   }
+
+  it.live(
+    "records a one-time decision for each upload in the session history",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        for (const [action, resource, file, destination] of [
+          ["loginom_dock_artifact_deliver", "/user/sales_2025.csv", "sales#2025.csv", "/user/sales_2025.csv"],
+          ["loginom_dock_artifact_deliver", "/user/sales_2025.tsv", "sales#2025.tsv", "/user/sales_2025.tsv"],
+          ["loginom_dock_prepare", "local_package", "Analysis.lgp", "/user/Analysis.lgp"],
+        ]) {
+          const sessionID = yield* test.create(file)
+          const request = {
+            action,
+            resources: [resource],
+            save: [],
+            metadata: { requireUserDecision: true, input: { file, destination } },
+          }
+          const pending = yield* test.ask(sessionID, request)
+          expect(pending.effect).toBe("ask")
+          expect(yield* test.open(sessionID)).toEqual([
+            expect.objectContaining({ action, save: [], metadata: request.metadata }),
+          ])
+          expect((yield* test.conversation(sessionID, pending.id)).body).toMatchObject({ type: "not_grantable" })
+          expect(yield* test.sessions.messages({ sessionID })).toEqual([])
+          const notice = action === "loginom_dock_prepare"
+            ? `Вы разрешили один раз: Загрузить копию «${file}» в Loginom`
+            : `Вы разрешили один раз: Загрузить в Loginom «${file}»`
+          expect(yield* test.reply(sessionID, pending.id, "once", undefined, notice)).toBe(204)
+          expect(yield* test.reply(sessionID, pending.id, "once", undefined, notice)).toBe(404)
+          expect(yield* test.open(sessionID)).toEqual([])
+          expect(yield* test.sessions.messages({ sessionID })).toEqual([
+            expect.objectContaining({ type: "system", description: notice }),
+          ])
+          expect(yield* test.conversationGrants(sessionID)).toEqual([])
+          expect((yield* test.ask(sessionID, request)).effect).toBe("ask")
+        }
+        expect(yield* test.saved).toEqual([])
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
 
   it.live(
     "limits permission reply notices to 2000 Unicode characters before settling the request",

@@ -20,7 +20,7 @@ import { browserDownloadsPath } from "../client/lib/browser-downloads.mjs"
 import { placeBrowserWindow, prepareBrowserWindow, showBrowserWindow } from "./browser-window.mjs"
 import { observeLoginomReplies, withStepProgress } from "../client/lib/step-progress.mjs"
 import { createProtectedOperation } from "./protected-operation.mjs"
-import { withLoginomMetadata } from "../client/lib/loginom-feed-metadata.mjs"
+import { withLoginomMetadata, withUploadFeedFields } from "../client/lib/loginom-feed-metadata.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 process.umask(0o077)
@@ -55,6 +55,7 @@ const state = {
   inputs: new Map(),
   owner: undefined,
   uploadDirectory: undefined,
+  uploadReceiptScope: randomUUID(),
   timers: new Map(),
   exiting: false,
 }
@@ -276,7 +277,8 @@ async function handle(message) {
         onWindowPage: async (page) => {
           state.windowPage = page
           if (state.windowControl)
-            state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
+            state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal,
+              transition => { state.windowRestore = transition })
         },
         onContextCreated: context => {
           openedAt = Date.now()
@@ -603,6 +605,16 @@ async function handle(message) {
       send({ id: message.id, result })
       return
     }
+    if (message.operation === "artifactUploadTarget") {
+      const { artifactId, grantId } = message.input
+      try {
+        send({ id: message.id, result: state.session.artifactStore.getUploadTarget(artifactId, grantId) })
+      } catch (error) {
+        if (error?.code !== "ARTIFACT_GRANT_NOT_FOUND") throw error
+        throw Error("LOGINOM_UPLOAD_GRANT_NOT_FOUND")
+      }
+      return
+    }
     if (message.operation === "list") {
       send({
         id: message.id,
@@ -657,7 +669,7 @@ async function handle(message) {
       controller.signal.throwIfAborted()
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
-      const result = await withStepProgress({
+      const reply = await withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
@@ -669,11 +681,17 @@ async function handle(message) {
         if (packageArtifact !== undefined)
           return state.bridge.prepareLocalPackage(args, packageArtifact, {
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
+            onUploadVerified: message.input.stepProgress === true ? (proof) => {
+              const reply = withUploadFeedFields(name, { structuredContent: { local_package_upload: proof } }, state.uploadReceiptScope)
+              const upload = reply._meta?.loginomFields?.upload
+              if (upload) send({ id: message.id, progress: { upload } })
+            } : undefined,
           })
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
       }, controller.signal))
+      const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
       const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before

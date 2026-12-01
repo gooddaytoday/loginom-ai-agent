@@ -215,7 +215,11 @@ message, assistant message and original tool call IDs for a disclosure or a read
 
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
 `session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
-compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+compact or detailed preset. A renderer can also contribute `project(calls)` for the
+settled calls that match it in the current session. Return edits keyed by the supplied projection
+keys, which address each call within its message. An edit can omit a redundant display row or add
+display metadata. The app preserves the original transcript and displays it normally
+when the renderer is unavailable. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
 built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
