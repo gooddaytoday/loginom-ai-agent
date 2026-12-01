@@ -1,25 +1,33 @@
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
-  ComposerAddItem,
   Page,
   QuestionRenderer,
   subscribeBuiltinDeepLinks,
-  type ComposerAddInput,
   type ProviderSetupProps,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createSignal, lazy, onCleanup, Show, Suspense, type Accessor, type Setter } from "solid-js"
+import { createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { unwrap } from "solid-js/store"
-import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
+import { registerComposer } from "./composer"
+import {
+  DashboardLink,
+  PackagePicker,
+  type PackageAction,
+  type PackageInput,
+  type PackageSelection,
+  type RemotePackageSelection,
+} from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import type { ChatAction } from "./documentation-run"
 import type definition from "./index"
 import { remember } from "./package-model"
 import { watchPackageSelection, watchPackageVariables } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
+import { registerPackageWindows } from "./package-windows"
 import { registerStartScreen } from "./start-screen"
 import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
@@ -33,8 +41,68 @@ function packageInput(selection: PackageSelection): PackageInput {
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupSteps(ctx)
-  registerStartScreen(ctx)
   windowSetup(ctx)
+  registerPackageWindows(ctx)
+
+  const Documentation = lazy(() => import("./documentation"))
+  const [chatAction, setChatAction] = createSignal<ChatAction>()
+  // The package that «What to do with the package» handed to the wizard; the wizard opens with it.
+  const [documented, setDocumented] = createSignal<PackageInput>()
+
+  createKeyed(ctx.use(PackagePicker), (picker) => {
+    onCleanup(
+      picker.register({
+        id: "document-package",
+        get title() {
+          return ctx.t("docs.action")
+        },
+        get description() {
+          return ctx.t("docs.actionDescription")
+        },
+        acceptsFile: true,
+        run(input) {
+          setDocumented(input)
+          builtinContext(ctx).router.openPage("document-package")
+        },
+      }),
+    )
+  })
+
+  createKeyed(
+    () => {
+      const action = chatAction()
+
+      if (!action) return
+
+      const session = ctx.sessions.current()
+
+      if (session?.id !== action.sessionID || session.server.id !== action.server) return
+
+      const screen = ctx.screen.current()
+
+      if (screen) return { action, session, screen }
+    },
+    ({ action, session, screen }) => {
+      setChatAction(undefined)
+
+      if (action.kind === "preview") ctx.links.open({ href: action.file, exact: true, session })
+
+      if (action.kind === "discuss") {
+        for (const path of action.files) screen.composer.attach({ type: "file", path })
+      }
+    },
+  )
+  ctx.add(Page, {
+    id: "document-package",
+    get title() {
+      return ctx.t("docs.title")
+    },
+    render: () => (
+      <Suspense>
+        <Documentation source={documented()} onChatAction={setChatAction} />
+      </Suspense>
+    ),
+  })
 
   const ModelServer = lazy(() => import("./model-server"))
 
@@ -144,17 +212,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [connectionCheck, setConnectionCheck] = createSignal(0)
   const [selected, setSelected] = createSignal<PackageSelection>()
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
-  const drafts = new WeakMap<object, [Accessor<PackageSelection | undefined>, Setter<PackageSelection | undefined>]>()
-
-  const draftPackage = (draft: ComposerAddInput["draft"]) => {
-    const existing = drafts.get(draft)
-
-    if (existing) return existing
-    const selection = createSignal<PackageSelection>()
-    drafts.set(draft, selection)
-
-    return selection
-  }
 
   function open(options: {
     action?: PackageAction
@@ -216,44 +273,27 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  ctx.add(ComposerAddItem, {
-    get title() {
-      return ctx.t("packages.pickFromLoginom")
-    },
-    icon: "file-document",
-    run({ draft, openPage }) {
-      open({ select: draftPackage(draft)[1], showPage: () => openPage("packages") })
-    },
-    renderSelection({ draft, openPage }) {
-      const [selection, setSelection] = draftPackage(draft)
-      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), connectionCheck)
+  const run = (action: PackageAction, selection: RemotePackageSelection) => {
+    const { package: entry, connection } = selection
+    history.update((draft) => {
+      const items = draft.accounts[connection.key]
 
-      return (
-        <Show when={guard.visible()}>
-          {(item) => {
-            const name = () => {
-              const input = item()
+      if (items?.some((item) => item.package.path === entry.path))
+        draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+    })
 
-              return input.kind === "loginom" ? input.package.name : input.file.name
-            }
+    action.run(packageInput(selection))
+  }
 
-            return (
-              <div class="flex min-w-0 items-center gap-2 rounded-lg border border-border-weak-base px-2 py-1">
-                <ctx.ui.Icon name="file-document" />
-                <span class="min-w-0 flex-1 truncate" title={name()}>{name()}</span>
-                <ctx.ui.Button onClick={() => { setSelected(item()); openPage("packages") }}>
-                  {ctx.t("packages.diagram")}
-                </ctx.ui.Button>
-                <ctx.ui.Button aria-label={ctx.t("packages.removeSelection")} onClick={() => setSelection(undefined)}>
-                  <ctx.ui.Icon name="close" />
-                </ctx.ui.Button>
-              </div>
-            )
-          }}
-        </Show>
-      )
-    },
+  registerComposer(ctx, {
+    actions,
+    refresh: connectionCheck,
+    choose: (select, showPage) => open({ select, showPage }),
+    showDiagram: setSelected,
+    run,
   })
+  registerStartScreen(ctx)
+
   ctx.add(Page, {
     id: "packages",
     get title() {
@@ -272,16 +312,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             upload={upload}
             variables={variables}
             run={async (action, selection) => {
-              if (!(await guard.verify(selection)) || selected() !== selection) return
-              const { package: entry, connection } = selection
-              history.update((draft) => {
-                const items = draft.accounts[connection.key]
-
-                if (items?.some((item) => item.package.path === entry.path))
-                  draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
-              })
-
-              action.run(packageInput(selection))
+              if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
             }}
           />
         </Suspense>
