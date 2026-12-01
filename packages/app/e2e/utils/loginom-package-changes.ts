@@ -1,3 +1,4 @@
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import type { Page } from "@playwright/test"
 import { MockRpcError } from "./mock-api"
 import {
@@ -5,6 +6,7 @@ import {
   assistantMessage,
   setupTimeline,
   sessionID,
+  executionInterrupted,
   textPart,
   toolPart,
   userMessage,
@@ -44,6 +46,7 @@ export async function setupPackageChanges(
     busy?: boolean
     stale?: boolean
     stopped?: "idle" | "assistant"
+    running?: boolean
     changed?: boolean
     schema?: boolean
     interrupted?: "saved" | "draft"
@@ -117,7 +120,7 @@ export async function setupPackageChanges(
       id: finalMessageID,
       created: 1700000003000,
     }),
-    ...(options.stale || options.stopped ? [
+    ...(options.stale || options.stopped || options.running ? [
       userMessage([userText("Улучши пакет ещё.", { id: "prt_loginom_continue" })], {
         id: continuationID, created: 1700000005000,
       }),
@@ -131,11 +134,16 @@ export async function setupPackageChanges(
   ]
 
   await page.context().route("https://loginom.example/**", (route) => route.fulfill({ body: "Пакет Loginom" }))
+  const history: SessionMessageInfo[] = validateTimelineMessages(messages)
   const timeline = await setupTimeline(page, {
     locale: "ru",
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
+    ...(options.running ? {
+      sessionStatus: { [sessionID]: { type: "busy" } },
+      pageMessages: () => ({ items: history }),
+    } : {}),
     ...(options.stopped === "idle" ? {
       sessionMessages: [
         ...validateTimelineMessages(messages),
@@ -226,6 +234,13 @@ export async function setupPackageChanges(
     calls,
     statusReads: () => statusReads,
     timeline,
+    async interruptContinuation() {
+      history.push({
+        id: "msg_loginom_interrupted", type: "idle", time: { created: 1700000007500 },
+        outcome: "interrupted", interruption: { reason: "user" },
+      })
+      await timeline.send(executionInterrupted({ sessionID, reason: "user" }))
+    },
     sessionID,
     version,
     backup,

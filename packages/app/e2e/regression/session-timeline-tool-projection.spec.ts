@@ -431,6 +431,40 @@ for (const newTimeline of [false, true]) {
     await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
     expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
   })
+
+  test(`re-enables the previous card after a save attempt during a stopped edit (${name})`, async ({ page }, info) => {
+    const width = newTimeline ? 390 : 1280
+    const { card, calls, copy, interruptContinuation, revision, sessionID } = await setupPackageChanges(page, {
+      newTimeline, running: true, width,
+    })
+    await expect(page.getByText("Улучши пакет ещё.", { exact: true })).toBeVisible()
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    const actions = [
+      save,
+      card.getByRole("button", { name: "Заменить исходный…" }),
+      card.getByRole("button", { name: "Отменить изменения" }),
+    ]
+    await expect(card.getByRole("status")).toHaveText(copy)
+    await card.scrollIntoViewIfNeeded()
+    if (await save.isVisible() && await save.isEnabled()) {
+      await save.click()
+      await expect(card.getByRole("alert")).toHaveText("Карточка больше не соответствует текущему пакету. Пакет не изменён.")
+      expect(calls).toEqual([])
+    }
+
+    for (const action of actions) await expect(action).toHaveCount(0)
+    expect(calls).toEqual([])
+    await page.screenshot({ path: info.outputPath(`package-changes-during-edit-${width}.png`), animations: "disabled" })
+
+    await interruptContinuation()
+    for (const action of actions) await expect(action).toBeEnabled()
+    await expect(card.getByRole("alert")).toHaveCount(0)
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath(`package-changes-unlocked-after-stop-${width}.png`), animations: "disabled" })
+    await save.click()
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+  })
 }
 
 test("does not send a package mutation from a superseded turn", async ({ page }) => {

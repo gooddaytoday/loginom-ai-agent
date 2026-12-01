@@ -61,6 +61,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     const current = ctx.sessions.current()
     if (current?.key === props.session.key && !current.pending) return current
   }
+  const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   onMount(async () => {
@@ -93,7 +94,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     ["pendingDiscard", "pendingUndo", "pendingReplace", "pendingRestore"].includes(outcome().kind) && failure() === "unconfirmed"
   const ready = () => state().kind === "ready"
   const disabled = (action?: Action) =>
-    !session() || !ready() || failure() === "stale" ||
+    !session() || editing() || !ready() || failure() === "stale" ||
     (failure() === "unconfirmed" && !canRecover(outcome(), action))
 
   async function act(action: Action) {
@@ -123,15 +124,19 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       const revision = card().revision
       const mutatesCopy = action === "save" || (action === "replace" && working.outcome.kind === "draft") ||
         (action === "discard" && !(working.outcome.kind === "pendingDiscard" && working.outcome.recorded))
-      let outdated = false
-      if (mutatesCopy) {
-        const latest = await latestReview(client, sessionID, controller.signal)
-        outdated = current.server.data.session.status(sessionID) === "running" || latest !== card().turnID
+      if (editing()) {
+        send({ kind: "cancel" })
+        return
+      }
+      const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
+      if (editing()) {
+        send({ kind: "cancel" })
+        return
       }
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
-        outdated
+        (mutatesCopy && latest !== card().turnID)
       ) {
         send({ kind: "failure", failure: "stale" })
         return
@@ -258,7 +263,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           </p>
         )}
       </Show>
-      <Show when={outcome().kind !== "discarded" && outcome().kind !== "stale" && outcome().kind !== "unavailable"}>
+      <Show when={!editing() && outcome().kind !== "discarded" && outcome().kind !== "stale" && outcome().kind !== "unavailable"}>
         <div class="flex flex-wrap items-center gap-2">
           <Switch>
             <Match when={outcome().kind === "draft"}>

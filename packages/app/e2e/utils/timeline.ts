@@ -627,6 +627,10 @@ export function status(type: SessionStatus["type"], attempt = 1, id = sessionID)
   })
 }
 
+export function executionInterrupted(data: Extract<OpenCodeEvent, { type: "session.execution.interrupted" }>["data"]) {
+  return makeEvent("session.execution.interrupted", data)
+}
+
 export function stepStarted(message: SessionMessageAssistant) {
   return makeEvent("session.step.started", {
     sessionID,
