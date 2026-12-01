@@ -1,6 +1,6 @@
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
@@ -22,6 +22,7 @@ import {
   type RemotePackageSelection,
 } from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import type { ChatAction } from "./documentation-run"
 import type definition from "./index"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
@@ -46,6 +47,66 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerPackageWindows(ctx)
 
   const connection = createConnection(ctx)
+
+  const Documentation = lazy(() => import("./documentation"))
+  const [chatAction, setChatAction] = createSignal<ChatAction>()
+  // The package that «What to do with the package» handed to the wizard; the wizard opens with it.
+  const [documented, setDocumented] = createSignal<PackageInput>()
+
+  createKeyed(ctx.use(PackagePicker), (picker) => {
+    onCleanup(
+      picker.register({
+        id: "document-package",
+        get title() {
+          return ctx.t("docs.action")
+        },
+        get description() {
+          return ctx.t("docs.actionDescription")
+        },
+        acceptsFile: true,
+        run(input) {
+          setDocumented(input)
+          builtinContext(ctx).router.openPage("document-package")
+        },
+      }),
+    )
+  })
+
+  createKeyed(
+    () => {
+      const action = chatAction()
+
+      if (!action) return
+
+      const session = ctx.sessions.current()
+
+      if (session?.id !== action.sessionID || session.server.id !== action.server) return
+
+      const screen = ctx.screen.current()
+
+      if (screen) return { action, session, screen }
+    },
+    ({ action, session, screen }) => {
+      setChatAction(undefined)
+
+      if (action.kind === "preview") ctx.links.open({ href: action.file, exact: true, session })
+
+      if (action.kind === "discuss") {
+        for (const path of action.files) screen.composer.attach({ type: "file", path })
+      }
+    },
+  )
+  ctx.add(Page, {
+    id: "document-package",
+    get title() {
+      return ctx.t("docs.title")
+    },
+    render: () => (
+      <Suspense>
+        <Documentation source={documented()} onChatAction={setChatAction} />
+      </Suspense>
+    ),
+  })
 
   const ModelServer = lazy(() => import("./model-server"))
 
