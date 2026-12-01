@@ -24,7 +24,6 @@ const handlers = Schema.decodeUnknownSync(
   }),
 )(runtime).NODE_TYPES
 
-const dictionary = new Map(Object.entries(ru))
 
 const label = (type: string) => ru[componentName({ guid: null, label: "", type, position: null, ports: [] })]
 
@@ -107,6 +106,8 @@ test("a filter shows the cohort package's interval and prefix conditions in word
       { field: "note", relation: "frtSomethingNew", join: "ctOr", value: "x" },
     ],
   }
+
+  const dictionary = new Map(Object.entries(ru))
 
   expect(settings(node, (key) => dictionary.get(key) ?? key)).toEqual([
     {
