@@ -179,18 +179,27 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
     }
   }
 
+  const savesWithExistingFile = new Set<string>()
   const entries = [...facts.values()].filter(({ fact, saveAdmission }) => {
     if (!saveAdmission) return true
     const observed = saveAttempts.get(saveAdmission)
     if (!observed) return false
-    observed.add(fact.evidence.kind)
+    const { evidence } = fact
+    observed.add(evidence.kind)
+    if (evidence.kind === "savedFilePresence" && evidence.fileExists === true) savesWithExistingFile.add(saveAdmission)
     return true
   })
   const saves = entries
     .filter(({ fact, order }) => fact.evidence.kind === "saved" && order !== undefined)
     .sort((left, right) => (right.order?.confirmedSequence ?? 0) - (left.order?.confirmedSequence ?? 0))
-  const linked = entries.map((entry): typeof summaryFact.Type => {
-    const { fact, order } = entry
+  const linked = entries.map(({ fact, order, saveAdmission }): typeof summaryFact.Type => {
+    if (
+      fact.evidence.kind === "saved" &&
+      saveAdmission &&
+      savesWithExistingFile.has(saveAdmission) &&
+      saveAttempts.get(saveAdmission)?.has("reopenedGraphRead")
+    )
+      return { ...fact, savePathConfirmed: true }
     if (fact.evidence.kind !== "executed" || !order) return fact
     for (const save of saves) {
       if (save.order?.runtimeId !== order.runtimeId || save.order.documentId !== order.documentId) continue

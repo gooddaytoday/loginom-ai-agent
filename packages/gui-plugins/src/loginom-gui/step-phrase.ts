@@ -119,14 +119,15 @@ function operation(facts?: Facts) {
 export function loginomStepPhrase(
   copy: Copy,
   input: ReturnType<typeof decodeFacts> | Evidence,
-  options?: { pending?: boolean; lowercase?: boolean },
+  options?: { pending?: boolean; lowercase?: boolean; savePathConfirmed?: true },
 ) {
-  const phrase = "kind" in input ? evidenceTitle(copy, input) : completedTitle(copy, input, options?.pending)
+  const phrase =
+    "kind" in input ? evidenceTitle(copy, input, options?.savePathConfirmed) : completedTitle(copy, input, options?.pending)
 
   return options?.lowercase ? phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase()) : phrase
 }
 
-function evidenceTitle(copy: Copy, evidence: Evidence) {
+function evidenceTitle(copy: Copy, evidence: Evidence, savePathConfirmed?: true) {
   switch (evidence.kind) {
     case "tableRead":
       return copy.t(evidence.executionId ? "verified.resultRead" : "verified.tableRead", {
@@ -136,7 +137,7 @@ function evidenceTitle(copy: Copy, evidence: Evidence) {
     case "executed":
       return copy.t(`verified.executed.${evidence.scope}`)
     case "saved":
-      return copy.t("verified.saved", { path: evidence.path })
+      return savePathConfirmed ? copy.t("verified.saved", { path: evidence.path }) : copy.t("verified.saveCompleted")
     case "reopenedGraphRead":
       return copy.t(`verified.reopenedGraphRead.${evidence.scope}`, { nodeCount: evidence.nodeCount })
     case "savedFilePresence":

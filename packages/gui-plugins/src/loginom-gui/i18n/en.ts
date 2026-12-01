@@ -38,6 +38,7 @@ export const dict = {
   "verified.resultRead": "Result rows read · {{rowsRead}} of {{rowCount}}",
   "verified.executed.activeWorkflow": "Run in the working package completed",
   "verified.executed.package": "Package run completed",
+  "verified.saveCompleted": "Package save completed",
   "verified.saved": "Package saved to {{path}}",
   "verified.reopenedGraphRead.activeWorkflow": "Active workflow graph read after reopening · {{nodeCount}} nodes",
   "verified.reopenedGraphRead.package": "Package graph read after reopening · {{nodeCount}} nodes",

@@ -40,6 +40,7 @@ export const dict = {
   "verified.resultRead": "Прочитаны строки результата · {{rowsRead}} из {{rowCount}}",
   "verified.executed.activeWorkflow": "Запуск в рабочем пакете завершён",
   "verified.executed.package": "Запуск пакета завершён",
+  "verified.saveCompleted": "Сохранение пакета завершено",
   "verified.saved": "Пакет сохранён по пути {{path}}",
   "verified.reopenedGraphRead.activeWorkflow": "Граф активного сценария перечитан после открытия · узлов {{nodeCount}}",
   "verified.reopenedGraphRead.package": "Граф пакета перечитан после открытия · узлов {{nodeCount}}",

@@ -62,6 +62,8 @@ const step = (
 }
 const executed = { kind: "executed", executionId: "execution", scope: "activeWorkflow" } satisfies Evidence
 const saved = { kind: "saved", path: "/analyst/result.lgp" } satisfies Evidence
+const fileFound = { kind: "savedFilePresence", fileExists: true } satisfies Evidence
+const reopened = { kind: "reopenedGraphRead", scope: "activeWorkflow", nodeCount: 2 } satisfies Evidence
 const savedFileRead = {
   kind: "savedFileRead",
   scope: "package",
@@ -102,6 +104,46 @@ test.each([undefined, null, false, true])("Save without a file-read receipt repo
   expect(result.notVerified).toContainEqual({
     reason: "noSavedFileReadReceipt", status: "unconfirmed", call: ref("save", "save-tool"),
   })
+})
+
+test("the path needs both file presence and reopening, even when the file was read", () => {
+  for (const evidence of [
+    [saved, fileFound, savedFileRead],
+    [saved, reopened],
+    [saved, reopened, { kind: "savedFilePresence", fileExists: null }],
+    [saved, reopened, { kind: "savedFilePresence", fileExists: false }],
+  ] satisfies Evidence[][]) {
+    const result = appVerifiedSummary([user("prompt"), step("save", "save-op", evidence)], "prompt")
+
+    expect(result.facts.find(({ evidence }) => evidence.kind === "saved")).toMatchObject({ evidence: saved })
+    expect(result.facts.find(({ evidence }) => evidence.kind === "saved")).not.toHaveProperty("savePathConfirmed")
+  }
+})
+
+test("file presence confirms a path only for the reopened Save from the same admission", () => {
+  const first = { ...order, startSequence: 4, confirmedSequence: 5 }
+  const other = { ...order, documentId: "other", startSequence: 4, confirmedSequence: 5 }
+  const history = [
+    user("prompt"),
+    step("save", "save-op", [saved, reopened], first),
+    step("other-save", "save-op", [saved, fileFound], other),
+  ]
+  const report = () => appVerifiedSummary(history, "prompt").facts.filter(({ evidence }) => evidence.kind === "saved")
+
+  expect(report()).toHaveLength(2)
+  expect(report()).not.toContainEqual(expect.objectContaining({ savePathConfirmed: true }))
+
+  history.push(step("inspect", "save-op", [saved, fileFound], { ...first, confirmedSequence: 6 }, "inspection"))
+
+  expect(report()).toEqual([
+    expect.objectContaining({
+      evidence: saved,
+      savePathConfirmed: true,
+      source: expect.objectContaining({ messageID: "save" }),
+    }),
+    expect.objectContaining({ evidence: saved, source: expect.objectContaining({ messageID: "other-save" }) }),
+  ])
+  expect(report()[1]).not.toHaveProperty("savePathConfirmed")
 })
 
 test("turn summary cites the read step and does not inherit launches or saves from other turns", () => {

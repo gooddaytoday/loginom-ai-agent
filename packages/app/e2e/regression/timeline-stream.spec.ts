@@ -10,7 +10,11 @@ import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
 import { readFile } from "node:fs/promises"
-import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import {
+  compareSavedPackageGraph,
+  readSavedPackageFacts,
+  savedGraphMessage,
+} from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
@@ -63,6 +67,7 @@ test.describe("application verification", () => {
   const readTitle = "Прочитаны строки таблицы · 12 из 80"
   const resultTitle = "Прочитаны строки результата · 80 из 80"
   const runTitle = "Запуск в рабочем пакете завершён"
+  const completedSave = "Сохранение пакета завершено"
   const saveTitle = `Пакет сохранён по пути ${path}`
   const missingFile = "Файл сохранённого пакета отсутствует по пути сохранения"
   const unreadFile = "чтение файла сохранённого пакета (нет подтверждения)"
@@ -146,7 +151,7 @@ test.describe("application verification", () => {
       : toolPart(`prt_verification_${id}`, `loginom_${tool}`, "completed", args, { metadata })
   }
 
-  function saveStep(reopened: boolean, savedFile?: { fileExists: boolean | null }) {
+  function saveStep(reopened: boolean, savedFile: Awaited<ReturnType<typeof readSavedPackageFacts>>) {
     const action = reopened ? "package.save_as" : "package.save_checkpoint"
 
     const start = { runtimeId, documentId, startSequence: 10 }
@@ -187,7 +192,30 @@ test.describe("application verification", () => {
     )
   }
 
-  const scenarios = [
+  type Scenario = {
+    name: string
+    kind: "read" | "run" | "save" | "all" | "none" | "failed" | "mixed"
+    phrases: string[]
+    unchecked?: string
+    scroll?: boolean
+    narrow?: boolean
+    screenshot?: boolean
+    compacted?: boolean
+    retry?: boolean
+    complete?: boolean
+  }
+
+  const allPhrases = [
+    `${runTitle} · до сохранения`,
+    resultTitle,
+    saveTitle,
+    graphTitle,
+    "Файл сохранённого пакета найден",
+    "Сохранённый файл пакета прочитан · узлов 4",
+    `${runTitle} · после сохранения`,
+  ]
+
+  const scenarios: Scenario[] = [
     {
       name: "read without running",
       kind: "read",
@@ -201,10 +229,10 @@ test.describe("application verification", () => {
       phrases: [runTitle],
       unchecked: "чтение таблицы (не было запроса)",
     },
-    ...[1280, 390].map((width) => ({
+    ...[1280, 390].map((width): Scenario => ({
       name: `save with a missing file at ${width}px`,
-      kind: "save" as const,
-      phrases: [saveTitle, missingFile],
+      kind: "save",
+      phrases: [completedSave, missingFile],
       unchecked: unreadFile,
       narrow: width === 390,
       screenshot: true,
@@ -212,29 +240,23 @@ test.describe("application verification", () => {
     {
       name: "all available facts on desktop",
       kind: "all",
-      phrases: [
-        `${runTitle} · до сохранения`,
-        resultTitle,
-        saveTitle,
-        graphTitle,
-        `${runTitle} · после сохранения`,
-      ],
+      phrases: allPhrases,
       unchecked: "запуск сохранённой версии (не было запроса)",
       screenshot: true,
     },
     {
       name: "all available facts on narrow screens",
       kind: "all",
-      phrases: [
-        `${runTitle} · до сохранения`,
-        resultTitle,
-        saveTitle,
-        graphTitle,
-        `${runTitle} · после сохранения`,
-      ],
+      phrases: allPhrases,
       unchecked: "запуск сохранённой версии (не было запроса)",
       narrow: true,
       screenshot: true,
+    },
+    {
+      name: "a fully verified turn has no unchecked row",
+      kind: "all",
+      phrases: allPhrases,
+      complete: true,
     },
     {
       name: "turn without Loginom",
@@ -274,21 +296,11 @@ test.describe("application verification", () => {
       phrases: [runTitle],
       retry: true,
     },
-  ] satisfies {
-    name: string
-    kind: "read" | "run" | "save" | "all" | "none" | "failed" | "mixed"
-    phrases: string[]
-    unchecked?: string
-    scroll?: boolean
-    narrow?: boolean
-    screenshot?: boolean
-    compacted?: boolean
-    retry?: boolean
-  }[]
+  ]
 
   for (const scenario of scenarios) {
     test(scenario.name, async ({ page }, testInfo) => {
-      const steps = (() => {
+      const steps = await (async () => {
         switch (scenario.kind) {
           case "read":
             return [nodeStep({ kind: "read", counts: { read: 12, total: 80 } })]
@@ -296,12 +308,23 @@ test.describe("application verification", () => {
             return [nodeStep({ kind: "execute" })]
           case "save":
             return [saveStep(false, { fileExists: false })]
-          case "all":
+          case "all": {
+            const bytes = await readFile(
+              new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
+            )
+
+            const savedFile = await readSavedPackageFacts({
+              file: { fileExists: true, mtime: "2026-11-27T15:00:00.000Z", bytes },
+              before: undefined,
+            })
+
             return [
               nodeStep({ kind: "execute", counts: { read: 80, total: 80 }, startSequence: 1 }),
-              saveStep(true),
+              saveStep(true, savedFile),
               nodeStep({ kind: "execute", startSequence: 12 }),
             ]
+          }
+
           case "failed":
             return [nodeStep({ kind: "execute", failed: true })]
           case "mixed":
@@ -354,7 +377,11 @@ test.describe("application verification", () => {
           const { input } = decodeCall(body)
           requests.push(input)
 
-          return unavailable ? { unavailable: true } : { output: appVerifiedSummary(history, input.promptID) }
+          if (unavailable) return { unavailable: true }
+
+          const output = appVerifiedSummary(history, input.promptID)
+
+          return { output: scenario.complete ? { ...output, notVerified: [] } : output }
         },
       })
 
@@ -391,7 +418,10 @@ test.describe("application verification", () => {
         await expect(unchecked).toContainText(scenario.unchecked)
       }
 
+      if (scenario.complete) await expect(card.getByText("Не проверено", { exact: true })).toHaveCount(0)
+
       if (scenario.kind === "save") {
+        await expect(card).not.toContainText(path)
         await expect(card.getByRole("button", { name: missingFile, exact: true })).toBeVisible()
         await expect(card.getByRole("button", { name: unreadFile, exact: true })).toBeVisible()
         await expect(card).toContainText("запуск в рабочем пакете (не было запроса)")
@@ -3948,7 +3978,7 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
   const card = page.getByRole("region", { name: "Проверено приложением" })
 
-  await expect(card.getByRole("listitem")).toHaveText([`Пакет сохранён по пути ${packagePath}`])
+  await expect(card.getByRole("listitem")).toHaveText(["Сохранение пакета завершено"])
   await expect(card).toContainText("чтение графа после повторного открытия (не было запроса)")
   await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
 })
