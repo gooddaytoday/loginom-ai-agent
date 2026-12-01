@@ -4,6 +4,7 @@ import { ComposerEditor } from "@/composer/editor/editor"
 import { getCursorPosition } from "@/composer/editor/dom"
 import { createComposerEditor } from "@/composer/editor/interaction"
 import { promptLength } from "@/composer/prompt-parts"
+import { PluginSlot } from "@/runtime/plugin/render"
 import type { PendingSession } from "@/shell/tabs/tabs"
 import { isTitlebarTabLink, useComposerFocus } from "./composer/focus"
 
@@ -65,7 +66,12 @@ export function PreparingComposer(props: { sessionID: string; pending: PendingSe
   return (
     <div data-component="session-composer-dock" class="w-full shrink-0 bg-v2-background-bg-base pb-3">
       <div class="mx-auto w-full px-3 md:max-w-session">
-        <ComposerEditor controller={editor} modelControlsVisible={false} />
+        {/* Keep composer contributions in place while the model controls are unavailable. */}
+        <ComposerEditor
+          controller={editor}
+          modelControlsVisible={false}
+          toolbar={<PluginSlot at="composer.model.before" input={{}} />}
+        />
       </div>
     </div>
   )
