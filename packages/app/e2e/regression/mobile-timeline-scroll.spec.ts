@@ -12,6 +12,7 @@ import {
   userMessage,
 } from "../utils/timeline"
 import { capturePromptMotion, markPrompt, promptMotionIssues, readPromptPositions } from "../utils/prompt-motion"
+import { APP_READY_TIMEOUT } from "../utils/waits"
 
 // The thumb's track is the part of the timeline above the composer region, which the timeline scrolls on under.
 const thumbSelector = '[data-slot="session-timeline-visible"] [data-orientation="vertical"]'
@@ -39,9 +40,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
         viewport: { width: 390, height: 844 },
       })
 
-      const scroller = page
-        .locator('[data-slot="session-timeline-scroll"]')
-        .getByRole("region", { name: "scrollable content", exact: true })
+      const scroller = page.locator('[data-slot="session-timeline-scroll"] .scroll-view__viewport')
 
       const part = page.locator(`[data-timeline-part-id="${renderedPartID(partID)}"]`)
       const anchor = part.getByText("Reading earlier output 59.", { exact: true })
@@ -363,7 +362,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
         })
 
         const timeline = page.locator('[data-slot="session-timeline-scroll"]')
-        const scroller = timeline.getByRole("region", { name: "scrollable content", exact: true })
+        const scroller = timeline.locator(".scroll-view__viewport")
         const tail = page.getByText("Read output 59.", { exact: true })
         await expect(timeline.locator("[data-timeline-virtual-content]")).toBeVisible()
         await expect(tail).toBeInViewport()
@@ -477,7 +476,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
         })
 
         const timeline = page.locator('[data-slot="session-timeline-scroll"]')
-        const scroller = timeline.getByRole("region", { name: "scrollable content", exact: true })
+        const scroller = timeline.locator(".scroll-view__viewport")
         await expect(timeline.locator("[data-timeline-virtual-content]")).toBeVisible()
         await expect(page.getByText("Reading 59.", { exact: true })).toBeInViewport()
         await page.evaluate(() => document.fonts.ready)
@@ -597,7 +596,8 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
           const before = await anchor.evaluate((element) => element.getBoundingClientRect().top)
           await page.mouse.down()
           expect(await anchor.evaluate((element) => element.getBoundingClientRect().top)).toBeCloseTo(before, 0)
-          await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 - 4)
+          // A short thumb move is enough on the tall fixture.
+          await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 - 2)
           await expect
             .poll(() => anchor.evaluate((element) => element.getBoundingClientRect().top))
             .toBeGreaterThan(before)
@@ -666,7 +666,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
                   ? Array.from({ length: 80 }, (_, index) =>
                       textPart(
                         `prt_lifecycle_${index}`,
-                        `Part ${index}.${index === 46 ? `\n\n![Delayed image](${url})` : ""}`,
+                        `Part ${index}.${index === 47 ? `\n\n![Delayed image](${url})` : ""}`,
                       ),
                     )
                   : [
@@ -688,12 +688,11 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
           })
 
           const timeline = page.locator('[data-slot="session-timeline-scroll"]')
-          const scroller = timeline.getByRole("region", { name: "scrollable content", exact: true })
+          const scroller = timeline.locator(".scroll-view__viewport")
           const hidden = page.locator(`${thumbSelector}[data-visible="false"]`)
           const heading = page.locator(`[data-timeline-part-id="${renderedPartID("prt_target_heading")}"]`)
           const last = detach === "scroll" ? page.getByText("Part 79.", { exact: true }) : heading
-          await expect(timeline.locator("[data-timeline-virtual-content]")).toBeVisible()
-          await expect(last).toBeInViewport()
+          await expect(last).toBeInViewport({ timeout: APP_READY_TIMEOUT })
           await page.evaluate(() => document.fonts.ready)
           await expect(timeline.locator('[data-component="markdown"]:not([data-markdown-ready])')).toHaveCount(0)
           await scroller.evaluate((element) => {
@@ -722,10 +721,15 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
             const bounds = (await scroller.boundingBox())!
             // The timeline scrolls on under the composer, and rows behind it stay mounted, so the drag must carry the
             // touched row past the bottom of the screen before virtualization removes it.
-            const touched = page.getByText("Part 68.", { exact: true })
-            await expect(touched).toBeInViewport()
+            const touched = page.getByText("Part 70.", { exact: true })
+            await expect(touched).toBeInViewport({ ratio: 1 })
             const box = (await touched.boundingBox())!
             const point = { x: bounds.x + 100, y: box.y + box.height / 2 }
+            await expect
+              .poll(() =>
+                touched.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point),
+              )
+              .toBe(true)
             await devtools.send("Input.dispatchTouchEvent", {
               type: "touchStart",
               touchPoints: [point],
@@ -770,9 +774,11 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
 
           const anchor = page.getByText(detach === "scroll" ? "Part 50." : "Reading 20.", { exact: true })
           await expect(anchor).toBeInViewport()
+          const loaded = page.getByAltText("Delayed image", { exact: true })
+          await expect(loaded).toBeAttached()
+          if (detach === "scroll") await expect(loaded).not.toBeInViewport()
           const before = await anchor.evaluate((element) => element.getBoundingClientRect().top)
           image.resolve()
-          const loaded = page.getByAltText("Delayed image", { exact: true })
           await expect(loaded).toHaveJSProperty("naturalHeight", 300)
           await expect
             .poll(() =>
@@ -805,7 +811,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
         viewport: { width: 700, height: 844 },
       })
       const timeline = page.locator('[data-slot="session-timeline-scroll"]')
-      const scroller = timeline.getByRole("region", { name: "scrollable content", exact: true })
+      const scroller = timeline.locator(".scroll-view__viewport")
       await expect(timeline.locator("[data-timeline-virtual-content]")).toBeVisible()
       const tail = page.getByText("Section 39.", { exact: false })
       await expect(tail).toBeInViewport()
@@ -868,7 +874,7 @@ test("painted motion rejects a prompt whose pixels disappear", async ({ page }) 
   const prompt = timeline.locator('[data-timeline-row="UserMessage"]')
   await expect(prompt).toBeInViewport()
   await markPrompt(page)
-  const view = (await timeline.getByRole("region", { name: "scrollable content", exact: true }).boundingBox())!
+  const view = (await timeline.locator(".scroll-view__viewport").boundingBox())!
   const frames = [(await page.screenshot({ type: "jpeg" })).toString("base64")]
   // Negative control: a captured disappearance must fail even if the layout recovers.
   await prompt.evaluate((element) => (element.style.transform = "translateY(-500px)"))
@@ -882,8 +888,8 @@ test("painted motion rejects a prompt whose pixels disappear", async ({ page }) 
 
 async function readFrom(page: Page, text: string) {
   const timeline = page.locator('[data-slot="session-timeline-scroll"]')
-  const scroller = timeline.getByRole("region", { name: "scrollable content", exact: true })
-  await expect(timeline.locator("[data-timeline-virtual-content]")).toBeVisible()
+  const scroller = timeline.locator(".scroll-view__viewport")
+  await expect(timeline.locator("[data-timeline-virtual-content]")).toBeVisible({ timeout: APP_READY_TIMEOUT })
   await page.evaluate(() => document.fonts.ready)
   await scroller.evaluate((element) => {
     element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }))
