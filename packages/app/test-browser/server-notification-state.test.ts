@@ -147,6 +147,7 @@ test.each(
       "sound disabled",
       "resolved",
       "auto approve",
+      ...(request.kind === "permission" ? ["auto approve terminal"] : []),
       "root tab",
       "muted root",
       "no tab",
@@ -154,7 +155,8 @@ test.each(
     ].map((scenario) => ({ ...request, scenario })),
   ),
 )("request alerts: $kind / $scenario", async (options) => {
-  preferences.autoApprove = options.scenario === "auto approve"
+  preferences.autoApprove = options.scenario === "auto approve" || options.scenario === "auto approve terminal"
+  const action = options.scenario === "auto approve" ? "edit" : "shell"
   preferences.decision = options.scenario !== "notifications disabled"
   preferences[options.category === "questions" ? "questionsSound" : "permissionsSound"] =
     options.scenario !== "sound disabled"
@@ -191,7 +193,7 @@ test.each(
         session: {
           get: () => ({ ...session, parentID: "root", projectID: "project-1" }),
           root: () => "root",
-          permission: { list: () => (pending.value ? [{ id: "request-1", action: "shell" }] : []) },
+          permission: { list: () => (pending.value ? [{ id: "request-1", action }] : []) },
           form: { list: () => (pending.value ? [{ id: "request-1" }] : []) },
         },
       },
@@ -216,7 +218,7 @@ test.each(
             created: 0,
             location: session.location,
             type: "permission.asked",
-            data: { sessionID: session.id, id: "request-1", action: "shell", resources: [], metadata: {} },
+            data: { sessionID: session.id, id: "request-1", action, resources: [], metadata: {} },
           }
         : {
             id: "event-1",
