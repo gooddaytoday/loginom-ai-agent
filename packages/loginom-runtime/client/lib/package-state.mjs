@@ -42,11 +42,29 @@ export async function readPackageState({ origin, build, documentId, operationId,
       session: connection.Session, proxy: node?.Package, path: packagePath(node), workflowIds };
   };
 
-  const remember = state => ({ proxy: state.proxy, inventory: state.inventory, path: state.path, observedAt });
-  const closed = (state, previous) => {
-    if (previous?.unresolved || state.inventory.some(node => !previous?.inventory.includes(node))) {
-      state.bindings.set(state.boundNode, { ...previous, unresolved: true });
+  const remember = state => ({ node: state.node, proxy: state.proxy, inventory: state.inventory, path: state.path, observedAt });
+  const closed = (state, lastOpen) => {
+    const unresolved = () => {
+      state.bindings.set(state.boundNode, { ...lastOpen, unresolved: true });
       return null;
+    };
+    if (lastOpen?.unresolved || state.inventory.some(node => !lastOpen?.inventory.includes(node))) return unresolved();
+
+    let previous = lastOpen;
+    if (lastOpen?.node) {
+      // Save As and closure can both happen between observations. Check the
+      // last observed node once, before keeping its closed-package path.
+      const { node, ...saved } = lastOpen;
+      previous = saved;
+      try {
+        const path = packagePath(node);
+        if (path !== saved.path) {
+          if (!saved.proxy || node.Package !== saved.proxy || !/^\/[^\r\n]+\.lgp$/i.test(path ?? '')) return unresolved();
+          previous = { ...saved, path, observedAt };
+        }
+      } catch {
+        return unresolved();
+      }
     }
     if (previous) state.bindings.set(state.boundNode, previous);
     return { open: false, path: null, modified: null, workflowIds: state.workflowIds,
@@ -79,18 +97,7 @@ export async function readPackageState({ origin, build, documentId, operationId,
   const after = snapshot();
   if (!after || ['preparation', 'receipt', 'boundNode', 'connection', 'session', 'previous'].some(key => before[key] !== after[key])
     || before.workflowIds.join() !== after.workflowIds.join()) return null;
-  if (!after.node) {
-    const previous = remember(before);
-    // Save As can rename the retained native node and close it during the
-    // dirty check. Only the same native package can attest its new filename.
-    try {
-      const path = packagePath(before.node);
-      if (path === before.path) return closed(after, previous);
-      if (before.proxy && before.node.Package === before.proxy && /^\/[^\r\n]+\.lgp$/i.test(path ?? ''))
-        return closed(after, { ...previous, path });
-    } catch { /* The detached native node may no longer be readable. */ }
-    return closed(after, { ...previous, unresolved: true });
-  }
+  if (!after.node) return closed(after, remember(before));
 
   // The dirty reply describes the pre-await native package. Keep the fresh
   // path even when a rename or reopen makes that reply unusable.

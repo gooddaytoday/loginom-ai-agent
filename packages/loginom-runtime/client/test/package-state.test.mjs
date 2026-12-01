@@ -346,6 +346,36 @@ test('busy polling keeps the aged state but cannot copy a path that may have cha
   assert.equal(closed.copy.lastSave, true);
 });
 
+for (const proof of ['original native node', 'observed replacement node', 'missing native proxy'])
+test('copy after Save As and closure between polls: '+proof, async () => {
+  const { snapshot, data, owned, packages, metadata } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { save: { document_id: 'doc', workflow_id: 'workflow', path: '/user/Sales.lgp', confirmedAt: 150 } };
+  assert.equal((await snapshot(undefined, false, options)).copy.path, '/user/Sales.lgp');
+
+  if (proof === 'observed replacement node') {
+    packages[0] = { ...owned };
+    assert.equal((await snapshot(undefined, false, options)).copy.path, '/user/Sales.lgp');
+  }
+  packages[0].PackageFileName = 'user/Sales-v2.lgp';
+  if (proof === 'missing native proxy') packages[0].Package = undefined;
+  packages.shift();
+
+  for (const time of [2100, 4100]) {
+    data.time = time;
+    const closed = await snapshot(undefined, false, options);
+    if (proof === 'missing native proxy') {
+      assert.equal(closed.open, null);
+      assert.equal(closed.copy, undefined);
+    } else {
+      assert.equal(closed.open, false);
+      assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
+      assert.equal(closed.copy.lastSave, true);
+    }
+  }
+});
+
 for (const transition of ['close', 'rename', 'reopen', 'unverified replacement', 'close during read of the new path',
   'close after renaming during the read', 'close after renaming without native proof'])
 test('copy after a package transition during native state read: '+transition, async () => {
