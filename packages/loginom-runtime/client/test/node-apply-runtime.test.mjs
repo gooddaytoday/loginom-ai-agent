@@ -6,6 +6,7 @@ import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {chromium} from 'playwright-core';
+import {releasePendingNode} from '../lib/node-pending-release.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import vm from 'node:vm';
@@ -27,7 +28,7 @@ const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br
 const request=()=>({operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'done',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,wrapAdapter,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e,protectOperation}={}){
+function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,wrapAdapter,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e,protectOperation,retainedWorkspace}={}){
  const calls=[],events=[];const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async e=>{calls.push(e.kind);if(e.kind==='create')graph.nodes.push({ref:{document_id:'doc',workflow_id:'wf',node_id:'new'},type:e.parameters.type,label:'Source',position:e.parameters.position,inputs:[],outputs:[0]});return {status:'SUCCEEDED',cleanup_complete:true};}};
  const ok=(name,extra={})=>async()=>{calls.push(name);return {verified:true,cleanup_complete:true,effect_possible:false,...extra}};
@@ -37,7 +38,7 @@ function fixture({execute=async()=>{throw Error('Unexpected public transport')},
  let failRecord;
  const handlers=new Map([['imports.text',handler]]);
  const runtime=createActionRuntime({pinned:{actions:pinnedActions,selectors:new Map(),pins:{}},allowCandidate:pinnedActions.size>0,execute,now,
-  browserRecovery,protectOperation,nodeTargetAdapterFactory:options=>wrapAdapter?wrapAdapter(adapter,options):adapter,nodeApplyHandlers:handlers,nodeApplyDriverFactory:context=>wrapDrivers?wrapDrivers(context,drivers):drivers,
+  browserRecovery,protectOperation,retainedWorkspace,nodeTargetAdapterFactory:options=>wrapAdapter?wrapAdapter(adapter,options):adapter,nodeApplyHandlers:handlers,nodeApplyDriverFactory:context=>wrapDrivers?wrapDrivers(context,drivers):drivers,
   onRecord:async e=>{events.push(e);if(e.phase===failRecord)throw Error('disk unavailable');return record(e);}});
  return {runtime,adapter,calls,events,graph,drivers,handler,handlers,failRecord:p=>{failRecord=p}};
 }
@@ -390,11 +391,18 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','rpc','foreign_node'],['wizard','cli','remounted_wizard'],
   ['dialog','cli','foreign_dialog'],['nested','rpc','changed_during_check'],
   ['wizard','cli','manual_input'],['wizard','rpc','manual_input'],
+  ['wizard','cli','manual_input_then_recover'],['wizard','rpc','manual_input_then_recover'],
+  ['wizard','cli','manual_input_before_check'],['wizard','rpc','manual_input_before_check'],
+  ['wizard','cli','manual_input_before_recover'],['wizard','cli','manual_input_before_close_confirmation'],
+  ['wizard','cli','unchanged_recovery'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
   const lateInput=fault==='manual_input_during_resume',afterCheck=fault==='manual_input_after_check';
   const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
+  const recoverEdited=fault==='manual_input_then_recover',earlyInput=fault==='manual_input_before_check';
+  const beforeRecovery=fault==='manual_input_before_recover',duringRecovery=fault==='manual_input_before_close_confirmation';
+  const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||fault==='unchanged_recovery';
   const page=await browser.newPage();
   t.after(()=>page.close());
   const r=request(),prefix=r.workflow_ref.prefix;
@@ -410,6 +418,16 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
   }));
   await page.goto(origin+'/app');
+  if(supportsRecovery)await page.locator('#wizard').evaluate(root=>{
+   const close=document.createElement('button');
+   close.id='cancel';close.textContent='Cancel';root.append(close);
+   close.onclick=()=>{
+    const dialog=document.createElement('div');dialog.id='confirm-close';dialog.setAttribute('role','dialog');
+    const yes=document.createElement('button');yes.id='yes';yes.textContent='Да';yes.onclick=()=>root.remove();
+    const no=document.createElement('button');no.id='no';no.textContent='Нет';no.onclick=()=>dialog.remove();
+    dialog.append(yes,no);root.append(dialog);
+   };
+  });
   await page.evaluate(({binding,build,sessionId})=>{
    class PackageTreeNode {}
    class WorkFlowTreeNode {}
@@ -448,14 +466,21 @@ test('step guard reads the original retained node window through CLI and RPC', {
     ui.ids.set(replacement,'manual-wizard');
     replacement.querySelector('input').value='42';
    };
+   globalThis.finishManually=()=>{
+    const graph=document.querySelector('[data-tid$=";cmpDiagram"]');
+    graph.dataset.savedCondition=root.querySelector('#condition').value;
+    graph.style.cssText='width:100px;height:100px';
+    card.Controller.FController=Object.assign(new ModelForm(),{FDiagram:{FmxGraph:{container:graph}}});
+    root.remove();
+   };
    globalThis.replaceWizardController=()=>{
     card.Controller.FController=Object.assign(new WizardModelComponentForm(),{FModelNode:node.FModelNode,FView:{el:{dom:root}}});
    };
   },{binding,build,sessionId});
   const runCode=code=>vm.runInNewContext('('+code+')')(page);
-  let openReceipt,reads=0;
+  let openReceipt,reads=0,manuallyFinished=false;
   const observations=[];
-  const f=fixture({execute:runCode,wrapDrivers:(ctx,drivers)=>{
+  const f=fixture({execute:runCode,retainedWorkspace:{origin,pathname:'/app',sessionId,expectedBuild:build},wrapDrivers:(ctx,drivers)=>{
    f.handler.configure=async()=>{
     const id='apply:n2',action_key='ui.act';
     const outcome={operation_id:id,action_key,status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
@@ -467,8 +492,37 @@ test('step guard reads the original retained node window through CLI and RPC', {
     f.calls.push('configure');
     return {verified:true,cleanup_complete:true,effect_possible:true};
    };
-   let samples=0;
-   return {...drivers,openWizard:async()=>{
+   let samples=0,releaseGestures=0;
+   const channel={
+    async observe({ready}){
+     const opened=await page.locator('#wizard').count()===1;
+     const confirming=await page.locator('#confirm-close').count()===1;
+     const snapshot={wizard:opened?{status:'observed',root_tid:wizardTid,root_ref:'wizard',stage:'text_import_format',owner_context:{status:'observed'}}:{status:'absent'},
+      prepared_node_context:{...node,verified:true,surface:opened?'wizard':'graph',locked:false},
+      ui:{masks:[],dialogs:confirming?[{ref:'confirm-close',title:'Подтвердить',text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'}]:[],
+       elements:confirming?[['yes','Да'],['no','Нет']].map(([ref,label])=>({tid:'msgbox;tlb;'+ref,ref,label,signature:{dialog_ref:'confirm-close'},allowed_actions:['click']}))
+        :opened?[{tid:wizardTid+';btnClose',ref:'cancel',allowed_actions:['click']}]:[]}};
+     assert.equal(ready(snapshot),true);
+     return snapshot;
+    },
+    async perform({ready,resolve,initialObservation}){
+     assert.equal(ready(initialObservation),true);
+     const action=resolve(initialObservation);
+     const expected=initialObservation.ui.dialogs.length?{verb:'confirm_wizard_close',ref:'yes'}:{verb:'click',ref:'cancel'};
+     assert.deepEqual(action,expected);
+     if(duringRecovery&&action.ref==='yes')await page.locator('#condition').evaluate(input=>{input.value='42';});
+     const id='apply:release'+(++releaseGestures),action_key='ui.act';
+     const outcome={operation_id:id,action_key,action_revision:'1',phase:'observed',
+      status:'SUCCEEDED',cleanup_complete:true,effect_possible:true,output:{},error:null,trace:[]};
+     const result=await ctx.execute(withBrowserReceipt(`(async()=>{
+       await page.locator(${JSON.stringify('#'+action.ref)}).click();
+       return ${JSON.stringify(outcome)};
+     })()`,ctx.receiptOptions(id,action_key,'release:'+action.ref)));
+     if(result.status!=='SUCCEEDED')throw Error(result.error.message);
+    },
+   };
+   return {...drivers,...(supportsRecovery?{releasePending:(_state,{signal})=>releasePendingNode({operation:ctx.operation,
+    channel,readReceipt:async()=>({state:'completed',receipt:openReceipt}),deadline:Date.now()+10000,signal})}:{}),openWizard:async()=>{
    f.calls.push('open');
    const ref={id:'apply:n1',signature:'sig',operation_id:'apply:n1',action_key:'ui.act'};
    const options=ctx.receiptOptions(ref.id,ref.action_key,ref.signature);
@@ -477,7 +531,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
    const output={prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
     wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
     ...(surface==='nested'?{observation_root:{ref:'screen'}}:{})};
-   openReceipt={operation_id:ref.id,action_key:'ui.act',status:'SUCCEEDED',cleanup_complete:true,effect_possible:true,output};
+   openReceipt={operation_id:ref.id,action_key:'ui.act',action_revision:'1',phase:'observed',status:'SUCCEEDED',
+    cleanup_complete:true,effect_possible:true,output,error:null,trace:[]};
    await runCode(withBrowserReceipt('('+JSON.stringify(openReceipt)+')',options));
    const error=Error('UI_EPOCH_CHANGED');error.receipt={error:{code:'UI_EPOCH_CHANGED'}};throw error;
   },verifyPendingOpen:()=>inspectPendingWizardOpen({operation:ctx.operation,checkpoint:{step:0},now:Date.now,
@@ -492,15 +547,19 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const guard=createStepRetry({workspace:()=>scope,observe:async(scope,signal,id)=>{
    reads++;
    if(reads===2&&fault==='changed_during_check')await page.locator('#screen').evaluate(e=>{e.textContent='Other page';});
-   if(reads===2&&fault==='manual_input')await page.locator('#condition').evaluate(input=>{input.value='42';});
+   if(reads===2&&(fault==='manual_input'||recoverEdited))await page.locator('#condition').evaluate(input=>{input.value='42';});
    const continuation=id&&f.runtime.stepContinuationWindow(id);
+   const readSettledGraph=async(_page,{request})=>({...request,complete:true,interaction_ready:true,links:[],foreign_links:[],
+    nodes:[{ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:'new'},locked:false}]});
    const value=await runCode(makeWorkspaceStepCode({loginomUrl:origin+'/app',build,sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
-    types:{},readGraph,inspectState:true,continuation}));
+    types:{},readGraph:manuallyFinished?readSettledGraph:readGraph,inspectState:true,continuation}));
    observations.push(value.output);
    return value.output;
   },busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
    receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
    checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+   markEditedDraft:f.runtime.markEditedDraft,isEditedDraft:f.runtime.isEditedDraft,settleEditedDraft:f.runtime.settleEditedDraft,
+   inspectReleasedDraft:async(id,signal)=>({structuredContent:await f.runtime.inspect({operationId:id,signal,observeOnly:true})}),
    settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label});
   const signal=AbortSignal.timeout(10000),args={operation_id:r.operation_id};
   const reply=structuredContent=>({structuredContent});
@@ -510,8 +569,42 @@ test('step guard reads the original retained node window through CLI and RPC', {
   assert.equal(stopped.output.pending_phase,'open',JSON.stringify(stopped));
   assert.equal(stopped.error.message,'UI_EPOCH_CHANGED');
   await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
+  if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
+  const recover=()=>f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'recover',signal});
+  if(beforeRecovery||duringRecovery){
+   await assert.rejects(recover,/Keep the manual changes/);
+   assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
+   assert.equal(await page.locator('#condition').inputValue(),'42');
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   return;
+  }
+  if(fault==='unchanged_recovery'){
+   assert.equal((await recover()).status,'SUCCEEDED');
+   assert.equal(await page.locator('#wizard').count(),0);
+   return;
+  }
   const inspect=await f.runtime.inspect({operationId:r.operation_id});
   assert.ok(inspect.output.next_steps.some(next=>next.tool==='dock_node_resume'));
+  if(earlyInput){
+   let offered;
+   if(path==='cli'){
+    const checked=await guard.finish('dock_operation_inspect',args,
+     {content:[{type:'text',text:JSON.stringify(inspect)}]},undefined,signal);
+    const {output}=JSON.parse(checked.content[0].text);
+    offered=output.next_steps.some(next=>next.tool==='dock_node_resume');
+   }else offered=(await guard.check(r.operation_id,signal)).resumeAvailable??false;
+   const admission=guard.admit('dock_node_resume',args);
+   let status='blocked';
+   if(!admission?.blocked){
+    f.runtime.startNodeApply(args,{resume:true,continuation:admission?.continuation});
+    const {outcome}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:3000});
+    status=outcome?.status;
+   }
+   assert.deepEqual({offered,status,configured:f.calls.includes('configure'),value:await page.locator('#condition').inputValue()},
+    {offered:false,status:'blocked',configured:false,value:'42'});
+   await assertEditedRecoveryRefused();
+   return;
+  }
   if(fault==='foreign_node')await page.evaluate(()=>globalThis.changeOwner());
   if(fault==='remounted_wizard')await page.evaluate(()=>globalThis.remountWizard());
   if(fault==='foreign_dialog')await page.locator('#dialog').evaluate(e=>e.replaceWith(e.cloneNode(true)));
@@ -524,6 +617,36 @@ test('step guard reads the original retained node window through CLI and RPC', {
     assert.deepEqual(result.window,{path:null,modified:true,nodeCount:null,linkCount:null});
     assert.equal(result.retryAvailable,false);
    }
+  }
+  if(recoverEdited){
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   await assertEditedRecoveryRefused();
+   await page.evaluate(()=>globalThis.finishManually());
+   manuallyFinished=true;
+   if(path==='cli'){
+    const checked=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
+    assert.equal(checked.structuredContent.output.state,'resolved');
+    assert.equal(checked.structuredContent.output.outcome.error.code,'RETAINED_DRAFT_CHANGED');
+   }else{
+    const checked=await guard.check(r.operation_id,signal);
+    assert.equal(checked.state,'observed');
+    assert.equal(checked.step.reason,'partial_effect');
+    assert.equal(checked.resumeAvailable,undefined);
+   }
+   assert.equal(f.runtime.hasUnsettledWork(),false);
+   assert.equal(await page.locator('[data-tid$=";cmpDiagram"]').getAttribute('data-saved-condition'),'42');
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'}).step);
+   return;
+  }
+  async function assertEditedRecoveryRefused(){
+   const inspected=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
+   assert.deepEqual(inspected.structuredContent.output.recovery_options,[]);
+   assert.deepEqual(inspected.structuredContent.output.next_steps,[]);
+   assert.match(inspected.structuredContent.output.next_step.instruction,/new operation_id/);
+   await assert.rejects(recover,/Keep the manual changes/);
+   assert.equal(await page.locator('#confirm-close').count(),0);
+   assert.equal(await page.locator('#condition').inputValue(),'42');
   }
   const save={action_key:'package.save_checkpoint',operation_id:'save'};
   assert.ok(guard.admit('dock_action_run',save).blocked);
@@ -559,7 +682,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
     assert.equal(await checkAgain(),false);
     assert.ok(guard.admit('dock_node_resume',args).blocked);
    }else assert.deepEqual(observations.map(window=>window.status),
-    fault==='changed_during_check'?['READY','READY']:['UNAVAILABLE']);
+    fault==='changed_during_check'?['READY','UNAVAILABLE']:['UNAVAILABLE']);
    assert.equal(f.calls.includes('configure'),false);
    return;
   }

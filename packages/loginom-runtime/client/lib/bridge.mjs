@@ -20,7 +20,7 @@ import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {readGraph} from './node-target-browser.mjs';
 import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
-import { makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
+import { editedDraftAdvice, makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
 import { makeBrowserGeometryCode, parseBrowserGeometry } from './browser-geometry.mjs';
 import { createExecutionJournal } from './execution-journal.mjs';
 import {createRedactor} from './redact.mjs';
@@ -315,6 +315,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
         browserRecovery: config.browserRecovery === true && userProfile,
+        ...(userProfile&&managedBrowserTransport&&config.loginomUrl?{retainedWorkspace:{
+          origin:new URL(config.loginomUrl).origin,pathname:new URL(config.loginomUrl).pathname,
+          sessionId:session.metadata.sessionId,expectedBuild:pinned.compatibility?.loginom_build}}:{}),
         ...(userProfile ? { probePreparedPage } : {}),
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
@@ -441,6 +444,9 @@ export async function createBridge(config, session, { browserTransport: managedB
       receipt:id=>actionRuntime.stepReceipt(id),
       rebound:id=>actionRuntime.stepReboundScope(id),
       checkContinuation:(id,signal,graph)=>actionRuntime.checkStepContinuation(id,signal,graph),
+      markEditedDraft:actionRuntime.markEditedDraft,isEditedDraft:actionRuntime.isEditedDraft,
+      settleEditedDraft:actionRuntime.settleEditedDraft,
+      inspectReleasedDraft:async(id,signal)=>deliverAction(await actionRuntime.inspect({operationId:id,signal,observeOnly:true})),
       settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
       confirmedSave:id=>lastSavedPackage?.operation_id===id?lastSavedPackage:null,
       label:(name,args)=>redactor.text((typeof args?.target?.label==='string'&&args.target.label?args.target.label:undefined)??NODE_TYPES[args?.target?.type]?.title
@@ -1151,8 +1157,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const admitted=stepRetry.admit(name,args);
         if(admitted?.blocked)return withStepFields({isError:true,content:[{type:'text',text:
           admitted.retainedDraftChanged
-            ? 'The Loginom draft was edited. Resume is unavailable for operation_id '+admitted.blocked.operationId
-              +'. Inspect that operation for recovery options. After confirmed cleanup, start the next step from the current Loginom state with a new operation_id.'
+            ? 'Resume is unavailable for operation_id '+admitted.blocked.operationId+'. '+editedDraftAdvice
             : 'Call dock_operation_inspect with operation_id '+admitted.blocked.operationId
           +' and follow its offered step: dock_node_resume with the same operation_id, or dock_operation_recover with a new recovery_operation_id. '
           +'After confirmed cleanup, inspect the original operation again if the window was still changing. Wait for release before another mutation, including Save.'}]},

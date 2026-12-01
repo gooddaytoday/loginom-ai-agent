@@ -3,6 +3,13 @@ import {readPreparedNodeContext} from './node-context.mjs';
 
 export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
 
+export const editedDraftAdvice = 'Keep the manual changes in the open Loginom wizard. Decline any close confirmation and finish the wizard yourself in Loginom, then check the original operation and start a new step from the current scenario with a new operation_id.';
+
+export function verifyRetainedDraft(key) {
+  const draft=globalThis.__loginomDockPreparationV1?.retainedDraft;
+  return !!draft&&draft.key===key&&draft.verify(false);
+}
+
 export function verifyRetainedStep(ticket) {
   const step=globalThis.__loginomDockPreparationV1?.retainedStep;
   return !!step&&step.ticket===ticket&&step.verify();
@@ -12,7 +19,7 @@ export function verifyRetainedStep(ticket) {
 // scenario in one read. Historical snapshots remain with their operations.
 async function captureWorkspaceStep(page, options) {
   return page.evaluate(async ({origin, pathname, expectedBuild, sessionId, workflowRef, replayId, prepareId,
-    inspectState, operationId, intent, packagePath, reserveActivation, continuation})=>{
+    inspectState, operationId, intent, packagePath, reserveActivation, continuation, captureDraft})=>{
     const state=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
@@ -162,7 +169,7 @@ async function captureWorkspaceStep(page, options) {
       surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
       const revision=ui.revision;
       const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
-      verifySurface=()=>{
+      verifySurface=(exactWindow=true)=>{
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
           ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
           ||ui!==globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]
@@ -183,9 +190,13 @@ async function captureWorkspaceStep(page, options) {
         // for the original controls in the same owned window.
         if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
           return 'RETAINED_DRAFT_CHANGED';
-        return ui.revision===revision&&!!live&&live.focus===original.focus&&live.fields.length===original.fields.length
-          &&live.fields.every((field,i)=>field===original.fields[i]&&live.values[i]===original.values[i]);
+        return !!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
+          &&live.fields.length===original.fields.length&&live.fields.every((field,i)=>field===original.fields[i]);
       };
+      if(captureDraft){
+        state.retainedDraft={key:observed.key,verify:verifySurface};
+        return {status:'READY'};
+      }
     }else if(!samePath(source.crumbs,crumbs)){
       if(activeNode!==owner)return {status:'UNAVAILABLE'};
       const last=elements.at(-1),component=globalThis.Ext?.getCmp?.(last.id);
@@ -224,12 +235,13 @@ async function captureWorkspaceStep(page, options) {
         ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false)
         return refused('WORKFLOW_CHANGED');
       if(surface){
-        const key=continuation.observed.key,previous=state.retainedStep;
+        const key=continuation.observed.key,previous=state.retainedStep,opening=state.retainedDraft;
+        const openingState=opening?.key===key&&opening.verify(false);
         const previousState=previous?.key===key&&previous.verify();
         const currentState=verifySurface();
-        if(previousState==='RETAINED_DRAFT_CHANGED'||currentState==='RETAINED_DRAFT_CHANGED')
+        if([openingState,previousState,currentState].includes('RETAINED_DRAFT_CHANGED'))
           return refused('RETAINED_DRAFT_CHANGED');
-        if(currentState!==true)return refused('WORKFLOW_CHANGED');
+        if(openingState!==true||currentState!==true)return refused('WORKFLOW_CHANGED');
         if(previousState!==true){
           state.retainedStepSequence=(state.retainedStepSequence??0)+1;
           state.retainedStep={key,ticket:surface.document+':'+state.retainedStepSequence,verify:verifySurface};
@@ -1071,6 +1083,29 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   return `async (page) => ${implementation}(page, ${JSON.stringify(options)})`;
 }
 
+// Capture only evidence from the exact browser action receipt. Values and DOM
+// objects stay in the application page and never enter that receipt.
+function retainedWindowEvidence(receipt,key) {
+  const output=receipt?.output,node=output?.prepared_node_context;
+  if(receipt?.action_key!=='ui.act'||receipt.cleanup_complete!==true||node?.verified!==true||node.locked===true
+    ||!output.dom_epoch?.document||!output.active_tab_ref||!Array.isArray(output.ui?.dialogs)
+    ||!Array.isArray(output.ui?.masks)||output.ui.truncated?.dialogs||output.ui.truncated?.masks)return;
+  return {node,observed:{key,document:output.dom_epoch.document,tab:output.active_tab_ref,wizard:output.wizard?.root_ref,
+    dialogs:output.ui.dialogs.map(d=>d.ref),modalMasks:output.ui.masks.filter(m=>m.kind==='modal_background').map(m=>m.ref),
+    detail:output.observation_root?.ref}};
+}
+
+export function retainedDraftCaptureCode() {
+  return `async (page,options,receipt,key)=>{
+    const evidence=(${retainedWindowEvidence.toString()})(receipt,key);
+    if(!evidence)return;
+    const node=await (${readPreparedNodeContext.toString()})(page,options.binding);
+    if(JSON.stringify(node)!==JSON.stringify(evidence.node))return;
+    await (${captureWorkspaceStep.toString()})(page,{...options,workflowRef:{...options.binding.workflow_ref,document_id:options.binding.document_id},
+      captureDraft:true,continuation:evidence});
+  }`;
+}
+
 export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,includeNativeLinks=false,snapshotDetails=false,continuation}) {
   const url=new URL(loginomUrl);
   const options={origin:url.origin,pathname:url.pathname,expectedBuild:build,sessionId,workflowRef,inspectState,includeNativeLinks,snapshotDetails};
@@ -1083,20 +1118,14 @@ export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,re
     if(state.status!=='READY'&&continuation&&options.inspectState){
       const {binding,reference}=continuation;
       const entry=page[Symbol.for('loginom-dock.operation-receipts.v1')]?.get(reference.key);
-      const receipt=entry?.outcome,observed=receipt?.output;
-      if(entry?.state==='completed'&&entry.signature===reference.signature&&receipt?.operation_id===reference.id
-        &&receipt.action_key==='ui.act'&&receipt.cleanup_complete===true&&observed?.prepared_node_context?.verified===true
-        &&observed.dom_epoch?.document&&observed.active_tab_ref&&Array.isArray(observed.ui?.dialogs)
-        &&Array.isArray(observed.ui?.masks)&&!observed.ui.truncated?.dialogs&&!observed.ui.truncated?.masks){
+      const receipt=entry?.outcome;
+      const evidence=entry?.state==='completed'&&entry.signature===reference.signature&&receipt?.operation_id===reference.id
+        &&(${retainedWindowEvidence.toString()})(receipt,reference.key);
+      if(evidence){
         const readNode=${continuation?readPreparedNodeContext.toString():'undefined'};
-        const node=await readNode(page,binding);
-        const sameNode=other=>JSON.stringify(other)===JSON.stringify(node);
-        if(node.verified===true&&node.locked!==true&&sameNode(observed.prepared_node_context)){
-          const window=await capture(page,{...options,continuation:{node,observed:{
-            key:reference.key,document:observed.dom_epoch.document,tab:observed.active_tab_ref,wizard:observed.wizard?.root_ref,
-            dialogs:observed.ui.dialogs.map(d=>d.ref),modalMasks:observed.ui.masks.filter(m=>m.kind==='modal_background').map(m=>m.ref),
-            detail:observed.observation_root?.ref,
-          }}});
+        const sameNode=node=>JSON.stringify(node)===JSON.stringify(evidence.node);
+        if(sameNode(await readNode(page,binding))){
+          const window=await capture(page,{...options,continuation:evidence});
           if(window.reason==='RETAINED_DRAFT_CHANGED'||window.surface&&sameNode(await readNode(page,binding)))state=window;
         }
       }

@@ -1,5 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
 import {sameDomainGraph} from './node-target.mjs';
+import {editedDraftAdvice} from './workspace.mjs';
 
 const idPattern=/^[A-Za-z0-9_.:-]{1,128}$/;
 export function stepWriteTool(name,args) {
@@ -48,11 +49,13 @@ function offersResume(reply,id) {
     &&(result.output.internal_resume_available===true||result.output.next_steps?.some(next=>next.tool==='dock_node_resume'));
 }
 
-function withoutResume(reply,id) {
-  if(!offersResume(reply,id))return reply;
+function preserveDraft(reply,id) {
   const result=replyReceipt(reply,id);
-  const output={...result.output,internal_resume_available:false,
-    next_steps:result.output.next_steps?.filter(next=>next.tool!=='dock_node_resume')};
+  if(result?.action_key!=='operation.inspect'||result.output?.state!=='pending')return reply;
+  const output={...result.output,internal_resume_available:false,recovery_options:[],next_steps:[],
+    next_step:{instruction:editedDraftAdvice}};
+  delete output.browser_recovery;
+  delete output.user_action;
   const inspected={...result,output};
   if(reply.structuredContent===result)return {...reply,structuredContent:inspected};
   return {...reply,content:[{...reply.content[0],text:JSON.stringify(inspected)},...reply.content.slice(1)]};
@@ -65,7 +68,7 @@ function inspectedOutcome(reply,id) {
     &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
-export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,busy,unsettled,confirmedSave,label,now=Date.now}) {
+export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,settleEditedDraft,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -82,7 +85,10 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   };
 
   function refuseDraft(step) {
-    step.retainedDraftChanged=true;
+    if(!step.retainedDraftChanged){
+      step.retainedDraftChanged=true;
+      markEditedDraft?.(step.id);
+    }
     delete step.continuation;
   }
 
@@ -90,6 +96,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(!stepWriteTool(name,args))return;
     const id=args?.operation_id;
     const original=steps.get(id);
+    if(original&&isEditedDraft?.(id))refuseDraft(original);
+    if(blocked&&isEditedDraft?.(blocked.id))refuseDraft(blocked);
     if(name==='dock_node_resume'&&original?.retainedDraftChanged)
       return {blocked:facts(original),retainedDraftChanged:true};
     if(blocked){
@@ -115,6 +123,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       ?args?.operation_id:undefined);
     const step=steps.get(id);
     if(!step)return reply;
+    if(isEditedDraft?.(id))refuseDraft(step);
     const current=receipt(id)??replyReceipt(reply,id);
     if(noEffect(current))step.unapplied=true;
     if(!step.outcome&&value?.state==='running'){
@@ -168,10 +177,13 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released)step.releasedReceipt=current;
       // Inspection can recheck a window that was changing after a confirmed release,
       // and its offered continuation needs the same window check as the Desktop RPC.
-      if(released||name==='dock_operation_inspect'&&(step.releasedReceipt===current&&current||offersResume(reply,id)))
+      if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current||offersResume(reply,id))){
         await check(id,signal);
+        if(step.retainedDraftChanged&&blocked!==step&&inspectReleasedDraft)
+          reply=await inspectReleasedDraft(id,signal).catch(()=>reply);
+      }
     }
-    if(name==='dock_operation_inspect'&&step.retainedDraftChanged)reply=withoutResume(reply,id);
+    if(name==='dock_operation_inspect'&&step.retainedDraftChanged)reply=preserveDraft(reply,id);
     return reply?withStepFields(reply,facts(step)):reply;
   }
 
@@ -181,6 +193,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     // Recovery can verify the original saved package and reopen it in a new tab.
     // Only that binding, published by the executor for this operation, replaces its window.
     if(!step||!sameScope(step.scope,scope)&&!sameScope(rebound(id),scope))return unavailable;
+    if(isEditedDraft?.(id))refuseDraft(step);
     delete step.continuation;
     if(busy())return {state:'busy',retryAvailable:false};
     const continuationId=blocked===step&&!step.retainedDraftChanged?id:undefined;
@@ -214,6 +227,11 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     // Grant permission only while the whole observed window still agrees.
     const second=await read();
     if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
+    if(step.retainedDraftChanged&&blocked===step&&quiet(second)&&settleEditedDraft
+      &&await settleEditedDraft(id,second.graph,signal,async()=>sameWindow(second,await read())).catch(()=>false)){
+      step.reason='partial_effect';
+      blocked=undefined;
+    }
     if(released){
       if(blocked!==step||receipt(id)!==released||unsettled()||busy())return unavailable;
       delete step.releasedReceipt;
