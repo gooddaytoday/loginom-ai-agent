@@ -131,7 +131,7 @@ test('MCP application refusals remain typed normal content and the same connecti
     const admitted=await session.artifactStore.admit({sourcePath,name:'sales.csv',bytes:3,
       sha256:createHash('sha256').update('abc').digest('hex')});
     const connectionValue='fixture-journal-connection-value',shortValue='~z';
-    const starting = createBridge(config, session, {knownSecrets:[connectionValue,shortValue],
+    const starting = createBridge(config, session, {browserSecrets:[connectionValue,shortValue],
       startup: { onFailure: (error, detail) => diagnostics.push({ error, ...detail }) } });
     if (fault?.endsWith('-two') || fault?.includes('semantic')) {
       await assert.rejects(starting, /TLS EOF|invalid catalog/);

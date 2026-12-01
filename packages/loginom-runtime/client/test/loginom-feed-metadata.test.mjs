@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import {win32} from 'node:path';
 import test from 'node:test';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata, loginomSaveMetadata} from '../lib/user-results.mjs';
+import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 import {nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses, nativeErrorRedactionFailures}
   from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
@@ -424,4 +425,29 @@ test('a full block makes room for a step by shortening its largest scenario list
   assert.equal(loginom.omitted['packageVariables.definitions'], definitions.length - loginom.packageVariables.definitions.length);
   assert.equal(loginom.packageVariables.definitionsCoverage, 'partial');
   assert.ok(Buffer.byteLength(JSON.stringify(loginom)) <= 16 * 1024);
+});
+
+test('saved package graph preserves host fields, redacts labels and marks omitted items', () => {
+  const packagePath='/account/result.lgp', operationId='save-id';
+  const save={action_key:'package.save_checkpoint',operation_id:operationId,status:'SUCCEEDED', output:{package_ref:{path:packagePath}}};
+  const busy={version:1,windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',operationId,active:false};
+  const packageAccess={kind:'writable',packagePath};
+  const reply={content:[{type:'text',text:'Save succeeded'}],_meta:{loginomFields:{busy,packageAccess}}};
+  const saved_labels=Array.from({length:200},(_,index)=>({node_id:'node-'+index,label:index===199?'Левое':'credential-example'+'Ж'.repeat(200)}));
+  const savedPackageGraph={status:'compared',package_path:packagePath,save_operation_id:operationId,
+    unchecked_sorting:[],saved_labels,changes:[{kind:'node_renamed',node_id:'node-199',before:'Слияние',saved:'Левое',
+      observed_before_save:'Слияние',repair:{label:'Попросить исправить',prompt:'Проверить узел node-199'}}]};
+  const mask=createRedactor(['credential-example']).text;
+  const {loginomFields}=withSavedPackageGraph(reply,save,savedPackageGraph,mask)._meta;
+  assert.deepEqual(loginomFields.busy,busy);
+  assert.deepEqual(loginomFields.packageAccess,packageAccess);
+  const graph=loginomFields.savedPackageGraph;
+  assert.equal(graph.scope,'activeWorkflow');
+  assert.equal(loginomFields.omitted['savedPackageGraph.savedLabels'],200-graph.savedLabels.length);
+  assert.ok(graph.savedLabels.length<=32);
+  assert.deepEqual(graph.savedLabels[0],{nodeId:'node-199',label:'Левое'});
+  assert.equal(graph.changes[0].repair.label,'Попросить исправить');
+  assert.doesNotMatch(JSON.stringify(graph),/credential-example/);
+  assert.ok(Buffer.byteLength(JSON.stringify(graph))<=8*1024);
+  assert.equal(withSavedPackageGraph(reply,save,{...savedPackageGraph,save_operation_id:'other'},mask),reply);
 });
