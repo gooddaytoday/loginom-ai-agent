@@ -262,16 +262,24 @@ export function exportReceipts(directory: string) {
       })
     },
     remove(sessionID: string) {
+      const databases: Database[] = []
       try {
         for (const file of journals(true)) {
-          using database = open(file, false)
-          database.transaction(() => {
-            database.run("DELETE FROM turns WHERE session = ?", [sessionID])
-            database.run("DELETE FROM inherited_artifacts WHERE session = ?", [sessionID])
-          })()
+          const database = open(file, false)
+          databases.push(database)
+          // Reserve every journal before deleting any rows. EXCLUSIVE also rules out a reader blocking COMMIT.
+          database.exec("BEGIN EXCLUSIVE")
         }
+        for (const database of databases) {
+          database.run("DELETE FROM turns WHERE session = ?", [sessionID])
+          database.run("DELETE FROM inherited_artifacts WHERE session = ?", [sessionID])
+        }
+        for (const database of databases) database.exec("COMMIT")
       } catch (error) {
         throw new Error(`Loginom export journal unavailable (${journalErrorCode(error)})`)
+      } finally {
+        // Closing a connection rolls back any uncommitted changes.
+        for (const database of databases) database.close()
       }
       confirmed.delete(JSON.stringify([path, sessionID]))
     },

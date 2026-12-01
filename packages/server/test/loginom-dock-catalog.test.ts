@@ -24,6 +24,7 @@ import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { exportReceipts } from "../../loginom-agent/src/export-receipts"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { declinedText, deniedKindsText, deniedText, policyDeniedText } from "../../loginom-agent/src/permissions"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
@@ -1204,6 +1205,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           },
         })
         const journal = (yield* tmpdirScoped("loginom-export-journal-")).path
+        const journalRoot = path.join(journal, "loginom", "export-receipts")
+        const legacyDirectory = path.join(journalRoot, "a".repeat(64))
+        const legacyPath = path.join(legacyDirectory, "exports.sqlite")
+        yield* Effect.promise(() => fs.mkdir(legacyDirectory, { recursive: true }))
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             const previous = Global.Path.data
@@ -1324,7 +1329,6 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         yield* test.wizard(id, script(call("apply", "journal-busy"), call("status", "journal-busy")), false)
         yield* Effect.promise(() => busyStarted.promise)
         const [busyPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
-        const journalRoot = path.join(journal, "loginom", "export-receipts")
         const journalPath = path.join(journalRoot, "exports.sqlite")
         {
           using database = new Database(journalPath, { create: false })
@@ -1407,14 +1411,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         })
         expect((yield* turn(messages[2].id)).body).toMatchObject({ type: "not_found" })
 
-        expect(yield* test.call(`/api/session/${id}/move`, { directory: closedProject }, project)).toEqual({
-          status: 204, body: undefined,
-        })
-        yield* until(() => test.sessions.get(id).pipe(
-          Effect.map((session) => session.location.directory === closedProject ? true : undefined),
-        ))
-        const stored = () => {
-          using database = new Database(journalPath, { readonly: true })
+        const stored = (file = journalPath) => {
+          using database = new Database(file, { readonly: true })
           return database.query<{ turns: number; receipts: number; inherited: number }, [string]>(`
             SELECT (SELECT count(*) FROM turns WHERE session = ?1) AS turns,
                    (SELECT count(*) FROM export_artifacts WHERE session = ?1) AS receipts,
@@ -1431,16 +1429,51 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             expect(stored()).toEqual(beforeDelete)
             expect(refused.status).toBe(500)
             expect(yield* test.call(`/api/session/${id}`, undefined, project)).toMatchObject({
-              status: 200, body: { data: { id, location: { directory: closedProject } } },
+              status: 200, body: { data: { id, location: { directory: project } } },
             })
           } finally {
             database.exec("ROLLBACK")
           }
         }
+
+        const legacy = exportReceipts(legacyDirectory)
+        const messageID = messages[2].id
+        for (const file of summaries[2]) legacy.record(id, messageID, file)
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("PRAGMA foreign_keys = ON")
+          database.run("DELETE FROM turns WHERE session = ? AND message = ?", [id, messageID])
+        }
+        const legacySummary = { status: 200, body: { output: { files: summaries[2] } } }
+        expect(stored()).toMatchObject({ receipts: 2 })
+        expect(stored(legacyPath)).toMatchObject({ receipts: 2 })
+        expect(yield* projectTurn(messageID)).toEqual(legacySummary)
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          try {
+            const refused = yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")
+            expect(refused.status).toBe(500)
+            expect((yield* test.call(`/api/session/${id}`, undefined, project)).status).toBe(200)
+            expect(yield* projectTurn(messageID)).toEqual(legacySummary)
+            expect(stored()).toMatchObject({ receipts: 2 })
+            expect(stored(legacyPath)).toMatchObject({ receipts: 2 })
+          } finally {
+            database.exec("ROLLBACK")
+          }
+        }
+        expect(yield* projectTurn(messageID)).toEqual(legacySummary)
+        expect(yield* test.call(`/api/session/${id}/move`, { directory: closedProject }, project)).toEqual({
+          status: 204, body: undefined,
+        })
+        yield* until(() => test.sessions.get(id).pipe(
+          Effect.map((session) => session.location.directory === closedProject ? true : undefined),
+        ))
         expect(yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")).toEqual({
           status: 204, body: undefined,
         })
         expect(stored()).toEqual({ turns: 0, receipts: 0, inherited: 0 })
+        expect(stored(legacyPath)).toEqual({ turns: 0, receipts: 0, inherited: 0 })
         yield* Deferred.succeed(releaseActivation, undefined)
         const deleted = yield* until(() =>
           test.call("/api/rpc/loginom.exports/turn", { input: { sessionID: id, messageID: messages[2].id } }, closedProject)
