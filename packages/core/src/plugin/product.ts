@@ -106,7 +106,12 @@ export const plugins: readonly InternalPlugin[] = [
             : loaded.entries
           return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
         }
-        const product = createLoginomAgent(readSession, policy.terminalDisabled, policy.ownSkills, skillPolicy)
+        const product = createLoginomAgent(readSession, {
+          terminalDisabled: policy.terminalDisabled,
+          readMessage: (input) => Effect.runPromise(sessions.message(input)),
+          bindOwnSkills: policy.ownSkills,
+          skillPolicy,
+        })
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service

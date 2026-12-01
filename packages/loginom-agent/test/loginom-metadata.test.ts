@@ -91,14 +91,18 @@ test.each([
           sample: [[{ type: "integer", is_null: false, value: 0 }]],
           sampleComplete: true,
         },
+        details: { delivered: { kind: "preview" } },
       },
     ],
   },
   { kind: "export", files: [{ artifactId: "file", name: "report.csv", bytes: 42 }] },
 ])("Dock forwards the $kind feed without altering the model reply", async (details) => {
   const loginom = { ...feed, ...details }
-  const result = await dockToolResult(reply(receipt, loginom), 4)
-  expect(result).toEqual({ content: JSON.stringify(receipt), metadata: { generation: 4, loginom } })
+  const host = details.kind === "execute"
+    ? { outputConfiguration: { kind: "confirmed", readback: { kind: "row_filter", conditions: [] } } }
+    : undefined
+  const result = await dockToolResult(reply(receipt, loginom), 4, { toolCallId: "call_node", host })
+  expect(result).toEqual({ content: JSON.stringify(receipt), metadata: { generation: 4, loginom: { ...loginom, ...host } } })
 })
 
 test("Dock keeps the native error and the original model error text", async () => {
@@ -387,17 +391,58 @@ test("Dock preserves the verified-write step and independent metadata for the sa
     persistence: "unknown",
     save: null,
   }
-  const value = reply(receipt, { ...feed, limitations: ["Available"] })
+  const saved = { kind: "saved", path: "/package.lgp" }
+  const packageAccess = { packagePath: "/package.lgp", kind: "writable" }
+  const savedPackageGraph = { status: "unavailable", saveOperationId: feed.operationId, packagePath: saved.path }
+  const busy = { version: 1, operationId: feed.operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
+  const save = { ...feed, kind: "save", evidence: [saved], limitations: ["Available"] }
+  const value = reply(receipt, save)
   const result = await dockToolResult(
     {
       ...value,
-      _meta: { ...value._meta, loginomStep: { v: 1, operationId: feed.operationId, state: "settled", step } },
+      _meta: { ...value._meta, loginomFields: { operationId: feed.operationId, state: "settled", step, packageAccess, savedPackageGraph, busy } },
     },
     4,
+    { toolCallId: "call" },
   )
   expect(result).toEqual({
     content: JSON.stringify(receipt),
-    metadata: { generation: 4, loginom: { ...feed, limitations: ["Available"], step } },
+    metadata: { generation: 4, loginom: { ...save, step, packageAccess, savedPackageGraph, busy } },
+  })
+})
+
+// #1577: a failed reply never attributes manual edits; the Host carries them to the next reply with an operation ID.
+test.each(["operation", "next-operation"])("Dock attributes manual edits to their own operation (%s)", async (operationId) => {
+  const step = {
+    outcome: "check_required",
+    retryAvailable: false,
+    reason: "unknown_write",
+    persistence: "unknown",
+    save: null,
+  }
+  const manualEdits = { edits: [{ kind: "node_renamed", guid: node.guid, from: node.label, to: "Продажи" }], omitted: 0 }
+  const value = operationId === feed.operationId
+    ? reply({ ...receipt, status: "FAILED" })
+    : { isError: true, content: [{ type: "text", text: "Check the original Loginom operation." }] }
+  const loginomFields = { operationId: feed.operationId, state: "settled", step, manualEdits, verificationStale: true }
+  const result = await dockToolResult(
+    { ...value, _meta: { loginomFields } },
+    4,
+    { toolCallId: "call" },
+  ).catch((error: unknown) => error)
+  expect(result).toHaveProperty(
+    "message",
+    `Учёл ваши правки в Loginom: переименовали «Фильтр» → «Продажи».\n\n${value.content[0].text}`,
+  )
+  expect(result).toHaveProperty("metadata", {
+    generation: 4,
+    isError: true,
+    loginom: {
+      v: 1,
+      operationId: feed.operationId,
+      state: "settled",
+      step,
+    },
   })
 })
 

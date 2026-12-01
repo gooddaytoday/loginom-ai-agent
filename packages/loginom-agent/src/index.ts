@@ -45,6 +45,7 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
+import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
@@ -178,9 +179,12 @@ type PackageConversation = {
 
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
-  deviceOnly: boolean,
-  bindOwnSkills: ReturnType<typeof ownSkillsProfile>,
-  skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined,
+  options: {
+    terminalDisabled: boolean
+    readMessage: ReadNodeOutputMessage
+    bindOwnSkills: ReturnType<typeof ownSkillsProfile>
+    skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
+  },
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -212,10 +216,10 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
-    const ownSkills = await bindOwnSkills(ctx, (id) => {
+    const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (!id.startsWith("file.")) return true
-      if (skillPolicy(id, false) === "deny") return false
-      return !deviceOnly || skillPolicy(id, true) === "allow"
+      if (options.skillPolicy(id, false) === "deny") return false
+      return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
     })
     await ctx.skill.transform((editor) => {
       ownSkills.apply(editor)
@@ -445,7 +449,7 @@ export default (
         event.effect = "deny"
         return
       }
-      if (deviceOnly && event.action === "shell" && event.effect !== "deny") {
+      if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
         event.message = terminalClosedText
         return
@@ -502,7 +506,7 @@ export default (
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: deviceOnly })
+    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
       (value.state !== "ready" && value.failed)
@@ -650,7 +654,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (deviceOnly) delete event.tools.shell
+      if (options.terminalDisabled) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -916,6 +920,10 @@ export default (
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    await ctx.rpc.register(nodeOutputRpc, {
+      sample: (value) => readNodeOutput(async (input) =>
+        (await ownsSession(input.sessionID)) ? options.readMessage(input) : undefined, value),
+    })
     const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({
       sessionID: Schema.String,
@@ -986,7 +994,7 @@ export default (
       },
     })
     await ctx.rpc.register(permission, {
-      terminalPolicy: async () => ({ disabled: deviceOnly }),
+      terminalPolicy: async () => ({ disabled: options.terminalDisabled }),
       conversation: async (value, call) => {
         const input = value as {
           sessionID: string
