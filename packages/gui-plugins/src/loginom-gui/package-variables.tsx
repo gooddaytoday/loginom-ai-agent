@@ -1,9 +1,12 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { createMemo, For, Match, Show, Switch, type JSX } from "solid-js"
+import type { dict } from "./i18n/en"
 import type definition from "./index"
 import type { VariablesSnapshot, VariablesState } from "./machine"
 
 type Usage = VariablesSnapshot["usages"][number]
+
+type VariableLabel = keyof typeof dict
 
 const columns = ["variables.name", "variables.type", "variables.value", "variables.usedIn"] as const
 
@@ -49,6 +52,27 @@ export function PackageVariables(props: {
 
 function VariablesTable(props: { snapshot: VariablesSnapshot; nodeHref?: (usage: Usage) => string | undefined }) {
   const ctx = usePlugin<typeof definition>()
+
+  const typeLabels = new Map<string, VariableLabel>([
+    ["dtBoolean", "variables.type.boolean"],
+    ["dtDateTime", "variables.type.dateTime"],
+    ["dtFloat", "variables.type.real"],
+    ["dtInteger", "variables.type.integer"],
+    ["dtString", "variables.type.string"],
+    ["dtVariant", "variables.type.variant"],
+  ])
+
+  const parameterLabels = new Map<string, VariableLabel>([
+    ["FileName", "variables.parameter.fileName"],
+    ["TableName", "variables.parameter.tableName"],
+  ])
+
+  const localized = (labels: ReadonlyMap<string, VariableLabel>, raw: string) => {
+    const key = labels.get(raw)
+
+    return key ? ctx.t(key) : raw
+  }
+
   const defaults = createMemo(() => new Map(props.snapshot.defaults?.map(({ name, value }) => [name, value])))
 
   const usages = createMemo(() => {
@@ -105,7 +129,7 @@ function VariablesTable(props: { snapshot: VariablesSnapshot; nodeHref?: (usage:
                 <Cell label="variables.name">
                   <strong>{entry.name}</strong>
                 </Cell>
-                <Cell label="variables.type">{entry.type}</Cell>
+                <Cell label="variables.type">{localized(typeLabels, entry.type)}</Cell>
                 <Cell label="variables.value">
                   {defaults().get(entry.name) === ""
                     ? ctx.t("variables.emptyValue")
@@ -114,7 +138,7 @@ function VariablesTable(props: { snapshot: VariablesSnapshot; nodeHref?: (usage:
                 <Cell label="variables.usedIn">
                   <For each={usages().get(entry.name)} fallback="—">
                     {(usage) => {
-                      const label = () => `${usage.nodeLabel || usage.nodeId} · ${usage.parameter}`
+                      const label = () => `${usage.nodeLabel || usage.nodeId} · ${localized(parameterLabels, usage.parameter)}`
 
                       return (
                         <div>

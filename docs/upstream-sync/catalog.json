@@ -380,7 +380,7 @@
       ],
       "notes": {
         "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form.",
-        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables from a local file or stored-package RPC, at desktop and narrow widths; cover cancellation and retry after a transient status failure.",
+        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables from a local file or stored-package RPC, at desktop and narrow widths. Covers cancellation, retry after a transient status failure, and labels for Loginom type and parameter codes.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for separate schema and variables RPC IDs and generation-bound stored-package reads, including a change during the download.",
         "packages/app/src/providers/connect/dialog.tsx": "C2.6: pass the reconnecting server event stream to built-in provider setup priority.",

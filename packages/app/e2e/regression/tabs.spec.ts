@@ -156,11 +156,13 @@ for (const viewport of [
           defaultsCoverage: "complete",
           usagesCoverage: "partial",
           truncated: false,
-          definitions: populated ? [{ name: "Дата отчёта", type: "Дата" }, { name: "Режим", type: "Строка" }] : [],
+          definitions: populated ? [{ name: "Дата отчёта", type: "dtDateTime" }, { name: "Режим", type: "dtString" }] : [],
           defaults: populated ? [{ name: "Дата отчёта", value: "2026-11-27" }] : [],
           usages: populated
             ? [
-                { ...usage, scope: "package", nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125e", nodeLabel: "Фильтр продаж", parameter: "Условие" },
+                { ...usage, scope: "package", nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125e", nodeLabel: "Фильтр продаж", parameter: "Filter.Expression" },
+                { ...usage, kind: "template", scope: "package", nodeId: "ee221b5e-2903-4f3d-af0b-e6b338107beb", nodeLabel: "Импорт продаж", parameter: "FileName" },
+                { ...usage, kind: "template", scope: "package", nodeId: "ee221b5e-2903-4f3d-af0b-e6b338107beb", nodeLabel: "Импорт продаж", parameter: "TableName" },
                 { ...usage, scope: "control", nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125f", nodeLabel: "Локальный тёзка", parameter: "Порог" },
               ]
             : [],
@@ -259,11 +261,15 @@ for (const viewport of [
     await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
     await expect(table.getByRole("columnheader")).toHaveText(["Имя", "Тип", "Значение", "Где используется"])
     const reportDate = table.getByRole("row", { name: /Дата отчёта/ })
-    await expect(reportDate.getByText("Дата", { exact: true })).toBeVisible()
-    await expect(reportDate.getByText("Фильтр продаж · Условие")).toBeVisible()
+    await expect(reportDate.getByText("Дата/время", { exact: true })).toBeVisible()
+    await expect(reportDate.getByText("Фильтр продаж · Filter.Expression")).toBeVisible()
+    await expect(reportDate.getByText("Импорт продаж · Имя файла")).toBeVisible()
+    await expect(reportDate.getByText("Импорт продаж · Имя таблицы")).toBeVisible()
     await expect(reportDate.getByRole("link")).toHaveCount(0)
     await expect(reportDate.getByText("Локальный тёзка", { exact: false })).toHaveCount(0)
-    await expect(table.getByRole("row", { name: /Режим/ }).getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
+    const mode = table.getByRole("row", { name: /Режим/ })
+    await expect(mode.getByText("Строковый", { exact: true })).toBeVisible()
+    await expect(mode.getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
     const name = await reportDate.getByText("Дата отчёта", { exact: true }).boundingBox()
     const value = await reportDate.getByText("2026-11-27", { exact: true }).boundingBox()
 
