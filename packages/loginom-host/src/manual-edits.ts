@@ -115,11 +115,12 @@ function compare(before: Graph, after: Graph) {
 }
 
 export function graphSteps() {
-  const chats = new Map<string, { task: string; generation: number; graph?: Graph }>()
+  const chats = new Map<string, { task: string; generation: number; graph?: Graph; pending?: Edits }>()
   return (chat: string, task: string, generation: number) => {
     const previous = chats.get(chat)
-    const baseline = previous?.generation === generation && previous.task !== task ? previous.graph : undefined
-    const current: NonNullable<typeof previous> = { task, generation }
+    const sameStep = previous?.generation === generation && previous.task === task
+    const baseline = previous?.generation === generation && !sameStep ? previous.graph : undefined
+    const current: NonNullable<typeof previous> = { task, generation, pending: sameStep ? previous.pending : undefined }
     chats.delete(chat)
     chats.set(chat, current)
     const oldest = chats.keys().next()
@@ -127,12 +128,17 @@ export function graphSteps() {
     return {
       readBefore: baseline !== undefined,
       settle(before: unknown, after: unknown): Edits | undefined {
+        // A later task starts from the latest settled graph. This task keeps its first pre-call diff until delivery.
         current.graph = snapshot(after)
-        if (!baseline) return
-        const fresh = snapshot(before)
-        return fresh && baseline.document === fresh.document && baseline.workflow === fresh.workflow
-          ? compare(baseline, fresh)
-          : undefined
+        if (baseline) {
+          const fresh = snapshot(before)
+          if (fresh && baseline.document === fresh.document && baseline.workflow === fresh.workflow)
+            current.pending = compare(baseline, fresh)
+        }
+        return current.pending
+      },
+      delivered() {
+        current.pending = undefined
       },
     }
   }

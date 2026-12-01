@@ -14,6 +14,7 @@ import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
+import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomStep: StepMetadata }) })
@@ -808,7 +809,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
-          const manualEdits = graph.settle(
+          const pendingEdits = graph.settle(
             "graphBefore" in result ? result.graphBefore : undefined,
             !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined,
           )
@@ -819,6 +820,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
             : undefined
           const body = result.result
+          const manualEdits =
+            pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
+            (Schema.is(LoginomReceiptIdentity)(body._meta?.loginom) ||
+              Schema.is(StepMetadata)(body._meta?.loginomStep) ||
+              loginomReceiptId(body))
+              ? pendingEdits
+              : undefined
           if ((packageAccess || manualEdits) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
@@ -837,6 +845,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               },
             }
             reply({ id: data.id, result: enriched }, lease.generation)
+            if (manualEdits) graph.delivered()
           } else {
             reply({ id: data.id, result: body }, lease.generation)
           }

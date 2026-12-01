@@ -25,6 +25,7 @@ test("reports rename, movement, node and port-to-port link changes at the first 
       { kind: "link_removed", link, sourceLabel: "Импорт", targetLabel: "Группировка" },
     ],
   })
+  next.delivered()
   const sameStep = step("chat", "two", 1)
   expect(sameStep.readBefore).toBe(false)
   expect(sameStep.settle(graph, graph)).toBeUndefined()
