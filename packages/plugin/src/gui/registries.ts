@@ -427,6 +427,8 @@ export interface SettingsPage {
       readonly server: string
       /** The workspace directory on that server. */
       readonly directory: string
+      /** The originating conversation, if Settings opened from one. */
+      readonly sessionID?: string
     }
   }): JSX.Element
 }

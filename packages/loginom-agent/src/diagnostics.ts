@@ -1,4 +1,3 @@
-import { access, constants } from "node:fs/promises"
 import { join } from "node:path"
 import { policyPath, policyStatus } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
@@ -7,6 +6,7 @@ import { DiagnosticsRpc, type DiagnosticsStatus } from "@loginom-ai-agent/logino
 import type { ModelEditor } from "@opencode/plugin/promise/model"
 import type { Context } from "@opencode/plugin/promise/plugin"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
+import type { Session } from "@opencode/schema/session"
 import { Global } from "@opencode/util/global"
 import { connectionSettings } from "./connection-settings"
 import { ServiceHost } from "./host"
@@ -15,6 +15,7 @@ import { bundled } from "./skills"
 export async function diagnostics(
   models: Pick<Context["model"], "list" | "transform">,
   connection = connectionSettings(),
+  sessions?: Pick<Context["session"], "get">,
 ) {
   let configuration: { selected?: ReturnType<ModelEditor["default"]["get"]>; keys: string[] } = { keys: [] }
   await models.transform((editor) => {
@@ -27,9 +28,16 @@ export async function diagnostics(
     }
   })
 
-  async function modelStatus() {
-    const response = await models.list().catch(() => undefined)
-    const { selected, keys } = configuration
+  async function modelStatus(sessionID: Session.ID | undefined, signal: AbortSignal) {
+    const [response, session] = await Promise.all([
+      models.list(undefined, { signal }).catch(() => undefined),
+      sessionID ? sessions?.get({ sessionID }, { signal }).catch(() => undefined) : undefined,
+    ])
+    const { selected: defaultModel, keys } = configuration
+    if (sessionID && !session) return { model: null, keys }
+    const selected = session?.model
+      ? { providerID: session.model.providerID, modelID: session.model.id }
+      : defaultModel
     if (!selected) return { model: null, keys }
     const { providerID, modelID } = selected
     return {
@@ -41,20 +49,13 @@ export async function diagnostics(
     }
   }
 
-  async function snapshot(check: boolean, signal: AbortSignal) {
+  async function snapshot(check: boolean, sessionID: Session.ID | undefined, signal: AbortSignal) {
     const profile = ServiceHost.diagnosticsProfile()
     const policyFile = policyPath()
-    const [saved, { model, keys }, help, policy, catalog] = await Promise.all([
+    const [saved, { model, keys }, policy] = await Promise.all([
       connection.status(),
-      modelStatus(),
-      profile?.resources
-        ? access(join(profile.resources, "help", "loginom-help", "data", "README.md"), constants.R_OK).then(
-            () => true,
-            () => false,
-          )
-        : false,
+      modelStatus(sessionID, signal),
       policyStatus(policyFile),
-      bundled(profile?.resources),
     ])
     const status = saved.ok && "value" in saved ? saved.value : undefined
     async function loginom() {
@@ -75,12 +76,10 @@ export async function diagnostics(
       )
       return result.ok ? "ready" : "failed"
     }
-    const diagnosticsStatus: DiagnosticsStatus = {
+    const diagnosticsStatus: Omit<DiagnosticsStatus, "help" | "catalog"> = {
       loginom: await loginom(),
       address: status?.url ?? "",
       model,
-      help,
-      catalog: { bundled: catalog.length > 0, source: "notConnected" },
       policy,
       policyFile,
       network: profile?.network ?? null,
@@ -88,9 +87,17 @@ export async function diagnostics(
     return { status: diagnosticsStatus, keys }
   }
   return {
-    status: async ({ check }, { signal }) => (await snapshot(check, signal)).status,
-    async report(_input, { signal }) {
-      const { status, keys } = await snapshot(false, signal)
+    async status({ check, sessionID }, { signal }) {
+      const resources = ServiceHost.diagnosticsProfile()?.resources
+      const [{ status }, help, catalog] = await Promise.all([
+        snapshot(check, sessionID, signal),
+        helpAvailable(resources, signal),
+        bundled(resources),
+      ])
+      return { ...status, help, catalog: { bundled: catalog.length > 0, source: "notConnected" } }
+    },
+    async report({ sessionID }, { signal }) {
+      const { status, keys } = await snapshot(false, sessionID, signal)
       const profile = ServiceHost.diagnosticsProfile()
       const secrets = await profileSecrets({
         loginom: profile?.root,
@@ -102,10 +109,24 @@ export async function diagnostics(
       })
       return administratorReport({
         ...status,
+        policy: status.policy.state,
         address: secrets.status === "ok" ? status.address : "",
         model: secrets.status === "ok" ? (status.model?.id ?? null) : null,
         knownSecrets: secrets.secrets,
       })
     },
   } satisfies RpcHandlers<typeof DiagnosticsRpc>
+}
+
+async function helpAvailable(resources: string | undefined, signal: AbortSignal) {
+  if (!resources) return false
+  try {
+    const { createKnowledgeClient } = await import("../../loginom-runtime/client/lib/knowledge-client.mjs")
+    const client = await createKnowledgeClient({ helpRoot: join(resources, "help"), onPhase: undefined }, signal)
+    await client.close()
+    return true
+  } catch {
+    signal.throwIfAborted()
+    return false
+  }
 }

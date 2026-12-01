@@ -9,7 +9,7 @@ const operational: DiagnosticsStatus = {
   model: { id: "test/model", available: true },
   help: true,
   catalog: { bundled: true, source: "notConnected" },
-  policy: "absent",
+  policy: { state: "absent" },
   policyFile: "policy.json",
   network: "device",
 }
@@ -31,7 +31,7 @@ test("diagnostics reports all eight rows and points to settings or administrator
     loginom: "failed",
     model: { id: "test/disabled", available: false },
     help: false,
-    policy: "invalid",
+    policy: { state: "invalid", issue: "syntax" },
   })
 
   expect(issues.filter((row) => row.ok === false).map((row) => row.id)).toEqual([

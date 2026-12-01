@@ -1,19 +1,35 @@
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
-import { createKeyed, usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type SettingsPage } from "@opencode/plugin/gui"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
+import { Session } from "@opencode/schema/session"
+import { Schema } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
 import { reportName, ReportSave } from "./contract"
 import { initial, transition, view } from "./diagnostics-machine"
 import type definition from "./index"
 import { profileDirectory, profileService } from "./profile-service"
 
-export default function DiagnosticsPage() {
+export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["render"]>[0], "workspace">) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const { router } = builtinContext(ctx)
   const nativeSave = ctx.use(ReportSave)
   const service = createMemo(() => profileService(ctx))
-  const client = () => service()?.client
+
+  const target = createMemo(() => {
+    const server = service()
+    const workspace = props.workspace
+    const sessionID = workspace?.sessionID
+
+    if (!server) return undefined
+
+    const session = workspace && workspace.server === server.id && Schema.is(Session.ID)(sessionID)
+      ? { sessionID, directory: workspace.directory }
+      : undefined
+
+    return { server, client: server.client, session }
+  })
+
   const saveAvailable = () => !ctx.desktop || nativeSave().status === "active"
   const [state, setState] = createSignal(initial)
   const page = createMemo(() => view(state(), saveAvailable()))
@@ -25,8 +41,8 @@ export default function DiagnosticsPage() {
     next.effects.forEach(run)
   }
 
-  const reload = () => dispatch({ type: "target", available: !!client() })
-  createKeyed(client, reload, { otherwise: reload })
+  const reload = () => dispatch({ type: "target", available: !!target()?.client })
+  createKeyed(target, reload, { otherwise: reload })
   onCleanup(() => dispatch({ type: "disposed" }))
 
   function run(effect: ReturnType<typeof transition>["effects"][number]) {
@@ -40,8 +56,11 @@ export default function DiagnosticsPage() {
     const request = new AbortController()
     requests.set(effect.attempt, request)
     const signal = AbortSignal.any([ctx.signal, request.signal])
-    const server = untrack(service)
-    const rpc = server?.client.rpc(DiagnosticsRpc)
+    const selected = untrack(target)
+    const server = selected?.server
+    const session = selected?.session
+    const rpc = selected?.client.rpc(DiagnosticsRpc)
+    const input = session ? { sessionID: session.sessionID } : {}
 
     const timeout = AbortSignal.any([
       signal,
@@ -50,9 +69,9 @@ export default function DiagnosticsPage() {
 
     if (effect.type === "status") {
       void Promise.try(async () => {
-        const directory = await profileDirectory(server, timeout)
+        const directory = session?.directory ?? (await profileDirectory(server, timeout))
 
-        return directory ? rpc?.status({ check: effect.check }, { location: { directory }, signal: timeout }) : undefined
+        return directory ? rpc?.status({ ...input, check: effect.check }, { location: { directory }, signal: timeout }) : undefined
       })
         .then(
           (status) => dispatch({ type: "status", attempt: effect.attempt, status }),
@@ -64,8 +83,8 @@ export default function DiagnosticsPage() {
     }
 
     void Promise.try(async () => {
-      const directory = await profileDirectory(server, timeout)
-      const content = directory && (await rpc?.report({}, { location: { directory }, signal: timeout }))
+      const directory = session?.directory ?? (await profileDirectory(server, timeout))
+      const content = directory && (await rpc?.report(input, { location: { directory }, signal: timeout }))
       signal.throwIfAborted()
 
       if (!content) throw new Error("REPORT_UNAVAILABLE")
@@ -122,9 +141,14 @@ export default function DiagnosticsPage() {
       case "policy": {
         if (!item) return ctx.t("diagnostics.unknown")
 
-        if (item.policy === "invalid") return ctx.t("diagnostics.policyInvalid", { path: item.policyFile })
+        if (item.policy.state === "invalid") {
+          return ctx.t("diagnostics.policyInvalid", {
+            path: item.policyFile,
+            reason: ctx.t(`diagnostics.policyIssue.${item.policy.issue}`),
+          })
+        }
 
-        return ctx.t(item.policy === "present" ? "diagnostics.policyPresent" : "diagnostics.policyAbsent")
+        return ctx.t(item.policy.state === "present" ? "diagnostics.policyPresent" : "diagnostics.policyAbsent")
       }
 
       case "network": {

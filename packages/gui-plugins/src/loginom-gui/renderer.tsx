@@ -322,9 +322,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     get title() {
       return ctx.t("diagnostics.title")
     },
-    render: () => (
+    render: (input) => (
       <Suspense>
-        <Diagnostics />
+        <Diagnostics workspace={input.workspace} />
       </Suspense>
     ),
   })

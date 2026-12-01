@@ -54,7 +54,7 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
           model: { id: "test/test-model", available: true },
           help: true,
           catalog: { bundled: true, source: "notConnected" },
-          policy: "absent",
+          policy: { state: "absent" },
           policyFile: "policy.json",
           network: "online",
         },
@@ -112,6 +112,65 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-narrow.png") })
   await openCatalog.click()
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
+})
+
+test("diagnostics keeps the source conversation for status and download and explains the policy error", async ({ page }, testInfo) => {
+  const sessionID = "ses_diagnostics_model"
+  const model = "test/review-selected"
+  const policyFile = "/fixture/policy.json"
+  const address = "https://loginom.example.test"
+  const calls: { method: string; directory?: string; body: unknown }[] = []
+  const report = { network: "device", policy: "invalid", loginom: address, model }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, {
+    name: "Диагностика разговора",
+    directory,
+    sessions: [{ id: sessionID, title: "Проверяемый разговор", model: { providerID: "test", id: "review-selected" } }],
+    seed: { locale: "ru" },
+    onRpc: ({ rpcID, method, body, directory }) => {
+      if (rpcID !== "loginom.diagnostics") return
+      calls.push({ method, directory, body })
+
+      if (method === "report") return { output: JSON.stringify(report) }
+
+      return {
+        output: {
+          loginom: "ready",
+          address,
+          model: { id: model, available: true },
+          help: true,
+          catalog: { bundled: true, source: "notConnected" },
+          policy: { state: "invalid", issue: calls.length > 1 ? "channel" : "syntax" },
+          policyFile,
+          network: "device",
+        },
+      }
+    },
+  })
+
+  await page.keyboard.press("Control+,")
+  const screen = page.getByTestId("settings-screen")
+  await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
+  const settings = screen.getByRole("tabpanel", { name: "Диагностика" })
+  await expect(settings.getByText(model, { exact: true })).toBeVisible()
+  await expect(settings.getByText(`В файле политики ошибка синтаксиса JSON. Попросите администратора проверить файл: ${policyFile}`)).toBeVisible()
+
+  await settings.getByRole("button", { name: "Проверить всё", exact: true }).click()
+  const reason = settings.getByText(`Укажите в channel значение stable или unstable. Попросите администратора проверить файл: ${policyFile}`)
+  await expect(reason).toBeVisible()
+  const downloaded = page.waitForEvent("download")
+  await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()
+  expect(JSON.parse(await readFile(await (await downloaded).path(), "utf8"))).toEqual(report)
+  expect(calls).toEqual([
+    { method: "status", directory, body: { input: { sessionID, check: false } } },
+    { method: "status", directory, body: { input: { sessionID, check: true } } },
+    { method: "report", directory, body: { input: { sessionID } } },
+  ])
+
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-session-desktop.png") })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await reason.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-session-narrow.png") })
 })
 
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {

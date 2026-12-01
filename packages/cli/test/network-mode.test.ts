@@ -41,6 +41,44 @@ describe("network mode in the global config", () => {
 })
 
 describe("product defaults of the server", () => {
+  test("diagnostics and the report use the model selected for the supplied session", async () => {
+    const root = await temporary("cli-network-session-diagnostics-")
+    const project = path.join(root, "project")
+    await fs.mkdir(project)
+    const service = scriptedModel([{ text: "Fixture answer" }])
+    const provider = stub(service.url).stub
+    await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), JSON.stringify({
+      network: "device",
+      model: "test/review-default",
+      providers: { test: { ...provider, models: {
+        "review-default": { name: "Fixture default" },
+        "review-selected": { name: "Fixture selected" },
+      } } },
+    }))
+
+    try {
+      const { value, requests } = await serve(root, async (call) => {
+        await active(call, project)
+        const query = `location[directory]=${encodeURIComponent(project)}`
+        const sessionID = (await call("POST", "/api/session", { location: { directory: project } })).data.id as string
+        await call("POST", `/api/session/${sessionID}/model`, { model: { providerID: "test", id: "review-selected" } })
+        await call("POST", `/api/session/${sessionID}/prompt`, { text: "Reply with the fixture answer." })
+        await call("POST", `/api/experimental/session/${sessionID}/wait`, {})
+        const selected = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, check: true } })
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: { sessionID } })
+        const profile = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
+        return { selected: selected.output, report: JSON.parse(report.output), profile: profile.output }
+      })
+      expect(requests).toEqual([])
+      expect(service.requests).toEqual(expect.arrayContaining([expect.objectContaining({ model: "review-selected" })]))
+      expect(value.selected).toMatchObject({ model: { id: "test/review-selected", available: true } })
+      expect(value.report).toMatchObject({ model: "test/review-selected" })
+      expect(value.profile).toMatchObject({ model: { id: "test/review-default", available: true } })
+    } finally {
+      await service.server.stop(true)
+    }
+  }, 60_000)
+
   test("the diagnostics report masks an effective provider config key without contacting the provider", async () => {
     const root = await temporary("cli-network-diagnostics-")
     const project = path.join(root, "project")

@@ -21,8 +21,15 @@ export function PluginSettingsPages(props: { server?: string; directory?: string
                 },
                 get workspace() {
                   const { server, directory } = props
+                  const source = surface.route()
 
-                  return server && directory ? { server, directory } : undefined
+                  if (!server || !directory) return undefined
+
+                  return {
+                    server,
+                    directory,
+                    sessionID: source.type === "session" && source.server === server ? source.sessionId : undefined,
+                  }
                 },
               })
             }

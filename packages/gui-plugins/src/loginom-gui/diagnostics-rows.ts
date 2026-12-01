@@ -6,8 +6,8 @@ export function diagnosticsRows(status: DiagnosticsStatus | undefined) {
     { id: "model", ok: status?.model?.available === true, tab: "models" },
     { id: "help", ok: status?.help === true, tab: "about" },
     { id: "catalog", ok: false, tab: "catalog" },
-    { id: "policy", ok: !!status && status.policy !== "invalid", tab: undefined },
-    { id: "network", ok: !!status?.network && status.policy !== "invalid", tab: "general" },
+    { id: "policy", ok: !!status && status.policy.state !== "invalid", tab: undefined },
+    { id: "network", ok: !!status?.network && status.policy.state !== "invalid", tab: "general" },
     { id: "service", ok: !!status, tab: "servers" },
     { id: "journal", ok: null, tab: undefined },
   ] as const

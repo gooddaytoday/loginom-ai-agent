@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,6 +9,7 @@ import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { Product } from "@loginom-ai-agent/product"
 import { reservedSkillNames } from "@loginom-ai-agent/product/skills"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
+import { createKnowledgeClient } from "../../loginom-runtime/client/lib/knowledge-client.mjs"
 import { connectionSettings } from "../src/connection-settings"
 import { diagnostics } from "../src/diagnostics"
 import { ServiceHost, type Connection } from "../src/host"
@@ -117,6 +119,35 @@ test("diagnostics distinguishes verified bundled skills from the disconnected ex
     expect(await DiagnosticsRpc.methods.status.output["~standard"].validate(result)).toEqual({ value: result })
     await Bun.write(join(resources, "skills", "package-docs", "SKILL.md"), "Corrupted fixture")
     expect((await rpc.status({ check: true }, call)).catalog).toEqual({ bundled: false, source: "notConnected" })
+  } finally {
+    handshake.reject(new Error("Fixture finished"))
+    await ServiceHost.close()
+  }
+})
+
+test("diagnostics checks the shipped Help manifest, not just the readable README", async () => {
+  await using profile = await temporaryData()
+  const resources = join(profile.directory, "resources")
+  const helpRoot = join(resources, "help")
+  const files = ["data/README.md", "data/nested/page.md"]
+  const content = "# Fixture documentation\n"
+  for (const path of files) await Bun.write(join(helpRoot, "loginom-help", path), content)
+  const sha256 = createHash("sha256").update(content).digest("hex")
+  await Bun.write(join(helpRoot, "help-manifest.json"), JSON.stringify({ protocol: 1, files: files.map((path) => ({ path, sha256 })) }))
+  const handshake = Promise.withResolvers<Connection>()
+  await ServiceHost.start({ data: profile.directory, resources, connect: () => handshake.promise })
+  const rpc = await diagnostics(models)
+  const signal = new AbortController().signal
+  const call = { signal, error: () => { throw new Error("Unexpected RPC error") } }
+  const withHelp = { helpRoot, onPhase: undefined }
+
+  try {
+    const help = await createKnowledgeClient(withHelp, signal)
+    await help.close()
+    expect((await rpc.status({ check: false }, call)).help).toBe(true)
+    await Bun.write(join(helpRoot, "loginom-help", "data/nested/page.md"), "Corrupted fixture")
+    await expect(createKnowledgeClient(withHelp, signal)).rejects.toThrow("LOGINOM_KNOWLEDGE_UNAVAILABLE")
+    expect((await rpc.status({ check: true }, call)).help).toBe(false)
   } finally {
     handshake.reject(new Error("Fixture finished"))
     await ServiceHost.close()
