@@ -82,7 +82,7 @@ function packageDiagram(page: Page, name: string) {
 test("a late read of an attached package never replaces the diagram opened after it", async ({ page }) => {
   await openSession(page, {
     name: "Packages",
-    seed: { locale: "ru" },
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
     onFileWrite: () => {},
     fileContent: attachedPackage,
   })
@@ -108,7 +108,7 @@ test("leaving a conversation cancels an attached package read even when the conv
   await openSession(page, {
     name: "Packages",
     sessions: [a, b],
-    seed: { locale: "ru" },
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
     onFileWrite: () => {},
     fileContent: attachedPackage,
   })
@@ -165,6 +165,7 @@ test("a package attached to a new draft on another server opens its diagram from
     locale: "ru",
     servers: [REMOTE_SERVER],
     tabs: [{ draft: "draft_remote_package", directory, server: REMOTE_SERVER }],
+    storage: { "opencode.e2e.loginom-composer": "1" },
   })
   await page.goto(draftHref("draft_remote_package"))
   await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
@@ -190,7 +191,7 @@ for (const viewport of [
 
     const workspace = await openSession(page, {
       name: "Packages",
-      seed: { locale: "ru" },
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       onFileWrite: (write) => void writes.push(write.path),
       fileContent: attachedPackage,
     })
@@ -288,7 +289,7 @@ for (const viewport of [
     const workspace = await openSession(page, {
       name: "Packages",
       directory,
-      seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+      seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages", "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
       onFileWrite: () => {},
