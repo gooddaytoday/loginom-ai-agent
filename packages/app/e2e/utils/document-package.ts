@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test"
-import type { ServiceUnavailableError, SessionMessageAssistant } from "@opencode/client/promise"
+import type { ServiceUnavailableError, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
+import { session } from "./app"
 import type { MockResponse } from "./mock-api"
 import { currentSession } from "./mock-server"
 import { mockWorkspace } from "./workspace"
@@ -7,6 +8,16 @@ import { mockWorkspace } from "./workspace"
 const directory = "/fixture/Documents/Loginom AI Agent/Без проекта/Запуск"
 
 export const filename = "Учебный.lgp"
+
+export const loginomFilename = "Качество данных.lgp"
+
+const loginomPath = `/user/${loginomFilename}`
+
+const allowed = `Разрешено один раз скачать «${loginomFilename}» из Loginom`
+
+const downloadNotice = `Приложение скачало «${loginomFilename}» из Loginom`
+
+export const wordOutput = `${directory}/Качество данных — описание.docx`
 
 export const sessionID = "ses_documentation_wizard"
 
@@ -18,6 +29,7 @@ export async function mockDocumentPackage(
   page: Page,
   mode:
     | "ready"
+    | "loginom"
     | "unconfirmed"
     | "unknown"
     | "failed"
@@ -27,15 +39,20 @@ export async function mockDocumentPackage(
     | "lost-admission"
     | "lost-copy",
 ) {
+  const history: SessionMessageInfo[] = []
+  const remote = mode === "loginom"
+
   const workspace = await mockWorkspace(page, {
     name: "Documentation",
     seed: { locale: "ru" },
+    pageMessages: () => ({ items: history }),
     provider: {
       all: [{ id: "test", name: "Test", models: { [model.id]: model } }],
       connected: ["test"],
       default: { providerID: "test", modelID: model.id },
     },
   })
+
   const admitted = Promise.withResolvers<unknown>()
   const preparing = Promise.withResolvers<unknown>()
   const stopped = Promise.withResolvers<unknown>()
@@ -44,16 +61,62 @@ export async function mockDocumentPackage(
   const removed = Promise.withResolvers<void>()
   const copyFinished = Promise.withResolvers<unknown>()
   const waitRelease = Promise.withResolvers<void>()
+  const downloading = Promise.withResolvers<unknown>()
+  const downloadRelease = Promise.withResolvers<void>()
+  const requests: string[] = []
   let waitCalls = 0
+
+  if (remote) {
+    await page.route(/\/api\/rpc\/loginom\.connection\/status(?:\?|$)/, (route) =>
+      route.fulfill({
+        json: {
+          output: {
+            ok: true,
+            value: {
+              revision: 1, generation: 1, url: "https://loginom.test/", username: "analyst",
+              folder: "/user", hasPassword: false, state: "ready", failed: false,
+            },
+          },
+        },
+      }),
+    )
+    await page.route(/\/api\/rpc\/loginom\.packages\/list(?:\?|$)/, (route) =>
+      route.fulfill({
+        json: {
+          output: {
+            folder: "/user",
+            entries: [
+              { kind: "package", name: loginomFilename, path: loginomPath, modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 819200 },
+            ],
+            slow: false,
+          },
+        },
+      }),
+    )
+    await page.route(/\/api\/rpc\/loginom\.runner\/downloadDocumentation(?:\?|$)/, async (route) => {
+      requests.push("download")
+      downloading.resolve(route.request().postDataJSON())
+
+      if (!await downloadRelease.promise.then(() => true, () => false)) return route.abort()
+      history.push(
+        { id: "msg_loginom_permission", type: "system", time: { created: 1 }, description: allowed, text: "", metadata: { notice: "permission-replied" } },
+        { id: "msg_loginom_download", type: "synthetic", time: { created: 2 }, description: downloadNotice, text: "", metadata: { noticePlacement: "separate" } },
+      )
+
+      return route.fulfill({ json: { output: {} } satisfies MockResponse<"rpcCall"> })
+    })
+  }
+
   await page.route(/\/api\/rpc\/loginom\.runner\/ready(?:\?|$)/, (route) =>
     route.fulfill({ json: { output: {} } satisfies MockResponse<"rpcCall"> }),
   )
   await page.route(/\/api\/rpc\/loginom\.runner\/prepareDocumentation(?:\?|$)/, (route) => {
-    preparing.resolve(route.request().postDataJSON().input.runID)
+    const input = route.request().postDataJSON().input
+    preparing.resolve(remote ? input : input.runID)
 
     if (mode === "lost-copy") return route.abort()
 
-    return route.fulfill({ json: { output: { directory, filename } } satisfies MockResponse<"rpcCall"> })
+    return route.fulfill({ json: { output: { directory, filename: remote ? loginomFilename : filename } } satisfies MockResponse<"rpcCall"> })
   })
   await page.route(/\/api\/session$/, async (route) => {
     if (route.request().method() !== "POST") return route.fallback()
@@ -63,10 +126,17 @@ export async function mockDocumentPackage(
       await release.promise
     }
 
+    const created = session({
+      id: sessionID,
+      directory: workspace.directory,
+      projectID: workspace.projectID,
+      title: "Документировать пакет",
+    })
+
+    if (remote) workspace.sessions.push(created)
+
     return route.fulfill({
-      json: {
-        data: currentSession({ id: sessionID, projectID: workspace.projectID }, workspace.directory),
-      } satisfies MockResponse<"sessionCreate">,
+      json: { data: currentSession(created, workspace.directory) } satisfies MockResponse<"sessionCreate">,
     })
   })
   await page.route(new RegExp(`/api/session/${sessionID}(?:\\?|$)`), (route) => {
@@ -82,7 +152,13 @@ export async function mockDocumentPackage(
     return route.fulfill({ json: { output: {} } satisfies MockResponse<"rpcCall"> })
   })
   await page.route(/\/api\/rpc\/loginom\.runner\/start(?:\?|$)/, async (route) => {
-    admitted.resolve(route.request().postDataJSON())
+    requests.push("start")
+    const request = route.request().postDataJSON()
+    admitted.resolve(request)
+
+    if (remote) {
+      history.push({ id: "msg_document_package_prompt", type: "user", time: { created: 3 }, text: request.input.text })
+    }
 
     if (mode === "lost-admission") {
       await release.promise
@@ -120,7 +196,7 @@ export async function mockDocumentPackage(
     return route.fulfill({ json: { interrupted: true } satisfies MockResponse<"sessionInterrupt"> })
   })
   await page.route(`**/api/session/${sessionID}/context`, (route) => {
-    const complete = mode === "ready" || mode === "unknown" || mode === "unconfirmed" || mode === "timeout"
+    const complete = remote || mode === "ready" || mode === "unknown" || mode === "unconfirmed" || mode === "timeout"
 
     const outcome =
       mode === "failed" ? "failed" : mode === "stopped" || mode === "lost-admission" ? "interrupted" : "succeeded"
@@ -132,7 +208,7 @@ export async function mockDocumentPackage(
       model: { id: model.id, providerID: "test" },
       time: { created: 1, completed: 2 },
       content: [
-        { type: "text", text: `Saved Word and PDF. ${output}` },
+        { type: "text", text: `Saved report. ${remote ? wordOutput : output}` },
         ...(complete
           ? [
               {
@@ -143,8 +219,8 @@ export async function mockDocumentPackage(
                 executed: true,
                 state: {
                   status: "completed",
-                  input: { operation: "emit", format: "pdf" },
-                  content: [{ type: "text", text: JSON.stringify({ output }) }],
+                  input: { operation: "emit", format: remote ? "docx" : "pdf" },
+                  content: [{ type: "text", text: JSON.stringify({ output: remote ? wordOutput : output }) }],
                 },
               } satisfies SessionMessageAssistant["content"][number],
             ]
@@ -163,6 +239,10 @@ export async function mockDocumentPackage(
   })
 
   return {
+    requests,
+    downloading: downloading.promise,
+    completeDownload: downloadRelease.resolve,
+    failDownload: downloadRelease.reject,
     admitted: admitted.promise,
     preparing: preparing.promise,
     stopped: stopped.promise,

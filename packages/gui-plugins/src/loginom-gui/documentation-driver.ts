@@ -8,8 +8,11 @@ const requestTimeout = 15_000
 
 const executionTimeout = 300_000
 
+const downloadTimeout = 150_000
+
 export function documentationDriver(state: () => State, write: (updater: (state: State) => State) => void) {
   const lifetime = new AbortController()
+  let download: AbortController | undefined
 
   const request = (timeout = requestTimeout) => ({
     signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]),
@@ -27,13 +30,19 @@ export function documentationDriver(state: () => State, write: (updater: (state:
     return current.kind === "preparing" && current.attempt === attempt && current.intent === "start"
   }
 
-  async function start(target: ServerRef, model: { id: string; providerID: string }, title: string) {
+  async function start(
+    target: ServerRef,
+    model: { id: string; providerID: string },
+    title: string,
+    language: "ru" | "en",
+  ) {
     const attempt = uuid()
     dispatch({ type: "start", attempt })
 
     if (!preparing(attempt)) return
 
     const form = state().form
+    const source = form.source
     const client = target.client
     const runner = client.rpc(Runner)
     const cleanup = () => ({ signal: AbortSignal.timeout(requestTimeout) })
@@ -46,14 +55,18 @@ export function documentationDriver(state: () => State, write: (updater: (state:
       () => false,
     )
 
-    if (!ready || !preparing(attempt)) {
+    if (!ready || !preparing(attempt) || (source.kind === "loginom" && source.connection.server !== target.id)) {
       finish(attempt, preparing(attempt) ? "failed" : "stopped")
 
       return
     }
 
+    const preparation = source.kind === "loginom"
+      ? { runID: attempt, loginom: { path: source.package.path, generation: source.connection.generation } }
+      : { runID: attempt, packagePath: source.path.trim() }
+
     const prepared = await runner
-      .prepareDocumentation({ packagePath: form.path.trim(), runID: attempt }, request())
+      .prepareDocumentation(preparation, request())
       .catch(() => undefined)
 
     if (!prepared) {
@@ -93,8 +106,27 @@ export function documentationDriver(state: () => State, write: (updater: (state:
         ? { ...prepared, server: target.id, sessionID: session.value.id, formats: form.formats }
         : undefined
 
+    const downloaded = await (async () => {
+      if (!run || source.kind === "local") return true
+
+      if (!preparing(attempt)) return false
+
+      const transfer = new AbortController()
+      download = transfer
+      dispatch({ type: "download", attempt, active: true })
+
+      const signal = AbortSignal.any([request(downloadTimeout).signal, transfer.signal])
+
+      return runner.downloadDocumentation({ runID: attempt, sessionID: run.sessionID, language }, { signal })
+        .then(() => true, () => false)
+        .finally(() => {
+          download = undefined
+          dispatch({ type: "download", attempt, active: false })
+        })
+    })()
+
     const admission =
-      run && preparing(attempt)
+      run && downloaded && preparing(attempt)
         ? await runner
             .start(
               {
@@ -113,14 +145,14 @@ export function documentationDriver(state: () => State, write: (updater: (state:
         : "denied"
 
     if (admission === "denied") {
+      const copyRemoved = await discardCopy()
+
       const sessionRemoved =
         !run ||
         (await client.session.remove({ sessionID: run.sessionID }, cleanup()).then(
           () => true,
           () => false,
         ))
-
-      const copyRemoved = await discardCopy()
 
       const outcome =
         !sessionRemoved || !copyRemoved || session?.kind === "uncertain"
@@ -209,6 +241,8 @@ export function documentationDriver(state: () => State, write: (updater: (state:
     dispatch({ type: "stop" })
 
     if (current.kind === "running") void interrupt(server(current.run.server), current.run, current.attempt)
+
+    if (current.kind === "preparing" && current.form.source.kind === "loginom") download?.abort()
   }
 
   function check(server: (id: string) => ServerRef | undefined) {

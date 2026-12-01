@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import { filename, mockDocumentPackage, output, sessionID } from "../utils/document-package"
+import { filename, loginomFilename, mockDocumentPackage, output, sessionID, wordOutput } from "../utils/document-package"
 import { expectAppVisible } from "../utils/waits"
 
 async function open(page: Page, mode: Parameters<typeof mockDocumentPackage>[1]) {
@@ -60,38 +60,87 @@ test("the wizard can clean a prepared copy without its reply or browser randomUU
   expect(await fixture.copyFinished).toEqual({ input: { runID, keep: false } })
 })
 
-test("Document on the Packages page opens the wizard and asks for the local copy of a Loginom package", async ({
-  page,
-}) => {
-  await mockDocumentPackage(page, "ready")
-  const sales = { kind: "package", name: "Продажи.lgp", path: "/user/Продажи.lgp", modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 24576 }
-  await page.route(/\/api\/rpc\/loginom\.(?:connection|packages)\//, (route) => {
-    const method = new URL(route.request().url()).pathname.split("/").at(-1)
-
-    if (method === "status") {
-      const connection = { revision: 1, generation: 1, url: "https://loginom.test/", username: "analyst", folder: "/user" }
-
-      return route.fulfill({
-        json: { output: { ok: true, value: { ...connection, hasPassword: false, state: "ready", failed: false } } },
-      })
-    }
-
-    if (method === "list") return route.fulfill({ json: { output: { folder: "/user", entries: [sales], slow: false } } })
-
-    return route.fallback()
-  })
+test("Document on the Packages page carries the selected Loginom package into the wizard", async ({ page }) => {
+  await mockDocumentPackage(page, "loginom")
   await page.goto("/page/loginom-gui/packages")
   await page.getByRole("button", { name: "Из Loginom" }).click()
-  await page.getByRole("dialog", { name: "Из Loginom" }).getByRole("button", { name: /Продажи\.lgp/ }).click()
-  await expect(page.getByRole("heading", { name: "Продажи.lgp" })).toBeVisible()
+  await page.getByRole("dialog", { name: "Из Loginom" }).getByRole("button", { name: /Качество данных\.lgp/ }).click()
+  await expect(page.getByRole("heading", { name: loginomFilename })).toBeVisible()
   await page.getByRole("button", { name: /^Документировать/ }).click()
-  await expect(page).toHaveURL(/\/page\/loginom-gui\/document-package$/)
   await expect(page.getByRole("heading", { name: "Документировать пакет" })).toBeVisible()
-  await expect(page.getByText("«Продажи.lgp» — пакет из Loginom", { exact: false })).toBeVisible()
-  await expect(page.getByLabel("Локальный пакет (.lgp)")).toHaveValue("")
-  await page.getByLabel("Локальный пакет (.lgp)").fill(`/fixture/${filename}`)
-  await expect(page.getByText("«Продажи.lgp» — пакет из Loginom", { exact: false })).toHaveCount(0)
+  await expect(page.getByText(`«${loginomFilename}» · Loginom · /user`)).toBeVisible()
   await expect(page.getByRole("button", { name: "Далее" })).toBeEnabled()
+
+  await page.getByRole("button", { name: "Выбрать пакет" }).click()
+  await page.getByRole("dialog", { name: "Документировать: какой пакет?" })
+    .getByRole("button", { name: "Файл .lgp с компьютера" }).click()
+  await page.getByLabel("Локальный пакет (.lgp)").fill(`/fixture/${filename}`)
+  await expect(page.getByRole("button", { name: "Далее" })).toBeEnabled()
+})
+
+async function loginomAccess(page: Page, capturePicker?: () => Promise<Buffer>) {
+  await page.getByRole("button", { name: "Выбрать пакет" }).click()
+  const picker = page.getByRole("dialog", { name: "Документировать: какой пакет?" })
+  const entry = picker.getByRole("button", { name: /Качество данных\.lgp/ })
+  await expect(entry).toBeVisible()
+  await capturePicker?.()
+  await entry.click()
+  await expect(page.getByText(`«${loginomFilename}» · Loginom · /user`)).toBeVisible()
+  await page.getByRole("checkbox", { name: "PDF" }).uncheck()
+  await page.getByRole("checkbox", { name: "Word" }).check()
+  await page.getByRole("button", { name: "Далее" }).click()
+  await expect(page.getByText(`Скачает «${loginomFilename}» из папки /user в Loginom и сохранит копию в папке разговора.`))
+    .toBeVisible()
+  await page.getByRole("combobox", { name: "Модель" }).selectOption("test/test-model")
+}
+
+for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  test(`downloads the selected Loginom package for Word at width ${viewport.width}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport)
+    const fixture = await open(page, "loginom")
+    const screenshot = (step: string) => page.screenshot({ path: info.outputPath(`loginom-${step}-${viewport.width}.png`) })
+    await loginomAccess(page, () => screenshot("picker"))
+    const start = page.getByRole("button", { name: "Разрешить и запустить" })
+    await expect(start).toBeInViewport()
+    expect(fixture.requests).toEqual([])
+    await screenshot("access")
+    await start.click()
+
+    const prepared = await fixture.preparing
+    expect(prepared).toEqual({ runID: expect.any(String), loginom: { path: `/user/${loginomFilename}`, generation: 1 } })
+    expect(await fixture.downloading).toEqual({
+      input: { runID: expect.any(String), sessionID, language: "ru" },
+    })
+    await expect(page.getByRole("list", { name: "Выполнение" }).locator('[aria-current="step"]'))
+      .toHaveText("1. Чтение пакета")
+    await expect(page.getByRole("status").filter({ hasText: `Скачиваем «${loginomFilename}» из Loginom` })).toBeVisible()
+    expect(fixture.requests).toEqual(["download"])
+    await screenshot("download")
+    fixture.completeDownload()
+
+    expect(await fixture.admitted).toMatchObject({
+      input: { sessionID, profile: "package-docs", documentationFile: loginomFilename, text: expect.stringContaining("docx") },
+    })
+    expect(fixture.requests).toEqual(["download", "start"])
+    await expect(page.getByRole("heading", { name: "Готово", exact: true })).toBeVisible()
+    await expect(page.getByText(wordOutput, { exact: false })).toBeVisible()
+    await page.getByRole("button", { name: "Обсудить в чате" }).click()
+    await expect(page.getByText(`Разрешено один раз скачать «${loginomFilename}» из Loginom`)).toBeVisible()
+    await expect(page.getByText(`Приложение скачало «${loginomFilename}» из Loginom`)).toBeVisible()
+    await screenshot("timeline")
+  })
+}
+
+test("a failed Loginom download never starts the agent and discards the unused run", async ({ page }) => {
+  const fixture = await open(page, "loginom")
+  await loginomAccess(page)
+  await page.getByRole("button", { name: "Разрешить и запустить" }).click()
+  await fixture.downloading
+  fixture.failDownload()
+  await expect(page.getByRole("heading", { name: "Не удалось", exact: true })).toBeVisible()
+  await fixture.removed
+  expect(await fixture.copyFinished).toMatchObject({ input: { keep: false } })
+  expect(fixture.requests).toEqual(["download"])
 })
 
 async function access(page: Page) {

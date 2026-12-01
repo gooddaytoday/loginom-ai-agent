@@ -453,8 +453,8 @@ export default {
   "docs.title": "Document a package",
   "docs.action": "Document",
   "docs.actionDescription": "A description of the package for a colleague: PDF, Word or Markdown",
-  "docs.fromLoginom":
-    "“{{name}}” is in Loginom. The generator works only with a file on the computer running the app: download the package from Loginom, then choose the .lgp file.",
+  "docs.choosePackage": "Choose package",
+  "docs.fromLoginom": "“{{name}}” · Loginom · {{folder}}",
   "docs.fromFile": "Enter the full path to “{{name}}” or choose the file.",
   "docs.intro":
     "Explain what the package does, its nodes, and its data flows for a colleague. The original package is not changed.",
@@ -478,8 +478,8 @@ export default {
   "docs.customLabel": "What documentation do you need?",
   "docs.oneRun": "Permissions apply only to this run.",
   "docs.app": "What the app does first",
-  "docs.appBody":
-    "The app copies the chosen .lgp to the run folder. The generator works only with a local file. For a Loginom package, the app must download a copy first, not the agent. For now, choose a file you have already downloaded.",
+  "docs.appDownload": "The app downloads “{{name}}” from {{folder}} in Loginom and saves a copy in the conversation folder.",
+  "docs.appBody": "The app copies the chosen .lgp to the conversation folder.",
   "docs.can": "What the agent can do",
   "docs.canBody": "Read the copy, use built-in help, fill in a draft, and save documents in the run folder.",
   "docs.cannot": "What the agent cannot do",
@@ -493,6 +493,8 @@ export default {
   "docs.modelLoading": "Loading models…",
   "docs.chooseModel": "Choose a model",
   "docs.noModel": "No model available",
+  "docs.download": "Downloading “{{name}}” from Loginom",
+  "docs.readPackage": "Read the package",
   "docs.prepare": "Prepare a copy of the package",
   "docs.extract": "Read the package structure",
   "docs.draft": "Prepare the draft",

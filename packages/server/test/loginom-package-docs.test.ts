@@ -28,6 +28,7 @@ import { TestLLM } from "../../ai/src/testing"
 import { OpenCode } from "../../client/src/promise"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { ServiceHost } from "../../loginom-agent/src/host"
 import { localFiles } from "../../loginom-agent/src/local-file"
 import { packageDocs, Parameters } from "../../loginom-agent/src/package-docs"
 import { documentationPermissions, Runner, waitForRunner } from "../../loginom-host/src/runner-rpc"
@@ -35,6 +36,7 @@ import { deniedText } from "../../loginom-agent/src/permissions"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { productSkillsDirectory } from "../../product/src/skills"
 import { createEmbeddedRoutes } from "../src/routes"
+import { scriptedHost } from "./fixture/loginom-dock-host"
 import { pluginsLoaded } from "./fixture/routes"
 
 // The package documentation tool of the product plugin (B2.5c), ported from 0.4
@@ -318,6 +320,90 @@ const withScript = <A, E, R>(content: string | undefined, body: Effect.Effect<A,
 }
 
 describe("package_docs_run (B2.5c)", () => {
+  it.live(
+    "the wizard downloads only with permission and records the confirmed Loginom copy in the conversation",
+    () =>
+      Effect.gen(function* () {
+        const data = (yield* tmpdirScoped("loginom-docs-download-host-")).path
+        const remote = { path: "/user/Качество данных.lgp", generation: 1 }
+        const bytes = yield* Effect.promise(() => fs.readFile(fixture))
+        const downloads: typeof remote[] = []
+        const host = scriptedHost()
+        yield* Effect.acquireRelease(
+          Effect.promise(() => ServiceHost.start({
+            data,
+            connect: async () => ({
+              ...await host.connect(),
+              request: async (method, input) => {
+                if (method === "connection.status") return { generation: 1, state: "ready", url: "https://loginom.test/" }
+                if (method !== "packages.download") throw Error("Unexpected Host request: " + method)
+                expect(input).toEqual(remote)
+                downloads.push(remote)
+                return bytes.toString("base64")
+              },
+            }),
+          })),
+          () => Effect.promise(() => ServiceHost.close()),
+        )
+        const test = yield* boot
+        const runner = test.client.rpc(Runner)
+        const origin = { location: { directory: test.dir } }
+
+        for (const denied of [true, false]) {
+          const runID = crypto.randomUUID()
+          const prepared = yield* Effect.promise(() => runner.prepareDocumentation({ loginom: remote, runID }, origin))
+          const location = { directory: prepared.directory }
+          const copy = path.join(prepared.directory, prepared.filename)
+          expect(prepared.filename).toBe("Качество данных.lgp")
+          yield* Effect.promise(async () => { await expect(fs.stat(copy)).rejects.toMatchObject({ code: "ENOENT" }) })
+          yield* Effect.promise(() => waitForRunner(() => runner.ready({}, { location })))
+          const session = yield* Effect.promise(() => test.client.session.create({
+            title: "Документировать пакет",
+            location,
+            agent: "build",
+            model: test.model,
+            permissions: [
+              ...documentationPermissions(prepared.filename, ["md"]),
+              ...(denied ? [{ action: "loginom_docs_download", resource: remote.path, effect: "deny" as const }] : []),
+            ],
+          }))
+          const transfer = () => runner.downloadDocumentation({ runID, sessionID: session.id, language: "ru" }, origin)
+          if (denied) {
+            yield* Effect.promise(async () => { await expect(transfer()).rejects.toBeDefined() })
+            expect(downloads).toEqual([])
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
+            yield* Effect.promise(async () => { await expect(fs.stat(prepared.directory)).rejects.toMatchObject({ code: "ENOENT" }) })
+            continue
+          }
+
+          yield* Effect.promise(transfer)
+          expect(downloads).toEqual([remote])
+          expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(bytes)
+          expect(yield* test.llm.requests()).toEqual([])
+          yield* Effect.promise(() => runner.start({
+            sessionID: session.id,
+            profile: "package-docs",
+            documentationFile: prepared.filename,
+            text: script({ text: "Готово." }),
+          }, { location }))
+          yield* Effect.promise(() => test.client.experimental.session.wait({ sessionID: session.id }))
+          const messages = yield* Effect.promise(() => test.client.session.context({ sessionID: session.id }))
+          expect(messages).toContainEqual(expect.objectContaining({
+            type: "system",
+            description: "Разрешено один раз скачать «Качество данных.lgp» из Loginom",
+          }))
+          expect(messages).toContainEqual(expect.objectContaining({
+            type: "synthetic",
+            description: "Приложение скачало «Качество данных.lgp» из Loginom",
+            metadata: expect.objectContaining({ noticePlacement: "separate" }),
+          }))
+          yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: true }, origin))
+        }
+      }),
+    timeout,
+  )
+
+
   it.live(
     "the documentation wizard publishes reports, discards unused copies and stops admitted runs",
     () =>

@@ -1,8 +1,11 @@
 import type { Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
+import type { PackageInput, RemotePackageSelection } from "./contract"
 import type { Content, historyResult, Outcome, Run } from "./documentation-run"
 
+type Source = { kind: "local"; path: string; name?: string } | RemotePackageSelection
+
 type Form = {
-  path: string
+  source: Source
   formats: readonly Format[]
   content: Content
   description: string
@@ -18,7 +21,7 @@ type Result = { outcome: Outcome; run?: Run; evidence?: Evidence; openError?: tr
 export type State = { form: Form } & (
   | { kind: "parameters"; picker?: "pending" | "failed" }
   | { kind: "access" }
-  | { kind: "preparing"; attempt: string; intent: "start" | "stop" }
+  | { kind: "preparing"; attempt: string; intent: "start" | "stop"; downloading?: boolean }
   | ({ kind: "running" | "stopping" | "checking" } & Activity)
   | ({ kind: "result"; attempt: string } & Result)
   | { kind: "disposed" }
@@ -26,10 +29,13 @@ export type State = { form: Form } & (
 
 type Event =
   | { type: "edit"; form: Partial<Form> }
+  | { type: "source"; source: PackageInput }
+  | { type: "local"; path: string }
   | { type: "pick" }
   | { type: "picked"; path?: string; error?: true }
   | { type: "next" | "back" | "stop" | "again" | "dispose" }
   | { type: "start" | "check"; attempt: string }
+  | { type: "download"; attempt: string; active: boolean }
   | { type: "admitted"; attempt: string; run: Run }
   | { type: "progress"; attempt: string; evidence: Evidence }
   | { type: "finish"; attempt: string; result: Result }
@@ -37,12 +43,12 @@ type Event =
 
 export const initial: State = {
   kind: "parameters",
-  form: { path: "", formats: ["pdf"], content: "brief", description: "", model: "" },
+  form: { source: { kind: "local", path: "" }, formats: ["pdf"], content: "brief", description: "", model: "" },
 }
 
 export function valid(form: Form) {
   return (
-    /\.lgp$/i.test(form.path.trim()) &&
+    (form.source.kind === "loginom" || /\.lgp$/i.test(form.source.path.trim())) &&
     form.formats.length > 0 &&
     (form.content !== "custom" || !!form.description.trim())
   )
@@ -55,6 +61,22 @@ export function transition(state: State, event: Event): State {
 
   switch (state.kind) {
     case "parameters":
+      if (event.type === "source") {
+        const input = event.source
+
+        const source = input.kind === "loginom" ? input : {
+          kind: "local" as const,
+          path: input.kind === "path" ? input.path : "",
+          name: input.kind === "file" ? input.file.name : undefined,
+        }
+
+        return { kind: "parameters", form: { ...state.form, source } }
+      }
+
+      if (event.type === "local") {
+        return { ...state, form: { ...state.form, source: { kind: "local", path: event.path } } }
+      }
+
       if (event.type === "edit") return { ...state, form: { ...state.form, ...event.form } }
 
       if (event.type === "next" && valid(state.form)) return { kind: "access", form: state.form }
@@ -67,7 +89,7 @@ export function transition(state: State, event: Event): State {
 
       return {
         kind: "parameters",
-        form: event.path ? { ...state.form, path: event.path } : state.form,
+        form: event.path ? { ...state.form, source: { kind: "local", path: event.path } } : state.form,
       }
     case "access":
       if (event.type === "edit") return { ...state, form: { ...state.form, ...event.form } }
@@ -81,6 +103,10 @@ export function transition(state: State, event: Event): State {
       return state
     case "preparing":
       if (event.type === "stop" && state.intent === "start") return { ...state, intent: "stop" }
+
+      if (event.type === "download" && event.attempt === state.attempt) {
+        return { ...state, downloading: event.active }
+      }
 
       if (event.type === "admitted" && event.attempt === state.attempt) {
         return {
@@ -138,6 +164,7 @@ export function view(state: State) {
     openFailed: state.kind === "result" && state.openError,
     stopping: state.kind === "stopping" || (state.kind === "preparing" && state.intent === "stop"),
     checking: state.kind === "checking",
+    downloading: state.kind === "preparing" && state.intent === "start" && state.downloading,
     outcome: state.kind === "checking" ? "unknown" : result,
     stage: run ? (evidence?.stage ?? 1) : 0,
     files: Array.from(evidence?.files ?? []),

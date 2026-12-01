@@ -104,10 +104,6 @@ function Navigation(props: {
   )
 }
 
-function packageInput(selection: PackageSelection): PackageInput {
-  return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
-}
-
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const failure = registerStepFailure(ctx)
   setupSteps(ctx, failure.confirmed)
@@ -304,6 +300,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           upload={!!options.upload}
           initialFile={options.file}
           acceptsFile={options.action?.acceptsFile ?? !options.action}
+          chooseLocal={options.action?.chooseLocal}
           recent={(account) => history.value.accounts[account] ?? []}
           refreshSelection={() => {
             setConnectionCheck((value) => value + 1)
@@ -329,7 +326,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             }
 
             dialog.close()
-            options.action?.run(packageInput(input))
+            options.action?.run(input)
             options.select?.(input)
           }}
         />
@@ -340,7 +337,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const upload = (file?: File) => open({ upload: true, file, select: setSelected })
 
   const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
-    open({ select: (selection) => select(packageInput(selection)), showPage })
+    open({ select, showPage })
 
   ctx.provide(PackagePicker, {
     open: (action) => open({ action }),
@@ -361,7 +358,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
     })
 
-    action.run(packageInput(selection))
+    action.run(selection)
   }
 
   registerComposer(ctx, {
