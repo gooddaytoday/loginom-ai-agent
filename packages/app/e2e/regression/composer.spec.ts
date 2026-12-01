@@ -342,7 +342,6 @@ test("the free usage limit offers model connection without an upsell and restore
           : []),
       ],
       connected: state.authorized ? ["opencode", "opencode-go"] : ["opencode"],
-      default: { build: "opencode/big-pickle" },
     }),
     integrations: () => [
       {
@@ -468,7 +467,7 @@ for (const action of ["tray", "picker"] as const) {
     const sessionID = "ses_go_limit"
     const model = { id: "glm-5-go", providerID: "opencode-go" }
 
-    const view = await openSession(page, {
+    const view = await mockWorkspace(page, {
       name: "GoLimit",
       sessions: [{ id: sessionID, agent: "build", model }],
       onFileWrite: () => undefined,
@@ -500,7 +499,6 @@ for (const action of ["tray", "picker"] as const) {
           },
         ],
         connected: ["opencode", "opencode-go"],
-        default: { build: "opencode-go/glm-5-go" },
       }),
       pageMessages: () => ({
         items: [
@@ -510,7 +508,12 @@ for (const action of ["tray", "picker"] as const) {
       }),
     })
 
+    // The limit can arrive before a cold workspace has loaded the chosen model's catalog.
+    const catalog = await holdRoute(page, /\/api\/model(\?|$)/, { method: "GET" })
+    await page.goto(sessionHref(sessionID))
+    const editor = page.locator('[data-component="composer-editor"]')
     await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
+    await catalog.arrived
 
     // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
     const body = {
@@ -541,11 +544,15 @@ for (const action of ["tray", "picker"] as const) {
     ])
 
     const tray = page.locator('[data-component="session-go-limit-tray"]')
-    await expect(tray).toContainText(/Go 5 hour usage limit reached\. It resets at .+?\./)
+    const limitMessage = /Go 5 hour usage limit reached\. It resets at .+?\./
+    await expect(tray).toContainText(limitMessage)
+    catalog.release()
+    await expect(page.locator('[data-action="composer-model"]')).toContainText("GLM-5 Go")
+    await expect(tray).toContainText(limitMessage)
     await expect(
       page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go usage limit\. It resets at / }),
     ).toBeVisible()
-    await expect(view.editor).toHaveText("Refactor the parser")
+    await expect(editor).toHaveText("Refactor the parser")
     await expect(page.getByText("OpenCode Go 5 hour usage limit reached.")).toHaveCount(0)
     await expect(page.getByRole("dialog")).toHaveCount(0)
 
@@ -565,7 +572,7 @@ for (const action of ["tray", "picker"] as const) {
 
     await expect(page.locator('[data-action="composer-model"]')).toContainText("Big Pickle")
     await expect(tray).toHaveCount(0)
-    await expect(view.editor).toHaveText("Refactor the parser")
+    await expect(editor).toHaveText("Refactor the parser")
   })
 }
 

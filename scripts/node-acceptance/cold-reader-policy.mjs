@@ -5,25 +5,36 @@
 export const MAX_COLD_WINDOW_ROWS = 1000;
 
 export async function verifyColdPackageFile({load,execute,owner,expected}){
- const unknown={reason:'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'};
+ let stage='load', releaseState='not_checked';
+ const unknown=()=>({reason:'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN',diagnostic:{stage,release_state:releaseState}});
  try {
-  const {makeSavedPackageGraphCode,makeSavedPackageReleaseCode,readSavedPackageFacts}=
+  const {makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts}=
    await load('client/lib/saved-package-graph.mjs');
-  let native, release;
+  stage='read';
+  let native;
   try {
    native=await execute(makeSavedPackageGraphCode(owner));
   } finally {
-   release=await execute(makeSavedPackageReleaseCode(owner.token));
+   releaseState='unavailable';
+   try {
+    const release=await execute(makeSavedPackageReleaseCode(owner.token));
+    if(release?.state==='released'||release?.state==='pending')releaseState=release.state;
+   } catch {}
   }
-  if(release?.released!==true)return unknown;
-  const {evidence}=await readSavedPackageFacts({response:{content:[{type:'text',text:JSON.stringify(native)}]}});
+  stage='release';
+  if(releaseState!=='released')return unknown();
+  stage='parse';
+  const response={content:[{type:'text',text:JSON.stringify(native)}]};
+  const {evidence}=await readSavedPackageFacts({file:parseSavedPackageRead(response)});
   const file=evidence?.file;
   if(evidence?.kind!=='savedFileRead'||evidence.scope!=='package'||!file||
-   typeof file.mtime!=='string'||!Number.isSafeInteger(file.size)||file.size<1||!/^[a-f0-9]{64}$/.test(file.hash))return unknown;
-  return {file,reason:['mtime','size','hash'].some(key=>file[key]!==expected?.[key])
-   ?'CASE_PORT_OPENED_FILE_VERSION_CHANGED':null};
+   typeof file.mtime!=='string'||!Number.isSafeInteger(file.size)||file.size<1||!/^[a-f0-9]{64}$/.test(file.hash))return unknown();
+  if(['mtime','size','hash'].some(key=>file[key]!==expected?.[key]))return {
+   file,reason:'CASE_PORT_OPENED_FILE_VERSION_CHANGED',diagnostic:{stage:'compare',release_state:releaseState},
+  };
+  return {file,reason:null};
  } catch {
-  return unknown;
+  return unknown();
  }
 }
 

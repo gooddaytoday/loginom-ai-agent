@@ -222,7 +222,9 @@ page = context.pages()[0]
     }});
     state.fileVersion=proof.file;
     state.fileVersionFailure=proof.reason;
-    await record({phase:'cold_opened_file_version',expected:saved.file_version,observed:proof.file,reason:proof.reason});
+    state.fileVersionDiagnostic=proof.diagnostic;
+    await record({phase:'cold_opened_file_version',expected:saved.file_version,observed:proof.file,reason:proof.reason,
+      diagnostic:proof.diagnostic});
     if(proof.reason)throw Error(proof.reason);
   }
   const modifiedOptions={sessionId:session,documentId:prepared.document_id,account:config.workflow_profile.loginom_user,
@@ -752,12 +754,15 @@ page = context.pages()[0]
     await record({phase:'cold_open_refused_native',open_failure:state.openFailure,snapshot})
       .catch(()=>{state.openDiagnosticUnconfirmed=true})
   }
+  const versionUnconfirmed=Boolean(state.fileVersionFailure)&&state.failure===state.fileVersionFailure;
   const failedOpen=state.openFailure&&state.prepared?.status!=='READY'
     &&(state.prepared?.effect_possible===true||!state.prepared&&state.openAttempted)
   if (!state.cleanupExpired && !state.closed && !state.cleanupAttempted && (failedOpen || state.prepared?.status === "READY" && state.prepared.package_ref?.path === saved.path)) {
     // A rejected readonly opening owns only this diagnostic copy, never the
     // writer's lock. Native cleanup rechecks its mode and refuses dirty copies.
     const readOnly = state.prepared?.workflow_ref?.navigation_path.some(item => item.label.endsWith("(только чтение)"))
+    const diagnosticWritable=!readOnly&&!state.cancelled;
+    const diagnosticDiscard=diagnosticWritable&&!versionUnconfirmed&&(!state.failure||state.executionDispatched===true);
     state.cleanupAttempted=true
     await rawExecute(
       failedOpen?makeFailedOpenCleanupCode({sessionId:session,operationId:'cold-open',account:config.workflow_profile.loginom_user,
@@ -775,8 +780,8 @@ page = context.pages()[0]
         // A check failed before any cold Execute preserves its dirty state for
         // diagnosis. After an Execute it discards without save and logs out, so
         // the account's lock cannot make the next cold Open readonly.
-        diagnosticDiscard: !readOnly && !state.cancelled && (!state.failure || state.executionDispatched === true),
-        diagnosticWaitForIdle: !readOnly && !state.cancelled && (!state.failure || state.executionDispatched === true),
+        diagnosticDiscard,
+        diagnosticWaitForIdle: diagnosticDiscard || (diagnosticWritable && versionUnconfirmed),
       }),
     )
       .then(async (result) => {
@@ -791,19 +796,20 @@ page = context.pages()[0]
       })
   }
   if(state.failure&&!state.cleanupExpired){
-   const versionUnconfirmed=state.failure===state.fileVersionFailure;
    const closeConfirmed=state.cleanup?.status==='SUCCEEDED'&&state.cleanup.package_closed===true&&state.cleanup.logged_out===true;
    const status=versionUnconfirmed&&closeConfirmed?'UNKNOWN':'FAIL';
    if(versionUnconfirmed&&!closeConfirmed)process.exitCode=1;
    await writeFile(join(args.output,'result.json'),JSON.stringify({status,
    phase:'independent_cold_reopen_readback',path:saved.path,settingsReapplied:false,error:state.failure,
    ...(state.fileVersion?{file_version:state.fileVersion}:{}),
+   ...(state.fileVersionDiagnostic?{file_version_diagnostic:state.fileVersionDiagnostic}:{}),
    ...(state.openFailure?{reason:state.openFailure.reason,open_failure:state.openFailure}:{}),
    ...(state.openDiagnosticUnconfirmed?{open_diagnostic_recorded:false}:{}),
    ...(state.exportObservation?{export_observation:state.exportObservation}:{}),
    ...(state.cancelled?{cancellation:{signal:state.cancelled,cleanup_budget_exhausted:false,
     lock_may_remain:state.cleanup?.package_closed!==true}}:{}),
    cleanup:{status:state.cleanup?.status??'BLOCKED',reason:state.cleanup?.reason??(state.cleanup?.status==='SUCCEEDED'?null:state.cleanup?'CLEANUP_UNCONFIRMED':'CLEANUP_NOT_ADMITTED'),
+    ...(state.cleanup?.blocker_kind?{blocker_kind:state.cleanup.blocker_kind}:{}),
     package_closed:state.cleanup?.status==='SUCCEEDED'&&state.cleanup.package_closed===true,
     logged_out:state.cleanup?.status==='SUCCEEDED'&&state.cleanup.logged_out===true}},null,2)+'\n')
   }

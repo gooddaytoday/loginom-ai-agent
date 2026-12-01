@@ -1,13 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
-import type {
-  ConfigEntry,
-  OpenCodeEvent,
-  PermissionRequest,
-  PermissionRule,
-  SessionMessageInfo,
-  WorktreeDirectory,
-} from "@opencode/client/promise"
+import type { ConfigEntry, OpenCodeEvent, PermissionRequest, PermissionRule, WorktreeDirectory } from "@opencode/client/promise"
 import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session, sessionHref } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
@@ -1289,7 +1282,7 @@ for (const outcome of ["a system error", "a silent transport times out"]) {
     await expect
       .poll(() =>
         second.evaluate(
-          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name.endsWith(id)),
+          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name?.endsWith(id)),
           idle.id,
         ),
       )
@@ -1325,7 +1318,7 @@ for (const locale of ["en", "ar"]) {
       ],
       sessionStatus: { [id]: { type: "busy" }, [childID]: { type: "busy" } },
       seed: { locale },
-      pageMessages: () => ({
+      pageMessages: (): ReturnType<NonNullable<WorkspaceInput["pageMessages"]>> => ({
         items: [
           { id: "msg_activity_user", type: "user", text: "Inspect the activity capsule", time: { created: 1 } },
           {

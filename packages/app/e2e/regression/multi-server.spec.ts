@@ -194,9 +194,11 @@ test("a session its server never answers for says the server is unreachable, the
   const sessions = [sessionA]
   await setup(page, { tabs: [], a: { sessions } })
   const metadata = await holdRoute(page, new RegExp(`/api/session/${late.id}(\\?|$)`), { method: "GET" })
+  // The tabs also prefetch metadata. The route has started its timer once it requests the transcript.
+  const transcript = page.waitForRequest(`**/api/session/${late.id}/message?*`)
   await page.clock.install()
   await page.goto(sessionHref(late.id))
-  await metadata.arrived
+  await Promise.all([metadata.arrived, transcript])
   const unreachable = page.getByText("Can't reach this server", { exact: true })
   await expect(unreachable).toHaveCount(0)
 
