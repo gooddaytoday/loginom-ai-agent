@@ -418,6 +418,56 @@ test.describe("application verification", () => {
       }
     })
   }
+
+
+  test("a verification request without a response times out and can be retried", async ({ page }) => {
+    const answer = "Итог работы с таблицей готов."
+
+    const history: SessionMessageInfo[] = [
+      userMessage(),
+      assistantMessage([nodeStep({ kind: "execute" }), textPart("prt_verification_timeout", answer)]),
+    ]
+
+    let hold: ReturnType<typeof holdRoute> | undefined
+
+    await setupTimeline(page, {
+      locale: "ru",
+      sessionMessages: history,
+      beforeMessagesResponse: async () => {
+        await (hold ??= holdRoute(page, (url) => url.pathname === "/api/rpc/loginom.appVerified/summary", { method: "POST" }))
+      },
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+        const { input } = decodeCall(body)
+
+        return { output: appVerifiedSummary(history, input.promptID) }
+      },
+    })
+
+    await expect(page.getByText(answer, { exact: true })).toBeVisible()
+
+    const pending = await hold
+
+    if (!pending) throw new Error("Timeline did not load the verification fixture")
+
+    try {
+      await pending.arrived
+      const failure = page.getByText("Не удалось загрузить проверку", { exact: true })
+      const retry = page.getByRole("button", { name: "Повторить", exact: true })
+      const card = page.getByRole("region", { name: "Проверено приложением" })
+
+      await expect(failure).toBeVisible({ timeout: 18_000 })
+      await expect(card).toHaveCount(0)
+
+      pending.release()
+      await retry.click()
+      await expect(card.getByRole("listitem")).toHaveText([runTitle])
+      await expect(failure).toHaveCount(0)
+    } finally {
+      pending.release()
+    }
+  })
 })
 
 test.describe("static projection", () => {

@@ -47,7 +47,10 @@ function AppVerified(input: TurnResultProps) {
 
         const summary = createLatest(attempt, async (_attempt, signal) =>
           decodeReport(
-            await client.rpc(AppVerifiedRpc).summary({ sessionID, promptID: input.promptID }, { location, signal }),
+            await client.rpc(AppVerifiedRpc).summary(
+              { sessionID, promptID: input.promptID },
+              { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
+            ),
           ),
         )
 
