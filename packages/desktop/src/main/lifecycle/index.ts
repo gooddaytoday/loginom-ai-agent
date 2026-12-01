@@ -3,6 +3,7 @@ export * as ApplicationLifecycle from "./index"
 import { app, BrowserWindow, dialog } from "electron"
 import type { Event } from "electron"
 import { Context, Effect, Layer } from "effect"
+import { once } from "node:events"
 import { DeepLinks } from "../deep-links"
 import { DashboardLinks } from "../loginom/dashboard-links"
 import { showQuitDialog } from "../loginom/quit-dialog"
@@ -96,13 +97,35 @@ const runtime = Layer.effect(
         })
       },
       stop: (): Promise<void> => {
-        if (!restoresWindows(driver.state())) for (const window of getMainWindows()) window.hide()
+        const stop = shutdown.stop.pipe(
+          Effect.timeoutOrElse({
+            duration: "90 seconds",
+            orElse: () => Effect.logError("shutdown timed out, continuing anyway"),
+          }),
+        )
+        if (restoresWindows(driver.state())) return runPromise(stop)
+
+        // Let each renderer unload and release its connections before stopping the service it is talking to.
         return runPromise(
-          shutdown.stop.pipe(
+          Effect.forEach(
+            getMainWindows(),
+            (window) =>
+              Effect.promise(async (signal) => {
+                if (window.isDestroyed()) return
+                const closed = once(window, "closed", { signal })
+                window.close()
+                await closed
+              }),
+            { concurrency: "unbounded", discard: true },
+          ).pipe(
             Effect.timeoutOrElse({
-              duration: "90 seconds",
-              orElse: () => Effect.logError("shutdown timed out, continuing anyway"),
+              duration: "2 seconds",
+              orElse: () =>
+                Effect.sync(() => {
+                  for (const window of getMainWindows()) window.destroy()
+                }),
             }),
+            Effect.andThen(stop),
           ),
         )
       },
