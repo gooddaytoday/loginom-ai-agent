@@ -49,6 +49,26 @@ export function createSessionQueue(input: {
   const server = useServerSDK()
   const location = useWorkspaceLocation()
   const language = useLanguage()
+  const recoveryLifetime = new AbortController()
+  const [recovering, setRecovering] = createSignal(false)
+  const [composer, setComposer] = input.draft.store
+  const savedEdits = () => composer().queueEdits ?? []
+
+  type SavedEdit = ReturnType<typeof savedEdits>[number]
+
+  const putSavedEdit = (edit: SavedEdit) =>
+    setComposer("queueEdits", [edit, ...savedEdits().filter((saved) => saved.id !== edit.id)])
+
+  const restoring = new Set<string>()
+
+  const discardSavedEdit = (id: string) => {
+    const edits = savedEdits()
+    const remaining = edits.filter((edit) => edit.id !== id)
+
+    restoring.delete(id)
+
+    if (remaining.length !== edits.length) setComposer("queueEdits", remaining.length ? remaining : undefined)
+  }
 
   const queued = createMemo(() =>
     data.session.pending
@@ -110,6 +130,7 @@ export function createSessionQueue(input: {
       input.draft.mode.set(effect.stash.mode)
       setDraftNotes(keep ? [...restoredNotes, ...notes] : restoredNotes)
       input.draft.set(prompt, cursor)
+      effect.stash.recoveredEdits?.forEach(discardSavedEdit)
 
       if (effect.stash.retry) input.draft.retry.set(effect.stash.retry)
 
@@ -136,6 +157,8 @@ export function createSessionQueue(input: {
       const prompt = mergePrompt(input.draft.current(), effect.prompt)
       input.draft.set(prompt, promptLength(prompt))
       effect.context.forEach((item) => input.draft.context.add(item))
+
+      if (effect.recoveredEdit) discardSavedEdit(effect.recoveredEdit)
 
       if (effect.focus !== false) input.restoreFocus(promptLength(prompt))
 
@@ -354,6 +377,10 @@ export function createSessionQueue(input: {
   const sendEdit = async (operation: EditOperation & { attempt: number }, progress: MutationProgress) => {
     const signal = progress.controller.signal
 
+    const saved = operation.notes.length
+      ? { id: operation.original, prompt: await pinPromptMedia(operation.prompt), notes: [...operation.notes] }
+      : undefined
+
     const replacement = await editedPromptInput(
       location().directory,
       operation.item,
@@ -364,7 +391,27 @@ export function createSessionQueue(input: {
 
     signal.throwIfAborted()
     const target = { sessionID: input.sessionID, inboxID: operation.original }
-    await server.api.session.inbox.edit({ ...replacement, ...target, delivery: operation.delivery }, { signal })
+    const previous = savedEdits().find((edit) => edit.id === operation.original)
+
+    if (saved) putSavedEdit(saved)
+
+    try {
+      await server.api.session.inbox.edit({ ...replacement, ...target, delivery: operation.delivery }, { signal })
+    } catch (error) {
+      if (
+        saved &&
+        savedEdits().some((edit) => edit.id === saved.id) &&
+        error instanceof Error &&
+        error.name === "ConflictError"
+      ) {
+        if (previous) putSavedEdit(previous)
+        else discardSavedEdit(saved.id)
+      }
+
+      throw error
+    }
+
+    if (!saved) discardSavedEdit(operation.original)
     dispatch({ type: "mutation.admitted", attempt: operation.attempt })
 
     if (operation.delivery === "steer") void input.background()?.move()
@@ -396,7 +443,10 @@ export function createSessionQueue(input: {
       Promise.all(
         replacements.map((inboxID) =>
           server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID }).then(
-            () => void progress.hidden.push(inboxID),
+            () => {
+              discardSavedEdit(inboxID)
+              progress.hidden.push(inboxID)
+            },
             () => undefined,
           ),
         ),
@@ -434,6 +484,10 @@ export function createSessionQueue(input: {
       const id = admission.id ?? SessionMessage.ID.create()
 
       await stopped()
+      const saved = savedEdits().find((edit) => edit.id === item.id)
+
+      if (saved) putSavedEdit({ ...saved, id })
+
       replacements.push(id)
       await data.session.prompt({ ...admission, id }).catch(async (error) => {
         await withdraw()
@@ -447,6 +501,7 @@ export function createSessionQueue(input: {
 
     for (const item of current.slice(changed)) {
       await server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID: item.id })
+      discardSavedEdit(item.id)
       progress.hidden.push(item.id)
     }
   }
@@ -456,7 +511,77 @@ export function createSessionQueue(input: {
     dispatch({ type: "inbox.synced", items })
   })
 
-  onCleanup(() => dispatch({ type: "dispose" }))
+  const findRecoverableEdit = async (signal: AbortSignal) => {
+    const { sessionID } = input
+    const pending = await server.api.session.inbox.list({ sessionID }, { signal })
+
+    for (const edit of savedEdits()) {
+      if (restoring.has(edit.id) || pending.some((item) => item.id === edit.id)) continue
+
+      try {
+        await server.api.session.message.get({ sessionID, messageID: edit.id }, { signal })
+        discardSavedEdit(edit.id)
+      } catch (error) {
+        if (!(error instanceof Error && error.name === "MessageNotFoundError")) throw error
+
+        return savedEdits().find((item) => item.id === edit.id)
+      }
+    }
+  }
+
+  const recover = async (inboxID?: string) => {
+    if (recovering() || (inboxID && restoring.has(inboxID))) return
+
+    if (input.draft.mode.current() === "shell") {
+      showToast({ title: language.t("session.queue.undoShell") })
+
+      return
+    }
+
+    const signal = recoveryLifetime.signal
+    setRecovering(true)
+
+    try {
+      const source = inboxID ? savedEdits().find((edit) => edit.id === inboxID) : await findRecoverableEdit(signal)
+
+      if (signal.aborted) return
+
+      if (!source) {
+        showToast({ title: language.t("session.queue.noRejectedPrompt") })
+
+        return
+      }
+
+      if (input.draft.mode.current() === "shell") {
+        showToast({ title: language.t("session.queue.undoShell") })
+
+        return
+      }
+
+      restoring.add(source.id)
+      dispatch({ type: "draft.recover", id: source.id, prompt: source.prompt, notes: source.notes })
+    } catch {
+      if (!signal.aborted) showToast({ title: language.t("common.requestFailed") })
+    } finally {
+      setRecovering(false)
+    }
+  }
+
+  const stopRecoveryEvents = server.event.listen((event) => {
+    if (event.type !== "session.inbox.delivered" && event.type !== "session.inbox.cancelled") return
+
+    if (event.data.sessionID !== input.sessionID) return
+
+    if (event.type === "session.inbox.cancelled" && event.data.reason) return
+
+    discardSavedEdit(event.data.inboxID)
+  })
+
+  onCleanup(() => {
+    stopRecoveryEvents()
+    recoveryLifetime.abort()
+    dispatch({ type: "dispose" })
+  })
 
   const reverted = () => !!data.session.get(input.sessionID)?.revert
 
@@ -500,6 +625,9 @@ export function createSessionQueue(input: {
   }
 
   return {
+    hasSavedEdits: () => savedEdits().length > 0,
+    recovering,
+    recover,
     count: () => view().rows.length,
     delivery: () => view().delivery,
     alternate: () => (view().editing && draftNotes().length ? "steer" : view().alternate),

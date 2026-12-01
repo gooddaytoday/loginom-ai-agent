@@ -1029,26 +1029,32 @@ test("an open queue updates in place when another client edits a queued prompt",
   }
 })
 
+function nodeQueue() {
+  const node = nodeFixture.node
+  const subject = `Loginom node ${JSON.stringify({ ...node, intent: "ask" })}`
+
+  const comment = {
+    type: "note",
+    origin: "loginom-gui",
+    label: node.name,
+    subtitle: node.package,
+    icon: "branch",
+    subject,
+    data: JSON.stringify({ source: { serverID: SERVER, sessionID }, node, intent: "ask" }),
+    comment: "",
+  }
+
+  const reference = `The user referenced ${subject}.`
+  const mock = createQueueMock([reference, "Next queued prompt"])
+
+  mock.rows[0].payload.metadata = { displayText: "", comments: [comment] }
+
+  return { mock, node, reference, comment }
+}
+
 for (const delivery of ["queue", "steer", "remove chip"] as const) {
   test(`editing a chip-only queued prompt can ${delivery}`, async ({ page }) => {
-    const node = nodeFixture.node
-    const subject = `Loginom node ${JSON.stringify({ ...node, intent: "ask" })}`
-
-    const comment = {
-      type: "note",
-      origin: "loginom-gui",
-      label: node.name,
-      subtitle: node.package,
-      icon: "branch",
-      subject,
-      data: JSON.stringify({ source: { serverID: SERVER, sessionID }, node, intent: "ask" }),
-      comment: "",
-    }
-
-    const reference = `The user referenced ${subject}.`
-    const mock = createQueueMock([reference, "Next queued prompt"])
-
-    mock.rows[0].payload.metadata = { displayText: "", comments: [comment] }
+    const { mock, node, reference, comment } = nodeQueue()
     const delivered: InboxRow[] = []
 
     if (delivery === "steer") {
@@ -1136,6 +1142,63 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
     expect(mock.prompts).toEqual([])
     expect(mock.edits).toMatchObject([{ ...replacement, delivery: delivery === "steer" ? "steer" : "queue" }])
     expect(mock.changes).toEqual([])
+  })
+}
+
+for (const recovery of ["the warning", "the command palette after reload"] as const) {
+  test(`a late package rejection restores the saved edit from ${recovery}`, async ({ page }, testInfo) => {
+    const { mock, node } = nodeQueue()
+
+    const view = await openQueue(page, mock, "queue", undefined, "running", undefined, {
+      seed: { locale: "en" },
+      onRpc(request) {
+        if (request.rpcID !== "loginom.package-state" || request.method !== "snapshot" || request.sessionID !== sessionID)
+          return
+
+        return { output: { open: true, path: node.path, staleForSeconds: null } }
+      },
+    })
+
+    const chip = page.getByRole("group", { name: `${node.name} · ${node.package}`, exact: true })
+    const independent = "My independent draft"
+    const edited = "Explain the changed calculation"
+    const warning = page.getByText("The Loginom package changed, closed, or could not be verified before delivery.")
+
+    await expect(view.rows).toHaveCount(2)
+    await view.input.fill(independent)
+    await view.input.press("ControlOrMeta+ArrowUp")
+    await expect(chip).toBeVisible()
+    await view.input.fill(edited)
+    await view.input.press("Enter")
+    await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText([edited, "Next queued prompt"])
+    await expect(view.input).toHaveText(independent)
+
+    const [rejected] = mock.rows.splice(0, 1)
+
+    mock.emit("session.inbox.cancelled", { sessionID, inboxID: rejected.id, reason: "loginom.package-changed" })
+    await expect(warning).toBeVisible()
+    await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(["Next queued prompt"])
+    await expect(view.input).toHaveText(independent)
+    await expect(chip).toHaveCount(0)
+
+    if (recovery === "the warning") {
+      await page.getByRole("button", { name: "Restore rejected prompt", exact: true }).click()
+    } else {
+      await page.reload()
+      await expect(view.input).toBeEditable()
+      await expect(view.input).toHaveText(independent)
+      await page.keyboard.press("ControlOrMeta+Shift+P")
+      const palette = page.getByRole("dialog")
+      await palette.getByRole("combobox").fill("Restore rejected prompt")
+      await palette.getByRole("option", { name: /Restore rejected prompt/ }).click()
+    }
+
+    await expect(view.input).toHaveText(`${independent} ${edited}`)
+    await expect(chip).toBeVisible()
+    await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(["Next queued prompt"])
+    expect(mock.prompts).toEqual([])
+    expect(mock.changes).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath("late-package-rejection-restored.png") })
   })
 }
 

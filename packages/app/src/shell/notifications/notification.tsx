@@ -15,8 +15,10 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { playSoundById } from "@/shell/notifications/sound"
 import type { createNotificationCoordinator } from "@/shell/notifications/coordinator"
 import { ServerConnection } from "@/runtime/server/registry"
-import { sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
+import { findSessionTab, sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { useServer } from "@/runtime/server/current"
+import { queueRecoveryRequests } from "@/session/composer/queue-recovery"
+import type { ComposerState } from "@/composer/persistence"
 import {
   INITIAL_LEGACY_MIGRATION_STATE,
   INITIAL_VIEW_REPORT_STATE,
@@ -473,17 +475,32 @@ export function createServerNotificationState(input: {
 
   const unsub = input.sdk.event.listen((event) => {
     if (event.type === "session.inbox.cancelled" && event.data.reason) {
-      const reason = event.data.reason
+      const { reason, sessionID, inboxID } = event.data
 
       const description = plugins
         ?.items(ComposerNoteHandler)
         .map((item) => item.value.deliveryWarning?.(reason))
         .find((message) => message !== undefined)
 
+      const tab = findSessionTab(tabs.store, input.key, sessionID)
+      const composer = tab && tabs.stateValue<ComposerState>(tab, "prompt")
+      const canRestore = composer && composer.store[0]().queueEdits?.some((edit) => edit.id === inboxID)
+
       showToast({
         variant: "error",
         title: language.t("prompt.toast.promptSendFailed.title"),
         description,
+        actions: canRestore
+          ? [
+              {
+                label: language.t("session.queue.recoverRejected"),
+                onClick: () => {
+                  openNotificationSession(tabs, input.key, sessionID)
+                  queueRecoveryRequests(tabs, input.key, sessionID).request(inboxID)
+                },
+              },
+            ]
+          : undefined,
       })
 
       return

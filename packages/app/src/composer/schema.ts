@@ -371,6 +371,15 @@ export const ComposerStore = Persistence.struct({
   retry: Persistence.optional(Schema.Struct({ id: SessionMessage.ID, fingerprint: Schema.NonEmptyString })),
   context: Persistence.struct({ items: Persistence.array(ContextEntry) }),
   quoteSources: Persistence.optional(Persistence.record(Schema.UndefinedOr(TimelineQuoteSource))),
+  queueEdits: Persistence.optional(
+    Persistence.array(
+      Persistence.struct({
+        id: Schema.String,
+        prompt: Prompt,
+        notes: Persistence.array(NoteContextItem),
+      }),
+    ),
+  ),
 })
 
 export type ComposerStore = typeof ComposerStore.Type

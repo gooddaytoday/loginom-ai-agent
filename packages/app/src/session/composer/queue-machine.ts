@@ -16,6 +16,7 @@ export type EditStash = {
   readonly mode: "normal" | "shell"
   readonly retry: ReturnType<ComposerStateTarget["retry"]["current"]>
   readonly notes?: readonly NoteContextItem[]
+  readonly recoveredEdits?: readonly string[]
 }
 
 // The queued prompt loaded in the composer. `stash` is the draft the composer held before the first row opened; every
@@ -127,6 +128,12 @@ type LiveQueueState = Exclude<QueueState, { status: "disposed" }>
 
 export type QueueEvent =
   | { readonly type: "inbox.synced"; readonly items: readonly QueuedPrompt[] }
+  | {
+      readonly type: "draft.recover"
+      readonly id: string
+      readonly prompt: Prompt
+      readonly notes: readonly NoteContextItem[]
+    }
   | { readonly type: "edit.start"; readonly id: string; readonly reverted: boolean; readonly draft: EditStash }
   | { readonly type: "edit.mediaPinned"; readonly attempt: number; readonly blobs: ReadonlyMap<string, BlobReference> }
   | { readonly type: "edit.cancel" }
@@ -194,6 +201,7 @@ export type QueueEffect =
       readonly prompt: Prompt
       readonly context: readonly ContextItem[]
       readonly focus?: false
+      readonly recoveredEdit?: string
     }
   | {
       readonly type: "media.pin"
@@ -231,6 +239,36 @@ export function transitionQueue(state: QueueState, event: QueueEvent): QueueTran
   if (state.status === "disposed") return settleDisposed(state, event)
 
   if (event.type === "inbox.synced") return synced(state, event.items)
+
+  if (event.type === "draft.recover") {
+    if (state.status !== "editing" && state.status !== "editing-while-mutating")
+      return changed(state, [
+        {
+          type: "draft.merge",
+          prompt: event.prompt,
+          context: event.notes,
+          focus: false,
+          recoveredEdit: event.id,
+        },
+      ])
+
+    const stash = state.edit.stash
+    const prompt = mergePrompt(stash.prompt, event.prompt)
+
+    return changed({
+      ...state,
+      edit: {
+        ...state.edit,
+        stash: {
+          ...stash,
+          prompt,
+          cursor: promptLength(prompt),
+          notes: [...(stash.notes ?? []), ...event.notes],
+          recoveredEdits: [...(stash.recoveredEdits ?? []), event.id],
+        },
+      },
+    })
+  }
 
   if (event.type === "edit.start") return startEdit(state, event)
 

@@ -1123,6 +1123,8 @@ export const dict = {
   "session.queue.alreadySent": "Эта поправка уже отправлена",
   "session.queue.noLongerPending": "Эта поправка уже отправлена или удалена из очереди",
   "session.queue.undo": "Вернуть",
+  "session.queue.recoverRejected": "Вернуть неотправленный запрос",
+  "session.queue.noRejectedPrompt": "Нет неотправленного запроса для восстановления",
   "session.queue.undoShell": "Выйдите из режима командной строки, чтобы вернуть запрос из очереди",
   "session.queue.reorder": "Изменить порядок запроса в очереди",
   "session.queue.reverted": "Верните отменённые изменения, чтобы переставить или изменить запросы в очереди",
