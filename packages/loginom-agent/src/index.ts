@@ -181,7 +181,7 @@ export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   deviceOnly: boolean,
   bindOwnSkills: ReturnType<typeof ownSkillsProfile>,
-  allowOwnSkill: (id: string) => boolean,
+  skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined,
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -213,7 +213,11 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
-    const ownSkills = await bindOwnSkills(ctx, allowOwnSkill)
+    const ownSkills = await bindOwnSkills(ctx, (id) => {
+      if (!id.startsWith("file.")) return true
+      if (skillPolicy(id, false) === "deny") return false
+      return !deviceOnly || skillPolicy(id, true) === "allow"
+    })
     await ctx.skill.transform((editor) => {
       ownSkills.apply(editor)
       apply(editor, catalog, hub)

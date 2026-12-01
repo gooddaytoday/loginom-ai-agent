@@ -100,13 +100,13 @@ export const plugins: readonly InternalPlugin[] = [
           )
         const config = yield* Config.Service
         const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
-        const allowOwnSkill = (id: string) => {
-          if (ManagedPolicy.decision(ManagedPolicy.statements(loaded.entries), "skill.use", id) === "deny") return false
-          if (!policy.terminalDisabled || !id.startsWith("file.")) return true
-          const managed = ManagedPolicy.statements(loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document))
-          return ManagedPolicy.match(managed, "skill.use", id)?.effect === "allow"
+        const skillPolicy = (id: string, managedOnly: boolean) => {
+          const entries = managedOnly
+            ? loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document)
+            : loaded.entries
+          return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
         }
-        const product = createLoginomAgent(readSession, policy.terminalDisabled, policy.ownSkills, allowOwnSkill)
+        const product = createLoginomAgent(readSession, policy.terminalDisabled, policy.ownSkills, skillPolicy)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service
