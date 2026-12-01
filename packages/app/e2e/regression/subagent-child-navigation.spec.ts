@@ -285,6 +285,7 @@ for (const sidebarOpen of [false, true]) {
     await expect(detail).toBeInViewport()
     await project.click()
     await expect(projectPage).toBeVisible()
+    await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible()
   })
 }
 
