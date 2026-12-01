@@ -21,6 +21,7 @@ import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Option, Schema } from "effect"
+import { PackageSnapshot } from "./package-state-contract"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -56,6 +57,7 @@ const decodeView = Schema.decodeUnknownOption(Schema.Struct({
   failure: Schema.optional(Schema.String),
 }))
 const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSource), { onExcessProperty: "error" })
+const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExcessProperty: "error" })
 
 /**
  * Starts the process's Host in `<data>/loginom`, the Loginom directory of the server's profile: connection, recovery
@@ -184,9 +186,12 @@ export function recheckPackage(input: typeof PackageRecheck.Type) {
   return request("package.recheck", input)
 }
 
-export async function packageState(sessionID: string) {
-  const result = await request("package.state", { sessionID }).catch(() => null)
-  return result ?? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+export async function packageState(sessionID: string, signal: AbortSignal) {
+  const result = await request("package.state", { sessionID }, undefined, signal).catch(() => null)
+  signal.throwIfAborted()
+  return result == null
+    ? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+    : decodePackageSnapshot(result)
 }
 
 export async function packageInventory() {
