@@ -19,8 +19,10 @@ import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
+import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Option, Schema } from "effect"
+import { PackageSnapshot } from "./package-state-contract"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -38,6 +40,8 @@ type Started = {
 }
 
 const state: { current?: Started } = {}
+const windowsChanged = new Set<() => void>()
+const decodeWindows = Schema.decodeUnknownOption(WindowList)
 const applicationListeners = new Set<Loginom.ConnectionApplicationListener>()
 const decodeRecord = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ session: Schema.String, pid: Schema.Number })),
@@ -52,6 +56,7 @@ const decodeView = Schema.decodeUnknownOption(Schema.Struct({
   failure: Schema.optional(Schema.String),
 }))
 const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSource), { onExcessProperty: "error" })
+const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExcessProperty: "error" })
 
 /**
  * Starts the process's Host in `<data>/loginom`, the Loginom directory of the server's profile: connection, recovery
@@ -95,8 +100,22 @@ export async function start(input: {
   current.ready = (connect?.() ?? Promise.resolve(undefined)).then(
     (connection) => {
       if (connection && current.closing) return connection.close().then(() => undefined)
-      if (connection) LoginomHost.connect(connection.port)
       current.startup = connection ? "ready" : undefined
+      if (connection) {
+        LoginomHost.connect(connection.port)
+        connection.port.on("message", ({ data }) => {
+          if (
+            state.current === current && !current.closing && data && typeof data === "object" &&
+            "event" in data && data.event === "windows.changed"
+          )
+            for (const listener of windowsChanged) listener()
+        })
+        connection.port.onClose?.(() => {
+          if (state.current !== current) return
+          current.startup = undefined
+          for (const listener of windowsChanged) listener()
+        })
+      }
       return connection
     },
     (error: unknown) => {
@@ -165,9 +184,12 @@ export function recheckPackage(input: typeof PackageRecheck.Type) {
   return request("package.recheck", input)
 }
 
-export async function packageState(sessionID: string) {
-  const result = await request("package.state", { sessionID }).catch(() => null)
-  return result ?? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+export async function packageState(sessionID: string, signal: AbortSignal) {
+  const result = await request("package.state", { sessionID }, undefined, signal).catch(() => null)
+  signal.throwIfAborted()
+  return result == null
+    ? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+    : decodePackageSnapshot(result)
 }
 
 export async function checkStepState(input: typeof StepCheckRequest.Type): Promise<typeof StepCheckResult.Type> {
@@ -294,6 +316,20 @@ export async function release(lease: Lease) {
   current?.held.delete(lease)
   await lease.release()
   if (file) await rm(file, { force: true })
+}
+
+export const windows = {
+  async list() {
+    if (!connected()) return []
+    const value = await request("windows.list", {}).catch(() => undefined)
+    return Option.getOrElse(decodeWindows(value), () => [])
+  },
+  onChanged(listener: () => void) {
+    windowsChanged.add(listener)
+    return () => {
+      windowsChanged.delete(listener)
+    }
+  },
 }
 
 function alive(pid: number) {

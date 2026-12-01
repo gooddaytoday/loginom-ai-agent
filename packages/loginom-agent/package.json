@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./host": "./src/host.ts",
+    "./package-access": "./src/package-access.ts",
     "./package-references": "./src/package-references-contract.ts",
     "./package-state-contract": "./src/package-state-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",

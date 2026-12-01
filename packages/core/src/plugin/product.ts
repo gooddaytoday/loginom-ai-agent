@@ -13,6 +13,7 @@ import createLoginomAgent, {
   registerPackageReferencesRpc,
   profileInstructions,
   registerWindowRpc,
+  usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -30,6 +31,10 @@ import { Session } from "../session.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 import { storageNamespace } from "./storage.js"
+
+export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
+  return productUsesSessionRpcLocation(rpcID, method)
+}
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 
