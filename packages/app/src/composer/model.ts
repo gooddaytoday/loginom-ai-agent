@@ -608,6 +608,7 @@ export function createComposerModel(
     input: {
       draft: prompt.identity,
       isNewSession: adapter.kind === "new-session",
+      server: server.key,
       get files() {
         return controller.attachments().filter((part) => part.type === "path")
       },

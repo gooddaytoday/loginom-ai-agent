@@ -298,7 +298,11 @@
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/e2e/regression/composer.spec.ts",
         "packages/app/e2e/regression/tabs.spec.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28)."
+      }
     },
     {
       "id": "CAT-21",

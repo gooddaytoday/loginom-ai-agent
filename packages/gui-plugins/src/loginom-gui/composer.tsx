@@ -1,4 +1,10 @@
-import { BuiltinSlot, ComposerAddItem, ComposerFileType, type ComposerSlotInput } from "@opencode/plugin/gui/builtin"
+import {
+  BuiltinSlot,
+  builtinContext,
+  ComposerAddItem,
+  ComposerFileType,
+  type ComposerSlotInput,
+} from "@opencode/plugin/gui/builtin"
 import type { Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -9,7 +15,6 @@ import { createSignal, For, Show, type Accessor, type Signal } from "solid-js"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
-import { loginomServer } from "./server"
 
 const packageFile = {
   mime: "application/vnd.loginom.package",
@@ -26,6 +31,7 @@ export function registerComposer(
     actions: Accessor<readonly PackageAction[]>
     refresh: Accessor<number>
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
+    selected: Accessor<PackageSelection | undefined>
     showDiagram(selection: PackageSelection): void
     run(action: PackageAction, selection: RemotePackageSelection): void
   },
@@ -45,20 +51,38 @@ export function registerComposer(
 
   const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
 
-  // However it was attached, an .lgp in the draft is a path on the server that runs it. Its bytes come back through that
-  // server's file API, scoped to the file's own folder like an attached image, and the packages page reads them as a
-  // file picked on this computer.
-  async function showAttached(input: ComposerSlotInput, file: ComposerSlotInput["files"][number]) {
-    const server = ctx.sessions.current()?.server ?? loginomServer(ctx)
+  // The latest diagram request wins: another «Package diagram» click, another package on the packages page or leaving
+  // this screen drops an attached package's read that is still running.
+  let reading: AbortController | undefined
 
-    const bytes = await server?.client.file
-      .read(
+  // However it was attached, an .lgp in the draft is a path on the server that runs the draft, a new one included. Its
+  // bytes come back through that server's file API, scoped to the file's own folder like an attached image, and the
+  // packages page reads them as a file picked on this computer.
+  async function showAttached(input: ComposerSlotInput, file: ComposerSlotInput["files"][number]) {
+    reading?.abort()
+    const attempt = new AbortController()
+    reading = attempt
+    const router = builtinContext(ctx).router
+    const route = router.path()
+    const selected = packages.selected()
+
+    const bytes = await ctx.servers
+      .get(input.server)
+      ?.client.file.read(
         { path: getFilename(file.path), location: { directory: getDirectory(file.path) } },
-        { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]) },
+        { signal: AbortSignal.any([ctx.signal, attempt.signal, AbortSignal.timeout(30_000)]) },
       )
       .catch(() => undefined)
 
-    if (ctx.signal.aborted || !input.files.some((item) => item.id === file.id)) return
+    const superseded =
+      attempt.signal.aborted ||
+      ctx.signal.aborted ||
+      router.path() !== route ||
+      packages.selected() !== selected ||
+      !input.files.some((item) => item.id === file.id)
+
+    if (superseded) return
+    reading = undefined
 
     if (!bytes) {
       ctx.toast.show({ variant: "error", title: ctx.t("failed") })
@@ -230,6 +254,7 @@ export function registerComposer(
                   if ((await guard.verify(entry)) && selection() === entry) packages.run(action, entry)
                 }}
                 diagram={() => {
+                  reading?.abort()
                   packages.showDiagram(item())
                   input.openPage(ctx.id, "packages")
                 }}

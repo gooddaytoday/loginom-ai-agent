@@ -348,6 +348,8 @@ export interface ComposerSlotInput {
   readonly draft: object
   /** Whether the composer is starting a new session rather than continuing an existing one. */
   readonly isNewSession: boolean
+  /** The id of the server that runs the draft (`ServerRef.id`); the `files` paths are on it, also for a new session. */
+  readonly server: string
   /** Path attachments already available to this draft; excludes pending uploads and inline media. */
   readonly files: readonly {
     /** The attachment's identity in the draft. */

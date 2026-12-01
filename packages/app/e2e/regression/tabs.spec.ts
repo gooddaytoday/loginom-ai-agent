@@ -36,18 +36,125 @@ test.use({ serviceWorkers: "block" })
 
 const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message: Schema.String })
 
+// Packages attached in the tests below, served back by file name from the folder the composer uploaded them to.
+const attachedPackages = new Map([
+  ["reference.lgp", new URL("../../../../evals/tasks/filter-active-rows/reference.lgp", import.meta.url)],
+  ["demo.lgp", new URL("../../../loginom-host/test/fixtures/package-docs/demo.lgp", import.meta.url)],
+  [
+    "cohort.lgp",
+    new URL(
+      "../../../../evals/tasks/analytic-business/observed-purchase-cohort-retention-business/reference.lgp",
+      import.meta.url,
+    ),
+  ],
+])
+
+async function attachedPackage(path: string) {
+  const file = attachedPackages.get(path)
+
+  return file && { content: (await readFile(file)).toString("base64"), encoding: "base64" }
+}
+
+async function attachPackage(page: Page, name: string) {
+  await page
+    .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
+    .filter({ visible: true })
+    .click()
+  const chooser = page.waitForEvent("filechooser")
+  await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
+  const file = attachedPackages.get(name)!
+  await (await chooser).setFiles({ name, mimeType: "application/octet-stream", buffer: await readFile(file) })
+  await expect(page.getByRole("button", { name: `Убрать пакет ${name}` })).toBeVisible()
+}
+
+// The innermost element that holds the package's remove button is its card row.
+function packageDiagram(page: Page, name: string) {
+  return page
+    .locator("div")
+    .filter({ has: page.getByRole("button", { name: `Убрать пакет ${name}`, exact: true }) })
+    .last()
+    .getByRole("button", { name: "Схема пакета" })
+}
+
+test("a late read of an attached package never replaces the diagram opened after it", async ({ page }) => {
+  await openSession(page, {
+    name: "Packages",
+    seed: { locale: "ru" },
+    onFileWrite: () => {},
+    fileContent: attachedPackage,
+  })
+  await attachPackage(page, "reference.lgp")
+  await attachPackage(page, "demo.lgp")
+  const held = await holdRoute(page, (url) => url.pathname.endsWith("/api/fs/read/reference.lgp"))
+
+  await packageDiagram(page, "reference.lgp").click()
+  await held.arrived
+  await packageDiagram(page, "demo.lgp").click()
+  const demo = page.getByRole("heading", { name: "demo.lgp", exact: true })
+
+  await expect(demo).toBeVisible()
+  held.release()
+  // A late read that still applied would switch the page within a few tasks of its response.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1000)))
+  await expect(demo).toBeVisible()
+  await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор" })).toBeVisible()
+})
+
+test("a package attached to a new draft on another server opens its diagram from that server", async ({ page }) => {
+  const directory = "/remote/packages"
+  const reads: string[] = []
+
+  await mockServers(page, {
+    [SERVER]: {
+      directory: "C:/OpenCode/Local",
+      project: project({ id: "proj_local", directory: "C:/OpenCode/Local" }),
+      provider: NO_PROVIDER,
+      sessions: [],
+      pageMessages: () => ({ items: [] }),
+      fileContent: (path) => void reads.push(`local:${path}`),
+    },
+    [REMOTE_SERVER]: {
+      directory,
+      project: project({ id: "proj_remote", directory, name: "remote-packages" }),
+      provider: {
+        all: [{ id: "remote", name: "Remote", models: { remote: { id: "remote", name: "Remote model" } } }],
+        connected: ["remote"],
+        default: { providerID: "remote", modelID: "remote" },
+      },
+      sessions: [],
+      pageMessages: () => ({ items: [] }),
+      onFileWrite: () => {},
+      fileContent: (path) => {
+        reads.push(`remote:${path}`)
+
+        return attachedPackage(path)
+      },
+    },
+  })
+  await seed(page, {
+    locale: "ru",
+    servers: [REMOTE_SERVER],
+    tabs: [{ draft: "draft_remote_package", directory, server: REMOTE_SERVER }],
+  })
+  await page.goto(draftHref("draft_remote_package"))
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await attachPackage(page, "cohort.lgp")
+  await packageDiagram(page, "cohort.lgp").click()
+  await expect(page.getByRole("heading", { name: "cohort.lgp", exact: true })).toBeVisible()
+  await page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Полностью наблюдаемые периоды" }).click()
+  await expect(page.getByText("Условие", { exact: true }).locator("..")).toContainText(
+    "observed = 1 И age_month в интервале от 0 до 2",
+  )
+  expect(reads).toEqual(["remote:cohort.lgp"])
+})
+
 for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
   test(`Loginom attached package cards open their diagrams at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
-
-    // An attached .lgp is uploaded to the server and read back from its folder by the file name.
-    const packages = new Map([
-      ["reference.lgp", new URL("../../../../evals/tasks/filter-active-rows/reference.lgp", import.meta.url)],
-      ["demo.lgp", new URL("../../../loginom-host/test/fixtures/package-docs/demo.lgp", import.meta.url)],
-    ])
 
     const writes: string[] = []
     const packageRequests: string[] = []
@@ -56,11 +163,7 @@ for (const viewport of [
       name: "Packages",
       seed: { locale: "ru" },
       onFileWrite: (write) => void writes.push(write.path),
-      fileContent: async (path) => {
-        const file = packages.get(path)
-
-        return file && { content: (await readFile(file)).toString("base64"), encoding: "base64" }
-      },
+      fileContent: attachedPackage,
     })
 
     await page.route(/\/api\/rpc\/loginom\.(?:package|package-upload)\//, (route) => {
@@ -75,7 +178,7 @@ for (const viewport of [
     await plus.click()
     await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
-    await picker.locator('input[accept=".lgp"]').setInputFiles(fileURLToPath(packages.get("reference.lgp")!))
+    await picker.locator('input[accept=".lgp"]').setInputFiles(fileURLToPath(attachedPackages.get("reference.lgp")!))
     await expect(page.getByRole("button", { name: "Убрать пакет reference.lgp" })).toBeVisible()
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
@@ -94,7 +197,7 @@ for (const viewport of [
     await plus.click()
     const chooser = page.waitForEvent("filechooser")
     await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
-    await (await chooser).setFiles(fileURLToPath(packages.get("demo.lgp")!))
+    await (await chooser).setFiles(fileURLToPath(attachedPackages.get("demo.lgp")!))
     await expect(page.getByRole("button", { name: "Убрать пакет demo.lgp" })).toBeVisible()
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()

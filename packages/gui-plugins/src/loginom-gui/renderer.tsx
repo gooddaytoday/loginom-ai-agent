@@ -291,6 +291,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     actions,
     refresh: connectionCheck,
     choose: (select, showPage) => open({ select, showPage }),
+    selected,
     showDiagram: setSelected,
     run,
   })
