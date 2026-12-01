@@ -638,6 +638,8 @@ export interface ComposerSlotInput {
   readonly draft: object
   /** Whether the composer is starting a new session rather than continuing an existing one. */
   readonly isNewSession: boolean
+  /** The id of the server that runs the draft (`ServerRef.id`); the `files` paths are on it, also for a new session. */
+  readonly server: string
   /** Path attachments already available to this draft; excludes pending uploads and inline media. */
   readonly files: readonly {
     /** The attachment's identity in the draft. */
@@ -1030,8 +1032,9 @@ export interface BuiltinContext extends Context {
      * Opens a top-level page contributed by the calling plugin. Waits for the app interface to mount.
      *
      * @param id - The page's id within the plugin, as registered with `Page`.
+     * @param query - Optional search parameters for this visit.
      */
-    openPage(id: string): void
+    openPage(id: string, query?: URLSearchParams): void
   }
   /** The routed session's screen, with structured note attachment for built-ins. */
   readonly screen: Screen & {

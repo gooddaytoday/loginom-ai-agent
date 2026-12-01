@@ -186,6 +186,9 @@ async function handle(message) {
         throw Error("LOGINOM_START_INVALID")
       if (input.packageUpload !== undefined && (!packageReader || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packagePath !== undefined && (!packageReader || input.packageQuery !== undefined || input.packageUpload !== undefined
+          || !packageReader.isPackageFolder(input.packagePath) || !input.packagePath.startsWith(input.packageFolder + "/")
+          || !/\.lgp$/i.test(input.packagePath))) throw Error("LOGINOM_START_INVALID")
       if (packageReader && (!packageReader.isPackageFolder(input.packageFolder) || input.validation === true
           || acceptanceCleanupPackage || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
       if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"
@@ -249,6 +252,15 @@ async function handle(message) {
       }
       if (packageReader) {
         const owner = { origin: new URL(input.connection.url).origin, username: input.connection.username }
+        if (input.packagePath !== undefined) {
+          const packageBytes = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
+            readAuthenticated: (page, readDeadline) => packageReader.readStoredPackage(page, {
+              ...owner, path: input.packagePath, signal: state.startupController.signal, deadline: readDeadline,
+            }),
+          })
+          send({ id: message.id, result: { packageBytes, protocol: 1, generation: input.generation } })
+          return
+        }
         if (input.packageUpload) {
           const uploaded = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.uploadPackage(page, {

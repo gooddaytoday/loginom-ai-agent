@@ -9,6 +9,7 @@ import {
   toolPart,
   userMessage,
   userText,
+  validateTimelineMessages,
 } from "./timeline"
 
 const original = "/analyst/Продажи.lgp"
@@ -42,6 +43,7 @@ export async function setupPackageChanges(
     width?: number
     busy?: boolean
     stale?: boolean
+    stopped?: "idle" | "assistant"
     changed?: boolean
     schema?: boolean
     interrupted?: "saved" | "draft"
@@ -59,6 +61,7 @@ export async function setupPackageChanges(
   let statusReads = 0
   const state = options.state ?? packageChangesState()
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
+  const continuationID = "msg_loginom_new_user"
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
     assistantMessage([
@@ -114,7 +117,17 @@ export async function setupPackageChanges(
       id: finalMessageID,
       created: 1700000003000,
     }),
-    ...(options.stale ? [userMessage(undefined, { id: "msg_loginom_new_user", created: 1700000005000 })] : []),
+    ...(options.stale || options.stopped ? [
+      userMessage([userText("Улучши пакет ещё.", { id: "prt_loginom_continue" })], {
+        id: continuationID, created: 1700000005000,
+      }),
+    ] : []),
+    ...(options.stopped ? [
+      assistantMessage([], {
+        id: "msg_loginom_stopped", parentID: continuationID, created: 1700000006000,
+        error: { type: "aborted", message: "Step interrupted" },
+      }),
+    ] : []),
   ]
 
   await page.context().route("https://loginom.example/**", (route) => route.fulfill({ body: "Пакет Loginom" }))
@@ -123,6 +136,15 @@ export async function setupPackageChanges(
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
+    ...(options.stopped === "idle" ? {
+      sessionMessages: [
+        ...validateTimelineMessages(messages),
+        {
+          id: "msg_loginom_idle", type: "idle", time: { created: 1700000007500 },
+          outcome: "interrupted", interruption: { reason: "user" },
+        },
+      ],
+    } : {}),
     onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = body && typeof body === "object" && "input" in body ? body.input : undefined

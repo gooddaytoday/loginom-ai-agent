@@ -335,7 +335,7 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await (await chooser).setFiles(packageFixture)
   const remove = page.getByRole("button", { name: `Убрать пакет ${packageFixture.name}` })
   await expect(remove).toBeVisible()
-  await expect(page.getByRole("button", { name: /^Схема/ })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Схема пакета", exact: true })).toBeVisible()
   // Installed package actions come from the PackagePicker registry, before the built-in check and catalog entries.
   // Other built-ins may register more actions, such as Document from the documentation wizard.
   await expect(actions.getByRole("button")).toContainText(["Example package action", "Проверить", "Улучшить", "Сравнить", "Ещё"])

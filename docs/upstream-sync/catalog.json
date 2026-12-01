@@ -349,7 +349,9 @@
         "packages/app/e2e/regression/tabs.spec.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed.",
+        "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed.",
         "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type."
       }
     },
@@ -413,7 +415,8 @@
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host."
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
       }
     },
     {
@@ -592,8 +595,8 @@
         "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds.",
         "packages/app/e2e/tsconfig.json": "LAB-2656: check Playwright configs and load the app and Vite declarations for browser code reached by e2e fixtures. Vite also supplies the inline asset declaration previously kept in e2e/assets.d.ts.",
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
-        "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts for repeated saves and share them between isolated tabs in the card fixture.",
-        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise the package-change card's publication-bound mutations and recovery from two tabs.",
+        "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts across isolated tabs and represent stopped continuations with assistant errors or idle markers.",
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and reuse of a card after a stopped continuation in both timelines.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
         "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol.",

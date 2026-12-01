@@ -20,7 +20,7 @@ export async function projectPackageReview(value: unknown) {
   const data = Option.getOrUndefined(review(value))
 
   if (!data) return
-  const { reviewGraph } = await import("./package-docs/extract")
+  const { reviewGraph } = await import("./package-docs/extract-bytes")
   const [before, after] = await Promise.all([
     reviewGraph(Buffer.from(data.original, "base64")),
     reviewGraph(Buffer.from(data.copy, "base64")),

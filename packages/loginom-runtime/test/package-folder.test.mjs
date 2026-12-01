@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createContext, runInContext } from "node:vm"
-import { readPackageFolders, uploadPackage } from "../src/package-folder.mjs"
+import { readPackageFolders, readStoredPackage, uploadPackage } from "../src/package-folder.mjs"
 
 const origin = "https://stand.example.test"
 const folder = "/user"
@@ -13,6 +13,31 @@ const expected = [
   { kind: "package", name: "Продажи.LGP", path: "/user/Продажи.LGP", sizeBytes: 128, modifiedAt: "2026-02-03T14:30:00.000Z" },
   { kind: "package", name: "Анализ.lgp", path: "/user/Анализ.lgp", sizeBytes: 32, modifiedAt: "2026-01-01T10:00:00.000Z" },
 ]
+
+test("reading a selected storage package opens the exact file read-only and releases both handles", async () => {
+  const fixtureBrowser = fixture()
+  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000 }
+  const bytes = Buffer.from([80, 75, 0, 255])
+  const info = { Size: bytes.length }
+  const stream = { Size: bytes.length, ReadBuffer: (buffer) => buffer.set(bytes) }
+  Object.assign(fixtureBrowser.storage, {
+    GetFileInfo(path) {
+      assert.equal(path, options.path)
+      return info
+    },
+    OpenFile(path, mode) {
+      assert.equal(path, options.path)
+      assert.equal(mode, "read")
+      return stream
+    },
+  })
+
+  assert.equal(await readStoredPackage(fixtureBrowser.page, { ...options, username: "other-account" }), null)
+  await assert.rejects(readStoredPackage(fixtureBrowser.page, { ...options, path: "/user/../Архив.lgp" }))
+  assert.deepEqual(fixtureBrowser.released, [])
+  assert.equal(await readStoredPackage(fixtureBrowser.page, options), bytes.toString("base64"))
+  assert.deepEqual(fixtureBrowser.released, [info, stream])
+})
 
 test("uploads exact bytes as a copy and never overwrites an existing package", async () => {
   const files = new Map()
@@ -396,11 +421,12 @@ function fixture() {
     },
   }
   const scope = createContext({
-    Date, atob, location: new URL(origin),
+    Date, atob, btoa, location: new URL(origin),
     setTimeout: (...args) => setTimeout(...args),
     clearTimeout: (...args) => clearTimeout(...args),
     ReleaseObject: (value, awaited) => { assert.equal(awaited, true); released.push(value) },
     bg: {
+      TBGFileOpenMode: { fomRead: "read" },
       app: { Application: { FInstance: app } },
       selectAllAsync: async (items, project) => {
         if (!Array.isArray(items)) throw Error("unknown collection")

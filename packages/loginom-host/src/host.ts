@@ -26,10 +26,10 @@ import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
 import { decodeBusy } from "./step-progress"
-import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
+import { decodeFolderListings, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
-import { windowPackageSchema } from "./package-schema"
+import { maxPackageBytes, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
 
@@ -410,7 +410,7 @@ export async function createLoginomHost(options: {
   async function launch(
     connection: ActiveConnection,
     chat: string,
-    purpose: "validation" | "dashboard" | "chat" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput },
+    purpose: "validation" | "dashboard" | "chat" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput; packagePath?: string },
     signal?: AbortSignal,
     deadline?: number,
     validationHttpCache = false,
@@ -521,6 +521,7 @@ export async function createLoginomHost(options: {
         packageFolder,
         packageQuery: typeof purpose === "object" ? purpose.packageQuery : undefined,
         packageUpload: typeof purpose === "object" ? purpose.packageUpload : undefined,
+        packagePath: typeof purpose === "object" ? purpose.packagePath : undefined,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -713,7 +714,7 @@ export async function createLoginomHost(options: {
   let packageTail: Promise<Awaited<ReturnType<typeof performPackageStorage>>> | undefined
   const packageOperations = new Set<AbortController>()
 
-  function enqueuePackageStorage(input: ReadFolder | UploadInput, signal?: AbortSignal) {
+  function enqueuePackageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal) {
     signal?.throwIfAborted()
     const controller = new AbortController()
     if ("folder" in input) {
@@ -757,11 +758,13 @@ export async function createLoginomHost(options: {
       await rename(temporary, log)
     }
   }
-  async function performPackageStorage(input: ReadFolder | UploadInput, signal: AbortSignal) {
+  async function performPackageStorage(input: ReadFolder | UploadInput | StoredPackage, signal: AbortSignal) {
     signal.throwIfAborted()
     const purpose = "folder" in input
       ? { packageFolder: input.folder, packageQuery: input.query }
-      : { packageFolder: "/user", packageUpload: input }
+      : "path" in input
+        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path }
+        : { packageFolder: "/user", packageUpload: input }
     const chat = randomUUID()
     const lease = service.acquire(chat)
     if (!lease) {
@@ -880,6 +883,15 @@ export async function createLoginomHost(options: {
       if (!Schema.is(Package)(uploaded) || uploaded.path !== "/user/" + input.name || uploaded.name !== input.name)
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
+    },
+    async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
+      if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const ready = await enqueuePackageStorage(input, signal)
+      const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
+      if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
+      const bytes = Buffer.from(encoded, "base64")
+      if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
+      return savedPackageSchema(basename(input.path), bytes)
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")

@@ -413,6 +413,26 @@ test("keeps the draft when Loginom says the package is busy", async ({ page }) =
   expect(calls).toEqual([{ method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }])
 })
 
+for (const newTimeline of [false, true]) {
+  const name = newTimeline ? "new timeline" : "original timeline"
+  test(`saves the previous card after a stopped continuation without a new card (${name})`, async ({ page }, info) => {
+    const width = newTimeline ? 390 : 1280
+    const { card, calls, revision, sessionID } = await setupPackageChanges(page, {
+      newTimeline, stopped: newTimeline ? "idle" : "assistant", width,
+    })
+    await expect(page.getByText("Улучши пакет ещё.", { exact: true })).toBeVisible()
+    await expect(card).toHaveCount(1)
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    await expect(save).toBeEnabled()
+    await card.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: info.outputPath(`package-changes-after-stop-${width}.png`), animations: "disabled" })
+
+    await save.click()
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+  })
+}
+
 test("does not send a package mutation from a superseded turn", async ({ page }) => {
   const { card, calls } = await setupPackageChanges(page, { stale: true })
   const save = card.getByRole("button", { name: "Сохранить новой версией" })

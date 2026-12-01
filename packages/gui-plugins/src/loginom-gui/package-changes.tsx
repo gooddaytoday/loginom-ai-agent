@@ -17,6 +17,41 @@ import {
   rpcFailure,
 } from "./package-changes-rpc"
 
+async function latestReview(client: MountedSession["server"]["client"], sessionID: string, signal: AbortSignal) {
+  let cursor: string | undefined
+  let interrupted: boolean | undefined
+  let aborted: boolean | undefined
+
+  do {
+    const page = await client.message.list(
+      cursor ? { sessionID, cursor } : { sessionID, limit: 20, order: "desc" },
+      { signal },
+    )
+
+    for (const message of page.data) {
+      // An idle marker describes the whole turn, including multiple prompts steered into it.
+      if (message.type === "idle") {
+        interrupted = message.outcome === "interrupted"
+        continue
+      }
+      if (message.type === "user" || message.type === "synthetic") {
+        if (!(interrupted ?? aborted)) return
+        aborted = undefined
+        continue
+      }
+      if (message.type !== "assistant") continue
+      const hasReview = message.content.some((part) =>
+        part.type === "tool" && part.state.status === "completed" && Boolean(part.state.metadata?.loginomPackageChanges),
+      )
+      if (hasReview) return message.time.completed === undefined ? undefined : message.id
+
+      // Older history can have an aborted assistant reply without a terminal marker.
+      aborted ??= message.error?.type === "aborted" || message.error?.type === "MessageAbortedError"
+    }
+    cursor = page.cursor.next ?? undefined
+  } while (cursor && !signal.aborted)
+}
+
 export function PackageChangesCard(props: { changes: PackageChanges; session: MountedSession }) {
   const ctx = usePlugin<typeof definition>()
   const card = () => props.changes
@@ -90,22 +125,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         (action === "discard" && !(working.outcome.kind === "pendingDiscard" && working.outcome.recorded))
       let outdated = false
       if (mutatesCopy) {
-        const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
-        const boundary = latest.data.findIndex((message) => message.type === "user")
-        const last = latest.data
-          .slice(0, boundary < 0 ? undefined : boundary)
-          .find(
-            (message) =>
-              message.type === "assistant" &&
-              message.content.some(
-                (part) =>
-                  part.type === "tool" &&
-                  part.state.status === "completed" &&
-                  Boolean(part.state.metadata?.loginomPackageChanges),
-              ),
-          )
-        outdated = current.server.data.session.status(sessionID) === "running" ||
-          last?.type !== "assistant" || last.id !== card().turnID || last.time.completed === undefined
+        const latest = await latestReview(client, sessionID, controller.signal)
+        outdated = current.server.data.session.status(sessionID) === "running" || latest !== card().turnID
       }
       if (
         session()?.visit !== current.visit ||
