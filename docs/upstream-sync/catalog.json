@@ -135,6 +135,7 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
+        "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change."
       }

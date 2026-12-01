@@ -338,9 +338,12 @@ export const make = Effect.fn("Session.make")(function* () {
               ifLastInput: input.ifLastInput,
             })
             .pipe(
-              Effect.catchTag(
-                "SessionInbox.LifecycleConflict",
-                (error) => new SyntheticConflictError({ sessionID, inputID, staleInput: error.staleInput }),
+              Effect.catchTag("SessionInbox.LifecycleConflict", (error) =>
+                new SyntheticConflictError({
+                  sessionID,
+                  inputID,
+                  ...(error.staleInput === undefined ? {} : { staleInput: error.staleInput }),
+                }),
               ),
             )
           if (input.resume !== false && !(yield* get(sessionID)).revert)

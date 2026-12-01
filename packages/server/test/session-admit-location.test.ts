@@ -95,6 +95,29 @@ it.live("admits synthetic messages and compaction requests without booting or re
   }),
 )
 
+it.live("returns a conflict when a synthetic input ID belongs to an existing prompt", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    const location = LocationServiceMap.canonical(Location.Ref.make({ directory: AbsolutePath.make(dir.path) }))
+    const { context, post } = yield* embedded
+    const sessions = Context.get(context, Session.Service)
+    const session = yield* sessions.create({ location, title: "conflicting synthetic input" })
+    const prompt = yield* sessions.prompt({ sessionID: session.id, text: "Original task", resume: false })
+
+    const response = yield* post(`/api/session/${session.id}/synthetic`, {
+      id: prompt.id,
+      text: "Another task",
+      resume: false,
+    })
+
+    expect(response.status).toBe(409)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "ConflictError", resource: prompt.id })
+    expect((yield* sessions.inbox(session.id)).map(({ id, type }) => ({ id, type }))).toEqual([
+      { id: prompt.id, type: "user" },
+    ])
+  }),
+)
+
 it.live("rejects a delayed continuation if a new prompt is waiting or already in the conversation", () =>
   Effect.gen(function* () {
     const dir = yield* tmpdirScoped()
