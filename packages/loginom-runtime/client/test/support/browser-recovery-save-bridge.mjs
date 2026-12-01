@@ -412,7 +412,9 @@ test('the bridge restores the backup in the same window after confirmed replacem
       intent:'open_package',package_path:shared,operation_id:'common-copy',copy_for_edit:true,
     }});
     assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
-    assert.deepEqual(prepared._meta?.loginomFields?.agentCopy,{
+    const agentCopy=prepared._meta?.loginomFields?.agentCopy;
+    assert.match(agentCopy?.revision,/^[0-9a-f]{64}$/);
+    assert.deepEqual(agentCopy,{revision:agentCopy.revision,
       originalPath:shared,path:'/test-2/packages/Копии агента/Shared — правка агента.lgp',
     });
     const ownPath=prepared._meta.loginomFields.agentCopy.path;

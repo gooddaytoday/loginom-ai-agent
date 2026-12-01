@@ -417,6 +417,39 @@ it.live(
   timeout,
 )
 
+it.live(
+  "package copy undo and discard require an explicit target and forward it to the Host",
+  () =>
+    Effect.gen(function* () {
+      const host = scriptedHost()
+      const test = yield* boot(undefined, { catalog: "missing", host })
+      const sessionID = yield* test.create("package copy targets")
+      yield* test.skills
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const path = "/user/Продажи — v2.lgp"
+      const recordID = "a".repeat(64)
+      const revision = "b".repeat(64)
+      const undo = (target: { path: string; recordID?: string }) =>
+        test.post(`/api/rpc/loginom.package-copy/undo-save?${at}`, { input: { sessionID, ...target } })
+      const discard = (target: { revision?: string }) =>
+        test.post(`/api/rpc/loginom.package-copy/discard?${at}`, { input: { sessionID, ...target } })
+
+      expect((yield* undo({ path })).status).toBe(400)
+      expect((yield* discard({})).status).toBe(400)
+      expect(host.requests("packageCopy")).toHaveLength(0)
+      const undoReply = yield* undo({ path, recordID })
+      const discardReply = yield* discard({ revision })
+      for (const response of [undoReply, discardReply]) {
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      }
+      expect(host.requests("packageCopy")).toMatchObject([
+        { action: "undo-save", path, recordID },
+        { action: "discard", revision },
+      ])
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
+
 describe("loginom.product access and tool gate (G1)", () => {
   it.live(
     "a stopped Loginom call keeps the partial result returned by the Host",

@@ -1,5 +1,5 @@
 import {
-  CopyBusy, CopyEmpty, CopyExists, CopyOperationId, CopyReplacement, CopyReply, CopyRestore, CopyVersion, ReplacementSelection,
+  CopyBusy, CopyEmpty, CopyExists, CopyOperationId, CopyReplacement, CopyReply, CopyRestore, CopyRevision, CopyUndoTarget, CopyVersion, ReplacementSelection,
   type CopyRequest,
 } from "@loginom-ai-agent/loginom-host/package-copy"
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
@@ -12,12 +12,12 @@ import { visiblePackageAccess } from "./package-access"
 
 const standard = Schema.toStandardSchemaV1
 const empty = standard(CopyEmpty)
-const session = standard(Schema.Struct({ sessionID: SessionID }))
 const errors = {
   package_busy: standard(CopyBusy),
   path_exists: standard(CopyExists),
   access_denied: empty,
   copy_missing: empty,
+  copy_changed: empty,
   not_applied: empty,
   package_too_large: empty,
   state_check_required: empty,
@@ -30,7 +30,7 @@ const rpc = {
       output: standard(CopyVersion),
       errors,
     },
-    "undo-save": { input: standard(Schema.Struct({ sessionID: SessionID, path: PackagePath })), output: empty, errors },
+    "undo-save": { input: standard(Schema.Struct({ sessionID: SessionID, ...CopyUndoTarget })), output: empty, errors },
     "replace-original": {
       input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true), ...ReplacementSelection })),
       output: standard(CopyReplacement),
@@ -41,7 +41,7 @@ const rpc = {
       output: standard(CopyRestore),
       errors,
     },
-    discard: { input: session, output: empty, errors },
+    discard: { input: standard(Schema.Struct({ sessionID: SessionID, revision: CopyRevision })), output: empty, errors },
   },
   events: {},
 } as const
@@ -86,6 +86,7 @@ export function registerPackageCopy(
       }
       case "path_exists": return call.error(code, "Пакет с таким именем уже существует.", data)
       case "access_denied": return call.error(code, "Нет прав для изменения пакета.", {})
+      case "copy_changed": return call.error(code, "Черновик или сохранённая версия уже изменились.", {})
       case "copy_missing": return call.error(code, "Копия пакета не найдена.", {})
       case "not_applied": return call.error(code, "Операция не применена. Проверьте доступность пакета и его текущую версию.", {})
       case "package_too_large": return call.error(code, "Копирование поддерживает пакеты размером до 32 МиБ.", {})
@@ -95,13 +96,13 @@ export function registerPackageCopy(
   return ctx.rpc.register(rpc, {
     "save-version": ({ sessionID, operationId }, call) =>
       execute(sessionID, { action: "save-version", operationId }, CopyVersion, call),
-    "undo-save": ({ sessionID, path }, call) => execute(sessionID, { action: "undo-save", path }, CopyEmpty, call),
+    "undo-save": ({ sessionID, ...target }, call) => execute(sessionID, { action: "undo-save", ...target }, CopyEmpty, call),
     "replace-original": ({ sessionID, ...selection }, call) => execute(sessionID, {
       action: "replace-original", ...selection,
     }, CopyReplacement, call),
     "restore-previous": ({ sessionID, backupPath }, call) => execute(sessionID, {
       action: "restore-previous", backupPath,
     }, CopyRestore, call),
-    discard: ({ sessionID }, call) => execute(sessionID, { action: "discard" }, CopyEmpty, call),
+    discard: ({ sessionID, revision }, call) => execute(sessionID, { action: "discard", revision }, CopyEmpty, call),
   })
 }

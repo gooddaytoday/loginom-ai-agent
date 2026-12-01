@@ -1196,9 +1196,14 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const first = yield* test.create("local upload", true)
         yield* test.wizard(first, script(upload, { text: "end" }), false)
         const asked = yield* test.question(first)
-        expect(
-          (yield* test.call(`/api/session/${first}/permission/${asked.id}/reply`, { decision: "always" })).status,
-        ).toBe(204)
+        expect(asked).toMatchObject({
+          save: [],
+          metadata: { loginom: { upload: { name: "Демо.lgp", folder: "/sales-user" } } },
+        })
+        const grant = yield* test.call("/api/rpc/loginom.permission/conversation", {
+          input: { sessionID: first, requestID: asked.id },
+        })
+        expect(grant).toMatchObject({ status: 200, body: { output: { kind: "save" } } })
         yield* test.sessions.wait(first)
         expect(host.requests("call")).toHaveLength(1)
 
@@ -1210,11 +1215,19 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         ).toBeUndefined()
         expect(host.requests("call")).toHaveLength(2)
 
-        const second = yield* test.create("another conversation", true)
         const copy = {
           tool: "loginom_dock_prepare",
           input: { intent: "open_package", package_path: "/user/План.lgp", copy_for_edit: true },
         }
+        yield* test.wizard(first, script(copy, { text: "end" }), false)
+        const otherAction = yield* Effect.race(test.question(first), test.sessions.wait(first).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toHaveLength(2)
+        if (!otherAction) throw Error("expected permission to copy after allowing uploads in the same conversation")
+        expect((yield* test.call(`/api/session/${first}/permission/${otherAction.id}/reply`, { decision: "reject" })).status)
+          .toBe(204)
+        yield* test.sessions.wait(first)
+
+        const second = yield* test.create("another conversation", true)
         yield* test.wizard(second, script(copy, { text: "end" }), false)
         const pending = yield* Effect.race(
           test.question(second),

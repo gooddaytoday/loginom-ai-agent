@@ -1,3 +1,4 @@
+import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
 import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
@@ -133,7 +134,7 @@ export const LoginomPackageVariables = Schema.Struct({
     }),
   ),
 })
-const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
+const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath, revision: Schema.optionalKey(CopyRevision) })
 
 export const PackageSchemaRef = Schema.Struct({
   source: Schema.Literal("window"),

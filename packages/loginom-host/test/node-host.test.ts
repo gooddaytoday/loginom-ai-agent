@@ -605,7 +605,7 @@ test("package recheck finds another conversation and reports incomplete observat
     const owned = { packagePath, kind: "other_conversation", sessionId: writer }
     await host.request("acquire", { run: reader, session: reader })
     try {
-      expect(await host.request("packageCopy", { run: reader, action: "discard" }))
+      expect(await host.request("packageCopy", { run: reader, action: "discard", revision: "a".repeat(64) }))
         .toEqual({ failure: { code: "not_applied", data: {} } })
       expect(await host.request("packageCopy", { run: reader, action: "save-version", operationId: crypto.randomUUID() }))
         .toEqual({ failure: { code: "state_check_required", data: {} } })
@@ -628,7 +628,7 @@ test("package recheck finds another conversation and reports incomplete observat
       signal.abort()
       const result = await Promise.race([waiting, Bun.sleep(2_000).then(() => "missing interrupt")])
       expect(result).toEqual({ failure: { code: "state_check_required", data: {} } })
-      expect(await lease.packageCopy({ action: "discard" }, signal.signal))
+      expect(await lease.packageCopy({ action: "discard", revision: "a".repeat(64) }, signal.signal))
         .toEqual({ failure: { code: "not_applied", data: {} } })
     } finally {
       await lease.release()
