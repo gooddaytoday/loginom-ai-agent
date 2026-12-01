@@ -1,8 +1,35 @@
 import { copyFile, lstat, open, rename, rm, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { createRedactor } from './redact.mjs';
+
+const appendFlags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
+
+// A timer cannot withdraw a filesystem request: one still waiting in the libuv
+// pool keeps even an exiting process alive. A cancellable append therefore runs
+// in a disposable writer that the caller's signal kills.
+async function appendDetached(path, line, signal) {
+  signal.throwIfAborted();
+  const writer = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { closeSync, fsyncSync, openSync, writeFileSync } from 'node:fs';
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    const handle = openSync(process.argv[1], ${appendFlags}, 0o600);
+    try { writeFileSync(handle, Buffer.concat(chunks)); fsyncSync(handle); } finally { closeSync(handle); }
+  `, path], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+  writer.unref();
+  writer.stdin.on('error', () => {});
+  writer.stdin.end(line);
+  const kill = () => writer.kill('SIGKILL');
+  signal.addEventListener('abort', kill, { once: true });
+  try {
+    const [code] = await once(writer, 'exit', { signal });
+    if (code !== 0) throw Error('Execution journal append failed');
+  } finally { signal.removeEventListener('abort', kill); }
+}
 
 // Match the journal representation while retaining the original live refs.
 export function journalCopy(event){
@@ -103,9 +130,9 @@ export function createExecutionJournal({ directory, metadata, knownSecrets = [],
       const line = JSON.stringify(cleaned) + '\n';
       if (terminal) {
         if (cleaned.type !== 'redaction_failure') await sealJournal(path, line, { signal, publish });
-      } else {
-        const handle = await open(path,
-          constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
+      } else if (signal) await appendDetached(path, line, signal);
+      else {
+        const handle = await open(path, appendFlags, 0o600);
         try {
           await handle.writeFile(line);
           await handle.sync();

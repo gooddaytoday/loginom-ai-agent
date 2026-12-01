@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,4 +66,25 @@ test('journal fails before mutation when evidence cannot be persisted safely', a
   const record = createExecutionJournal({ directory, metadata: {} });
   await assert.rejects(record({ phase: 'intent' }));
   assert.equal(await readFile(target, 'utf8'), 'unchanged');
+});
+
+test('a cancelled append to a stalled journal does not hold the process exit', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX FIFO');
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-fifo-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  // A FIFO without a reader blocks open() like an unresponsive disk.
+  assert.equal(spawnSync('mkfifo', [join(directory, 'execution-events.jsonl')]).status, 0);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { createExecutionJournal } = await import(${JSON.stringify(new URL('../lib/execution-journal.mjs', import.meta.url).href)});
+    const record = createExecutionJournal({ directory: ${JSON.stringify(directory)}, metadata: {} });
+    const controller = new AbortController();
+    const writing = record({ phase: 'native_connection_timeline' }, { signal: controller.signal });
+    // The caller stops waiting at its deadline, then exits with the cleanup failure.
+    await Promise.race([writing, new Promise(resolve => setTimeout(resolve, 100))]).catch(() => {});
+    controller.abort();
+    process.exit(1);
+  `], { stdio: 'ignore' });
+  const outcome = await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
+    .catch(error => { child.kill('SIGKILL'); return error.code; });
+  assert.deepEqual(outcome, [1, null], 'the exit must not wait for a stalled journal request');
 });

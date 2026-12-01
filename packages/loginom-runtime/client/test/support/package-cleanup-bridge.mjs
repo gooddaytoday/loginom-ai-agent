@@ -18,6 +18,8 @@ import {createHash} from 'node:crypto';
 import {createArtifactStore} from '../../lib/artifacts.mjs';
 import {closeManagedResources} from '../../../src/managed-resources-close.mjs';
 import {createServer} from 'node:http';
+import {spawnSync} from 'node:child_process';
+import {constants} from 'node:fs';
 import {chromium} from 'playwright-core';
 import {stoppedImportOpen} from './stopped-import-open.mjs';
 
@@ -456,6 +458,53 @@ test('managed shutdown captures the native connection timeline before closing th
    const entry=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.phase==='native_connection_timeline');
    assert.deepEqual(entry?.timeline,{resolution_ms:1000,dropped:1,samples});
  }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test('normal shutdown leaves no stalled journal append behind after the audit deadline',{skip:process.platform==='win32'&&'POSIX FIFO'},async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'cleanup-journal-fifo-'));
+ const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+ const f=current={scenario:'opened-clean',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,
+   connectionTimeline:{samples:[{at:1000,connected:true}],dropped:0}};
+ const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+   metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+   artifactStore:{list:()=>[],async releaseUploads(){}}};
+ const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+   mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true,
+   storageDirectories:{packages:'/test-2',inputs:'/test-2',exports:'/test-2'}},session);
+ const client=new AgentClient({name:'journal-fifo',version:'1'});
+ const journalPath=join(directory,'execution-events.jsonl');
+ try{
+   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+   const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}});
+   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+   // A FIFO without a reader blocks open() like an unresponsive disk. A request
+   // still waiting in this process would also hold its exit after the reply.
+   const result=await bridge.close({deadline:Date.now()+1000,closeOuterBrowser:async()=>{
+     f.events.push('outer-browser-close');
+     await renameFile(journalPath,journalPath+'.original');
+     assert.equal(spawnSync('mkfifo',[journalPath]).status,0);
+   }});
+   assert.deepEqual(f.events.filter(event=>['connection-timeline','package-cleanup','browser-close','outer-browser-close'].includes(event)),
+     ['connection-timeline','package-cleanup','browser-close','outer-browser-close']);
+   assert.equal(result.browser_transport_closed,true);
+   assert.equal(result.package_cleanup.package_closed,true);assert.equal(result.package_cleanup.logged_out,true);
+   assert.equal(result.package_cleanup.status,'BLOCKED');
+   assert.deepEqual(result.package_cleanup.audit_error,{code:'CLEANUP_AUDIT_DEADLINE'});
+   // A writer still blocked in open() completes once a reader appears.
+   const reader=await openFile(journalPath,constants.O_RDONLY|constants.O_NONBLOCK),buffer=Buffer.alloc(65536);
+   let late='';
+   try{
+     for(const started=performance.now();performance.now()-started<300;await new Promise(resolve=>setTimeout(resolve,20))){
+       const read=await reader.read(buffer,0,buffer.length,null).catch(error=>{
+         if(error.code!=='EAGAIN')throw error;
+         return {bytesRead:0};
+       });
+       late+=buffer.toString('utf8',0,read.bytesRead);
+     }
+   }finally{await reader.close();}
+   assert.equal(late,'');
+ }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
 for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted'])

@@ -1355,7 +1355,12 @@ export async function createBridge(config, session, { browserTransport: managedB
             return result;
           } finally {clearTimeout(timer);}
         };
-        const writeCloseAudit=event=>writeBeforeDeadline(()=>recordExecution(event),auditDeadline);
+        const writeCloseAudit=event=>{
+          // A stalled append must not outlive the cutoff and hold the process exit.
+          const controller=new AbortController();
+          return writeBeforeDeadline(()=>recordExecution(event,{signal:controller.signal}),auditDeadline)
+            .finally(()=>controller.abort());
+        };
         const prepareTerminalAudit=async event=>{
           const controller=new AbortController();
           const staged=Promise.withResolvers(), decision=Promise.withResolvers();
