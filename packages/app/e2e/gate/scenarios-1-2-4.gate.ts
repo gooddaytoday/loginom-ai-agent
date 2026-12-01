@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
-import { sessionHref } from "../utils/app"
+import { draftHref, sessionHref } from "../utils/app"
 import { gateEditor, gateScreenshot, sendGatePrompt, withGate } from "../utils/gate"
 import {
+  existingConversation,
   gateLoginom,
   gateMessageContents,
   gateModelID,
@@ -183,7 +184,13 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
     })
     const readingRequest = () =>
       requests.find((request) => gateToolReceipts(request).some((reply) => receipt.asymmetricMatch(reply)))
-    await test.step.skip("LAB-2174 (#1454) · Сохранить правила отдела в настройках инструкций", async () => {
+    const label = page.getByText("Учёл ваши инструкции", { exact: true })
+    await sendGatePrompt(page, existingConversation.first.prompt)
+    await expect(page.getByText(existingConversation.first.answer, { exact: true })).toBeVisible()
+    await expect(page).toHaveURL(/\/session\//)
+    const existing = page.url()
+
+    await test.step("Сохранить правила отдела в настройках инструкций", async () => {
       await page.goto(new URL("/settings?tab=instructions", url).href)
       const settings = page.getByRole("tabpanel", { name: "Инструкции", exact: true })
       const text = settings.getByRole("textbox", { name: "Инструкции", exact: true })
@@ -193,21 +200,35 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
       await expect(settings.getByRole("status")).toHaveText("")
       await page.reload()
       await expect(text).toHaveValue(rules)
-      await page.goBack()
+    })
+    await test.step("Следующий ход в открытом ранее разговоре сохраняет прежний контекст", async () => {
+      await page.goto(existing)
+      const { prompt, answer } = existingConversation.followUp
+      await sendGatePrompt(page, prompt)
+      await expect(page.getByText(answer, { exact: true })).toBeVisible()
+      const request = requests.findLast((request) => gateMessageContents(request, "user").includes(prompt))
+      expect(request).toBeDefined()
+      expect(gateMessageContents(request, "system").join("\n")).not.toContain(rules)
+      await expect(label).toHaveCount(0)
     })
     await test.step("Дымовая проверка чтения пакета «Продажи» в новом разговоре", async () => {
+      await page.goto(new URL(draftHref("gate-rules"), url).href)
       const { prompt, answer } = gateScenarios.instructions
       await sendGatePrompt(page, prompt)
       await expect.poll(() => requests.flatMap(gateToolReceipts), { timeout: 90_000 }).toContainEqual(receipt)
       await expect(page.getByText(answer, { exact: true })).toBeVisible()
       expect(openedPackages).toEqual([salesPackage.path])
-      await gateScreenshot(page, info, "4-sales-review")
     })
-    await test.step.skip("LAB-2174 (#1454) · Модель получила сохранённые правила в новом разговоре", async () => {
+    await test.step("Модель получила сохранённые правила в новом разговоре", async () => {
       expect(gateMessageContents(readingRequest(), "system").join("\n")).toContain(rules)
     })
-    await test.step.skip("UI ещё не выдан · В ленте видна метка «Учёл ваши инструкции»", async () => {
-      await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
+    await test.step("В ленте видна метка «Учёл ваши инструкции»", async () => {
+      await expect(label).toBeVisible()
+      await expect(label).toHaveCount(1)
+      await page.reload()
+      await expect(label).toBeVisible()
+      await label.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "4-sales-review")
     })
   })
 })

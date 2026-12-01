@@ -1,5 +1,9 @@
 import { instructionsBytes, instructionsMaxBytes } from "@loginom-ai-agent/loginom-host/settings-rpc"
 
+export function usedProfileInstructions(sources: readonly string[]) {
+  return sources.includes("api/loginom-profile")
+}
+
 type Form = { saved: string; text: string }
 
 export type State = { attempt: number } & (

@@ -119,7 +119,15 @@
     {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
+      "note": "LAB-2839: record the initial instruction-entry source keys present in the prepared primary system prompt when the model produces output. The transcript projects the keys onto the assistant message and exposes them once per turn via a built-in slot. Scenario 4 checks the model request and the rendered label.",
       "paths": [
+        "packages/core/src/session/runner/llm.ts", "packages/core/src/session/runner/step.ts",
+        "packages/core/src/session/runner/publish-llm-event.ts", "packages/core/src/session/message-updater.ts",
+        "packages/client/src/solid/data.ts", "packages/plugin/src/gui/builtin.ts",
+        "packages/app/src/session/timeline/message-timeline.tsx", "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx", "packages/gui-plugins/README.md",
+        "packages/app/e2e/gate/scenarios-1-2-4.gate.ts", "packages/app/e2e/utils/gate-scenarios.ts",
+        "packages/app/e2e/utils/gate.ts",
         "packages/core/src/session.ts", "packages/core/src/session/projector.ts", "packages/schema/src/session-event.ts",
         "packages/core/src/plugin/product.ts", "packages/core/src/plugin/host.ts", "packages/core/src/plugin/storage.ts",
         "packages/protocol/openapi.json", "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",

@@ -93,6 +93,7 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
   renderError?: (presentation: Accessor<ErrorPresentation>) => JSX.Element
   renderRetry?: SessionRetryOverride
   renderUserNotice?: (message: SessionMessageUser) => JSX.Element
+  renderTurnNote?: (userMessageID: string) => JSX.Element
   renderAnswerNote?: (userMessageID: string, answer: SessionMessageAssistant) => JSX.Element
   timelineDetail: Accessor<TimelineDetail>
   foldUserMessages?: Accessor<boolean>
@@ -1076,7 +1077,13 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
             {(message) => {
               const notice = input.renderUserNotice?.(message())
 
-              if (notice) return <div class={`w-full ${padding()}`}>{notice}</div>
+              if (notice)
+                return (
+                  <div class={`w-full ${padding()}`}>
+                    {notice}
+                    {input.renderTurnNote?.(message().id)}
+                  </div>
+                )
 
               const presentation = () => input.presentation(message())
 
@@ -1111,6 +1118,7 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
                       onExpandedChange={(open) => input.disclosure.set(`user-expanded:${message().id}`, open)}
                     />
                   </div>
+                  {input.renderTurnNote?.(message().id)}
                 </div>
               )
             }}

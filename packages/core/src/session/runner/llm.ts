@@ -312,6 +312,13 @@ const layer = Layer.effect(
             // A tool call can arrive during a reload; its permission check reads the session's agent.
             executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
           },
+          // A context hook may drop or rewrite the system part after assembly.
+          instructionSources: loaded.initial
+            .filter(
+              ({ key, text }) =>
+                key.startsWith("api/") && prepared.request.system.some((part) => part.text.includes(text)),
+            )
+            .map(({ key }) => key),
           retryAttempt,
           retry: (cause, error, proposed) =>
             retry.decide({

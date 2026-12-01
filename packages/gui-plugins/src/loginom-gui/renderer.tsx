@@ -4,6 +4,7 @@ import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/pl
 import {
   builtinContext,
   BuiltinProviderSetup,
+  BuiltinSlot,
   Page,
   PermissionDock,
   QuestionRenderer,
@@ -14,6 +15,7 @@ import {
   type ProviderSetupProps,
   type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
+import { Icon } from "@opencode/ui/icon"
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
@@ -30,6 +32,7 @@ import { transitionDashboard, type DashboardState, type DashboardStore } from ".
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
+import { usedProfileInstructions } from "./instructions-machine"
 import setupPackageSchema from "./package-schema/renderer"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
@@ -111,6 +114,17 @@ function packageInput(selection: PackageSelection): PackageInput {
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const failure = registerStepFailure(ctx)
   setupSteps(ctx, failure.confirmed)
+  ctx.add(BuiltinSlot, {
+    at: "session.timeline.instructions",
+    render: (input) => (
+      <Show when={usedProfileInstructions(input.sources)}>
+        <div class="mt-2 flex items-center gap-1.5 text-13-regular text-v2-text-text-muted">
+          <Icon name="post-skill" size="small" />
+          <span>{ctx.t("instructionsUsed")}</span>
+        </div>
+      </Show>
+    ),
+  })
   setupPackageSchema(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
