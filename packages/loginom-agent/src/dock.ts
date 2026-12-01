@@ -262,8 +262,8 @@ export async function dockTools(input: {
       .ask(call, {
         action: key,
         resources: [resource],
-        save: ["*"],
-        ...(editCopy ? { metadata: copyQuestion(String(args.package_path)) } : {}),
+        // «Allow always» on a copy covers this conversation only (В-75): nothing is saved for the project.
+        ...(editCopy ? { save: [], metadata: copyQuestion(String(args.package_path)) } : { save: ["*"] }),
       })
       .catch((error) => {
         throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error

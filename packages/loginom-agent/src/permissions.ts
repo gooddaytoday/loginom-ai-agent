@@ -127,11 +127,15 @@ export function settle(
 // В-75: the question before an agent copy names the package and the folder the copy goes to. `permission.assert` takes
 // no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
 const question = "loginomQuestion"
+const copy = "loginomCopy"
 
 export const copyQuestion = (packagePath: string) => ({
   [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
+  [copy]: true,
   input: { Пакет: packagePath, Папка: "Копии агента" },
 })
+
+export const isCopyQuestion = (metadata: Readonly<Record<string, unknown>> | undefined) => metadata?.[copy] === true
 
 export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
   const text = metadata?.[question]

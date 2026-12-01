@@ -1030,6 +1030,38 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   )
 
   it.live(
+    "«always» on the copy question covers the next copies of this conversation and asks again in another (В-75)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host)
+        const copy = (path: string) => ({
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: path, copy_for_edit: true },
+        })
+        const first = yield* test.create("copies allowed", true)
+        yield* test.wizard(first, script(copy("/user/Демо.lgp"), copy("/user/Отчёт.lgp"), { text: "end" }), false)
+        const asked = yield* test.question(first)
+        expect(
+          (yield* test.call(`/api/session/${first}/permission/${asked.id}/reply`, { decision: "always" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(first)
+        expect(host.requests("call")).toHaveLength(2)
+        const second = yield* test.create("another conversation", true)
+        yield* test.wizard(second, script(copy("/user/План.lgp"), { text: "end" }), false)
+        const again = (yield* test.question(second)) as { id: string; action: string; message?: string }
+        expect(again.message).toBe("Сделать копию «План.lgp» в «Копии агента»?")
+        expect(host.requests("call")).toHaveLength(2)
+        expect(
+          (yield* test.call(`/api/session/${second}/permission/${again.id}/reply`, { decision: "reject" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(second)
+        expect(host.requests("call")).toHaveLength(2)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "«сказать иначе» (В-22): the user's words reach the model as the call's result, and the turn goes on",
     () =>
       Effect.gen(function* () {

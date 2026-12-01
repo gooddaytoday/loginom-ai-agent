@@ -53,6 +53,7 @@ import {
   deniedKinds,
   deniedKindsText,
   isDecline,
+  isCopyQuestion,
   kinds,
   ownRead,
   policyDenied,
@@ -358,6 +359,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDi
     // asks again, and a subagent's or a fork's session holds none.
     const subagents = new Set<string>()
     const conversation = new Map<string, Set<Kind>>()
+    // Conversations whose copy question was answered «always», and the open copy questions by request (В-75).
+    const copyGrants = new Set<string>()
+    const copyQuestions = new Map<string, string>()
     // The product's own directories outside the project, which the agent reads without the «outside the project»
     // question (B2.6a2): the full text of a large tool result (`<data>/tool-output`, where OpenCode and `dock.ts` keep
     // it), the bundled skills' files and the `plan` agent's plans (the directory of `core/src/plugin/plan.ts`).
@@ -444,9 +448,10 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDi
         ownRead(tool, event, own),
         eligible,
       )
-      event.effect = settled.effect
+      const copyAllowed = settled.effect === "ask" && isCopyQuestion(event.metadata) && copyGrants.has(event.sessionID)
+      event.effect = copyAllowed ? "allow" : settled.effect
       // A deny keeps its own reason; only a question gets the request's text (В-75).
-      const message = settled.message ?? (settled.effect === "ask" ? questionText(event.metadata) : undefined)
+      const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
       if (message) event.message = message
     })
 
@@ -488,6 +493,19 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDi
 
     // The lease events start once the catalog that `drop` clears exists.
     const stop = new AbortController()
+    // The copy question saves nothing for the project, so its «always» is kept here for its conversation (В-75).
+    void (async () => {
+      const types = ["permission.asked", "permission.replied"] as const
+      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "permission.asked") {
+          if (isCopyQuestion(event.data.metadata)) copyQuestions.set(event.data.id, event.data.sessionID)
+          continue
+        }
+        const sessionID = copyQuestions.get(event.data.requestID)
+        copyQuestions.delete(event.data.requestID)
+        if (sessionID && event.data.reply === "always") copyGrants.add(sessionID)
+      }
+    })().catch(() => undefined)
     void (async () => {
       const types = [
         "session.execution.started",
