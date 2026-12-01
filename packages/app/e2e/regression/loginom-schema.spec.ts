@@ -114,10 +114,22 @@ test.describe("dense Loginom links", () => {
     const second = diagram.getByRole("button", { name: "Строк на связи Источник Б → Приёмник Б: 98 765" })
     await expect(first).toHaveText("12 345")
     await expect(second).toHaveText("98 765")
+    const firstBox = await first.boundingBox()
+    const secondBox = await second.boundingBox()
+    if (!firstBox || !secondBox) throw new Error("Expected two visible counts")
+    expect(
+      firstBox.x + firstBox.width <= secondBox.x ||
+        secondBox.x + secondBox.width <= firstBox.x ||
+        firstBox.y + firstBox.height <= secondBox.y ||
+        secondBox.y + secondBox.height <= firstBox.y,
+    ).toBe(true)
+    const firstTip = page.getByRole("tooltip", { name: "по запуску в 14:05" })
+    const secondTip = page.getByRole("tooltip", { name: "по запуску в 14:06" })
     await first.hover()
-    await expect(page.getByRole("tooltip")).toHaveText("по запуску в 14:05")
+    await expect(firstTip).toBeVisible()
     await second.hover()
-    await expect(page.getByRole("tooltip")).toHaveText("по запуску в 14:06")
+    await expect(firstTip).toBeHidden()
+    await expect(secondTip).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("loginom-crossing-links-1440.png"), animations: "disabled" })
   })
 })
