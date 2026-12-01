@@ -140,6 +140,24 @@ test('the shared read-only graph has native endpoint GUIDs and does not rebind a
  await assert.rejects(f.binding(),/Visible port identity is not rendered/);
 });
 
+test('the detailed schema snapshot has native endpoint GUIDs and does not rebind a manually renamed port',async()=>{
+ const f=fixture(),link=f.restLink(true);
+ const snapshot=()=>readGraph(f.page,{request:f.request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',
+   read_only:true,snapshot_details:true});
+ await f.read();
+ assert.deepEqual(structuredClone((await snapshot()).links),[
+  {source:'connection',output:'tree-port-0',target:'rest',input:'tree-port-1'},
+ ]);
+ f.renameByHand({alternate:true});
+ f.removeLink(link);
+ assert.equal((await snapshot()).links.length,1);
+ link.detach();
+ const fresh=structuredClone(await snapshot());
+ assert.deepEqual(fresh.links,[]);
+ assert.equal(fresh.nodes.find(node=>node.guid==='n').label,'Renamed Calculator');
+ await assert.rejects(f.binding(),/Visible port identity is not rendered/);
+});
+
 test('the new step commits the renamed port for subsequent strict graph reads',async()=>{
  const f=fixture();await f.read();
  f.renameByHand({alternate:true});

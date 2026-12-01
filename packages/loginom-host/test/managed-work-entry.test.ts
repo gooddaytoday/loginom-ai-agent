@@ -28,6 +28,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   const finishSample = join(directory, "finish-sample")
   const cancelledSample = join(directory, "cancelled-sample")
   const lateSampleCleanup = join(directory, "late-sample-cleanup")
+  const snapshot = { document: "fixture-doc", workflow: "fixture-workflow", nodes: [], links: [] }
   const snapshotRelease = join(directory, "release-snapshot")
   const src = join(directory, "runtime/src")
   const files = {
@@ -172,7 +173,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
-      export async function createBridge(_config, _session, {presentNodeReply, protectOperation}) {
+      export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
        protect = protectOperation;
        let cleanupUnconfirmed = false;
        return {
@@ -195,6 +196,11 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
             while (!existsSync(${JSON.stringify(finishSample)})) await setTimeout(5);
           }
           return { rows: [[{ value: 'sample' }]] };
+        },
+        schemaSnapshot: async signal => {
+          if (work().holdSchema) await new Promise((resolve, reject) =>
+            signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
+          return work().schema;
         },
         async packageState(_context, busy) {
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await setTimeout(5);
@@ -220,6 +226,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         },
         prepareLocalPackage: async (args, pair, { signal }) => {
           signal.throwIfAborted();
+          session.metadata.workspacePreparation = { state: {
+            status: 'READY', document_id: 'new-document', workflow_ref: { workflow_id: 'new-workflow' }
+          } };
           return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }] };
         },
       } }`,
@@ -340,12 +349,20 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       await Bun.write(work, JSON.stringify(state))
       expect(await runtime.request("work")).toEqual({ ...state, dispatching: false, busy: null })
     }
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
+    expect(await runtime.request("packageSchema")).toEqual(snapshot)
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
     expect(await runtime.request("call", {
       name: "dock_prepare", arguments: args, packageArtifact, writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
     })).toEqual({
-      result: { content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }] },
+      result: {
+        content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }],
+        _meta: { loginomFields: { package_schema: {
+          source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
+        } } },
+      },
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",
@@ -419,7 +436,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       executionId: "execution",
       portGuid: "port-guid",
     }
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
     const sample = runtime.request("nodeOutput", nodeOutputRequest)
+    expect(await runtime.request("packageSchema")).toBeNull()
     const packageWhileSampling = runtime.request("packageState", undefined, 1000)
       .catch(async (error: unknown) => {
         await Bun.write(snapshotRelease, "")
@@ -440,6 +459,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await nextCall).toMatchObject({ result: { content: [{ type: "text", text: "new turn ran" }] } })
     expect(await packageWhileSampling).toEqual({ staleForSeconds: 2 })
     expect(await sample).toBeNull()
+    expect(await runtime.request("packageSchema")).toEqual(snapshot)
     expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ rows: [[{ value: "sample" }]] })
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
@@ -476,6 +496,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .catch((error: unknown) => error)
     const platform = process.platform === "win32" ? "manual" : "focused"
     try {
+      expect(await runtime.request("packageSchema")).toBeNull()
       expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true, busy: lastBusy })
       expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2 })
       expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
@@ -490,6 +511,24 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await pendingSnapshot).toEqual({ staleForSeconds: null })
     expect(await call).toMatchObject({ message: "LOGINOM_RUNTIME_FAILED" })
     expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: false, busy: lastBusy })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, holdSchema: true }))
+    const reading = runtime.request("packageSchema")
+    expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+    expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
+    expect(await reading).toBeNull()
+    const readingBeforePrepare = runtime.request("packageSchema")
+    expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    const stepArgs = { operation_id: "schema-preemption" }
+    const write = await runtime.request("write-outcome.prepare", { name: "dock_node_apply", arguments: stepArgs })
+    expect(write).toMatchObject({
+      effect: "node", operation: "dock_node_apply",
+      receipt: { operationID: stepArgs.operation_id, fresh: true },
+    })
+    expect(await readingBeforePrepare).toBeNull()
+    expect(await runtime.request("call", { name: "dock_node_apply", arguments: stepArgs })).toMatchObject({
+      result: { content: [] },
+    })
     const stalled = runtime.request("placeWindow", windowBounds, 2500)
     const tool = runtime.request("call", { name: "fixture", arguments: {} }, 2500)
     expect(await Promise.all([stalled, tool])).toEqual([
@@ -509,6 +548,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await runtime.request("showWindow")).toBe(platform)
     expect(await runtime.request("call", { name: "fixture", arguments: { spoofCleanupRefusal: true } })
       .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_RUNTIME_FAILED" })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
     const uncertainSample = runtime.request("nodeOutput", { ...nodeOutputRequest, portGuid: "uncertain-port" })
     for (let attempt = 0; attempt < 2; attempt++) {
       const blocked = await runtime.request("call", { name: "fixture", arguments: { afterSample: true } })
@@ -520,6 +560,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
     expect(await runtime.request("work")).toMatchObject({ unsettledWork: true, dispatching: false })
     expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+    expect(await runtime.request("packageSchema")).toBeNull()
     await Bun.write(lateSampleCleanup, "")
     expect(await runtime.request("write-outcome.prepare", { name: "dock_node_wait", arguments: {} }))
       .toEqual({ effect: "read" })
@@ -587,6 +628,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   try {
     await waitForKnowledge(host)
     const sessionID = Session.ID.make("ses_file_errors")
+    expect(await host.packageSchema(sessionID)).toBeNull()
     const run = await LoginomHost.acquire(sessionID)
     if (!run) throw Error("Adapter unavailable")
     await run.scope(
@@ -601,6 +643,12 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       lockMarker: "unknown",
     })
     await run.call("dock_prepare", {}, "msg_original")
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true,
+      schema: { ...snapshot, name: "Fixture", navigation_path: [] } }))
+    expect(await host.packageSchema("other-conversation")).toBeNull()
+    expect(await host.packageSchema(sessionID)).toMatchObject({
+      source: "window", generation: 1, workflow: { document_id: snapshot.document, workflow_id: snapshot.workflow },
+    })
     await run.tools()
     const manualSessionID = Session.ID.make("ses_manual_edits")
     const messageID = SessionMessage.ID.make("msg_original")
@@ -619,6 +667,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         },
         model: { list: async () => { throw Error("No model access in fixture") } },
         session: { context: async () => [], get: async () => { throw Error("Unexpected session lookup") } },
+        storage: { set: async () => undefined },
       },
       files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
       profiles: directory,

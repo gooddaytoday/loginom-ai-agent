@@ -38,6 +38,7 @@ const state = {
   client: undefined,
   controller: undefined,
   nodeOutput: undefined,
+  schemaRead: undefined,
   session: undefined,
   browser: undefined,
   windowPage: undefined,
@@ -164,6 +165,17 @@ process.on("message", (message) => {
       process.exitCode = 1
     })
 })
+function reserveBrowserCall() {
+  const schemaRead = state.schemaRead
+  if (schemaRead) {
+    state.controller.abort()
+    state.schemaRead = undefined
+  }
+  const controller = new AbortController()
+  state.controller = controller
+  return { controller, schemaRead }
+}
+
 async function handle(message) {
   if (!message || typeof message !== "object" || typeof message.id !== "string" || typeof message.operation !== "string") return
   try {
@@ -445,10 +457,10 @@ async function handle(message) {
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
     if (message.operation === "write-outcome.prepare") {
-      if (state.controller) throw Error("LOGINOM_CALL_BUSY")
-      const controller = new AbortController()
-      state.controller = controller
+      if (state.controller && !state.schemaRead) throw Error("LOGINOM_CALL_BUSY")
+      const { controller, schemaRead } = reserveBrowserCall()
       try {
+        if (schemaRead) await schemaRead
         await yieldNodeOutput()
         controller.signal.throwIfAborted()
         const { writeIntent } = await import("../client/lib/write-outcome.mjs")
@@ -462,6 +474,7 @@ async function handle(message) {
           const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
           intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
         }
+        controller.signal.throwIfAborted()
         send({ id: message.id, result: intent })
       } finally {
         state.controller = undefined
@@ -501,6 +514,25 @@ async function handle(message) {
         controller.signal.removeEventListener("abort", cancel)
         await cancellation.close
         state.controller = undefined
+      }
+      return
+    }
+    if (message.operation === "packageSchema") {
+      if (state.controller || state.nodeOutput || state.bridge.hasUnconfirmedNodeOutputCleanup()) {
+        send({ id: message.id, result: null })
+        return
+      }
+      const controller = new AbortController()
+      state.controller = controller
+      try {
+        state.schemaRead = state.bridge.schemaSnapshot(controller.signal).catch(() => null)
+        const result = await state.schemaRead
+        send({ id: message.id, result: controller.signal.aborted ? null : result })
+      } finally {
+        if (state.controller === controller) {
+          state.controller = undefined
+          state.schemaRead = undefined
+        }
       }
       return
     }
@@ -599,15 +631,15 @@ async function handle(message) {
       }
       return
     }
-    if (message.operation !== "call" || state.controller) throw Error("LOGINOM_REQUEST_INVALID")
+    if (message.operation !== "call" || (state.controller && !state.schemaRead)) throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
-    const controller = new AbortController()
-    state.controller = controller
+    const { controller, schemaRead } = reserveBrowserCall()
     const unsubscribeBusy = message.input.stepProgress === true
       ? state.protectedOperation.subscribe(busy => send({ id: message.id, progress: { busy } }))
       : undefined
     try {
+      if (schemaRead) await schemaRead
       await yieldNodeOutput()
       controller.signal.throwIfAborted()
       // Allow the bounded owned read and cleanup to return before the outer IPC
@@ -618,6 +650,8 @@ async function handle(message) {
       }
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
+      controller.signal.throwIfAborted()
+      const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const result = await withStepProgress({
         name,
@@ -633,6 +667,13 @@ async function handle(message) {
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
       }, controller.signal))
+      const preparation = state.session.metadata.workspacePreparation
+      const prepared = preparation?.state
+      const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before
+        && prepared?.status === "READY" && state.session.metadata.workspaceReady === true ? {
+          source: "window", generation: state.owner.generation,
+          document_id: prepared.document_id, workflow_id: prepared.workflow_ref.workflow_id,
+        } : null
       const outputFiles = result._meta?.loginom && Array.isArray(result._meta.outputFiles)
         ? result._meta.outputFiles : await state.session.artifactStore.outputFiles(result.structuredContent)
       const pkg = state.session.metadata.workspacePreparation?.state?.package_ref
@@ -645,7 +686,10 @@ async function handle(message) {
       send({
         id: message.id,
         result: {
-          result: outputFiles.length ? { ...result, _meta: { ...result._meta, outputFiles } } : result,
+          result: outputFiles.length || schemaRef ? { ...result, _meta: { ...result._meta,
+            ...(outputFiles.length ? { outputFiles } : {}),
+            ...(schemaRef ? { loginomFields: { ...result._meta?.loginomFields, package_schema: schemaRef } } : {}),
+          } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending,
           activeWork: state.bridge.hasActiveWork(),
