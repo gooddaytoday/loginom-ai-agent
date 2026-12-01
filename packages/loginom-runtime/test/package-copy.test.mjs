@@ -462,6 +462,27 @@ test('retry after staged publication takes a fresh checkpoint without an extra v
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
 });
 
+test('an exact retry returns the version published before the reply was lost, even after a manual save', async t => {
+  const {copy, files, native, runtime, server} = await fixture(t);
+  const move = native.MoveFile.bind(native);
+  const exists = native.FileExists;
+  native.MoveFile = (part, target, overwrite) => {
+    const moved = move(part, target, overwrite);
+    native.FileExists = () => { throw Error('transport disconnected after publication'); };
+    return moved;
+  };
+  await assert.rejects(server.execute('save-version'), {code:'state_check_required'});
+  native.MoveFile = move;
+  native.FileExists = exists;
+  assert.equal(files.get(firstVersion), edited);
+  files.set(copy, 'manual save after transport loss');
+  const result = {path:firstVersion, name:'Продажи — v2.lgp'};
+  assert.deepEqual(await runtime().execute('save-version'), result);
+  assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion]);
+  assert.equal(files.get(firstVersion), edited);
+  assert.equal(files.get(copy), 'manual save after transport loss');
+});
+
 test('discard completes when cancelled during the authorized dirty close', async t => {
   const {files, storage, server, copy, events} = await fixture(t);
   const controller = new AbortController();

@@ -143,9 +143,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     try { await unlocked(path); }
     catch { throw uncertain(); }
   }
-  async function transaction(state, action, {before, after, next, backupOnly, nativeSave, closesDraft}, run, signal) {
+  async function transaction(state, action, {before, after, next, backupOnly, nativeSave, closesDraft, input, result}, run, signal) {
     abortBeforeDispatch(signal);
-    const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave, closesDraft};
+    const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave, closesDraft,
+      input, result};
     await persist({...state, pending});
     try {
       await event(pending, 'package_copy_admitted');
@@ -171,9 +172,15 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       throw error instanceof PackageCopyError && error.code !== 'state_check_required' ? error : notApplied();
     }
   }
-  async function run(action, input, signal) {
+  async function run(action, input = {}, signal) {
     abortBeforeDispatch(signal);
-    const state = await reconcile(await read(), {action, input}, signal);
+    const journal = await read();
+    const state = await reconcile(journal, {action, input}, signal);
+    // An exact retry of a write that reconciliation proved applied returns that write's own result,
+    // even if the draft changed since.
+    const settled = journal.pending;
+    if (settled?.result && state === settled.next && settled.action === action
+        && JSON.stringify(settled.input) === JSON.stringify(input)) return settled.result;
     const copy = state.copy;
     if (action === 'discard' && copy?.discarded) return {};
     abortBeforeDispatch(signal);
@@ -199,6 +206,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         next:{...state, copy:{original, path}, versions:copy?.version && state.versions[copy.version]
           ? {...state.versions, [copy.version]:{...state.versions[copy.version], original:copy.original}}
           : state.versions},
+        input, result:{originalPath:original, path},
       }, () => storage.copy(original, path, hash, part, signal), signal);
       return {originalPath:original, path};
     }
@@ -214,7 +222,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       next.versions[path].undone = true;
       if (copy?.version === path) delete next.copy.version;
       await transaction(state, action, {
-        before:snapshot([path, hash], [part, null]), after:snapshot([path, null], [part, null]), next,
+        before:snapshot([path, hash], [part, null]), after:snapshot([path, null], [part, null]), next, input, result:{},
       }, () => storage.remove(path, hash, part), signal);
       return {};
     }
@@ -226,7 +234,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       if (backup.restored) return {path};
       const next = structuredClone(state);
       next.backups[backupPath].restored = true;
-      await replace({path, source:backupPath, sourceHash:backup.hash, previous:backup.replacementHash, backupPath, next, restore:true});
+      await replace({path, source:backupPath, sourceHash:backup.hash, previous:backup.replacementHash, backupPath, next, restore:true,
+        result:{path}});
       return {path};
     }
     if (!copy) throw missing();
@@ -239,7 +248,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await transaction(state, action, {
         before:snapshot(...files.flatMap(({path, hash, part}) => [[path, hash], [part, null]])),
         after:snapshot(...files.flatMap(({path, part}) => [[path, null], [part, null]])),
-        next:{...state, copy:{...copy, discarded:true}}, closesDraft:!!open,
+        next:{...state, copy:{...copy, discarded:true}}, closesDraft:!!open, input, result:{},
       }, async () => {
         if (open) await closeDraft(copy.path);
         for (const {path, hash, part} of files) {
@@ -263,6 +272,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await transaction(state, action, {
         before:snapshot([copy.path, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
         next:{...state, versions:{...state.versions, [path]:{hash, original:copy.original}}, copy:{...copy, version:path}},
+        input, result:{path, name:posix.basename(path)},
       }, () => storage.copy(copy.path, path, hash, part, signal), signal);
       return {path, name:posix.basename(path)};
     }
@@ -305,10 +315,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       preparedBackups:{...state.preparedBackups},
     };
     delete next.preparedBackups[path];
-    await replace({path, source, sourceHash, previous, backupPath, next, reuseBackup});
+    await replace({path, source, sourceHash, previous, backupPath, next, reuseBackup, result:output});
     return output;
 
-    async function replace({path, source, sourceHash, previous, backupPath, next, restore = false, reuseBackup = false}) {
+    async function replace({path, source, sourceHash, previous, backupPath, next, restore = false, reuseBackup = false, result}) {
       await exact(path, previous);
       await exact(source, sourceHash);
       abortBeforeDispatch(signal);
@@ -325,7 +335,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const backupOnly = needsBackup ? {...before, [backupPath]:previous} : undefined;
       const after = snapshot([path, sourceHash], [sidecar(path), previous], [backupPath, restore ? sourceHash : previous]);
       if (needsBackup) after[backupPart] = null;
-      await transaction(state, action, {before, after, next, backupOnly, nativeSave:{path, backupPath, restore}}, async id => {
+      await transaction(state, action, {before, after, next, backupOnly, nativeSave:{path, backupPath, restore}, input, result}, async id => {
         if (needsBackup) await storage.copy(path, backupPath, previous, backupPart, signal);
         if (!restore) await exact(backupPath, previous);
         try { return await executeSave(id); }
