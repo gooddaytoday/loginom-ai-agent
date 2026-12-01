@@ -304,7 +304,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await expect(succeeded).toHaveCount(1)
 })
 
-test("Loginom: retry waits for a live connection even when Host status is ready", async ({ page }) => {
+test("Loginom: retry waits for a live connection even when Host status is ready", async ({ page }, testInfo) => {
   let reachable = false
   let probes = 0
   const prompts: string[] = []
@@ -338,6 +338,7 @@ test("Loginom: retry waits for a live connection even when Host status is ready"
 
   await expect(page.getByText("Loginom пока не готов.", { exact: true })).toBeVisible()
   await expect(retry).toBeDisabled()
+  await page.screenshot({ path: testInfo.outputPath("loginom-disconnected-390.png") })
 
   const checkedBefore = probes
   await check.click()
@@ -349,6 +350,15 @@ test("Loginom: retry waits for a live connection even when Host status is ready"
   reachable = true
   await check.click()
   await expect(page.getByText("Loginom отвечает.", { exact: true })).toBeVisible()
+  await expect(retry).toBeEnabled()
+  reachable = false
+  await retry.click()
+  await expect(page.getByText("Loginom пока не готов.", { exact: true })).toBeVisible()
+  await expect(retry).toBeDisabled()
+  expect(prompts).toEqual([])
+
+  reachable = true
+  await check.click()
   await expect(retry).toBeEnabled()
   const beforeRetry = probes
   await retry.click()
