@@ -437,6 +437,8 @@ export interface SettingsPage {
       readonly directory: string
       /** The originating conversation, if Settings opened from one. */
       readonly sessionID?: string
+      /** The originating composer's model selection, including a change before submission. */
+      readonly model?: { readonly providerID: string; readonly modelID: string }
     }
   }): JSX.Element
 }

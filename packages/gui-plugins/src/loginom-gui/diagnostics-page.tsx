@@ -1,8 +1,8 @@
-import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
+import { DiagnosticsRpc, type DiagnosticsInput } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { createKeyed, usePlugin, type SettingsPage } from "@opencode/plugin/gui"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { Session } from "@opencode/schema/session"
-import { Schema } from "effect"
+import { Schema, type Types } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js"
 import { reportName, ReportSave } from "./contract"
 import { initial, transition, view } from "./diagnostics-machine"
@@ -19,15 +19,14 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
   const target = createMemo(() => {
     const server = service()
     const workspace = props.workspace
-    const sessionID = workspace?.sessionID
 
     if (!server) return undefined
 
-    const session = workspace && workspace.server === server.id && Schema.is(Session.ID)(sessionID)
-      ? { sessionID, directory: workspace.directory }
-      : undefined
+    const origin = workspace?.server === server.id ? workspace : undefined
+    const sessionID = Schema.is(Session.ID)(origin?.sessionID) ? origin.sessionID : undefined
+    const model = origin?.model
 
-    return { server, client: server.client, session }
+    return { server, client: server.client, directory: sessionID || model ? origin?.directory : undefined, sessionID, model }
   })
 
   const saveAvailable = () => !ctx.desktop || nativeSave().status === "active"
@@ -58,9 +57,12 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
     const signal = AbortSignal.any([ctx.signal, request.signal])
     const selected = untrack(target)
     const server = selected?.server
-    const session = selected?.session
     const rpc = selected?.client.rpc(DiagnosticsRpc)
-    const input = session ? { sessionID: session.sessionID } : {}
+    const input: Types.Mutable<DiagnosticsInput> = {}
+
+    if (selected?.sessionID) input.sessionID = selected.sessionID
+
+    if (selected?.model) input.model = selected.model
 
     const timeout = AbortSignal.any([
       signal,
@@ -69,7 +71,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
 
     if (effect.type === "status") {
       void Promise.try(async () => {
-        const directory = session?.directory ?? (await profileDirectory(server, timeout))
+        const directory = selected?.directory ?? (await profileDirectory(server, timeout))
 
         return directory ? rpc?.status({ ...input, check: effect.check }, { location: { directory }, signal: timeout }) : undefined
       })
@@ -83,7 +85,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
     }
 
     void Promise.try(async () => {
-      const directory = session?.directory ?? (await profileDirectory(server, timeout))
+      const directory = selected?.directory ?? (await profileDirectory(server, timeout))
       const content = directory && (await rpc?.report(input, { location: { directory }, signal: timeout }))
       signal.throwIfAborted()
 

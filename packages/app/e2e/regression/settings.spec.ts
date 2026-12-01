@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
+import { Schema } from "effect"
 import type {
   ConfigEntry,
   OpenCodeEvent,
@@ -8,7 +9,7 @@ import type {
   SessionMessageInfo,
   WorktreeDirectory,
 } from "@opencode/client/promise"
-import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session, sessionHref } from "../utils/app"
+import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, provider, seed, session, sessionHref } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
@@ -114,30 +115,42 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
 })
 
-test("diagnostics keeps the source conversation for status and download and explains the policy error", async ({ page }, testInfo) => {
+test("diagnostics keeps the unsent composer model for status and download and explains the policy error", async ({ page }, testInfo) => {
   const sessionID = "ses_diagnostics_model"
-  const model = "test/review-selected"
+  const saved = { providerID: "opencode", modelID: "review-a" }
+  const selected = { providerID: "opencode", modelID: "review-b" }
+  const model = "opencode/review-b"
   const policyFile = "/fixture/policy.json"
   const address = "https://loginom.example.test"
-  const calls: { method: string; directory?: string; body: unknown }[] = []
+  const calls: { method: string; directory: string | null; body: unknown }[] = []
   const report = { network: "device", policy: "invalid", loginom: address, model }
+  const sent: unknown[] = []
+
+  const withModel = Schema.is(
+    Schema.Struct({ input: Schema.Struct({ model: Schema.Struct({ providerID: Schema.String, modelID: Schema.String }) }) }),
+  )
+
   await page.setViewportSize({ width: 1440, height: 900 })
   await openSession(page, {
     name: "Диагностика разговора",
     directory,
-    sessions: [{ id: sessionID, title: "Проверяемый разговор", model: { providerID: "test", id: "review-selected" } }],
+    sessions: [{ id: sessionID, title: "Проверяемый разговор", model: { providerID: saved.providerID, id: saved.modelID } }],
+    provider: provider({ id: "review-a", name: "Review A" }, { id: "review-b", name: "Review B" }),
     seed: { locale: "ru" },
+    onPrompt: ({ body }) => void sent.push(body),
     onRpc: ({ rpcID, method, body, directory }) => {
       if (rpcID !== "loginom.diagnostics") return
       calls.push({ method, directory, body })
+      const choice = withModel(body) ? body.input.model : saved
+      const id = `${choice.providerID}/${choice.modelID}`
 
-      if (method === "report") return { output: JSON.stringify(report) }
+      if (method === "report") return { output: JSON.stringify({ ...report, model: id }) }
 
       return {
         output: {
           loginom: "ready",
           address,
-          model: { id: model, available: true },
+          model: { id, available: true },
           help: true,
           catalog: { bundled: true, source: "notConnected" },
           policy: { state: "invalid", issue: calls.length > 1 ? "channel" : "syntax" },
@@ -147,6 +160,12 @@ test("diagnostics keeps the source conversation for status and download and expl
       }
     },
   })
+
+  const composer = page.locator('[data-action="composer-model"]')
+  await expect(composer).toHaveText("Review A")
+  await composer.click()
+  await page.getByRole("dialog").getByRole("button", { name: /Review B/ }).click()
+  await expect(composer).toHaveText("Review B")
 
   await page.keyboard.press("Control+,")
   const screen = page.getByTestId("settings-screen")
@@ -161,10 +180,11 @@ test("diagnostics keeps the source conversation for status and download and expl
   const downloaded = page.waitForEvent("download")
   await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()
   expect(JSON.parse(await readFile(await (await downloaded).path(), "utf8"))).toEqual(report)
+  expect(sent).toEqual([])
   expect(calls).toEqual([
-    { method: "status", directory, body: { input: { sessionID, check: false } } },
-    { method: "status", directory, body: { input: { sessionID, check: true } } },
-    { method: "report", directory, body: { input: { sessionID } } },
+    { method: "status", directory, body: { input: { sessionID, model: selected, check: false } } },
+    { method: "status", directory, body: { input: { sessionID, model: selected, check: true } } },
+    { method: "report", directory, body: { input: { sessionID, model: selected } } },
   ])
 
   await page.screenshot({ path: testInfo.outputPath("diagnostics-session-desktop.png") })

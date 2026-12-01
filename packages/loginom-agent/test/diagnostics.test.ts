@@ -17,6 +17,9 @@ import { temporaryData } from "./fixture/temporary-data"
 
 const models = {
   transform: async () => ({ dispose: async () => {} }),
+  default: async () => {
+    throw new Error("No fixture default model")
+  },
   list: async () => {
     throw new Error("No fixture model")
   },

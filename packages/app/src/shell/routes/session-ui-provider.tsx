@@ -1,10 +1,10 @@
 import { DataProvider, type TurnDiffInput, type ToolRenderers } from "@opencode/session-ui/context"
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
-import { useNavigate, useParams } from "@solidjs/router"
+import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
 import { useSessionConfig } from "@/session/config"
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type ParentProps } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack, useContext, type ParentProps } from "solid-js"
 import { useProviders } from "@/providers/catalog/providers"
-import { LocalProvider } from "@/providers/models/selection"
+import { LocalProvider, useLocal } from "@/providers/models/selection"
 import type { ServerConnection } from "@/runtime/server/registry"
 import { sessionHref } from "@/shell/routes/session"
 import { useData } from "@/runtime/server/current"
@@ -18,6 +18,7 @@ import { SessionExportProvider } from "@/session/commands/export-session"
 import { createTurnDiffCache } from "@/session/timeline/turn-diffs"
 import { SessionReferenceMenu, type SessionReferenceMenuTarget } from "@/session/session-reference-menu"
 import { useSettings } from "@/settings/model"
+import { SettingsSurfaceContext } from "@/settings/surface"
 import {
   INITIAL_SESSION_UI_NAVIGATE_STATE,
   transitionSessionUINavigate,
@@ -258,6 +259,7 @@ export function SessionUIProvider(
 
   return (
     <LocalProvider>
+      <ComposerSettingsSource server={props.server} directory={props.directory} />
       <DataProvider
         data={sessionUIData()}
         directory={directory()}
@@ -292,4 +294,25 @@ export function SessionUIProvider(
       </DataProvider>
     </LocalProvider>
   )
+}
+
+function ComposerSettingsSource(props: { server: ServerConnection.Key; directory: string }) {
+  const settings = useContext(SettingsSurfaceContext)
+  const local = useLocal()
+  const params = useParams()
+  const [search] = useSearchParams<{ draftId?: string }>()
+
+  if (!settings) return null
+  onCleanup(settings.registerSourceModel((route) => {
+    const matches = route.type === "session"
+      ? route.server === props.server && route.sessionId === params.id
+      : route.type === "draft" && route.draftID === search.draftId
+
+    if (!matches) return
+    const model = local.model.key()
+
+    if (model) return { directory: props.directory, model: { providerID: model.providerID, modelID: model.modelID } }
+  }))
+
+  return null
 }

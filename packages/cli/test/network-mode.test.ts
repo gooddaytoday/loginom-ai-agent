@@ -41,6 +41,38 @@ describe("network mode in the global config", () => {
 })
 
 describe("product defaults of the server", () => {
+  test("diagnostics and the report use the effective default when no model is configured", async () => {
+    const root = await temporary("cli-network-fallback-diagnostics-")
+    const project = path.join(root, "project")
+    await fs.mkdir(project)
+    const service = scriptedModel([{ text: "Fixture answer" }])
+    const provider = stub(service.url).stub
+    await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), JSON.stringify({
+      network: "device",
+      providers: { test: { ...provider, models: { "only-model": { name: "Fixture model" } } } },
+    }))
+
+    try {
+      const { value, requests } = await serve(root, async (call) => {
+        await active(call, project)
+        const query = `location[directory]=${encodeURIComponent(project)}`
+        const sessionID = (await call("POST", "/api/session", { location: { directory: project } })).data.id
+        await call("POST", `/api/session/${sessionID}/prompt`, { text: "Reply with the fixture answer." })
+        await call("POST", `/api/experimental/session/${sessionID}/wait`, {})
+        const status = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, check: true } })
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+        return { status: status.output, report: JSON.parse(report.output) }
+      })
+
+      expect(requests).toEqual([])
+      expect(service.requests).toEqual(expect.arrayContaining([expect.objectContaining({ model: "only-model" })]))
+      expect(value.status).toMatchObject({ model: { id: "test/only-model", available: true } })
+      expect(value.report).toMatchObject({ model: "test/only-model" })
+    } finally {
+      await service.server.stop(true)
+    }
+  }, 60_000)
+
   test("diagnostics and the report use the model selected for the supplied session", async () => {
     const root = await temporary("cli-network-session-diagnostics-")
     const project = path.join(root, "project")
@@ -69,16 +101,28 @@ describe("product defaults of the server", () => {
         const selected = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, check: true } })
         const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: { sessionID } })
         const profile = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
+        const model = { providerID: "test", modelID: "review-preview" }
+        const preview = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, model, check: true } })
+        const previewReport = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: { sessionID, model } })
         await active(call, otherProject)
         const otherQuery = `location[directory]=${encodeURIComponent(otherProject)}`
-        const unrelated = await call("POST", `/api/rpc/loginom.diagnostics/report?${otherQuery}`, { input: { sessionID } })
-        return { selected: selected.output, report: JSON.parse(report.output), profile: profile.output, unrelated: JSON.parse(unrelated.output) }
+        const unrelated = await call("POST", `/api/rpc/loginom.diagnostics/report?${otherQuery}`, { input: { sessionID, model } })
+        return {
+          selected: selected.output,
+          report: JSON.parse(report.output),
+          profile: profile.output,
+          preview: preview.output,
+          previewReport: JSON.parse(previewReport.output),
+          unrelated: JSON.parse(unrelated.output),
+        }
       })
       expect(requests).toEqual([])
       expect(service.requests).toEqual(expect.arrayContaining([expect.objectContaining({ model: "review-selected" })]))
       expect(value.selected).toMatchObject({ model: { id: "test/review-selected", available: true } })
       expect(value.report).toMatchObject({ model: "test/review-selected" })
       expect(value.profile).toMatchObject({ model: { id: "test/review-default", available: true } })
+      expect(value.preview).toMatchObject({ model: { id: "test/review-preview", available: false } })
+      expect(value.previewReport).toMatchObject({ model: "test/review-preview" })
       expect(value.unrelated).toMatchObject({ model: null })
     } finally {
       await service.server.stop(true)
@@ -104,10 +148,13 @@ describe("product defaults of the server", () => {
       const status = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
       expect(status.output).toMatchObject({ model: { id: model, available: true } })
       const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
-      return JSON.parse(report.output)
+      const preview = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, {
+        input: { model: { providerID: "test", modelID: encodeURIComponent(key + "/") } },
+      })
+      return { report: JSON.parse(report.output), preview: JSON.parse(preview.output) }
     })
     expect(result.requests).toEqual([])
-    expect(result.value).toMatchObject({ model: "[redacted]" })
+    expect(result.value).toMatchObject({ report: { model: "[redacted]" }, preview: { model: "[redacted]" } })
   }, 60_000)
 
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {

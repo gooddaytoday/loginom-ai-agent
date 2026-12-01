@@ -173,6 +173,7 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
     },
     show(input, caller): typeof WindowFeedback.Type | Promise<typeof WindowFeedback.Type> {
       const { sessionID, location, identity } = input
+
       if (input.fromSessionID !== undefined && !identity) return { focus: "no-window" }
       const request = { sessionID, location, identity }
       const endpoint = ctx.serverEndpoints.get("sidecar")

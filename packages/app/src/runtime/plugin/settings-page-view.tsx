@@ -22,6 +22,7 @@ export function PluginSettingsPages(props: { server?: string; directory?: string
                 get workspace() {
                   const { server, directory } = props
                   const source = surface.route()
+                  const selection = surface.sourceModel()
 
                   if (!server || !directory) return undefined
 
@@ -29,6 +30,7 @@ export function PluginSettingsPages(props: { server?: string; directory?: string
                     server,
                     directory,
                     sessionID: source.type === "session" && source.server === server ? source.sessionId : undefined,
+                    model: server === surface.sourceServer() && selection?.directory === directory ? selection.model : undefined,
                   }
                 },
               })
