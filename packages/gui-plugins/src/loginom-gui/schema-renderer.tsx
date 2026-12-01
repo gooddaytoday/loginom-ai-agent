@@ -6,6 +6,9 @@ import { decodePackageChanges, packageChangesTool, type ChangesWithSchema } from
 import { PackageSchema, readFinding, type Finding } from "./schema-contract"
 import { transition, type Event, type Request, type State } from "./schema-machine"
 import type definition from "./index"
+import { Step } from "./step-renderer"
+import { decodeFacts } from "./step-phrase"
+import { Option } from "effect"
 import styles from "./schema.css?inline"
 
 const pageID = "package-schema"
@@ -160,6 +163,7 @@ export const registerSchema: Plugin.Setup<typeof definition> = (ctx) => {
     get title() {
       return ctx.t("changes.title")
     },
+    matches: (status, metadata) => status === "completed" && !!decodePackageChanges(metadata),
     render(props) {
       const changes = createMemo(() =>
         props.status === "completed" ? decodePackageChanges(props.metadata) : undefined,
@@ -174,17 +178,25 @@ export const registerSchema: Plugin.Setup<typeof definition> = (ctx) => {
       })
 
       return (
-        <Show when={target()} keyed>
-          {(request) => (
-            <Show when={changes()?.edits.length || changes()?.schemas ? changes() : undefined} keyed>
-              {(value) => (
-                <Suspense>
-                  <Card changes={value} target={request} openSchema={openChanges} />
-                </Suspense>
-              )}
-            </Show>
-          )}
-        </Show>
+        <>
+          <Show when={Option.isSome(decodeFacts(props.metadata.loginom))}>
+            <Step {...props} title={ctx.t("step.label")} />
+          </Show>
+          <Show when={target()} keyed>
+            {(request) => (
+              <Show
+                when={changes()?.edits.length || changes()?.schemas || changes()?.summary ? changes() : undefined}
+                keyed
+              >
+                {(value) => (
+                  <Suspense>
+                    <Card changes={value} target={request} openSchema={openChanges} />
+                  </Suspense>
+                )}
+              </Show>
+            )}
+          </Show>
+        </>
       )
     },
   })

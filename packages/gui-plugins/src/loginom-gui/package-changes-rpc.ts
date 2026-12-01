@@ -1,7 +1,13 @@
 import { Option, Schema } from "effect"
 
 const target = { sessionID: Schema.NonEmptyString }
-const saved = Schema.Struct({ path: Schema.NonEmptyString, name: Schema.NonEmptyString })
+const revision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const reviewed = { ...target, revision }
+const saved = Schema.Struct({
+  path: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  fingerprint: Schema.optionalKey(revision),
+})
 const replaced = Schema.Struct({ path: Schema.NonEmptyString, backupPath: Schema.NonEmptyString })
 const restored = Schema.Struct({ path: Schema.NonEmptyString })
 const empty = Schema.Struct({})
@@ -11,17 +17,25 @@ const json = (schema: Schema.Constraint) =>
 export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
-    "save-version": { input: json(Schema.Struct(target)), output: json(saved) },
+    "save-version": { input: json(Schema.Struct(reviewed)), output: json(saved) },
+    open: { input: json(Schema.Struct({ ...target, path: saved.fields.path })), output: json(restored) },
     "undo-save": { input: json(Schema.Struct({ ...target, path: saved.fields.path })), output: json(empty) },
     "replace-original": {
-      input: json(Schema.Struct({ ...target, confirmed: Schema.Literal(true) })),
+      input: json(
+        Schema.Struct({
+          ...target,
+          sourcePath: saved.fields.path,
+          fingerprint: revision,
+          confirmed: Schema.Literal(true),
+        }),
+      ),
       output: json(replaced),
     },
     "restore-previous": {
       input: json(Schema.Struct({ ...target, backupPath: replaced.fields.backupPath })),
       output: json(restored),
     },
-    discard: { input: json(Schema.Struct(target)), output: json(empty) },
+    discard: { input: json(Schema.Struct(reviewed)), output: json(empty) },
   },
   events: {},
 }
@@ -42,6 +56,8 @@ export function rpcFailure(value: unknown) {
       return "exists"
     case "access_denied":
       return "forbidden"
+    case "copy_changed":
+      return "stale"
     case "copy_missing":
       return "noCopy"
     default:

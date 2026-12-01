@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
-import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { extractPackage } from "../src/package-docs/extract"
 import { savedPackageSchema, windowPackageSchema } from "../src/package-schema"
+import { savedPackageWithNodes } from "./fixture/text-import-package"
 
 const evals = join(import.meta.dir, "../../../evals")
 async function saved(path: string) {
@@ -40,34 +40,60 @@ test("saved schema reports text-import settings without attributing them to othe
   expect(nodes.find((node) => node.type === "TBGExportTextFile")).not.toHaveProperty("text_import")
 })
 
+async function savedWithTextImports(nodes: string) {
+  return savedPackageSchema("import.lgp", await savedPackageWithNodes(nodes))
+}
+
 test("saved schema keeps the file URL and explicit separator without inferring missing settings", async () => {
   const url = "https://example.invalid/" + "a".repeat(500)
-  const zip = new ZipWriter(new Uint8ArrayWriter())
-  await zip.add("PackageInfo.xml", new TextReader('<PackageInfo Name="Fixture"/>'), { useWebWorkers: false })
-  await zip.add(
-    "Unit_0/Unit.xml",
-    new TextReader(`
-    <Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-      <WorkFlow><Nodes>
-        <Item Name="With source">
-          <Component><Engine xsi:type="TBGImportTextFile" FileName="${url}" DelimiterChar="&#9;"/></Component>
-        </Item>
-        <Item Name="With separator">
-          <Component><Engine xsi:type="TBGImportTextFile" DelimiterChar=""/></Component>
-        </Item>
-        <Item Name="Unconfigured">
-          <Component><Engine xsi:type="TBGImportTextFile"/></Component>
-        </Item>
-      </Nodes></WorkFlow>
-    </Unit>
-  `),
-    { useWebWorkers: false },
-  )
-  const schema = await savedPackageSchema("import.lgp", await zip.close())
+  const schema = await savedWithTextImports(`
+    <Item Name="With source">
+      <Component><Engine xsi:type="TBGImportTextFile" FileName="${url}" DelimiterChar="&#9;"/></Component>
+    </Item>
+    <Item Name="With separator">
+      <Component><Engine xsi:type="TBGImportTextFile" DelimiterChar=""/></Component>
+    </Item>
+    <Item Name="Unconfigured">
+      <Component><Engine xsi:type="TBGImportTextFile"/></Component>
+    </Item>
+  `)
   const nodes = schema.workflows[0].nodes
   expect(nodes[0].text_import).toEqual({ file_or_url: url, column_separator: "\t" })
   expect(nodes[1].text_import).toEqual({ column_separator: "" })
   expect(nodes[2]).not.toHaveProperty("text_import")
+})
+
+test("saved schema omits URL secrets and discards the ambiguous tail after a query or fragment", async () => {
+  const local = "data/Вход #1/*.csv"
+  const sources = [
+    [
+      local,
+      "https://fixture-sensitive-user:fixture-sensitive-password@example.invalid/orders.csv?token=part|fixture-sensitive-query#fixture-sensitive-fragment",
+    ].join("|"),
+    "HTTP://example.invalid/clients.tsv#part|fixture-sensitive-fragment",
+    "https://fixture-sensitive-user|fixture-sensitive-password@example.invalid/customers.csv",
+    "https://[invalid]/malformed.csv?token=fixture-sensitive-malformed",
+    ["https://example.invalid/public.csv", local].join("|"),
+  ]
+  const schema = await savedWithTextImports(
+    sources
+      .map(
+        (source, index) => `
+    <Item Name="Import ${index}">
+      <Component><Engine xsi:type="TBGImportTextFile" FileName="${source}" DelimiterChar="&#9;"/></Component>
+    </Item>
+  `,
+      )
+      .join(""),
+  )
+  expect(JSON.stringify(schema)).not.toContain("fixture-sensitive")
+  expect(schema.workflows[0].nodes.map((node) => node.text_import)).toEqual([
+    { file_or_url: `${local}|https://example.invalid/orders.csv`, column_separator: "\t" },
+    { file_or_url: "http://example.invalid/clients.tsv", column_separator: "\t" },
+    { file_or_url: "[URL omitted]", column_separator: "\t" },
+    { file_or_url: "[URL omitted]", column_separator: "\t" },
+    { file_or_url: `https://example.invalid/public.csv|${local}`, column_separator: "\t" },
+  ])
 })
 
 test("saved schema reports grouping keys and measures and keeps the nested workflow keys", async () => {

@@ -47,26 +47,18 @@ const workflow: Schema.Codec<Workflow> = Schema.Struct({
   submodels: Schema.Array(Schema.suspend((): Schema.Codec<Workflow> => workflow)),
 })
 
-const saved = Schema.Struct({
-  source: Schema.Literal("saved"),
-  complete: Schema.Literal(true),
-  scope: Schema.Literal("package"),
-  workflows: Schema.Array(workflow),
-})
-
-const packagePath = { packagePath: Schema.NonEmptyString }
-const capturedSchema = Schema.Struct({ ...SchemaPair.fields.before.fields, ...packagePath })
-const capturedFacts = Schema.Struct({ ...saved.fields, ...packagePath })
+const capturedSchema = Schema.Struct({ ...SchemaPair.fields.before.fields, packagePath: Schema.NonEmptyString })
+const changedNodes = Schema.Struct({ nodes: Schema.Array(node), links: Schema.Array(link) })
 
 export const packageChangeSchemas = Schema.UndefinedOr(
   Schema.Union([
     Schema.Struct({ before: capturedSchema, after: capturedSchema }),
-    Schema.Struct({ before: capturedFacts, after: capturedFacts }),
+    Schema.Struct({ scope: Schema.Literal("changed_nodes"), before: changedNodes, after: changedNodes }),
   ]),
 ).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined))))
 
 export function diagramSchemas(schemas: typeof packageChangeSchemas.Type): SchemaPair | undefined {
-  if (schemas && "package" in schemas.before && "package" in schemas.after) {
+  if (schemas && !("scope" in schemas)) {
     return { before: schemas.before, after: schemas.after }
   }
 }
@@ -230,7 +222,15 @@ function snapshot(workflows: readonly Workflow[], t: TranslateFacts) {
 }
 
 export function snapshotFacts(pair: typeof packageChangeSchemas.Type, t: TranslateFacts) {
-  if (pair) return { before: snapshot(pair.before.workflows, t), after: snapshot(pair.after.workflows, t) }
+  if (!pair) return
+
+  if ("scope" in pair)
+    return {
+      before: snapshot([{ ...pair.before, submodels: [] }], t),
+      after: snapshot([{ ...pair.after, submodels: [] }], t),
+    }
+
+  return { before: snapshot(pair.before.workflows, t), after: snapshot(pair.after.workflows, t) }
 }
 
 export function compareFacts(before?: Facts, after?: Facts): FactRow[] {

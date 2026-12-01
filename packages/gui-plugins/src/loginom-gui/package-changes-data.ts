@@ -11,7 +11,7 @@ import {
   type TranslateFacts,
 } from "./package-changes-facts"
 
-export const packageChangesTool = "loginom_package_changes"
+export const packageChangesTool = "loginom_dock_action_run"
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 
@@ -39,6 +39,7 @@ const edit = Schema.Union([
     from: position,
     to: position,
   }),
+  Schema.Struct({ kind: Schema.Literal("node_configured"), guid: node.fields.guid, label: Schema.String }),
   Schema.Struct({
     kind: Schema.Literals(["link_added", "link_removed"]),
     link,
@@ -68,26 +69,37 @@ const packagePath = Schema.String.check(
 const AgentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
 
 const metadata = Schema.Struct({
-  loginom: Schema.Struct({
-    v: Schema.optionalKey(Schema.Unknown),
-    agentCopy: Schema.optionalKey(Schema.Unknown),
-    packageChanges: Schema.Struct({
-      v: Schema.Literal(1),
-      sessionID: Schema.NonEmptyString,
-      turnID: Schema.NonEmptyString,
-      packageName: Schema.NonEmptyString,
-      copyPath: Schema.NonEmptyString,
-      copyUrl: Schema.optionalKey(Schema.String),
-      originalUrl: Schema.optionalKey(Schema.String),
-      schemaUrl: Schema.optionalKey(Schema.String),
-      edits: Schema.Array(edit).check(Schema.isMaxLength(1600)),
-      schemas: Schema.optionalKey(packageChangeSchemas),
-      comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
+  loginom: Schema.optionalKey(
+    Schema.Struct({
+      v: Schema.optionalKey(Schema.Unknown),
+      agentCopy: Schema.optionalKey(Schema.Unknown),
     }),
+  ),
+  loginomPackageChanges: Schema.Struct({
+    v: Schema.Literal(1),
+    sessionID: Schema.NonEmptyString,
+    turnID: Schema.NonEmptyString,
+    packageName: Schema.NonEmptyString,
+    originalPath: packagePath,
+    copyPath: packagePath,
+    revision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+    copyUrl: Schema.optionalKey(Schema.String),
+    originalUrl: Schema.optionalKey(Schema.String),
+    schemaUrl: Schema.optionalKey(Schema.String),
+    summary: Schema.optionalKey(
+      Schema.Struct({
+        added: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        changed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        removed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      }),
+    ),
+    edits: Schema.Array(edit).check(Schema.isMaxLength(1600)),
+    schemas: Schema.optionalKey(packageChangeSchemas),
+    comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
   }),
 })
 
-export type PackageChanges = typeof metadata.Type.loginom.packageChanges
+export type PackageChanges = typeof metadata.Type.loginomPackageChanges
 
 export type ChangesWithSchema = PackageChanges & { schemaDiff: SchemaPair }
 
@@ -97,16 +109,19 @@ export function decodePackageChanges(value: unknown): PackageChanges | undefined
   const decoded = Option.getOrUndefined(decodeMetadata(value))
   if (!decoded) return
 
-  const { agentCopy, packageChanges: changes } = decoded.loginom
+  const { loginom, loginomPackageChanges: changes } = decoded
   const { schemas } = changes
 
-  // Capture paths identify the exact saved files read by the producer. Names and GUIDs can be shared by copies.
+  if (changes.originalPath === changes.copyPath) return
+  // Only confirmed Save receipts provide a changed-node projection. A full pair also carries capture paths.
+  if (!schemas || "scope" in schemas) return changes
+
+  const agentCopy = loginom?.agentCopy
   if (
-    schemas &&
-    decoded.loginom.v === 1 &&
+    loginom?.v === 1 &&
     Schema.is(AgentCopy)(agentCopy) &&
-    agentCopy.originalPath !== agentCopy.path &&
     agentCopy.path === changes.copyPath &&
+    agentCopy.originalPath === changes.originalPath &&
     schemas.before.packagePath === agentCopy.originalPath &&
     schemas.after.packagePath === agentCopy.path
   )
@@ -154,6 +169,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
       renamed.rename = entry
       renamed.reasons.push({ kind: "renamed", from: entry.from })
     }
+
+    if (entry.kind === "node_configured") row(entry.guid, entry.label).reasons.push({ kind: "settings" })
 
     if (entry.kind === "node_moved") {
       const moved = row(entry.guid, entry.label)
@@ -206,7 +223,8 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const before = snapshots?.before.get(guid)
 
     if (before && compareFacts(before.settings, after.settings).some((fact) => !fact.same)) {
-      row(guid, after.label).reasons.push({ kind: "settings" })
+      const current = row(guid, after.label)
+      if (!current.reasons.some((reason) => reason.kind === "settings")) current.reasons.push({ kind: "settings" })
     }
   }
 

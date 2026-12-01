@@ -4,7 +4,7 @@ import { Match, Show, Switch } from "solid-js"
 import type definition from "./index"
 import type { Request } from "./schema-machine"
 import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
-import { packageChangesTool, type PackageChanges } from "./package-changes-data"
+import { decodePackageChanges, packageChangesTool, type PackageChanges } from "./package-changes-data"
 import {
   decodeEmpty,
   decodeReplaced,
@@ -22,7 +22,7 @@ export function createPackageChangeActions(
   const ctx = usePlugin<typeof definition>()
 
   const [memory, update] = ctx.storage.memory(
-    `package-changes:${JSON.stringify([target.serverID, target.sessionID, target.directory, card.turnID])}`,
+    `package-changes:${JSON.stringify([target.serverID, target.sessionID, target.directory, card.turnID, card.revision])}`,
     { initial: { state: initial() } },
   )
 
@@ -52,14 +52,22 @@ export function createPackageChangeActions(
   const disabled = () =>
     !available() || state().kind === "working" || failure() === "stale" || failure() === "unconfirmed"
 
-  function openPackage(path: string, url?: string) {
-    const address = webUrl(url) ?? webUrl(path)
-
+  async function openPackage(path: string, url?: string) {
+    const address = webUrl(url)
     if (address) return ctx.system.openExternal(address)
-    const href = `loginom-package:${encodeURIComponent(path)}`
 
-    if (ctx.links.open({ href, session: session() })) return
-    void ctx.dialogs.alert({ title: ctx.t("changes.location"), description: path })
+    const current = session()
+    if (!current) return
+
+    try {
+      decodeRestored(
+        await current.server.client
+          .rpc(packageCopy)
+          .open({ sessionID: current.id, path }, { location: { directory: target.directory } }),
+      )
+    } catch (error) {
+      send({ kind: "failure", failure: rpcFailure(error) })
+    }
   }
 
   async function act(action: Action) {
@@ -98,13 +106,23 @@ export function createPackageChangeActions(
         return
       }
 
+      const latestReview =
+        last?.type === "assistant" && last.time.completed !== undefined
+          ? last.content
+              .flatMap((part) => {
+                if (part.type !== "tool" || part.name !== packageChangesTool || part.state.status !== "completed")
+                  return []
+                const review = decodePackageChanges(part.state.metadata)
+                return review?.sessionID === sessionID && review.turnID === last.id ? [review] : []
+              })
+              .at(-1)
+          : undefined
+
       if (
-        last?.type !== "assistant" ||
-        last.id !== card.turnID ||
-        last.time.completed === undefined ||
-        !last.content.some(
-          (part) => part.type === "tool" && part.name === packageChangesTool && part.state.status === "completed",
-        )
+        latestReview?.turnID !== card.turnID ||
+        latestReview.revision !== card.revision ||
+        latestReview.originalPath !== card.originalPath ||
+        latestReview.copyPath !== card.copyPath
       ) {
         send({ kind: "failure", failure: "stale" })
 
@@ -117,17 +135,35 @@ export function createPackageChangeActions(
       const result = await (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
-            return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID }, options)) }
+            return {
+              kind: "saved",
+              ...decodeSaved(await rpc["save-version"]({ sessionID, revision: card.revision }, options)),
+            }
           case "undo":
             if (working.outcome.kind !== "saved") return working.outcome
             decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
 
             return { kind: "draft" }
-          case "replace":
+          case "replace": {
+            const saved = working.outcome.kind === "saved" ? working.outcome : undefined
+            const fingerprint = saved ? saved.fingerprint : card.revision
+            if (!fingerprint) throw { type: "copy_changed" }
+
             return {
               kind: "replaced",
-              ...decodeReplaced(await rpc["replace-original"]({ sessionID, confirmed: true }, options)),
+              ...decodeReplaced(
+                await rpc["replace-original"](
+                  {
+                    sessionID,
+                    sourcePath: saved?.path ?? card.copyPath,
+                    fingerprint,
+                    confirmed: true,
+                  },
+                  options,
+                ),
+              ),
             }
+          }
           case "restore":
             if (working.outcome.kind !== "replaced") return working.outcome
 
@@ -138,7 +174,7 @@ export function createPackageChangeActions(
               ),
             }
           case "discard":
-            decodeEmpty(await rpc.discard({ sessionID }, options))
+            decodeEmpty(await rpc.discard({ sessionID, revision: card.revision }, options))
 
             return { kind: "discarded" }
         }

@@ -962,22 +962,22 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   return `async (page) => ${implementation}(page, ${JSON.stringify(options)})`;
 }
 
-export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,snapshotOnly=false,snapshotDetails=false}) {
+export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,includeNativeLinks=false,snapshotDetails=false}) {
   const url=new URL(loginomUrl);
-  const options={origin:url.origin,pathname:url.pathname,expectedBuild:build,sessionId,workflowRef,inspectState};
+  const options={origin:url.origin,pathname:url.pathname,expectedBuild:build,sessionId,workflowRef,inspectState,includeNativeLinks,snapshotDetails};
   const icons=Object.values(types).map(({type,icon_class})=>({type,icon_class}));
   return `async page=>{
     const options=${JSON.stringify(options)};
     const capture=${captureWorkspaceStep.toString()},read=${readGraph.toString()};
     const state=await capture(page,options);
-    const snapshotOnly=${snapshotOnly},snapshotDetails=${snapshotDetails};
-    if(state.status==='READY'&&(snapshotOnly||state.refresh_ports||options.inspectState)){
+    if(state.status==='READY'&&(state.refresh_ports||options.inspectState||options.snapshotDetails)){
       const graph=await read(page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
-        types:${JSON.stringify(icons)},origin:options.origin,build:options.expectedBuild,step_rebaseline:!snapshotOnly,
-        read_only:options.inspectState,snapshot_only:snapshotOnly,snapshot_details:snapshotDetails,
-        window_blocker_selector:snapshotOnly?'.x-window,.bg-dialog,.x-message-box,[data-tid$=";WizrdMCF;btnClose"]':undefined});
-      if(snapshotOnly)state.snapshot=graph&&snapshotDetails?{...graph,name:state.package_ref.name,
-        navigation_path:state.workflow_ref.navigation_path.map(crumb=>crumb.label)}:graph;
+        types:${JSON.stringify(icons)},origin:options.origin,build:options.expectedBuild,step_rebaseline:!options.snapshotDetails,
+        read_only:options.inspectState||options.snapshotDetails,include_native_links:options.includeNativeLinks,
+        snapshot_details:options.snapshotDetails,
+        window_blocker_selector:options.snapshotDetails?'.x-window,.bg-dialog,.x-message-box,[data-tid$=";WizrdMCF;btnClose"]':undefined});
+      if(options.snapshotDetails&&graph)state.snapshot={...graph,name:state.package_ref.name,
+        navigation_path:state.workflow_ref.navigation_path.map(crumb=>crumb.label)};
       if(options.inspectState)state.graph=graph;
     }
     return {status:'SUCCEEDED',phase:'observed',action_key:'workspace.step',action_revision:'1',

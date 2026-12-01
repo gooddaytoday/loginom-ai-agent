@@ -18,6 +18,7 @@ import { createEmbeddedRoutes } from "../src/routes"
 import { scriptedHost } from "./fixture/loginom-dock-host"
 import { pluginsLoaded } from "./fixture/routes"
 import { ServiceHost } from "../../loginom-agent/src/host"
+import { savedPackageWithNodes } from "../../loginom-host/test/fixture/text-import-package"
 
 const fixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
 
@@ -117,7 +118,7 @@ test("loginom.package.schema reads the requested source and confines it to the c
       const handler = Context.get(context, HttpRouter.HttpRouter)
         .asHttpEffect()
         .pipe(HttpEffect.toWebHandlerWith(context))
-      const call = (directory: string, source?: "window" | "saved") =>
+      const call = (directory: string, source?: "window" | "saved", sessionID = session.id) =>
         Effect.promise(async () => {
           const response = await handler(
             new Request(
@@ -125,7 +126,7 @@ test("loginom.package.schema reads the requested source and confines it to the c
               {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ input: { sessionID: session.id, source } }),
+                body: JSON.stringify({ input: { sessionID, source } }),
               },
             ),
           )
@@ -159,6 +160,52 @@ test("loginom.package.schema reads the requested source and confines it to the c
           },
         },
       })
+      const sensitive = join(project, "import-sources.lgp")
+      yield* Effect.promise(async () => {
+        await writeFile(
+          sensitive,
+          await savedPackageWithNodes(`
+          <Item Name="Remote">
+            <Component><Engine xsi:type="TBGImportTextFile"
+              FileName="https://fixture-user:fixture-password@example.invalid/orders.csv?download=fixture-query#fixture-fragment"/>
+            </Component>
+          </Item>
+          <Item Name="Local">
+            <Component><Engine xsi:type="TBGImportTextFile" FileName="C:\\Data\\orders.csv"/></Component>
+          </Item>
+        `),
+        )
+      })
+      const importSession = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+        model: model.ref,
+      })
+      yield* sessions.prompt({
+        sessionID: importSession.id,
+        text: "Import schema",
+        files: [{ uri: pathToFileURL(sensitive).href }],
+      })
+      yield* sessions.wait(importSession.id)
+      const imported = yield* call(project, "saved", importSession.id)
+      expect(imported).toMatchObject({
+        status: 200,
+        body: {
+          output: {
+            snapshot: {
+              workflows: [
+                {
+                  nodes: [
+                    { text_import: { file_or_url: "https://example.invalid/orders.csv" } },
+                    { text_import: { file_or_url: "C:\\Data\\orders.csv" } },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      })
+      expect(JSON.stringify(imported.body)).not.toMatch(/fixture-user|fixture-password|fixture-query|fixture-fragment/)
+
       const original = yield* Effect.promise(() => readFile(path))
       yield* Effect.promise(() => writeFile(path, Buffer.concat([original, Buffer.of(0)])))
       expect(yield* call(project, "saved")).toEqual({ status: 200, body: { output: { snapshot: null } } })

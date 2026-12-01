@@ -13,11 +13,11 @@ const caption = (text: string) => {
 }
 
 export function manualEditNotice(value: unknown) {
-  if (!Array.isArray(value) || !value.length) return
+  if (value === undefined) return
   const result = decode(value)
   if (result._tag === "None") return
   const manualEdits = result.value
-  const phrases = manualEdits.slice(0, 3).map((edit) => {
+  const phrases = manualEdits.edits.slice(0, 3).map((edit) => {
     switch (edit.kind) {
       case "node_added":
         return `добавили ${caption(edit.node.label)}`
@@ -33,6 +33,8 @@ export function manualEditNotice(value: unknown) {
         return `удалили связь ${caption(edit.sourceLabel)} → ${caption(edit.targetLabel)}`
     }
   })
-  if (manualEdits.length > phrases.length) phrases.push(`ещё ${manualEdits.length - phrases.length}`)
+  const remaining = manualEdits.omitted + manualEdits.edits.length - phrases.length
+  if (remaining) phrases.push(phrases.length ? `ещё ${remaining}` : `изменений: ${remaining}`)
+  if (!phrases.length) return
   return `Учёл ваши правки в Loginom: ${phrases.join(", ")}.`
 }
