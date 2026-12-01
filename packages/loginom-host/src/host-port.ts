@@ -464,7 +464,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
                 turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${request.action}`,
-                copyRetryKey, paths: [],
+                copyRetryKey, ...await service.copyWriteTarget(lease.generation, run.chat, request),
                 receipt: { owner: randomUUID(), operationID: null, fresh: false },
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })
@@ -824,13 +824,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             } else if (intent.effect !== "read") {
               const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
                 : { turn: input.userMessage, call: data.id }
-              const copyRetryKey = input.name === prepareTool.name && callArgs && typeof callArgs === "object"
+              const editsCopy = input.name === prepareTool.name && callArgs && typeof callArgs === "object"
                 && "copy_for_edit" in callArgs && callArgs.copy_for_edit === true
-                ? createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
-                  "package_path" in callArgs ? callArgs.package_path : null,
-                  "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex") : undefined
+              const packagePath = editsCopy && "package_path" in callArgs ? callArgs.package_path : null
+              const copyTarget = editsCopy ? {
+                copyRetryKey: createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
+                  packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
+                ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
+              } : undefined
               write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server,
-                ...(copyRetryKey && { copyRetryKey }),
+                ...copyTarget,
               })
             }
           } else {
@@ -899,7 +902,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
                 await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
               if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied"
-                || result.writeVerdict === "not_applied" && write.status !== "unknown"))
+                || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
             if (!write && input.name === "dock_node_wait" && step && step.step.outcome !== "check_required" && !result.recoveryPending) {

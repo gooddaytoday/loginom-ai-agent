@@ -27,7 +27,6 @@ export const permissionTable: readonly Entry[] = [
   { action: "edit", resource: "*", kind: "write", effect: permissionDefaults.write },
   { action: "loginom_dock_action_run", resource: "*", kind: "save", effect: permissionDefaults.save },
   { action: "loginom_dock_prepare", resource: "local_package", kind: "save", effect: permissionDefaults.save },
-  { action: "loginom_dock_prepare", resource: "agent_copy", kind: "save", effect: "ask" },
   { action: "dashboard_publish", resource: "*", kind: "save", effect: permissionDefaults.save },
   { action: "dashboard_delete", resource: "*", kind: "save", effect: permissionDefaults.save },
   { action: "loginom_dock_node_apply", resource: "exports.*", kind: "export", effect: permissionDefaults.export },
