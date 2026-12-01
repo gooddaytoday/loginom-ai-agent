@@ -102,6 +102,32 @@ test("a late read of an attached package never replaces the diagram opened after
   await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор" })).toBeVisible()
 })
 
+test("leaving a conversation cancels an attached package read even when the conversation is reopened", async ({ page }) => {
+  await openSession(page, {
+    name: "Packages",
+    sessions: [a, b],
+    seed: { locale: "ru" },
+    onFileWrite: () => {},
+    fileContent: attachedPackage,
+  })
+  await attachPackage(page, "reference.lgp")
+  const held = await holdRoute(page, /\/api\/fs\/read\/reference\.lgp(?:\?|$)/)
+
+  await packageDiagram(page, "reference.lgp").click()
+  const request = await held.arrived
+  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`).click()
+  await expectPath(page, sessionHref(b.id))
+  await expect.poll(() => request.failure()?.errorText).toBe("net::ERR_ABORTED")
+
+  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref(a.id)}"]`).click()
+  await expectPath(page, sessionHref(a.id))
+  held.release()
+  await expect(packageDiagram(page, "reference.lgp")).toBeVisible()
+
+  await packageDiagram(page, "reference.lgp").click()
+  await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
+})
+
 test("a package attached to a new draft on another server opens its diagram from that server", async ({ page }) => {
   const directory = "/remote/packages"
   const reads: string[] = []

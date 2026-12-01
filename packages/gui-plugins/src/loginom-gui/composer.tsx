@@ -11,7 +11,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { getDirectory, getFilename } from "@opencode/util/path"
-import { createSignal, For, Show, type Accessor, type Signal } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
@@ -50,39 +50,30 @@ export function registerComposer(
   }
 
   const catalog = (input: ComposerSlotInput) => input.openPage(ctx.id, "catalog")
+  const router = builtinContext(ctx).router
 
-  // The latest diagram request wins: another «Package diagram» click, another package on the packages page or leaving
-  // this screen drops an attached package's read that is still running.
+  // The latest diagram request wins across both attachment sources.
   let reading: AbortController | undefined
 
   // However it was attached, an .lgp in the draft is a path on the server that runs the draft, a new one included. Its
   // bytes come back through that server's file API, scoped to the file's own folder like an attached image, and the
   // packages page reads them as a file picked on this computer.
-  async function showAttached(input: ComposerSlotInput, file: ComposerSlotInput["files"][number]) {
+  async function showAttached(input: ComposerSlotInput, file: ComposerSlotInput["files"][number], lifetime: AbortSignal) {
     reading?.abort()
     const attempt = new AbortController()
     reading = attempt
-    const router = builtinContext(ctx).router
-    const route = router.path()
-    const selected = packages.selected()
+    const signal = AbortSignal.any([ctx.signal, attempt.signal, lifetime])
 
     const bytes = await ctx.servers
       .get(input.server)
       ?.client.file.read(
         { path: getFilename(file.path), location: { directory: getDirectory(file.path) } },
-        { signal: AbortSignal.any([ctx.signal, attempt.signal, AbortSignal.timeout(30_000)]) },
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) },
       )
       .catch(() => undefined)
 
-    const superseded =
-      attempt.signal.aborted ||
-      ctx.signal.aborted ||
-      router.path() !== route ||
-      packages.selected() !== selected ||
-      !input.files.some((item) => item.id === file.id)
-
-    if (superseded) return
-    reading = undefined
+    if (reading === attempt) reading = undefined
+    if (signal.aborted) return
 
     if (!bytes) {
       ctx.toast.show({ variant: "error", title: ctx.t("failed") })
@@ -263,17 +254,28 @@ export function registerComposer(
             )}
           </Show>
           <For each={input.files.filter((file) => file.mime === packageFile.mime)}>
-            {(file) => (
-              <PackageCard
-                input={input}
-                name={file.filename}
-                source="file"
-                actions={packages.actions().filter((action) => action.acceptsFile)}
-                run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
-                diagram={() => void showAttached(input, file)}
-                remove={() => input.removeFile(file.id)}
-              />
-            )}
+            {(file) => {
+              const lifetime = createMemo(() => {
+                router.path()
+                packages.selected()
+                const controller = new AbortController()
+                onCleanup(() => controller.abort())
+
+                return controller.signal
+              })
+
+              return (
+                <PackageCard
+                  input={input}
+                  name={file.filename}
+                  source="file"
+                  actions={packages.actions().filter((action) => action.acceptsFile)}
+                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
+                  diagram={() => void showAttached(input, file, lifetime())}
+                  remove={() => input.removeFile(file.id)}
+                />
+              )
+            }}
           </For>
         </>
       )
