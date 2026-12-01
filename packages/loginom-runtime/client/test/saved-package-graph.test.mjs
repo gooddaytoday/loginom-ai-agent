@@ -3,6 +3,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
 
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
@@ -145,7 +146,7 @@ test('the same package node count can have a different workflow GUID inventory',
 
 test('saved-file read releases the file for the next Save and closes only its own Files tab', async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
-  const browser=await chromium.launch({chromiumSandbox:true, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
+  const browser=await chromium.launch({chromiumSandbox, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
   try {
     const page=await browser.newPage();
     await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:

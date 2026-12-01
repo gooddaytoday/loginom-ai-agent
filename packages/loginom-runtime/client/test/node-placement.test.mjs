@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {createNodeTargetBrowserAdapter,mutateGraph} from '../lib/node-target-browser.mjs';
 import {validateNodeTargetRequest} from '../lib/node-contracts.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,revealPreparedGraphNode,samePlacementGraph} from '../lib/node-placement.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 // LAB-636 :2567 / LAB-656 DOM: the collapsed workarea splitter starts at
 // y=794, while the requested grid origin projects to y=793.9779209731565.
@@ -12,7 +13,7 @@ for(const cover of ['owned_splitter','splitter_child','foreign_splitter','dialog
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:20000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>html,body{margin:0;overflow:hidden;user-select:none}#graph{position:absolute;left:324px;top:100px;width:950px;height:694px;overflow:auto}
@@ -240,7 +241,7 @@ test('automatic placement reveals free native canvas below the crowded viewport 
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:20000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>body{margin:0}#canvas{position:absolute;left:324px;top:100px;width:800px;height:600px;overflow:auto}

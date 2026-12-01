@@ -20,6 +20,7 @@ import {createArtifactStore} from '../../lib/artifacts.mjs';
 import {closeManagedResources} from '../../../src/managed-resources-close.mjs';
 import {createServer} from 'node:http';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './chromium-fixture.mjs';
 import {stoppedImportOpen} from './stopped-import-open.mjs';
 
 // Bridge lifecycle test: external services and the action executor are fixtures.
@@ -289,14 +290,18 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   });
   await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
   const url=`http://127.0.0.1:${http.address().port}/app`;
-  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
-    headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
-  let client,bridge;
+  let browser,client,bridge;
   t.after(async()=>{
-    await client?.close();await browser.close();clearTimeout(timer);
-    http.closeAllConnections();await new Promise(resolve=>http.close(resolve));
-    await rm(directory,{recursive:true,force:true});
+    try{await client?.close();}finally{
+      try{await browser?.close();}finally{
+        clearTimeout(timer);
+        http.closeAllConnections();await new Promise(resolve=>http.close(resolve));
+        await rm(directory,{recursive:true,force:true});
+      }
+    }
   });
+  browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
+    headless:true,chromiumSandbox,args:['--no-proxy-server']});
   const page=await browser.newPage();await page.goto(url);
   const f=current={scenario:'opened-clean',events:[],saves:0,path,catalog,page};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
