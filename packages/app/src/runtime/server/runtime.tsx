@@ -26,7 +26,6 @@ import {
 import { pathKey } from "@/workspaces/path-key"
 import { useServerHealth } from "@/runtime/server/health"
 import { selectServerHostname } from "@/runtime/server/health-machine"
-import type { ServerApi } from "./api"
 import { createServerSdkContext } from "./client"
 import { createServerSyncContext } from "./sync"
 import { createData, createSessionRetention } from "@opencode/client/solid"
@@ -52,7 +51,7 @@ import { showToast } from "@/shell/notifications/toast"
 import { formatServerError } from "./errors"
 import { useSettings } from "@/settings/model"
 import { timelinePreset } from "@opencode/session-ui/timeline/detail"
-import { isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
+import { isConflictError, isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
 import { projectForSession } from "@/shell/layout/helpers"
 import { isProjectDirectory } from "@/workspaces/paths"
 import type { Project } from "@/runtime/server/types"
@@ -203,27 +202,6 @@ function createGlobalModels() {
       })
     },
   }
-}
-
-async function listDeleteTree(list: ServerApi["session"]["list"], root: string, signal?: AbortSignal) {
-  const ids = new Set([root])
-  const limit = 100
-
-  // Session.remove follows every direct child, including archived conversations and other locations.
-  for (const parentID of ids) {
-    let cursor: string | undefined
-
-    do {
-      signal?.throwIfAborted()
-      const page = await list({ parentID, cursor, limit }, { signal })
-
-      for (const child of page.data) ids.add(child.id)
-
-      cursor = page.data.length === limit ? (page.cursor.next ?? undefined) : undefined
-    } while (cursor)
-  }
-
-  return ids
 }
 
 function createServerController(
@@ -445,33 +423,51 @@ function createServerController(
   }
 
   return {
-    async beforeSessionRemove(sessionID: string, options?: SessionCloseOptions) {
+    async prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
       const api = sdk.api
 
       try {
-        const ids = await listDeleteTree(api.session.list, sessionID, options?.signal)
+        const { sessionIDs } = await api.session.tree({ sessionID }, { signal: options?.signal })
 
         if (options?.signal?.aborted || sdk.api !== api) return false
 
-        return await beforeSessionClose(Array.from(ids, (id) => ({ server: connKey, sessionID: id })), {
-          ...options,
-          async validate(signal) {
-            const current = await listDeleteTree(api.session.list, sessionID, signal)
+        const prepared = await beforeSessionClose(
+          sessionIDs.map((id) => ({ server: connKey, sessionID: id })),
+          {
+            ...options,
+            async validateBeforeActions(signal) {
+              const latest = await api.session.tree({ sessionID }, { signal })
+              const current = new Set(latest.sessionIDs)
 
-            if (signal.aborted || sdk.api !== api) return false
+              if (signal.aborted || sdk.api !== api) return false
 
-            if (current.size === ids.size && [...ids].every((id) => current.has(id))) return true
+              if (current.size === sessionIDs.length && sessionIDs.every((id) => current.has(id))) return true
 
-            showToast({
-              variant: "error",
-              title: language.t("session.delete.failed.title"),
-              description: language.t("session.delete.treeChanged"),
-            })
+              showToast({
+                variant: "error",
+                title: language.t("session.delete.failed.title"),
+                description: language.t("session.delete.treeChanged"),
+              })
 
-            return false
+              return false
+            },
+            beginCommit: () => sdk.api === api && options?.beginCommit?.() !== false,
           },
-          beginCommit: () => sdk.api === api && options?.beginCommit?.() !== false,
-        })
+        )
+
+        if (!prepared) return false
+
+        return () =>
+          data.session.remove(sessionID, async () => {
+            if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
+
+            try {
+              await api.session.removeTree({ sessionID, confirmedSessionIDs: sessionIDs })
+            } catch (error) {
+              if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
+              throw error
+            }
+          })
       } catch (error) {
         if (!options?.signal?.aborted && sdk.api === api)
           showToast({

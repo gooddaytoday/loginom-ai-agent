@@ -50,7 +50,7 @@ class ExternalClient {
       const [options]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
       f.cleanups.push(options);
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
-        status:'SUCCEEDED',package_closed:true,logged_out:true,unsaved_changes_discarded:true,
+        status:'SUCCEEDED',package_closed:true,logged_out:true,unsaved_changes_discarded:options.userDecision==='discard',
         packages_before:1,packages_after:0,reason:null};
     } else {
       f.cleanupCalls++;
@@ -75,6 +75,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         output:{package_ref:{path:parameters.path,active_identity:parameters.path},...(f.reopened&&{reopened:true})},
         trace:f.reopened?[{event:'reopened_package_observed',actual_path:parameters.path,path_matches:true,
           graph_matches:true,graph:{nodes:[{},{}]}}]:[]};
+      if(!f.lost) f.afterSave?.();
       return f.lost?{...f.saved,status:'AMBIGUOUS',effect_possible:true,output:{}}:f.saved;
     },
     inspect:async({operationId})=>({status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
@@ -245,7 +246,21 @@ test('closing Save dispatches only for the pinned package and publishes only a v
       {kind:'saved',path},{kind:'reopenedGraphRead',nodeCount:2,scope:'activeWorkflow'},
     ]);
     assert.equal(f.saveCalls,4);
-  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+
+    f.reopened=false;f.cleanups=[];
+    f.afterSave=()=>{observed.modified=false;};
+    const closed=await save(path,replacement,true);
+    assert.equal(closed.status,'closed');
+    assert.equal(closed.lastSave.path,path);
+    assert.equal(closed._meta.loginom.receiptWindow.runtimeId,next.runtimeId);
+    assert.ok(closed._meta.loginom.receiptWindow.startSequence>next.confirmedSequence);
+    assert.deepEqual(f.cleanups.map(({packageIdentity,userDecision})=>({packageIdentity,userDecision})),[
+      {packageIdentity:2,userDecision:'save'},
+    ]);
+  }finally{
+    delete f.afterSave;delete f.cleanups;
+    await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
+  }
 });
 
 test('discard from a snapshot cannot close a replacement package at the same path',async t=>{

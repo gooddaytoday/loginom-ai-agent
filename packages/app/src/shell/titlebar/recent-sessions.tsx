@@ -773,12 +773,13 @@ export function RecentSessions() {
   const remove = async (item: RecentSession) => {
     const ctx = ctxOf(item)
 
-    if (!ctx || !(await ctx.beforeSessionRemove(item.session.id))) return
+    const remove = await ctx?.prepareSessionRemove(item.session.id)
+
+    if (!ctx || !remove) return
 
     const ids = sessionTreeIDs(ctx.data.session.list(), item.session.id)
 
-    void ctx.data.session
-      .remove(item.session.id)
+    void remove()
       .then(() => {
         forget(item.server, item.session.id)
         removePinKey(item.key)

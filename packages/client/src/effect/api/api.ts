@@ -175,6 +175,19 @@ export type SessionRemoveInput = { readonly sessionID: Session.ID }
 export type SessionRemoveOutput = void
 export type SessionRemoveOperation<E = never> = (input: SessionRemoveInput) => Effect.Effect<SessionRemoveOutput, E>
 
+export type SessionTreeInput = { readonly sessionID: Session.ID }
+export type SessionTreeOutput = { readonly sessionIDs: ReadonlyArray<Session.ID> }
+export type SessionTreeOperation<E = never> = (input: SessionTreeInput) => Effect.Effect<SessionTreeOutput, E>
+
+export type SessionRemoveTreeInput = {
+  readonly sessionID: Session.ID
+  readonly confirmedSessionIDs: ReadonlyArray<Session.ID>
+}
+export type SessionRemoveTreeOutput = void
+export type SessionRemoveTreeOperation<E = never> = (
+  input: SessionRemoveTreeInput,
+) => Effect.Effect<SessionRemoveTreeOutput, E>
+
 export type SessionForkInput = { readonly sessionID: Session.ID; readonly before?: SessionMessage.ID | undefined }
 export type SessionForkOutput = Session.Info
 export type SessionForkOperation<E = never> = (input: SessionForkInput) => Effect.Effect<SessionForkOutput, E>
@@ -430,6 +443,8 @@ export interface SessionApi<E = never> {
   readonly active: SessionActiveOperation<E>
   readonly get: SessionGetOperation<E>
   readonly remove: SessionRemoveOperation<E>
+  readonly tree: SessionTreeOperation<E>
+  readonly removeTree: SessionRemoveTreeOperation<E>
   readonly fork: SessionForkOperation<E>
   readonly switchAgent: SessionSwitchAgentOperation<E>
   readonly switchModel: SessionSwitchModelOperation<E>

@@ -27,6 +27,10 @@ import type {
   SessionGetOutput,
   SessionRemoveInput,
   SessionRemoveOutput,
+  SessionTreeInput,
+  SessionTreeOutput,
+  SessionRemoveTreeInput,
+  SessionRemoveTreeOutput,
   SessionForkInput,
   SessionForkOutput,
   SessionSwitchAgentInput,
@@ -675,6 +679,29 @@ export function make(options: ClientOptions) {
             path: `/api/session/${encodeURIComponent(input.sessionID)}`,
             successStatus: 204,
             declaredStatuses: [400, 401, 404],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      tree: (input: SessionTreeInput, requestOptions?: RequestOptions) =>
+        request<SessionTreeOutput>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/tree`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      removeTree: (input: SessionRemoveTreeInput, requestOptions?: RequestOptions) =>
+        request<SessionRemoveTreeOutput>(
+          {
+            method: "DELETE",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/tree`,
+            body: { confirmedSessionIDs: input["confirmedSessionIDs"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404, 409],
             empty: true,
           },
           requestOptions,

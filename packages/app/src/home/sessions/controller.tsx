@@ -441,7 +441,7 @@ export function createHomeSessionsController(home: HomeController) {
 
     function run(effect: SessionDeleteEffect) {
       if (effect.type === "guard.run")
-        return guard(effect, (id, options) => serverContext(props.server)?.ctx.beforeSessionRemove(id, options))
+        return guard(effect, (id, options) => serverContext(props.server)?.ctx.prepareSessionRemove(id, options))
 
       if (effect.type === "delete.run") {
         const target = serverContext(props.server)
@@ -450,7 +450,7 @@ export function createHomeSessionsController(home: HomeController) {
         const rows = homeRowTops()
         // The data layer hides the session at once, keeps it hidden after session.deleted, and shows it again if the
         // request fails, so the cached index drops it only once the server has.
-        const request = Promise.try(() => target.ctx.data.session.remove(effect.sessionID))
+        const request = Promise.try(effect.remove)
         animateHomeRowsUp(rows)
         void request
           .finally(() => void queryClient.invalidateQueries({ queryKey: ["home-sessions", target.conn], exact: true }))

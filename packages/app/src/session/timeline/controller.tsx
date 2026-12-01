@@ -345,10 +345,10 @@ export function createTimelineController(input: {
     const guard = createSessionDeleteGuard(dispatch)
 
     function run(effect: SessionDeleteEffect) {
-      if (effect.type === "guard.run") return guard(effect, server.ctx.beforeSessionRemove)
+      if (effect.type === "guard.run") return guard(effect, server.ctx.prepareSessionRemove)
 
       if (effect.type === "delete.run") {
-        void Promise.try(() => data.session.remove(effect.sessionID)).then(
+        void Promise.try(effect.remove).then(
           () => dispatch({ type: "delete.succeeded", attempt: effect.attempt, target: effect.target }),
           (cause: unknown) => dispatch({ type: "delete.failed", attempt: effect.attempt, cause }),
         )

@@ -3073,6 +3073,14 @@ export type SessionNotFoundError = {
 export const isSessionNotFoundError = (value: unknown): value is SessionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SessionNotFoundError"
 
+export type ConflictError = {
+  readonly _tag: "ConflictError"
+  readonly message: string
+  readonly resource?: string | undefined
+}
+export const isConflictError = (value: unknown): value is ConflictError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ConflictError"
+
 export type MessageNotFoundError = {
   readonly _tag: "MessageNotFoundError"
   readonly sessionID: string
@@ -3081,14 +3089,6 @@ export type MessageNotFoundError = {
 }
 export const isMessageNotFoundError = (value: unknown): value is MessageNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "MessageNotFoundError"
-
-export type ConflictError = {
-  readonly _tag: "ConflictError"
-  readonly message: string
-  readonly resource?: string | undefined
-}
-export const isConflictError = (value: unknown): value is ConflictError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ConflictError"
 
 export type CommandNotFoundError = {
   readonly _tag: "CommandNotFoundError"
@@ -3422,6 +3422,14 @@ export type SessionGetOutput = { data: SessionInfo }["data"]
 export type SessionRemoveInput = { readonly sessionID: string }
 
 export type SessionRemoveOutput = void
+
+export type SessionTreeInput = { readonly sessionID: string }
+
+export type SessionTreeOutput = { sessionIDs: Array<SessionID> }
+
+export type SessionRemoveTreeInput = { readonly sessionID: string; readonly confirmedSessionIDs: ReadonlyArray<string> }
+
+export type SessionRemoveTreeOutput = void
 
 export type SessionForkInput = { readonly sessionID: string; readonly before?: string | undefined }
 

@@ -25,7 +25,7 @@ export type SessionDeleteEvent =
   /** `target`: undefined once the session is gone. */
   | { readonly type: "confirm.requested"; readonly target: SessionDeleteTarget | undefined }
   | { readonly type: "guard.committing"; readonly attempt: number }
-  | { readonly type: "guard.checked"; readonly attempt: number; readonly allowed: boolean }
+  | { readonly type: "guard.checked"; readonly attempt: number; readonly remove: (() => Promise<void>) | false }
   | { readonly type: "delete.succeeded"; readonly attempt: number; readonly target: SessionDeleteTarget }
   | { readonly type: "delete.failed"; readonly attempt: number; readonly cause: unknown }
   | { readonly type: "delete.timed-out"; readonly attempt: number }
@@ -36,7 +36,7 @@ export type SessionDeleteEffect =
   | {
       readonly type: "delete.run"
       readonly attempt: number
-      readonly sessionID: string
+      readonly remove: () => Promise<void>
       readonly target: SessionDeleteTarget
     }
   | { readonly type: "timer.start"; readonly attempt: number }
@@ -102,19 +102,19 @@ export function transitionSessionDelete(state: SessionDeleteState, event: Sessio
 
     if (event.type !== "guard.checked" || event.attempt !== state.attempt) return { state, effects: NO_EFFECTS }
 
-    if (!event.allowed)
+    if (!event.remove)
       return {
         state: { status: "confirming", sessionID: state.sessionID, attempt: state.attempt },
         effects: NO_EFFECTS,
       }
 
     if (state.status !== "committing") return { state, effects: NO_EFFECTS }
-    const { attempt, sessionID, target } = state
+    const { attempt, target } = state
 
     return {
       state: { ...state, status: "deleting" },
       effects: [
-        { type: "delete.run", attempt, sessionID, target },
+        { type: "delete.run", attempt, remove: event.remove, target },
         { type: "timer.start", attempt },
       ],
     }

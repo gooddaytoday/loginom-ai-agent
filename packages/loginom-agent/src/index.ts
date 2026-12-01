@@ -759,7 +759,7 @@ export default (readSession: (sessionID: string) => Promise<PackageConversation 
       }),
     ])
     const actOnPackage = async (session: PackageConversation,
-      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
+      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId: string) => {
       const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
         .then(Schema.decodeUnknownPromise(PackageActionReply))
         .catch((error: unknown): typeof PackageActionReply.Type => {
@@ -823,6 +823,7 @@ export default (readSession: (sessionID: string) => Promise<PackageConversation 
         const session = await packageConversation(input.sessionID, input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
+        if (!input.targetId) return { status: "blocked" }
         return actOnPackage(session, input.path, input.decision, true, input.targetId)
       },
     })

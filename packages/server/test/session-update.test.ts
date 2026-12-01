@@ -68,7 +68,7 @@ it.live("archives and unarchives a session through PATCH", () =>
   }).pipe(Effect.scoped),
 )
 
-it.live("unfiltered child pages include archived descendants removed by DELETE", () =>
+it.live("checked DELETE rejects changed trees and removes exactly the confirmed descendants", () =>
   Effect.gen(function* () {
     const request = yield* makeRequest()
     const create = (parentID?: string) =>
@@ -98,11 +98,32 @@ it.live("unfiltered child pages include archived descendants removed by DELETE",
     )
     expect(nested.data.map((item) => item.id)).toEqual([grandchild])
 
-    yield* request(`/api/session/${root}`, "DELETE", undefined, 204)
+    const url = `/api/session/${root}/tree`
+    const { sessionIDs: confirmedSessionIDs } = Schema.decodeUnknownSync(
+      Schema.Struct({ sessionIDs: Schema.Array(Schema.String) }),
+    )(yield* request(url, "GET"))
+    expect(new Set(confirmedSessionIDs)).toEqual(new Set([root, archived, sibling, grandchild]))
+    const added = yield* create(grandchild)
+    yield* request(`/api/session/${added}`, "PATCH", { archived: true })
+    yield* request(url, "DELETE", {}, 400)
+    expect(yield* request(url, "DELETE", { confirmedSessionIDs }, 409)).toMatchObject({
+      _tag: "ConflictError",
+      resource: root,
+    })
+    expect(
+      yield* request(url, "DELETE", { confirmedSessionIDs: [...confirmedSessionIDs, added, unrelated] }, 409),
+    ).toMatchObject({ _tag: "ConflictError", resource: root })
 
-    for (const id of [root, archived, sibling, grandchild])
-      yield* request(`/api/session/${id}`, "GET", undefined, 404)
+    for (const id of [...confirmedSessionIDs, added, unrelated]) yield* request(`/api/session/${id}`, "GET")
+
+    yield* request(url, "DELETE", { confirmedSessionIDs: [added, ...confirmedSessionIDs] }, 204)
+
+    for (const id of [...confirmedSessionIDs, added]) yield* request(`/api/session/${id}`, "GET", undefined, 404)
 
     yield* request(`/api/session/${unrelated}`, "GET")
+
+    const legacyChild = yield* create(unrelated)
+    yield* request(`/api/session/${unrelated}`, "DELETE", undefined, 204)
+    yield* request(`/api/session/${legacyChild}`, "GET", undefined, 404)
   }).pipe(Effect.scoped),
 )

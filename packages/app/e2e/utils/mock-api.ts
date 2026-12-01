@@ -410,6 +410,20 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
+    HttpApiEndpoint.get("sessionTree", "/api/session/:sessionID/tree", {
+      params: SessionParams,
+      success: Schema.Struct({ sessionIDs: Schema.Array(Schema.String) }),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("sessionRemoveTree", "/api/session/:sessionID/tree", {
+      params: SessionParams,
+      payload: Schema.Struct({ confirmedSessionIDs: Schema.Array(Schema.String) }),
+      success: NoContent,
+      error: MockInboxConflict,
+    }),
+  )
+  .add(
     HttpApiEndpoint.post("sessionView", "/api/session/:sessionID/view", {
       params: SessionParams,
       payload: Schema.Struct({ idle: Schema.Number }),

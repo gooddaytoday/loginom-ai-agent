@@ -637,6 +637,16 @@ function mockHandlers(
     attempts: Map<string, number>
   },
 ) {
+  const sessionTree = (root: string) => {
+    const ids = new Set([root])
+
+    for (const id of ids) {
+      for (const session of config.sessions) if (session.parentID === id) ids.add(session.id)
+    }
+
+    return ids
+  }
+
   const noContent = Effect.succeed(HttpApiSchema.NoContent.make())
   const configEntries = config.configEntries ?? []
 
@@ -1318,6 +1328,15 @@ function mockHandlers(
               : Effect.fail(new MockSessionNotFound({ sessionID: ctx.params.sessionID, message: "Session not found" }))
           }),
         sessionRemove: () => noContent,
+        sessionTree: (ctx) => Effect.succeed({ sessionIDs: [...sessionTree(ctx.params.sessionID)] }),
+        sessionRemoveTree: (ctx) => {
+          const ids = sessionTree(ctx.params.sessionID)
+          const confirmed = new Set(ctx.payload.confirmedSessionIDs)
+
+          return ids.size === confirmed.size && [...ids].every((id) => confirmed.has(id))
+            ? noContent
+            : Effect.fail(new MockInboxConflict({ resource: ctx.params.sessionID, message: "The session tree changed" }))
+        },
         sessionShell: () => noContent,
         sessionView: (ctx) =>
           Effect.sync(() => {

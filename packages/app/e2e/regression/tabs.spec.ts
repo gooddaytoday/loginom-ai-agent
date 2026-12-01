@@ -837,7 +837,7 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
     const title = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"]) [data-slot="tab-title"]`)
 
     const remove = page.waitForRequest(
-      (request) => request.method() === "DELETE" && request.url().endsWith(`/api/session/${a.id}`),
+      (request) => request.method() === "DELETE" && request.url().endsWith(`/api/session/${a.id}/tree`),
     )
 
     await expect(title).toHaveText(a.title)
@@ -2649,7 +2649,7 @@ test("deleting from the inbox closes its dialog at once and a slow delete leaves
     ],
     seed: { settings: { appearance: { tabLayout: "inbox" } }, tabs: [] },
   })
-  const remove = await holdRoute(page, /\/api\/session\/ses_delete_target(\?|$)/, { method: "DELETE" })
+  const remove = await holdRoute(page, /\/api\/session\/ses_delete_target\/tree(\?|$)/, { method: "DELETE" })
   await page.goto("/")
 
   const rows = page.locator('[data-slot="sidebar-inbox"] [data-slot="sidebar-inbox-item"]')
@@ -2664,7 +2664,7 @@ test("deleting from the inbox closes its dialog at once and a slow delete leaves
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText("Kept inbox session")
 
-  await page.getByRole("button", { name: "Search sessions", exact: true }).click()
+  await page.getByRole("button", { name: "Search", exact: true }).click()
   const search = page.getByRole("dialog")
   await expect(search.getByRole("combobox")).toBeFocused()
 

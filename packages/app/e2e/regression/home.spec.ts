@@ -307,7 +307,7 @@ test("the session context menu renames, exports, and deletes a Home session", as
   await expect(dialog).toContainText('Delete session "Renamed from Home"?')
   await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused()
 
-  const removed = await holdRoute(page, (url) => url.pathname.endsWith(`/session/${fixture.targetID}`), {
+  const removed = await holdRoute(page, (url) => url.pathname.endsWith(`/session/${fixture.targetID}/tree`), {
     method: "DELETE",
   })
 

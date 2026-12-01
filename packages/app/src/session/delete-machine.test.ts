@@ -15,7 +15,9 @@ const header = { removedIDs: ["ses_a"], nextID: "ses_b" }
 
 const home = { removedIDs: ["ses_a", "ses_a_child"] }
 
-const checked = { type: "guard.checked", attempt: 1, allowed: true } as const
+const remove = async () => {}
+
+const checked = { type: "guard.checked", attempt: 1, remove } as const
 
 const committing = { type: "guard.committing", attempt: 1 } as const
 
@@ -35,7 +37,7 @@ test.each([
   expect(selectSessionDeleteView(waiting).canCancel).toBe(false)
   expect(transitionSessionDelete(waiting, { type: "cancel.requested" }).effects).toEqual([])
   expect(transitionSessionDelete(waiting, checked).effects).toEqual([
-    { type: "delete.run", attempt: 1, sessionID: "ses_a", target },
+    { type: "delete.run", attempt: 1, remove, target },
     { type: "timer.start", attempt: 1 },
   ])
 })
@@ -51,7 +53,7 @@ test("cancel or dismissal during package inspection prevents a late delete", () 
 
 test("a guard veto returns to confirmation and a late answer cannot authorize a retry", () => {
   const checking = replay([{ type: "confirm.requested", target: header }])
-  const vetoed = replay([{ ...checked, allowed: false }], checking)
+  const vetoed = replay([{ ...checked, remove: false }], checking)
   expect(vetoed.status).toBe("confirming")
 
   const retry = replay([{ type: "confirm.requested", target: header }], vetoed)

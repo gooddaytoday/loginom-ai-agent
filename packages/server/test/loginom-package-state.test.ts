@@ -106,7 +106,8 @@ it.live("serves package state only for a conversation in the requested Location"
     const ownDiscard = { ...save, decision: "discard" }
     expect((yield* request("close", ownDiscard)).status).not.toBe(200)
     expect(yield* request("close", { ...ownDiscard, targetId: snapshot.targetId }))
-      .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
+      .toEqual({ status: 200, body: { output: { status: "closed" } } })
+    expect((yield* sessions.get(own.id)).metadata).toMatchObject({ loginom: { lastClose: { decision: "discard" } } })
 
     const locations = Context.get(routes.context, LocationServiceMap.Service)
     yield* Effect.gen(function* () {

@@ -19,7 +19,7 @@ export function createSessionDeleteGuard(dispatch: (event: SessionDeleteEvent) =
 
   return (
     effect: Extract<SessionDeleteEffect, { type: "guard.run" }>,
-    check: (sessionID: string, options: SessionCloseOptions) => Promise<boolean> | undefined,
+    check: (sessionID: string, options: SessionCloseOptions) => Promise<false | (() => Promise<void>)> | undefined,
   ) => {
     const { attempt, sessionID } = effect
     const { signal } = controller
@@ -33,9 +33,9 @@ export function createSessionDeleteGuard(dispatch: (event: SessionDeleteEvent) =
 
     void Promise.try(() => check(sessionID, { signal, beginCommit }))
       .then(
-        (allowed) => allowed === true,
-        () => false,
+        (remove) => remove ?? false,
+        () => false as const,
       )
-      .then((allowed) => dispatch({ type: "guard.checked", attempt, allowed }))
+      .then((remove) => dispatch({ type: "guard.checked", attempt, remove }))
   }
 }

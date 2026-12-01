@@ -23,7 +23,7 @@ async function openConversation(
   state: State,
   saveResult: "saved" | "blocked" | "no-receipt" = "saved",
   holdDiscard = false,
-  options: { batch?: "tabs" | "tree"; holdSnapshot?: boolean; legacy?: boolean } = {},
+  options: { batch?: "tabs" | "tree"; holdSnapshot?: boolean; legacy?: boolean; dirtyDescendants?: boolean } = {},
 ) {
   const records = options.batch
     ? [conversation, other, options.batch === "tree" ? { ...child, parentID: conversation.id } : child]
@@ -87,17 +87,24 @@ async function openConversation(
         expect(body).toEqual({ input: { sessionID: record.id } })
         snapshots.push(record.id)
         await releaseSnapshot.promise
+
+        let packageState = state
+
+        if (options.dirtyDescendants && record.parentID) packageState = "dirty"
+
+        if (options.dirtyDescendants && closedSessions.includes(record.id)) packageState = "absent"
+
         await route.fulfill({
           headers,
           json: {
             output: {
-              open: state !== "absent",
-              path: state === "absent" ? null : path,
-              modified: state === "absent" ? null : state === "dirty",
-              modifiedDetectedAt: state === "dirty" ? 100 : null,
+              open: packageState !== "absent",
+              path: packageState === "absent" ? null : path,
+              modified: packageState === "absent" ? null : packageState === "dirty",
+              modifiedDetectedAt: packageState === "dirty" ? 100 : null,
               lastSave: null,
               staleForSeconds: null,
-              targetId: options.legacy ? undefined : state === "absent" ? null : target(record.id),
+              targetId: options.legacy ? undefined : packageState === "absent" ? null : target(record.id),
             },
           },
         })
@@ -428,7 +435,7 @@ for (const entry of ["timeline", "Home"] as const) {
     } else {
       await expect(tab(page)).toHaveCount(0)
       expect(fixture.closedSessions).toEqual([conversation.id, child.id, grandchild.id])
-      expect(fixture.removeRequests).toEqual([`/api/session/${conversation.id}`])
+      expect(fixture.removeRequests).toEqual([`/api/session/${conversation.id}/tree`])
     }
   })
 }
@@ -449,6 +456,73 @@ test("a new descendant during package confirmation stops the cascade before chan
   await expect(tab(page)).toBeVisible()
   expect(fixture.snapshots).toEqual([conversation.id])
   expect(fixture.closedSessions).toEqual([])
+  expect(fixture.removeRequests).toEqual([])
+})
+
+for (const phase of ["snapshot", "discard"] as const) {
+  test(`a new descendant during the ${phase} RPC requires another confirmation`, async ({ page }) => {
+    const fixture = await openConversation(
+      page,
+      phase === "snapshot" ? "absent" : "dirty",
+      "saved",
+      phase === "discard",
+      { holdSnapshot: phase === "snapshot", dirtyDescendants: true },
+    )
+
+    const root = fixture.sessions.find((item) => item.id === conversation.id)
+
+    if (!root) throw new Error("Missing fixture conversation")
+
+    const deleted = page.waitForResponse(
+      (response) => response.request().method() === "DELETE" && response.url().includes(`/api/session/${root.id}`),
+    )
+
+    try {
+      await confirmDelete(page)
+
+      if (phase === "discard") {
+        await discard(page).click()
+        await expect.poll(() => fixture.closedSessions).toEqual([root.id])
+      } else await expect.poll(() => fixture.snapshots).toEqual([root.id])
+
+      fixture.sessions.push({ ...root, ...child, parentID: root.id, time: { ...root.time, archived: 101 } })
+    } finally {
+      fixture.releaseSnapshot.resolve()
+      fixture.releaseClose.resolve()
+    }
+
+    const response = await deleted
+    expect(response.status()).toBe(409)
+    expect(response.request().postDataJSON()).toEqual({ confirmedSessionIDs: [root.id] })
+    await expect(deleteDialog(page)).toBeVisible()
+    await expect(tab(page)).toBeVisible()
+    await expect(page.getByText("Список дочерних разговоров изменился. Повторите удаление.")).toBeVisible()
+    expect(fixture.snapshots).toEqual([root.id])
+    expect(fixture.closedSessions).toEqual(phase === "discard" ? [root.id] : [])
+
+    await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
+    await expect(dialog(page)).toContainText(child.title)
+    await cancel(page).click()
+    await expect(deleteDialog(page)).toBeVisible()
+    expect(fixture.snapshots).toEqual([root.id, root.id, child.id])
+    expect(fixture.removeRequests).toHaveLength(1)
+  })
+}
+
+test("a server without checked deletion keeps the package and conversation open", async ({ page }) => {
+  const fixture = await openConversation(page, "dirty")
+  const checkedDelete = `/api/session/${conversation.id}/tree`
+  await page.route(
+    (url) => url.origin === SERVER && url.pathname === checkedDelete,
+    (route) =>
+      route.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, json: { message: "Not Found" } }),
+  )
+  await confirmDelete(page)
+
+  await expect(page.getByText("Не удалось удалить разговор")).toBeVisible()
+  await expect(deleteDialog(page)).toBeVisible()
+  await expect(tab(page)).toBeVisible()
+  expect(fixture.packageRequests).toEqual([])
   expect(fixture.removeRequests).toEqual([])
 })
 

@@ -79,7 +79,9 @@ export function ProjectSessionRow(props: {
 
       dialog.close()
 
-      if (!current || !(await current.beforeSessionRemove(props.session.id))) return
+      const remove = await current?.prepareSessionRemove(props.session.id)
+
+      if (!current || !remove) return
 
       const ids = sessionTreeIDs(current.data.session.list(), props.session.id)
 
@@ -88,8 +90,7 @@ export function ProjectSessionRow(props: {
       queryClient.setQueryData<SessionInfo[]>(["home-sessions", conn], (sessions) =>
         sessions?.filter((session) => !ids.includes(session.id)),
       )
-      void current.data.session
-        .remove(props.session.id)
+      void remove()
         .then(() => {
           notifySessionTabsRemoved({ server, directory: props.session.location.directory, sessionIDs: ids })
         })
