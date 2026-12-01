@@ -59,27 +59,32 @@ export function createToolRenderers(): ToolRenderers {
 
     prefixes.sort((a, b) => b.prefix.length - a.prefix.length)
 
-    const find = (name: string, status: ToolRendererProps["status"], metadata: ToolRendererProps["metadata"]) => {
+    const find = (
+      name: string,
+      status: ToolRendererProps["status"],
+      metadata: ToolRendererProps["metadata"],
+      stopped?: boolean,
+    ) => {
       const exact = byTool.get(name)
 
-      if (exact && exact.matches?.(status, metadata) !== false) return exact
+      if (exact && exact.matches?.(status, metadata, stopped) !== false) return exact
 
       return prefixes.find(
-        ({ prefix, entry }) => name.startsWith(prefix) && entry.matches?.(status, metadata) !== false,
+        ({ prefix, entry }) => name.startsWith(prefix) && entry.matches?.(status, metadata, stopped) !== false,
       )?.entry
     }
 
     const hasSeparate = [...byTool.values(), ...prefixes.map(({ entry }) => entry)].some(({ separate }) => separate)
 
     const separate: ToolSeparation | undefined = hasSeparate
-      ? { has: (name, status, metadata) => find(name, status, metadata)?.separate === true }
+      ? { has: (name, status, metadata, stopped) => find(name, status, metadata, stopped)?.separate === true }
       : undefined
 
     return { find, separate }
   })
 
   return {
-    find: (name, status, metadata) => items().find(name, status, metadata)?.renderer,
+    find: (name, status, metadata, stopped) => items().find(name, status, metadata, stopped)?.renderer,
     separate: () => items().separate,
   }
 }

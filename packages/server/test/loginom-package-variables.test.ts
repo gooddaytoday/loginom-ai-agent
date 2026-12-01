@@ -2,14 +2,12 @@ import { copyFile, readFile, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
-import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
-import { Rpc } from "@opencode/core/rpc"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -20,12 +18,22 @@ import { pluginsLoaded } from "./fixture/routes"
 
 const fixture = new URL("../../../evals/tasks/node-evals/crosstable-local-variable-bindings/reference.lgp", import.meta.url)
 
-it.live("routes local and stored variables alongside the schema namespace in the same Location", Effect.gen(function* () {
+it.live("routes local variables, stored variables and the real schema RPC in the same Location", Effect.gen(function* () {
   const temp = yield* tmpdirScoped("loginom-package-variables-")
   const directory = yield* Effect.promise(() => realpath(temp.path))
   yield* Effect.promise(() => copyFile(fixture, join(directory, "reference.lgp")))
   const bytes = yield* Effect.promise(() => readFile(fixture))
   const downloads: unknown[] = []
+  const schemaRequests: unknown[] = []
+  const schema = {
+    source: "window",
+    observed_at: "2026-11-30T00:00:00.000Z",
+    scope: "active_workflow",
+    complete: false,
+    limitations: ["active_workflow_only", "no_submodels", "no_node_settings"],
+    package: { name: "Fixture package" },
+    workflow: { document_id: "document", workflow_id: "workflow", navigation_path: [], nodes: [], links: [] },
+  }
   let generation = 7
   let replaceConnectionDuringDownload = false
   const host = scriptedHost()
@@ -36,6 +44,10 @@ it.live("routes local and stored variables alongside the schema namespace in the
         ...await host.connect(),
         request: async (method, input) => {
           if (method === "connection.status") return { url: "https://loginom.test/", generation, state: "ready" }
+          if (method === "package.schema") {
+            schemaRequests.push(input)
+            return { ...schema, generation }
+          }
           expect(method).toBe("packages.download")
           downloads.push(input)
           if (replaceConnectionDuringDownload) generation++
@@ -71,39 +83,32 @@ it.live("routes local and stored variables alongside the schema namespace in the
     expect(response.status).toBe(status)
     return response.json()
   })
-  const schemaRpc = Rpc.define({
-    id: "loginom.package",
-    methods: { schema: { input: Schema.Struct({ sessionID: Schema.String }), output: Schema.Struct({ snapshot: Schema.Null }) } },
-    events: {},
-  })
-  const locations = Context.get(context, LocationServiceMap.Service)
-  yield* Effect.gen(function* () {
-    const rpc = yield* Rpc.Service
-    yield* rpc.register(schemaRpc, { schema: () => Effect.succeed({ snapshot: null }) })
-    const sessionID = session.id
-    expect(yield* call("loginom.package/schema", { sessionID })).toEqual({ output: { snapshot: null } })
-    const local = yield* call("loginom.package-variables/variables", { sessionID, localPath: "reference.lgp" })
-    expect(local).toMatchObject({
-      output: { snapshot: { definitions: [], truncated: false, usages: [
+  const sessionID = session.id
+  expect(yield* call("loginom.package/schema", { sessionID, source: "window" }))
+    .toEqual({ output: { snapshot: { ...schema, generation: 7 } } })
+  const local = yield* call("loginom.package-variables/variables", { sessionID, localPath: "reference.lgp" })
+  expect(local).toMatchObject({
+    output: { snapshot: { definitions: [], truncated: false, usages: [
       { name: "CaptionSeparator", scope: "control", nodeId: "43c6846e-3081-4be7-8bac-3092f35fbecb" },
       { name: "GroupLimit", scope: "control" },
       { name: "CategoryNames", scope: "control" },
-      ] } },
-    })
-    expect(yield* call("loginom.package-variables/variables", { sessionID }))
-      .toEqual({ output: { snapshot: null, reason: "server_snapshot_unavailable" } })
-    const selection = { path: "/common/reference.lgp", generation: 7 }
-    expect(yield* call("loginom.package-variables/stored", { ...selection, generation: 6 }, 400))
-      .toMatchObject({ type: "unreadable_package" })
-    expect(yield* call("loginom.package-variables/stored", { ...selection, path: "/common/../reference.lgp" }, 400))
-      .toMatchObject({ type: "rpc.invalid_input" })
-    expect(yield* call("loginom.package-variables/stored", selection)).toEqual(local)
-    expect(downloads).toEqual([selection])
-    replaceConnectionDuringDownload = true
-    const stale = yield* call("loginom.package-variables/stored", selection, 400)
-    expect(stale).toMatchObject({ type: "unreadable_package" })
-    expect(stale).not.toHaveProperty("output")
-    expect(downloads).toEqual([selection, selection])
-    expect(yield* call("loginom.package/schema", { sessionID })).toEqual({ output: { snapshot: null } })
-  }).pipe(Effect.provide(locations.get(location)))
+    ] } },
+  })
+  expect(yield* call("loginom.package-variables/variables", { sessionID }))
+    .toEqual({ output: { snapshot: null, reason: "server_snapshot_unavailable" } })
+  const selection = { path: "/common/reference.lgp", generation: 7 }
+  expect(yield* call("loginom.package-variables/stored", { ...selection, generation: 6 }, 400))
+    .toMatchObject({ type: "unreadable_package" })
+  expect(yield* call("loginom.package-variables/stored", { ...selection, path: "/common/../reference.lgp" }, 400))
+    .toMatchObject({ type: "rpc.invalid_input" })
+  expect(yield* call("loginom.package-variables/stored", selection)).toEqual(local)
+  expect(downloads).toEqual([selection])
+  replaceConnectionDuringDownload = true
+  const stale = yield* call("loginom.package-variables/stored", selection, 400)
+  expect(stale).toMatchObject({ type: "unreadable_package" })
+  expect(stale).not.toHaveProperty("output")
+  expect(downloads).toEqual([selection, selection])
+  expect(yield* call("loginom.package/schema", { sessionID, source: "window" }))
+    .toEqual({ output: { snapshot: { ...schema, generation: 8 } } })
+  expect(schemaRequests).toEqual([{ sessionID }, { sessionID }])
 }), 30_000)
