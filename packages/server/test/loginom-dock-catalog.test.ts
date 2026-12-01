@@ -215,9 +215,9 @@ const boot = (
         ).pipe(Effect.map((response) => (response.status === 200 ? true : undefined))),
       ).pipe(Effect.andThen(wait ? sessions.wait(sessionID) : Effect.void))
     // The server's HTTP API of the Location: permission questions and replies, a reload.
-    const call = (route: string, body?: unknown) =>
+    const call = (route: string, body?: unknown, directory = dir) =>
       Effect.promise(async () => {
-        const at = `location[directory]=${encodeURIComponent(dir)}`
+        const at = `location[directory]=${encodeURIComponent(directory)}`
         const response = await handler(
           new Request(`http://opencode.local${route}${route.includes("?") ? "&" : "?"}${at}`, {
             method: body === undefined ? "GET" : "POST",
@@ -901,9 +901,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         yield* Effect.promise(() => busyStarted.promise)
         const [busyPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
         const journalRoot = path.join(journal, "loginom", "export-receipts")
-        const [scope] = yield* Effect.promise(() => fs.readdir(journalRoot))
+        const journalPath = path.join(journalRoot, "exports.sqlite")
         {
-          using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { create: false })
+          using database = new Database(journalPath, { create: false })
           database.exec("BEGIN IMMEDIATE")
           busyFinish.resolve()
           // Apply has published its card under the refused journal write; the journal recovers before Status replies.
@@ -926,7 +926,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           body: { output: { files: [expected("journal-busy")] } },
         })
         const lockedFork = yield* Effect.gen(function* () {
-          using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { create: false })
+          using database = new Database(journalPath, { create: false })
           database.exec("BEGIN IMMEDIATE")
           try {
             return yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
@@ -969,10 +969,24 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           status: 200, body: { output: { files: summaries[2] } },
         })
 
-        yield* test.sessions.remove(id)
+        const project = (yield* tmpdirScoped("loginom-export-project-")).path
+        expect(yield* test.call(`/api/session/${id}/move`, { directory: project })).toEqual({
+          status: 204, body: undefined,
+        })
+        yield* test.prompt(id, script({ text: "First turn in the project." }))
+        const [projectPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
+        const projectTurn = (messageID: string) =>
+          test.call("/api/rpc/loginom.exports/turn", { input: { sessionID: id, messageID } }, project)
+        expect(yield* projectTurn(projectPrompt.id)).toEqual({ status: 200, body: { output: { files: [] } } })
+        expect(yield* projectTurn(messages[2].id)).toEqual({
+          status: 200, body: { output: { files: summaries[2] } },
+        })
         expect((yield* turn(messages[2].id)).body).toMatchObject({ type: "not_found" })
+
+        yield* test.sessions.remove(id)
+        expect((yield* projectTurn(messages[2].id)).body).toMatchObject({ type: "not_found" })
         yield* until(() => Effect.sync(() => {
-          using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { readonly: true })
+          using database = new Database(journalPath, { readonly: true })
           return database.query("SELECT 1 FROM turns WHERE session = ?").get(id) ? undefined : true
         }))
         const journalFailures = [["SQLITE_BUSY", lockedFork], ["ENOTDIR", unjournaled]] as const

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { existsSync, mkdirSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { NonNegativeInt } from "@opencode/schema/schema"
@@ -120,9 +120,22 @@ export const exportReceiptsRpc = {
 
 export function exportReceipts(directory: string) {
   const path = join(directory, "exports.sqlite")
-  function open() {
+  let legacyPaths: readonly string[] | undefined
+  function* journals() {
+    if (!existsSync(directory)) return
+    // Older versions partitioned the same session-keyed schema by a hash of the Location.
+    legacyPaths ??= bestEffort("legacy", () =>
+      readdirSync(directory, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && /^[0-9a-f]{64}$/u.test(entry.name))
+        .map((entry) => join(directory, entry.name, "exports.sqlite")),
+    )
+    for (const file of [...(legacyPaths ?? []), path]) {
+      if (existsSync(file)) yield file
+    }
+  }
+  function open(file = path) {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
-    const database = new Database(path)
+    const database = new Database(file)
     try {
       database.exec(`
         PRAGMA foreign_keys = ON;
@@ -188,36 +201,45 @@ export function exportReceipts(directory: string) {
       return first ? "duplicate" : outcome
     },
     turn({ sessionID, messageID }: typeof turnInput.Type) {
-      if (!existsSync(path)) return undefined
-      return bestEffort("turn", () => {
-        using database = new Database(path, { readonly: true })
-        if (!database.query("SELECT 1 FROM turns WHERE session = ? AND message = ?").get(sessionID, messageID))
-          return undefined
-        const rows = database
-          .query<{ receipt: string }, [string, string]>(
-            "SELECT receipt FROM export_artifacts WHERE session = ? AND message = ? ORDER BY rowid",
-          )
-          .all(sessionID, messageID)
-        return { files: rows.map(({ receipt }) => storedReceipt(receipt)) }
-      })
+      const files = new Map<string, typeof ExportRecord.Type>()
+      let found = false
+      for (const file of journals()) {
+        const receipts = bestEffort("turn", () => {
+          using database = new Database(file, { readonly: true })
+          if (!database.query("SELECT 1 FROM turns WHERE session = ? AND message = ?").get(sessionID, messageID))
+            return undefined
+          return database
+            .query<{ receipt: string }, [string, string]>(
+              "SELECT receipt FROM export_artifacts WHERE session = ? AND message = ? ORDER BY rowid",
+            )
+            .all(sessionID, messageID)
+            .map(({ receipt }) => storedReceipt(receipt))
+        })
+        if (!receipts) continue
+        found = true
+        for (const receipt of receipts) files.set(receipt.artifact_id, receipt)
+      }
+      if (found) return { files: [...files.values()] }
     },
     original(sessionID: string, copied: typeof ExportRecord.Type) {
-      if (!existsSync(path)) return undefined
-      return bestEffort("original", () => {
-        using database = new Database(path, { readonly: true })
-        const parameters = [sessionID, copied.artifact_id] as const
-        const own = database.query<{ receipt: string }, [string, string]>(
-          "SELECT receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
-        ).get(...parameters)
-        const row = own ?? (database.query("SELECT 1 FROM sqlite_master WHERE name = 'inherited_artifacts'").get()
-          ? database.query<{ receipt: string }, [string, string]>(
-              "SELECT receipt FROM inherited_artifacts WHERE session = ? AND artifact = ?",
-            ).get(...parameters)
-          : undefined)
-        if (!row) return
-        const receipt = storedReceipt(row.receipt)
-        return isDeepStrictEqual(receipt, { ...copied, destination: receipt.destination }) ? receipt : undefined
-      })
+      for (const file of journals()) {
+        const original = bestEffort("original", () => {
+          using database = new Database(file, { readonly: true })
+          const parameters = [sessionID, copied.artifact_id] as const
+          const own = database.query<{ receipt: string }, [string, string]>(
+            "SELECT receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
+          ).get(...parameters)
+          const row = own ?? (database.query("SELECT 1 FROM sqlite_master WHERE name = 'inherited_artifacts'").get()
+            ? database.query<{ receipt: string }, [string, string]>(
+                "SELECT receipt FROM inherited_artifacts WHERE session = ? AND artifact = ?",
+              ).get(...parameters)
+            : undefined)
+          if (!row) return
+          const receipt = storedReceipt(row.receipt)
+          return isDeepStrictEqual(receipt, { ...copied, destination: receipt.destination }) ? receipt : undefined
+        })
+        if (original) return original
+      }
     },
     inherit(sessionID: string, files: readonly (typeof ExportRecord.Type)[]) {
       if (files.length === 0) return
@@ -231,14 +253,15 @@ export function exportReceipts(directory: string) {
     },
     remove(sessionID: string) {
       confirmed.delete(JSON.stringify([path, sessionID]))
-      if (!existsSync(path)) return
-      bestEffort("remove", () => {
-        using database = open()
-        database.transaction(() => {
-          database.run("DELETE FROM turns WHERE session = ?", [sessionID])
-          database.run("DELETE FROM inherited_artifacts WHERE session = ?", [sessionID])
-        })()
-      })
+      for (const file of journals()) {
+        bestEffort("remove", () => {
+          using database = open(file)
+          database.transaction(() => {
+            database.run("DELETE FROM turns WHERE session = ?", [sessionID])
+            database.run("DELETE FROM inherited_artifacts WHERE session = ?", [sessionID])
+          })()
+        })
+      }
     },
   }
 }

@@ -1,7 +1,6 @@
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { createHash } from "node:crypto"
 import { basename, extname, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
@@ -320,10 +319,7 @@ export default (
       await current?.endTurn()
     }
 
-    const receiptScope = createHash("sha256")
-      .update(JSON.stringify([ctx.location.directory, ctx.location.workspaceID]))
-      .digest("hex")
-    const receipts = exportReceipts(join(Global.Path.data, "loginom", "export-receipts", receiptScope))
+    const receipts = exportReceipts(join(Global.Path.data, "loginom", "export-receipts"))
     const ancestorReceipt = async (parent: string, file: Parameters<typeof receipts.original>[1]) => {
       let ancestor: string | undefined = parent
       while (ancestor && await ownsSession(ancestor).catch(() => false)) {

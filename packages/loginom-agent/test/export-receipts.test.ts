@@ -96,3 +96,26 @@ test("journal start, record, lookup and removal are best effort on storage failu
   expect(store.turn({ sessionID, messageID })).toBeUndefined()
   expect(() => store.remove(sessionID)).not.toThrow()
 })
+
+test("the shared journal preserves earlier Location receipts and removes only the deleted session", async () => {
+  await using temp = await temporaryData()
+  const sessionID = Session.ID.create()
+  const unrelated = Session.ID.create()
+  const messageID = SessionMessage.ID.make("msg_turn")
+  const legacy = exportReceipts(join(temp.directory, "a".repeat(64)))
+  expect(legacy.record(sessionID, messageID, receipt)).toBe("recorded")
+  expect(legacy.record(unrelated, messageID, receipt)).toBe("recorded")
+
+  const shared = exportReceipts(temp.directory)
+  shared.start(sessionID, messageID)
+  expect(shared.turn({ sessionID, messageID })).toEqual({ files: [receipt] })
+  expect(shared.original(sessionID, { ...receipt, destination: "/exports/…" })).toEqual(receipt)
+  const next = { ...receipt, artifact_id: "after-move" }
+  expect(shared.record(sessionID, messageID, next)).toBe("recorded")
+  expect(shared.turn({ sessionID, messageID })).toEqual({ files: [receipt, next] })
+
+  shared.remove(sessionID)
+  expect(shared.turn({ sessionID, messageID })).toBeUndefined()
+  expect(legacy.turn({ sessionID, messageID })).toBeUndefined()
+  expect(shared.turn({ sessionID: unrelated, messageID })).toEqual({ files: [receipt] })
+})
