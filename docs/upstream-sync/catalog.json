@@ -344,7 +344,9 @@
         "packages/app/e2e/regression/tabs.spec.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed.",
+        "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed.",
         "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type."
       }
     },
@@ -408,7 +410,8 @@
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host."
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
       }
     },
     {
