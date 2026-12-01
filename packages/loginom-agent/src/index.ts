@@ -365,7 +365,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
     const offered = new Map<string, Set<string>>()
     // The product's defaults and settings: the rules of the default agent `build`, which has none of its own (B2.6b2).
     const settings: Permission.Rule[] = []
-    const eligible = (entry: ReturnType<typeof classify>) => conversationGrantable(entry, settings)
+    const eligible = (entry: ReturnType<typeof classify>, scopedPackage = false) =>
+      conversationGrantable(entry, settings, scopedPackage)
     await ctx.agent.transform((editor) => {
       subagents.clear()
       editor.list().forEach((agent) => {
@@ -431,12 +432,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
-      const packageAction = packagePermissionAction(event)
-      const grantScope = packageAction ? conversationPackageAction(event) : entry?.kind
+      const packageAction = conversationPackageAction(event)
+      const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
+      const canGrant = eligible(entry, packageAction !== undefined)
       const granted =
         event.effect !== "deny" &&
-        entry &&
-        eligible(entry) &&
+        canGrant &&
         grantScope &&
         (await ctx.storage.get(conversationKey(event.sessionID, grantScope))) === true
       const settled = settle(
@@ -444,10 +445,10 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         event.agent !== undefined && subagents.has(event.agent),
         granted && entry ? new Set([entry.kind]) : new Set(),
         ownRead(tool, event, own),
-        eligible,
+        () => canGrant,
       )
       const packageAllowed =
-        settled.effect === "ask" && packageAction && grantScope && packageGrants.get(packageAction)?.has(event.sessionID)
+        settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
       event.effect = packageAllowed ? "allow" : settled.effect
       // A deny keeps its own reason; only a question gets the request's text (В-75).
       const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
@@ -886,7 +887,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         if (!request) return closed()
         const entry = classify(request.action, request.resources)
         const packageAction = conversationPackageAction(request)
-        if (!entry || !eligible(entry) || (packagePermissionAction(request) && !packageAction))
+        if (!entry || !eligible(entry, packageAction !== undefined) || (packagePermissionAction(request) && !packageAction))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -938,8 +939,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return eligible(other) && other?.kind === entry.kind &&
-                (packageAction ? conversationPackageAction(item) === packageAction : !packagePermissionAction(item))
+              const otherPackage = conversationPackageAction(item)
+              return eligible(other, otherPackage !== undefined) && other?.kind === entry.kind &&
+                (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )

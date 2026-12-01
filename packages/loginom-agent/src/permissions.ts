@@ -70,21 +70,21 @@ export function classify(action: string, resources: readonly string[]) {
 }
 
 /**
- * Whether a request can share a conversation grant. External-directory reads and local-package uploads ask separately.
+ * Whether a request can share a conversation grant. Local-package uploads need their own explicit scope.
  */
-export function grantable(entry: Entry | undefined, effect = entry?.effect) {
+export function grantable(entry: Entry | undefined, effect = entry?.effect, scopedPackage = false) {
   return (
     entry !== undefined &&
     entry.kind !== "terminal" &&
     entry.action !== "dashboard_delete" &&
-    entry.action !== "loginom_dock_prepare" &&
+    (entry.action !== "loginom_dock_prepare" || scopedPackage) &&
     entry.action !== "external_directory" &&
     effect === "ask"
   )
 }
 
-export function conversationGrantable(entry: Entry | undefined, rules: readonly Permission.Rule[]) {
-  return entry !== undefined && grantable(entry, permissionEffect(entry, rules, Wildcard.match) ?? entry.effect)
+export function conversationGrantable(entry: Entry | undefined, rules: readonly Permission.Rule[], scopedPackage = false) {
+  return entry !== undefined && grantable(entry, permissionEffect(entry, rules, Wildcard.match) ?? entry.effect, scopedPackage)
 }
 
 type Request = {
