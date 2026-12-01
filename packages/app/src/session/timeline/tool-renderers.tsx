@@ -43,12 +43,10 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
                           return item.value.title
                         },
                         get latest() {
-                          return !!props.id && latest().calls.get(props.tool) === props.id
-                        },
-                        get turnID() {
                           const turn = latest()
+                          const call = props.call
 
-                          return props.id && turn.calls.get(props.tool) === props.id ? turn.turnID : undefined
+                          return !!call && call.turnID === turn.turnID && turn.calls.get(props.tool) === call.toolCallID
                         },
                       }),
                     )

@@ -1142,7 +1142,6 @@ function currentContextToolTrigger(tool: SessionMessageAssistantTool, i18n: Retu
 // SAFETY: tool input and metadata are open per-tool records. GenericTool shows arbitrary input keys, and
 // renderers decode the fields they read with `toolInput` and `toolMetadata`.
 export interface ToolProps {
-  id?: string
   // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see SAFETY above
   input: Record<string, unknown>
   error?: string
@@ -1150,6 +1149,7 @@ export interface ToolProps {
   metadata: Record<string, unknown>
   tool: string
   sessionID?: string
+  call?: { turnID: string; messageID: string; toolCallID: string }
   output?: string
   status?: string
   stopped?: boolean

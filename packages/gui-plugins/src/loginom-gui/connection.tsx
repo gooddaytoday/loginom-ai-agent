@@ -336,10 +336,10 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           when={!page().connected}
           fallback={<p class="text-13-regular text-text-base">{ctx.t("connectedTrace")}</p>}
         >
-          <Show when={props.latest && props.turnID ? current() : undefined}>
+          <Show when={props.latest && props.call ? current() : undefined}>
             {(session) => {
               const turn = () => {
-                const turnID = props.turnID
+                const turnID = props.call?.turnID
 
                 return props.latest && turnID ? { session: session(), turnID } : undefined
               }

@@ -210,6 +210,8 @@
       "id": "CAT-14",
       "title": "Built-in GUI tool renderers and timeline controls (C3.0, C3.18), provider setup (C2.6), and session header slots (S10-6/S10-10)",
       "paths": [
+        "packages/session-ui/src/timeline-next/tools/assistant-content.tsx",
+        "packages/session-ui/src/message/current-message.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
         "packages/app/src/runtime/plugin/render.tsx",
@@ -349,7 +351,11 @@
         "packages/app/e2e/utils/mock-server.ts",
         "packages/session-ui/src/timeline-next/row.tsx",
         "packages/session-ui/src/timeline/session-timeline-row.tsx"
-      ]
+      ],
+      "notes": {
+        "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn.",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn."
+      }
     },
     {
       "id": "CAT-24",

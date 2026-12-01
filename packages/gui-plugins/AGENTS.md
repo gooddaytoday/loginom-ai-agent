@@ -101,6 +101,7 @@ Read [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-a
   limited to the receipt and display options.
 - Use `BuiltinSlot` with `session.header.mobile` for narrow-header controls and `builtinContext(ctx).timeline` for the
   shared persisted preset. The host restricts both to built-ins. Document new host seams in the README and catalog.
+- Use `ToolRendererProps.call` for transcript identities in a turn. Keep optional reads behind an explicit user action and tie them to the recorded call.
 
 ## Localization
 

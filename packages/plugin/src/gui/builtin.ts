@@ -144,8 +144,15 @@ export interface ToolRendererProps {
   readonly metadata: Readonly<Record<string, unknown>>
   /** True for the newest call of this tool in the current user turn; false for history or unknown identity. */
   readonly latest: boolean
-  /** The input message that started the current turn, only available for its newest call of this tool. */
-  readonly turnID?: string
+  /** Identifies this call in the transcript. Omitted for displays outside a turn. */
+  readonly call?: {
+    /** The user message that anchors this turn. */
+    readonly turnID: string
+    /** The assistant message that owns the call. */
+    readonly messageID: string
+    /** The original tool call ID within the assistant message. */
+    readonly toolCallID: string
+  }
   /** The call's current status. */
   readonly status?: string
   /** Whether the timeline identified the call as stopped. Omitted when the timeline does not report stops. */
