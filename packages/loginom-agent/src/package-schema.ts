@@ -1,12 +1,20 @@
 import { createHash } from "node:crypto"
 import { lstat, realpath } from "node:fs/promises"
 import { basename } from "node:path"
+import { StoredPackage, StoredPackageSchemaErrors } from "@loginom-ai-agent/loginom-host/package-folder"
 import { maxPackageBytes, savedPackageSchema } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Plugin } from "@opencode/plugin"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { fileSnapshot } from "./file-snapshot"
 import { ServiceHost } from "./host"
 import type { localFiles } from "./local-file"
+
+const output = {
+  type: "object",
+  properties: { snapshot: { anyOf: [{ type: "object" }, { type: "null" }] } },
+  required: ["snapshot"],
+  additionalProperties: false,
+} as const
 
 const rpc = {
   id: "loginom.package",
@@ -21,12 +29,17 @@ const rpc = {
         required: ["sessionID"],
         additionalProperties: false,
       },
-      output: {
+      output,
+    },
+    storedSchema: {
+      input: {
         type: "object",
-        properties: { snapshot: { anyOf: [{ type: "object" }, { type: "null" }] } },
-        required: ["snapshot"],
+        properties: { path: { type: "string", maxLength: 1024 }, generation: { type: "integer", minimum: 1 } },
+        required: ["path", "generation"],
         additionalProperties: false,
       },
+      output,
+      errors: StoredPackageSchemaErrors,
     },
   },
   events: {},
@@ -64,6 +77,20 @@ export async function registerPackageSchema(
   ownsSession: (sessionID: string) => Promise<boolean>,
 ) {
   await ctx.rpc.register(rpc, {
+    async storedSchema(value, { signal, error }) {
+      const input = Schema.decodeUnknownOption(StoredPackage)(value)
+      if (Option.isNone(input)) return { snapshot: null }
+      try {
+        const snapshot = await ServiceHost.storedPackageSchema(input.value, signal)
+        signal.throwIfAborted()
+        return { snapshot }
+      } catch (cause) {
+        signal.throwIfAborted()
+        if (cause instanceof Error && cause.message === "LOGINOM_SESSION_LIMIT")
+          return error("session_limit", "All Loginom sessions are in use")
+        return error("unavailable", "Could not read the saved package diagram")
+      }
+    },
     async schema(value, { signal }) {
       const input = Schema.decodeUnknownSync(Request)(value)
       const owns = async () => {
