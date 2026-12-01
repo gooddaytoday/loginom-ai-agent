@@ -260,6 +260,6 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
   }
 
   return {admit,finish,check,has:id=>steps.has(id),blockedOperation:()=>blocked&&{
-    id:blocked.id,edited:blocked.retainedDraftChanged||isEditedDraft?.(blocked.id)||blocked.reason==='graph_conflict',
+    id:blocked.id,retainedDraftChanged:blocked.retainedDraftChanged||isEditedDraft?.(blocked.id),
   }};
 }

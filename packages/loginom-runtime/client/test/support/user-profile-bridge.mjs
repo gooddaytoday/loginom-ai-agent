@@ -311,13 +311,22 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(session.metadata.workspacePreparation.state.package_ref.read_only,true);
     session.metadata.workspacePreparation=beforeReadOnlyStep;
 
-    // The node runtime reported a pre-write conflict, then Step State saw the edited wizard.
+    // A pre-write graph conflict can occur without an open wizard.
     const stopped={operation_id:'edited-step',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
       error:{code:'NODE_GRAPH_CONFLICT'}};
     const signal=AbortSignal.timeout(8000);
     const tracked=(name,dispatch)=>bridge.trackedStep(name,{operation_id:stopped.operation_id},dispatch,signal);
     const conflict=await tracked('dock_node_apply',async()=>({structuredContent:stopped,content:[]}));
     assert.equal(conflict._meta.loginomFields.step.outcome,'check_required');
+    const graphConflict=await client.callTool({name:'dock_prepare',arguments:{intent:'new_draft',operation_id:'different-draft'}});
+    assert.equal(graphConflict.isError,true);
+    const graphHelp=JSON.parse(graphConflict.content[0].text);
+    assert.deepEqual(graphHelp.next_step.arguments,{operation_id:stopped.operation_id});
+    assert.equal(graphHelp.next_step.tool,'dock_operation_inspect');
+    assert.doesNotMatch(graphHelp.next_step.instruction,/finish or cancel|wizard/i);
+    assert.equal(graphHelp.code,'OPERATION_STILL_PENDING');
+
+    // Step State separately detects a retained wizard edit.
     stepFixture.output={status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'};
     await bridge.checkStepState(stopped.operation_id,signal);
     const beforeBlockedPrepare=browserCalls.length;
