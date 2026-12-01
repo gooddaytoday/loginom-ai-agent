@@ -242,7 +242,9 @@ export default {
   modelServerDenied: "Your organization does not allow connecting a custom server.",
   saveFailed: "The service did not confirm the save. Reload it to check what was saved.",
   secretServiceUnavailable:
-    "Secure password storage is unavailable. Install secret-tool (Ubuntu/Debian: sudo apt install libsecret-tools; Fedora: sudo dnf install libsecret), unlock your session’s keyring, then restart Loginom AI Agent.",
+    "Secure password storage is unavailable. Make sure secret-tool is installed (Ubuntu/Debian: libsecret-tools; Fedora: libsecret), unlock your session’s keyring, then click Reload connection.",
+  secretServiceKeyMissing:
+    "The key for the saved Loginom password is missing from your session’s keyring. Enter your password again and save the connection.",
   "docs.title": "Document a package",
   "docs.action": "Document",
   "docs.actionDescription": "A description of the package for a colleague: PDF, Word or Markdown",
