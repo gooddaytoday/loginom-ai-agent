@@ -147,8 +147,19 @@ test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       const archive = join(root, "payload.tar.gz")
       expect(await Bun.spawn(["tar", "-czf", archive, "-C", source, "."]).exited).toBe(0)
       await mkdir(extracted)
-      const normal = Bun.spawn(["/bin/sh", "-c", 'umask 077; exec tar "$@"', "tar", "-xzf", archive, "-C", extracted])
-      expect(await normal.exited).toBe(0)
+      // tar preserves permissions by default for root.
+      const masked = Bun.spawn([
+        "/bin/sh",
+        "-c",
+        'umask 077; exec tar "$@"',
+        "tar",
+        "--no-same-permissions",
+        "-xzf",
+        archive,
+        "-C",
+        extracted,
+      ])
+      expect(await masked.exited).toBe(0)
       await expect(verifyCliManifest(extracted, info)).rejects.toThrow("LOGINOM_MANIFEST_PAYLOAD_MISMATCH")
       const preserved = Bun.spawn([
         "/bin/sh",
