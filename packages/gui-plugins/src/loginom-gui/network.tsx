@@ -4,6 +4,7 @@ import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
 import { initial, transition, type Command, type State } from "./network/machine"
+import { profileDirectory, profileService } from "./profile-service"
 
 export default function NetworkPage() {
   const ctx = usePlugin<typeof definition>()
@@ -11,12 +12,7 @@ export default function NetworkPage() {
   const [state, setState] = createSignal<State>(initial)
 
   const target = createMemo(() => {
-    const servers = ctx.servers.list().flatMap((id) => ctx.servers.get(id) ?? [])
-    const local = servers.filter((server) => server.local)
-
-    const server = ctx.desktop
-      ? servers.find((server) => server.builtin)
-      : (ctx.servers.get(location.origin) ?? (local.length === 1 ? local[0] : undefined))
+    const server = profileService(ctx)
 
     return server?.connected ? { server, client: server.client } : undefined
   })
@@ -62,9 +58,7 @@ export default function NetworkPage() {
     const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(12_000)])
     const selected = untrack(target)
 
-    const directory =
-      selected?.server.data.location.default().directory ||
-      (await selected?.client.location.get({}, { signal }).catch(() => undefined))?.directory
+    const directory = await profileDirectory(selected?.server, signal)
 
     const options = directory ? { location: { directory }, signal } : undefined
     const rpc = selected?.client.rpc(Definition)
