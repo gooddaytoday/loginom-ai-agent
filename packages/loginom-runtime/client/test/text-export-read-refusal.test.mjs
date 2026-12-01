@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {runInNewContext} from 'node:vm';
 import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {releaseRefusedExportRead,readNativeExportFile} from '../lib/text-export-output.mjs';
 import {storageTidSuffix} from '../lib/storage-policy.mjs';
@@ -101,13 +102,14 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
  'return_tabs_stale','return_tabs_foreign','return_tabs_document','return_tabs_other','return_tabs_exhausted',
  'return_tabs_active','return_tabs_package','return_tabs_deadline','return_tabs_cancelled',
  'observation_initial','observation_time','observation_document','observation_root','observation_duplicate','observation_folder','observation_name','observation_time_exhausted','observation_work','observation_elements','observation_traversal','observation_missing_trace','observation_mixed_limits','observation_action','observation_phase','observation_gesture','observation_incomplete','observation_ambiguous','observation_unclean','observation_preconditions','observation_transport','observation_deadline','observation_cancelled',
- 'verified_return_observation','retain_failure','retain_private','offscreen_refresh','offscreen_refresh_refused','offscreen_refresh_duplicate'])test('native export read and real save: '+kind,async()=>{
- const success=['success','return_tabs_stale','observation_time','offscreen_refresh'].includes(kind),storage=kind.includes('scroll')||kind==='foreign_storage';
+ 'verified_return_observation','retain_failure','retain_private','offscreen_refresh','offscreen_refresh_reveal','offscreen_refresh_refused','offscreen_refresh_duplicate'])test('native export read and real save: '+kind,async()=>{
+ const revealRefresh=kind==='offscreen_refresh_reveal';
+ const success=['success','return_tabs_stale','observation_time','offscreen_refresh'].includes(kind)||revealRefresh,storage=kind.includes('scroll')||kind==='foreign_storage';
  const downloadSucceeded=success||kind.startsWith('return_tabs_')||['verified_return_observation','retain_failure','retain_private'].includes(kind);
  const blocked=['mutating','unknown_gesture','foreign_graph','locked_graph','graph_dialog','changed_workflow','graph_wizard','graph_mask','root_only','truncated_masks','journal_failure','lease_failure','return_tabs_document','return_tabs_exhausted','return_tabs_deadline','return_tabs_cancelled','observation_deadline','observation_cancelled','observation_document'].includes(kind);
  let observationAttempts=0;
  let files=false,downloads=0,releases=0,retained=0,failed=false,tabReads=0,freshRoots=0;const gestures=[],records=[];
- let scrollTop=0,observationFailed=false,directory=kind==='directory_navigation'?'/':'/user';
+ let scrollTop=0,observationFailed=false,refreshRevealed=false,storageLost=false,directory=kind==='directory_navigation'?'/':'/user';
  const filesWorkflow={workflow_id:'files',prefix:'MF;TF-2',tab_tid:'files-tab'},targetOrigin='https://loginom.invalid';
  const element=(tid,ref=tid,extra={})=>({tid,ref:'ui-'+ref.replace(/[^a-zA-Z0-9-]/g,'-'),allowed_actions:['click'],...extra});
  const snapshot=()=>({authenticated:true,origin:targetOrigin,loginom_build:'7.4',dom_epoch:{document:failed&&kind==='return_tabs_document'?'foreign-browser':'browser',revision:1},
@@ -118,14 +120,16 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
   ui:{dialogs:!files&&failed&&kind==='graph_dialog'?[{kind:'unknown'}]:[],masks:!files&&failed&&kind==='graph_mask'?[{kind:'unknown'}]:[],elements:[
    element('MF;cntMain;tlbMainToolbar'),element('MF;cntMain;tlbMainToolbar;btnFilestorage'),
    element('MF;cntMain;cntWorkspace;Workspace;t.br',failed&&kind.startsWith('return_tabs_')?'fresh-tabs':undefined),element(workflow.tab_tid),element('files-tab'),element('MF;TF-1;ModelForm;cmpDiagram','graph'),
-   element('MF;TF-2;NavigationBar;NavigationPanel'),element('MF;TF-2;FileStorageForm;btnRefresh',undefined,kind.startsWith('offscreen_refresh')?{interaction:{state:'outside_viewport',point:null},bounding_box:{x:1212,y:74,width:22,height:22}}:{}),
+   element('MF;TF-2;NavigationBar;NavigationPanel'),element('MF;TF-2;FileStorageForm;btnRefresh',undefined,kind.startsWith('offscreen_refresh')?{
+    interaction:refreshRevealed?{state:'point_observed',point:{x:1013,y:85}}:{state:'outside_viewport',point:null},
+    bounding_box:{x:refreshRevealed?1002:1212,y:74,width:22,height:22}}:{}),
    ...(kind.startsWith('offscreen_refresh')?[element('MF;TF-2;cnrNaviMode;b.s_Сервер>Файлы'),...(kind==='offscreen_refresh_duplicate'?[element('MF;TF-2;cnrNaviMode;b.s_Сервер>Файлы','duplicate-files')]:[])]:[]),
    element('MF;TF-2;FileStorageForm;pnlFileStorage;tbl','file-table'),
    ...(kind==='directory_navigation'||kind.startsWith('offscreen_refresh')?[element('MF;TF-2;FileStorageForm;colName_'+storageTidSuffix('user'),'folder',{label:'user',storage_entry:{kind:'folder'},allowed_actions:['double_click']})]:[]),
    ...(storage?[element('MF;TF-2;FileStorageForm;colName_other','other',{label:'other',interaction:{state:'point_observed'},
     scroll:{ref:'ui-scroll-owner',top:kind==='changed_scroll'?999:scrollTop,max_top:3000},allowed_actions:['scroll']})]
     :[element('MF;TF-2;FileStorageForm;colName_'+storageTidSuffix('result.csv'),'csv',{label:'result.csv',storage_entry:{bytes:57},allowed_actions:['click','double_click']})])]},
-  file_storage:files?{status:'observed',directory}:undefined});
+  file_storage:files?(storageLost?{status:'unobserved',reason:'storage_container_not_observed'}:{status:'observed',directory}):undefined});
  const options={operation:{id:'export-op'},targetOrigin,targetBuild:'7.4',storageDirectories:{packages:'/user',inputs:'/user',exports:'/user'},
   onRecord:async e=>{records.push(e);if(kind==='journal_failure'&&e.phase==='export_file_read_refused_restored')throw Error('journal unavailable');return e;},receiptOptions:()=>({}),
   artifactStore:{outputSessionId:'session',stageOutput:async b=>{assert.deepEqual(b,binding);return {artifact_id:'artifact',path:'/private/download.csv',
@@ -135,7 +139,24 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
     assert.ok(success);retained++;},
    verify:async()=>{assert.ok(downloadSucceeded);return {artifact_id:'artifact',bytes:57,sha256:'abc'};}};}},
   execute:async code=>{
-   if(code.startsWith('async page=>page.evaluate(({tid,ref})'))return {viewport:{width:1024,height:633},ancestors:[]};
+   if(code.startsWith('async page=>page.evaluate(({tid,ref')){
+    if(!revealRefresh)return {viewport:{width:1024,height:633},ancestors:[]};
+    const tid='MF;TF-2;FileStorageForm;btnRefresh',toolbar={getAttribute:()=>null,getBoundingClientRect:()=>({x:323,right:1024})};
+    const clip={parentElement:toolbar,getAttribute:()=>null,getBoundingClientRect:()=>({x:331,right:1024}),
+     clientWidth:693,scrollWidth:903,scrollLeft:0};
+    const button={parentElement:clip,getAttribute:()=>tid,closest:()=>toolbar,
+     getBoundingClientRect:()=>({x:1212-clip.scrollLeft,y:74,width:22,height:22,right:1234-clip.scrollLeft})};
+    const form={FFileSenderManager:{CurrentDirectory:directory+'/'}};
+    const Workspace={getActiveTab:()=>({Controller:{FController:form}})};
+    const browser={innerWidth:1024,innerHeight:633,
+     document:{querySelectorAll:()=>[button],querySelector:selector=>selector==='[data-tid="files-tab"].x-tab-active'},
+     getComputedStyle:e=>({overflowX:e===clip?'hidden':'visible'}),
+     bg:{app:{Application:{FInstance:{FMainForm:{Items:{Workspace}}}}}},
+     [Symbol.for('loginom-dock.workspace-ui.identity.v1')]:{ids:new Map([[button,element(tid).ref]])}};
+    const geometry=await runInNewContext('('+code+')',browser)({evaluate:(f,arg)=>f(arg)});
+    refreshRevealed=clip.scrollLeft===210;
+    return geometry;
+   }
    if(code.includes('async function browserArtifactDownload')){
     downloads++;if(kind==='download_transport'){failed=true;throw Error('download call unconfirmed');}
     if(downloadSucceeded)return {operation_id:'export-op:export-download',action_key:'artifact.download',status:'SUCCEEDED',cleanup_complete:true,
@@ -155,9 +176,13 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
      'the native UI outcome must identify the same export step as its browser receipt, including the return to graph');
     const tid=task.snapshot.ui.elements.find(e=>e.ref===task.action.ref).tid;gestures.push(tid);
     if(kind.startsWith('offscreen_refresh')){
-     if(tid.endsWith('FileStorageForm;btnRefresh'))return {status:'NOT_APPLIED',cleanup_complete:true,effect_possible:false,error:{code:'UI_REFERENCE_OFFSCREEN'}};
+     if(tid.endsWith('FileStorageForm;btnRefresh')){
+      if(!refreshRevealed)return {status:'NOT_APPLIED',cleanup_complete:true,effect_possible:false,error:{code:'UI_REFERENCE_OFFSCREEN'}};
+      assert.equal(task.snapshot.ui.elements.find(e=>e.ref===task.action.ref).interaction.state,'point_observed');
+     }
      if(tid.endsWith('cnrNaviMode;b.s_Сервер>Файлы')){
       if(kind==='offscreen_refresh_refused')return {status:'NOT_APPLIED',cleanup_complete:true,effect_possible:false,error:{code:'UI_CONTEXT_CHANGED'}};
+      if(revealRefresh)storageLost=true;
       directory='/';
      }
      if(task.action.verb==='double_click')directory='/user';
@@ -231,7 +256,7 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
    return {status:'SUCCEEDED',output};
   }};
  const cancellation=new AbortController();
- const ctx={...node,node,workflow_ref:workflow,execution:{status:'completed',execution_id:'exec'},deadline:Date.now()+10000,signal:cancellation.signal};
+ const ctx={...node,node,workflow_ref:workflow,execution:{status:'completed',execution_id:'exec'},deadline:Date.now()+(revealRefresh?15000:10000),signal:cancellation.signal};
  const result=await readNativeExportFile(options,ctx,{destination:'/user/result.csv',configured:{destination_check:{verified:true,destination:'/user/result.csv',existed:false}}},
   {verified:true,owner_verified:true,status:'completed',execution_id:'exec'}).catch(e=>e);
  if(success){assert.equal(result.artifact_id,'artifact',String(result.stack));assert.equal(retained,1);assert.equal(releases,0);}
@@ -284,9 +309,9 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
   assert.equal(gestures.filter(t=>t===workflow.tab_tid).length,0);
  }
  if(kind.startsWith('offscreen_refresh')){
-  assert.equal(gestures.some(t=>t.endsWith('FileStorageForm;btnRefresh')),false,'never dispatch to the offscreen toolbar');
-  assert.equal(gestures.filter(t=>t.endsWith('cnrNaviMode;b.s_Сервер>Файлы')).length,kind==='offscreen_refresh_duplicate'?0:1);
-  assert.equal(gestures.filter(t=>t.endsWith('FileStorageForm;colName_user')).length,success?1:0);
+  assert.equal(gestures.filter(t=>t.endsWith('FileStorageForm;btnRefresh')).length,revealRefresh?1:0);
+  assert.equal(gestures.filter(t=>t.endsWith('cnrNaviMode;b.s_Сервер>Файлы')).length,revealRefresh||kind==='offscreen_refresh_duplicate'?0:1);
+  assert.equal(gestures.filter(t=>t.endsWith('FileStorageForm;colName_user')).length,success&&!revealRefresh?1:0);
   assert.equal(downloads,success?1:0);
  }
 });

@@ -339,7 +339,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   r=await roots();const refreshRoot=one(r.ui.elements.filter(e=>e.tid===r.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
   const details=await read({root_ref:refreshRoot.ref}),refresh=one(details.ui.elements.filter(e=>e.tid===details.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
   if(refresh.interaction?.state==='outside_viewport'){
-   const geometry=await execute(`async page=>page.evaluate(({tid,ref})=>{
+   const geometry=await execute(`async page=>page.evaluate(({tid,ref,tab,directory})=>{
     const elements=document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
     const element=elements.length===1?elements[0]:null;
     if(!element||globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]?.ids.get(element)!==ref)return null;
@@ -349,16 +349,35 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
      ancestors.push({tag:p.tagName,tid:p.getAttribute('data-tid'),box:{x:r.x,y:r.y,width:r.width,height:r.height},
       client_width:p.clientWidth,scroll_width:p.scrollWidth,scroll_left:p.scrollLeft,overflow_x:s.overflowX,min_width:s.minWidth});
     }
-    return {viewport:{width:innerWidth,height:innerHeight},ancestors};
-   },${JSON.stringify({tid:refresh.tid,ref:refresh.ref})})`);
+    const toolbar=element.closest('[data-tid='+JSON.stringify(tid.replace(/btnRefresh$/,'tbrActions'))+']');
+    const workspace=globalThis.bg?.app?.Application?.FInstance?.FMainForm?.Items?.Workspace;
+    const active=document.querySelector('[data-tid='+JSON.stringify(tab)+'].x-tab-active');
+    let revealed=false;
+    if(toolbar&&active&&workspace?.getActiveTab?.()?.Controller?.FController?.FFileSenderManager?.CurrentDirectory===directory+'/'){
+     const right=element.getBoundingClientRect().right;
+     for(let p=element.parentElement;p&&p!==toolbar;p=p.parentElement){
+      const delta=Math.ceil(right-Math.min(innerWidth,p.getBoundingClientRect().right)),left=p.scrollLeft;
+      if(getComputedStyle(p).overflowX!=='hidden'||delta<=0||delta>p.scrollWidth-p.clientWidth-left)continue;
+      p.scrollLeft += delta;
+      revealed=p.scrollLeft===left+delta;
+      break;
+     }
+    }
+    return {viewport:{width:innerWidth,height:innerHeight},ancestors,revealed};
+   },${JSON.stringify({tid:refresh.tid,ref:refresh.ref,tab:details.workflow_ref.tab_tid,directory})})`);
    await record('export_file_refresh_geometry',{geometry});
-   // Files shrinks, but toolbar children overflow its hidden body. Re-enter the same
-   // assigned directory through visible native navigation to reload its list.
-   const current=await inDirectory(directory);
-   await act(current,one(current.ui.elements.filter(e=>e.tid===current.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Файлы')));
-   await inDirectory('/',current);
-   await navigateExportDirectory({directory,inDirectory,row,act});
-   await record('export_file_directory_refreshed',{directory,via:'native_directory_navigation'});
+   if(geometry?.revealed){
+    const fresh=await read({root_ref:refresh.ref}),button=one(fresh.ui.elements.filter(e=>e.ref===refresh.ref&&e.tid===refresh.tid));
+    need(fresh.workflow_ref?.tab_tid===details.workflow_ref.tab_tid&&fresh.active_tab_ref===details.active_tab_ref
+     &&fresh.file_storage?.directory===directory&&button.interaction?.state==='point_observed','Export refresh control changed after reveal');
+    await act(fresh,button);
+   }else{
+    const current=await inDirectory(directory);
+    await act(current,one(current.ui.elements.filter(e=>e.tid===current.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Файлы')));
+    await inDirectory('/',current);
+    await navigateExportDirectory({directory,inDirectory,row,act});
+    await record('export_file_directory_refreshed',{directory,via:'native_directory_navigation'});
+   }
   }else await act(details,refresh);
   await inDirectory(directory);
   s=await row(name);need(s.file_storage?.directory===directory,'Export file directory differs');
