@@ -25,6 +25,7 @@ test("retains a known package through a missed read, including the server's obse
     modifiedDetectedAt: null,
     lastSave: { path: "/demo/current.lgp", confirmedAt: 14_000 },
   }
+
   expect(updatePackage(cached, saved, 15_000)).toEqual({ type: "fresh", observedAt: 15_000, snapshot: saved })
   expect(lastSave(saved)).toEqual(saved.lastSave)
   expect(lastSave(dirty)).toBeUndefined()
