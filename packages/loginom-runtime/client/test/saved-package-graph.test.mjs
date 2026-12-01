@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import {createHash} from 'node:crypto';
+import {verifyColdPackageFile} from '../../../../scripts/node-acceptance/cold-reader-policy.mjs';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
@@ -37,6 +39,32 @@ async function compare({graph=before,intendedLabels,...options}={}) {
   const bytes = parseSavedPackageBytes(await fixture(options));
   return {status:'compared', ...await compareSavedPackageGraph({bytes,before:graph,intendedLabels})};
 }
+
+test('cold reread verifies the actual native release contract and archive version', async t => {
+  const {bytes} = parseSavedPackageRead(await fixture());
+  const native = {fileExists:true, mtime, size:bytes.length, base64:bytes.toString('base64')};
+  const version = {mtime, size:bytes.length, hash:createHash('sha256').update(bytes).digest('hex')};
+  const owner = {token:'fixture-owner'};
+  const load = () => import('../lib/saved-package-graph.mjs');
+  for (const [state, expected, reason] of [
+    ['released', version, null],
+    ['released', {...version, mtime:'2026-11-27T15:00:01.000Z'}, 'CASE_PORT_OPENED_FILE_VERSION_CHANGED'],
+    ['pending', version, 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+    ['unavailable', version, 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+  ]) await t.test(state+' / '+(reason ?? 'verified'), async () => {
+    const document = {};
+    const read = {document, token:owner.token, released:state==='released'};
+    const context = vm.createContext({document, __loginomDockSavedFileReadV1:state==='unavailable'?undefined:read});
+    const page = {evaluate:(fn, token) => vm.runInContext('('+fn.toString()+')',context)(token)};
+    let calls = 0;
+    const execute = async code => ++calls===1 ? native : vm.runInNewContext('('+code+')')(page);
+    const proof = await verifyColdPackageFile({load,execute,owner,expected});
+    assert.equal(calls,2);
+    if (reason===null) assert.deepEqual(proof, {file:version,reason});
+    else if (state==='released') assert.deepEqual(proof, {file:version,reason,diagnostic:{stage:'compare',release_state:state}});
+    else assert.deepEqual(proof, {reason,diagnostic:{stage:'release',release_state:state}});
+  });
+});
 
 test('a saved rename follows the node GUID and offers a request, not a mutation', async () => {
   const report = await compare({label:'Левое'});

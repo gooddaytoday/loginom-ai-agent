@@ -15,7 +15,7 @@ import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
 import { browserDownloadEnvironment } from './browser-launch.mjs';
 import { actionDescribeTool, pinActionCatalog, assertCatalogTarget, validateActionParameters, BUNDLED_CATALOG_RELEASES } from './action-catalog.mjs';
-import { createActionRuntime, parseCapabilityResult } from './executor.mjs';
+import { createActionRuntime, parseCapabilityResult, saveResultForDiagnostics } from './executor.mjs';
 import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {readGraph} from './node-target-browser.mjs';
@@ -114,6 +114,9 @@ export async function createBridge(config, session, { browserTransport: managedB
     throw Error('Invalid private browser recovery policy');
   const admitHostArtifacts = createHostArtifactAdmission(config, session);
   const userProfile = config.resultProfile === 'user-v1';
+  const deliverAction = (outcome, observe = false) => actionReply(userProfile ? compactActionResult(outcome, {
+    wireSize: value => Buffer.byteLength(JSON.stringify(actionReply(value, { userProfile })), 'utf8'),
+  }) : outcome, { observe, userProfile });
   const userWorkflows = createUserWorkflowBindings();
   let nativeStepDocument=null;
   let userBundleDelivered = false;
@@ -125,7 +128,8 @@ export async function createBridge(config, session, { browserTransport: managedB
     // would retain exact executable text outside the owned source-read record.
     if(tool==='dock_node_read'&&['source','context'].includes(result?.kind))return;
     try { await recordLocalDiagnostics(config.stateDir, 'dock:' + session.metadata.sessionId,
-      [{ event: 'tool.full_result', tool_name: tool, dock_session_id: session.metadata.sessionId, host_pid: process.pid, result }],
+      [{ event: 'tool.full_result', tool_name: tool, dock_session_id: session.metadata.sessionId, host_pid: process.pid,
+        result: saveResultForDiagnostics(result, redactor.text) }],
       { knownSecrets: [config.apiKey] }); }
     catch { session.metadata.localDiagnosticsIncomplete = true; }
   };
@@ -194,7 +198,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let actionRuntime = null;
   let pinnedActions = null;
   let recoveryContext = null;
-  const redactor=createRedactor([config.apiKey]);
+  const redactor=createRedactor(knownSecrets,{sanitizeNativeErrors:true});
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
   const startup = catalogStartup(startupOptions);
@@ -921,9 +925,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             }
             if (userProfile && savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key))
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
-            const reply = actionReply(userProfile?compactActionResult(outcome,{
-              wireSize:value=>Buffer.byteLength(JSON.stringify(actionReply(value,{userProfile})),'utf8'),
-            }):outcome, { observe: request.params.name === 'dock_workspace_observe', userProfile });
+            const reply = deliverAction(outcome, request.params.name === 'dock_workspace_observe');
             if(normalizedWorkspace)reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
               document_id:normalizedWorkspace.document_id,workflow_ref:normalizedWorkspace.workflow_ref,package_ref:normalizedWorkspace.package_ref,
               instruction:'Save rebound the saved package. Issued document/workflow/node identities remain valid; this is their current tab and navigation.'})});
@@ -1133,7 +1135,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectWithoutRecovery(args, options) {
         requirePreparedWorkspace(session.metadata);
-        return actionReply(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }), { userProfile });
+        return deliverAction(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }));
       },
       async trackedStep(name,args,dispatch,signal){
         if(!stepRetry)return dispatch();

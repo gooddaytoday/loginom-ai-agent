@@ -14,7 +14,6 @@ import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
-
 import { PackageRecheck } from "./package-access"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
@@ -253,7 +252,8 @@ async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHo
 }
 
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {
-  if (method === "connection.status" || method === "connection.read") return host.api.status()
+  if (method === "connection.status") return host.api.status()
+  if (method === "connection.read") return host.api.read()
   if (method === "connection.acknowledge-pending-notice") {
     const notice = Schema.decodeUnknownOption(Loginom.AcknowledgePendingNotice)(input)
     if (Option.isNone(notice)) throw Error("LOGINOM_INPUT_INVALID")

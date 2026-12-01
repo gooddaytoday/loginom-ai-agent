@@ -7,7 +7,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
 import { createLoginomHost } from "../src/host"
@@ -167,9 +167,25 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           get workspaceReady() { return JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).prepared === true; }
         } };
       }`,
-    "runtime/client/lib/artifacts.mjs": `const artifacts=await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)});
-       export const admitStartupArtifacts=artifacts.admitStartupArtifacts;
-       export const artifactFailure=artifacts.artifactFailure ?? (()=>null);`,
+    "runtime/client/lib/artifacts.mjs": `
+      import { lstatSync, promises } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      // Root can open mode-000 files. Inject the OS error only for those files in this fixture.
+      if (process.geteuid?.() === 0) {
+        const open = promises.open;
+        promises.open = async (path, ...args) => {
+          if (typeof path === 'string' && path.startsWith(${JSON.stringify(directory + sep)})) {
+            const info = lstatSync(path, { throwIfNoEntry: false });
+            if (info?.isFile() && (info.mode & 0o777) === 0)
+              throw Object.assign(new Error('fixture open denied'), { code: 'EACCES' });
+          }
+          return open(path, ...args);
+        };
+        syncBuiltinESMExports();
+      }
+      const artifacts = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)});
+      export const admitStartupArtifacts = artifacts.admitStartupArtifacts;
+      export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
       import { existsSync, readFileSync } from 'node:fs';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
@@ -456,6 +472,39 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       },
     })
     expect(updates).toEqual([{ busy: { ...busy, active: true } }, { busy }])
+    const nativeMessage = "ODBC: PWD=sample phrase with spaces;UID=reader"
+    const failure = {
+      ...receipt,
+      operation_id: "native-failure",
+      status: "FAILED",
+      error: {
+        code: "NODE_EXECUTION_FAILED",
+        message: nativeMessage,
+        native: { source: "native_group_error_details", message: nativeMessage },
+      },
+    }
+    const terminal = await runtime.request("call", {
+      name: "dock_node_apply",
+      arguments: { content, structuredContent: failure },
+      scanReceipt: {},
+    })
+    expect(terminal).toMatchObject({
+      result: {
+        _meta: {
+          loginom: { operationId: "native-failure", status: "FAILED" },
+          loginomFields: {
+            busy: { ...busy, operationId: "native-failure" },
+            error: {
+              code: "NODE_EXECUTION_FAILED",
+              source: "loginom",
+              attribution: "after_launch",
+              message: "ODBC: [redacted];UID=reader",
+            },
+          },
+        },
+      },
+    })
+    expect(terminal).not.toMatchObject({ result: { _meta: { loginom: { error: expect.any(Object) } } } })
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
       arguments: { content, structuredContent: { ...receipt, operation_id: "projection-error", projectionError: true } },
