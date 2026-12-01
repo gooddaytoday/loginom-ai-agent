@@ -294,6 +294,41 @@ test("offers only one-time consent for a terminal permission", async ({ page }) 
   await expect(page.locator('[data-component="composer"]')).toBeVisible()
 })
 
+test("requests one-time consent for access outside the project directory", async ({ page }) => {
+  const request = {
+    id: "per_external_directory",
+    sessionID,
+    action: "external_directory",
+    resources: ["C:/Shared/report.csv"],
+    save: ["C:/Shared/*"],
+  }
+
+  const replies: { sessionID: string; permissionID: string; body: unknown }[] = []
+
+  await mockServer(page, {
+    onPermissionReply: (reply) => replies.push(reply),
+    sessionPermissions: { [sessionID]: [request] },
+  })
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const allow = dock.getByRole("button", { name: "Allow once", exact: true })
+  await expect(dock.getByText("Access files outside the project directory?", { exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Allow in this conversation", exact: true })).toHaveCount(0)
+  await expect(dock.getByText(request.resources[0], { exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Decline", exact: true })).toBeEnabled()
+  await allow.click()
+  await expect(dock).toHaveCount(0)
+  expect(replies).toEqual([
+    {
+      sessionID,
+      permissionID: request.id,
+      body: { decision: "once", notice: "You allowed once: Access files outside the project directory" },
+    },
+  ])
+})
+
 test("sends one permission reply and closes the dock when it lands, before permission.replied", async ({ page }) => {
   await mockServer(page, {
     sessionPermissions: {

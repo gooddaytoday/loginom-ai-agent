@@ -457,11 +457,14 @@ describe("loginom.product permissions (B2.6a)", () => {
         expect((yield* test.conversation(reader, first.id)).body).toEqual({ output: { kind: "read" } })
         expect((yield* test.open(reader)).map((item) => item.id)).toEqual([external.id])
         expect((yield* test.ask(reader, read)).effect).toBe("allow")
-        expect((yield* test.ask(reader, outside)).effect).toBe("ask")
+        const nextExternal = yield* test.ask(reader, outside)
+        expect(nextExternal.effect).toBe("ask")
         expect((yield* test.conversation(reader, external.id)).body).toMatchObject({
           type: "not_grantable",
           data: { action: "external_directory" },
         })
+        expect(yield* test.reply(reader, external.id, "once")).toBe(204)
+        expect((yield* test.open(reader)).map((item) => item.id)).toEqual([nextExternal.id])
         expect((yield* test.ask(reader, { action: "shell", resources: ["echo test"], source })).effect).toBe("ask")
       }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
     timeout,

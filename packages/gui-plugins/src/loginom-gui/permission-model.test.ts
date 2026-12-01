@@ -5,7 +5,6 @@ const request = (action: string, ...resources: string[]) => ({ action, resources
 
 test("offers the scope of the approved product action", () => {
   expect(conversationScope(request("edit", "a.md"))).toBe("scopeWrite")
-  expect(conversationScope(request("external_directory", "/elsewhere/*"))).toBe("scopeRead")
   expect(conversationScope(request("loginom_dock_action_run", "*"))).toBe("scopeSave")
   expect(conversationScope(request("dashboard_publish", "*"))).toBe("scopeSave")
   expect(conversationScope(request("loginom_dock_prepare", "local_package"))).toBe("scopeSave")
@@ -14,8 +13,13 @@ test("offers the scope of the approved product action", () => {
   expect(conversationScope(request("websearch", "words"))).toBe("scopeWeb")
 })
 
-test("keeps terminal and destructive answers one-time and leaves unrelated actions to the native dock", () => {
-  for (const action of [request("shell", "git status"), request("dashboard_delete", "*"), request("read", "a.md")]) {
+test("keeps one-time answers in the product dock and leaves unrelated actions to the native dock", () => {
+  for (const action of [
+    request("shell", "git status"),
+    request("dashboard_delete", "*"),
+    request("external_directory", "/elsewhere/*"),
+    request("read", "a.md"),
+  ]) {
     expect(conversationScope(action)).toBeUndefined()
     expect(permissionDescription(action)).toBeDefined()
   }
