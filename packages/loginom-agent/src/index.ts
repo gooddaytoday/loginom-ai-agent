@@ -72,6 +72,7 @@ import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
 
 export { Dashboard }
+export { checkNodeDraftDelivery } from "./node-draft-delivery"
 export { registerWindowRpc } from "./browser-window"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
