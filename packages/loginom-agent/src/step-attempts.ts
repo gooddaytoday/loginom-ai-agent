@@ -23,7 +23,7 @@ type Identity = { id: string; messageID: string; tool: string }
 export type WriteFailure = Identity & { kind: "write"; operationId: string; step?: typeof Step.Type }
 export type Failure = (Identity & { kind: "read" }) | WriteFailure
 export type OriginCall<Tool extends StepTool> = { messageID: string; call: Tool; result?: Tool }
-export type Attempt<Tool extends StepTool = StepTool> = OriginCall<Tool> & { result: Tool }
+export type Attempt<Tool extends StepTool = StepTool> = Omit<OriginCall<Tool>, "result"> & { result: Tool }
 
 const decode = Schema.decodeUnknownOption(LoginomMetadata)
 const operationId = Schema.decodeUnknownOption(StepOperationId)
@@ -363,6 +363,7 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
   const repeated = new Set<Attempt<Tool>>()
 
   for (const response of responses) {
+    // Keep the retry origin stable when parallel calls describe the same target.
     const reads = response
       .filter((attempt) => isRead(attempt.call))
       .toSorted((a, b) => a.call.id.localeCompare(b.call.id) || a.result.id.localeCompare(b.result.id))
@@ -393,12 +394,11 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
 
       const selection = target.tool === "loginom_dock_node_read" ? "omit" : undefined
       const key = target.tool + ":" + stepInput(target.input, target.tool, true, selection)
-      const order = stepInput(target.input, target.tool, true, target.selection)
-      return [{ attempt, target, key, order, defaults, failed }]
+      return [{ attempt, target, key, defaults, failed }]
     })
 
     const successes = outcomes.filter((outcome) => !outcome.failed)
-    for (const { attempt, target, key, defaults, failed } of outcomes.toSorted((a, b) => a.order.localeCompare(b.order))) {
+    for (const { attempt, target, key, defaults, failed } of outcomes) {
       const matches = (previous: Attempt<Tool>) =>
         sameTarget(stepTarget(previous, defaults), target) || repeatedTimeout(previous, attempt, defaults)
 

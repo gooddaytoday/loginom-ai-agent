@@ -657,6 +657,7 @@ test("Loginom: parallel read confirmation keeps timeouts of distinct reads separ
   })
 
   await expect(page.getByText("Чтение завершилось, ход продолжился.", { exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Использовано 2 loginom_dock_node_read", exact: true }).click()
   await expect(page.locator('[data-timeline-part-id="prt_read_all"]')).toBeVisible()
   await expect(page.locator('[data-timeline-part-id="prt_read_subset"]')).toBeVisible()
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toHaveCount(0)

@@ -725,7 +725,13 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const read = tool("dock_node_read", {
           operation_id: { type: "string" },
           source_operation_id: { type: "string" },
-          read: { type: "object", properties: { ports: { type: "array", items: { type: "integer" } } } },
+          read: {
+            type: "object",
+            properties: {
+              ports: { type: "array", items: { type: "integer" } },
+              variable_ports: { type: "array", items: { type: "integer" } },
+            },
+          },
         })
         const wait = tool("dock_node_wait", { operation_id: { type: "string" } })
         const host = scriptedHost({
@@ -735,7 +741,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               Schema.Struct({
                 operation_id: Schema.String,
                 source_operation_id: Schema.optional(Schema.String),
-                read: Schema.optional(Schema.Struct({ ports: Schema.Array(Schema.Int) })),
+                read: Schema.optional(
+                  Schema.Struct({
+                    ports: Schema.Array(Schema.Int),
+                    variable_ports: Schema.optional(Schema.Array(Schema.Int)),
+                  }),
+                ),
               }),
             )(input.args)
 
@@ -744,8 +755,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             const pending = args.operation_id === "pending" && input.name === read.name
             const state = pending ? "running" : "settled"
             const status = pending ? undefined : "SUCCEEDED"
-            const defaults = { ports: args.source_operation_id === "single" ? [0] : [0, 1], variablePorts: [] }
+            const single = args.source_operation_id === "single"
+            const defaults = single ? { ports: [0], variablePorts: [0] } : { ports: [0, 1], variablePorts: [] }
             const ports = args.read?.ports ?? [1]
+            const variablePorts = args.read?.variable_ports ?? defaults.variablePorts
             const receipt = { operation_id: args.operation_id, state, status, ...(pending && { ok: true }) }
 
             return {
@@ -757,16 +770,20 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                   state,
                   status,
                   kind: "read",
-                  readSelection: pending ? undefined : { ports, variablePorts: [], defaults },
+                  readSelection: pending ? undefined : { ports, variablePorts, defaults },
                 },
               },
             }
           },
         })
         const test = yield* boot(host)
-        const start = (operation: string, source: string, ports?: number[]) => ({
+        const start = (operation: string, source: string, ports?: number[], variablePorts?: number[]) => ({
           tool: "loginom_dock_node_read",
-          input: { operation_id: operation, source_operation_id: source, ...(ports && { read: { ports } }) },
+          input: {
+            operation_id: operation,
+            source_operation_id: source,
+            ...(ports && { read: { ports, variable_ports: variablePorts } }),
+          },
         })
 
         const answer = "continued after the completed model response"
@@ -776,15 +793,15 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           { timing: "earlier", evidence: "single", source: "single", ports: [0], continued: false },
           { timing: "earlier", evidence: "wide", source: "unconfirmed", ports: [1], continued: false },
           { timing: "parallel", evidence: "wide", source: "wide", ports: [1], continued: true },
-          { timing: "parallel", evidence: "single", source: "single", ports: [], continued: false },
+          { timing: "parallel", evidence: "single", source: "single", ports: [0], variablePorts: [], continued: false },
           { timing: "parallel", evidence: "single", source: "single", ports: [0], continued: true },
           { timing: "late receipt", evidence: "wide", source: "wide", ports: [1], continued: true },
         ]
 
-        for (const { timing, evidence, source, ports, continued } of scenarios) {
+        for (const { timing, evidence, source, ports, variablePorts, continued } of scenarios) {
           const all = start("all", source)
           const subset = start("subset", source, [0])
-          const success = start("confirmed", evidence, ports)
+          const success = start("confirmed", evidence, ports, variablePorts)
           const pending = start("pending", evidence, ports)
           const receipt = { tool: "loginom_dock_node_wait", input: { operation_id: "pending" } }
           const sibling = timing === "late receipt" ? receipt : success
@@ -811,7 +828,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               errors: 2,
               answered: continued,
             }
-            observations.push({ timing, source, ports, order, actual, expected })
+            observations.push({ timing, source, ports, variablePorts, order, actual, expected })
           }
         }
         expect(observations).toEqual(observations.map((observation) => ({ ...observation, actual: observation.expected })))
