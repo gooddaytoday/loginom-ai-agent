@@ -52,8 +52,22 @@ const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed==
  &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
  &&(receipt.native_status==='FAILED'||effect.kind==='create')&&sameDomainGraph(effect.before,graph);
 
+const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
+  &&(effect.parameters.edge.kind==='variables'||request.target.type==='transform.join_data'&&effect.parameters.edge.input===1);
 const conflict = message => Object.assign(Error(message), {code:'NODE_GRAPH_CONFLICT'});
 const edgeKey = e => [e.source, e.output, e.target, e.input,...(e.kind?[e.kind]:[])].join('|');
+const connectionKeys = ['links','variable_links','rest_connection_links'];
+function connectionsTouching(graph, ids) {
+  const touches = link => ids.has(link.source) || ids.has(link.target);
+  const independentNative = new Set((graph.rest_connection_links??[]).filter(link=>!touches(link)).map(link=>link.tid));
+  return {
+    links:graph.links.filter(touches),
+    variable_links:(graph.variable_links??[]).filter(touches),
+    rest_connection_links:(graph.rest_connection_links??[]).filter(touches),
+    // An untyped native link does not prove which GUIDs it connects.
+    foreign_links:(graph.foreign_links??[]).filter(tid=>!independentNative.has(tid)),
+  };
+}
 const node = (graph, id) => {
   const matches = graph.nodes.filter(n => n.ref.node_id === id);
   if (matches.length !== 1) throw new Error('Node identity is absent or ambiguous');
@@ -295,15 +309,34 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       &&graph.links.filter(e=>e.target===p.encoder.node_id&&e.input===0).length===1
       &&graph.links.some(e=>e.source===raw.source.node_id&&e.output===raw.output&&e.target===p.encoder.node_id&&e.input===0);
   };
+  const sameTarget = (before,after) => before.document_id===after.document_id
+    && before.workflow_ref.workflow_id===after.workflow_ref.workflow_id;
+  const graphRefusal = (before,after,message,options) => sameTarget(before,after)&&!samePlacementGraph(before,after,{...options,contentOnly:true})
+    ? conflict(message):Error(message);
+  const lateNativeCaption = (checkpoint,graph) => {
+    const prior=state.receipts.at(-1),edge=prior?.parameters?.edge;
+    if(prior?.kind!=='connect'||!prior.verified||edge?.target!==state.targetId||!prior.before||!graph.interaction_ready)return false;
+    if(edge.kind==='variables'){
+      const normalized=normalizeVariablesToTableLinkGraph(prior.before,graph,edge);
+      return normalized!==graph&&sameDomainGraph(checkpoint,normalized);
+    }
+    if(request.target.kind!=='new'||request.target.type!=='transform.join_data'||edge.kind||edge.input!==1
+      ||!prior.before.links.some(link=>link.target===edge.target&&link.input===0))return false;
+    const previous=node(checkpoint,edge.target),current=graph.nodes.find(n=>n.ref.node_id===edge.target);
+    return previous.label===joinDesignTitle&&current?.label==='Левое'
+      &&sameDomainGraph(checkpoint,{...graph,nodes:graph.nodes.map(n=>n===current?{...n,label:previous.label}:n)});
+  };
   const change = async (kind, parameters, verify = () => true) => {
     let original = await observe();
     const checkpoint=state.last_graph??state.baseline;
-    if(checkpoint&&!sameDomainGraph(checkpoint,original))
-      throw conflict('Graph changed since the last verified target checkpoint');
+    if(checkpoint&&!sameDomainGraph(checkpoint,original)&&!lateNativeCaption(checkpoint,original))
+      throw graphRefusal(checkpoint,original,'Graph changed since the last verified target checkpoint');
     for(let refresh=0;refresh<3;refresh++){
       budget();
       const before=refresh===0?original:await observe();
-      if(!sameDomainGraph(original,before,{allowOutputBoundaryRelayout:false}))throw conflict('Graph target changed before local refresh');
+      const refreshOptions={allowOutputBoundaryRelayout:false};
+      if(!sameDomainGraph(original,before,refreshOptions)&&!lateNativeCaption(original,before))
+        throw graphRefusal(original,before,'Graph target changed before local refresh',refreshOptions);
       if(addOnly&&kind==='remove_link'&&![...before.links,...before.variable_links??[],...before.rest_connection_links??[]]
         .some(edge=>same(edge,parameters.edge)))throw Error('Owned add-only link identity changed before deletion');
       if(['remove_link','connect'].includes(kind)&&state.replacements?.some(r=>r.created.target===parameters.edge.target&&r.created.input===parameters.edge.input)){
@@ -330,14 +363,17 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
         // Confirm the same live graph before accepting a pre-dispatch refusal.
         // An unrelated change or lost observation keeps this effect pending.
         const after=await observe();
-        const changed=!sameDomainGraph(before,after)||(receipt.error_code??receipt.error?.code)==='NODE_GRAPH_CONFLICT'
-          ||['connect_graph_changed','connect_binding_graph_changed'].includes(receipt.reason);
-        if(changed&&!after.interaction_ready)throw conflict('Graph changed after refused gesture and is still busy');
+        const provedEdit=(receipt.error_code??receipt.error?.code)==='NODE_GRAPH_CONFLICT';
+        const changed=!lateNativeCaption(before,after)&&(!sameDomainGraph(before,after)||provedEdit
+          ||['connect_graph_changed','connect_binding_graph_changed'].includes(receipt.reason));
+        const refusal=provedEdit?conflict('Graph changed before the refused gesture')
+          :graphRefusal(before,after,'Graph changed around the refused gesture');
+        if(changed&&!after.interaction_ready)throw refusal;
         await save('node_target_refusal_observed',{refusal:{effect,receipt:structuredClone(receipt),after_graph:after}});
         (state.refusals??=[]).push({id:effect.id,kind,receipt:structuredClone(receipt)});
-        state.pending = null; state.last_graph=structuredClone(after);state.effect_possible=priorEffect;
+        state.pending = null; state.last_graph=structuredClone(changed?before:after);state.effect_possible=priorEffect;
         await commit();
-        if(changed)throw conflict('Graph changed after refused gesture');
+        if(changed)throw refusal;
         // New receipt ID, same graph identity and original deadline. No retry
         // is allowed unless this exact gesture was proved not dispatched.
         // A refused deletion is reported, never re-dispatched under a new receipt.
@@ -360,12 +396,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
           try{await record({operation_id:effect.id,phase:'node_target_link_graph_refused',internal_provenance:'node_target_v1',before:snapshot(before),after:snapshot(after)});}
           catch{/* Keep the original reconciliation refusal if evidence is unavailable. */}
         }
-        if(!receipt?.create_mismatch && ((receipt?.error_code??receipt?.error?.code)==='NODE_GRAPH_CONFLICT'
-          || receipt?.status==='SUCCEEDED'&&!sameDomainGraph(before,after) || receipt?.output?.reason==='unrelated graph changed'))
-          throw conflict('Graph effect needs reconciliation');
         throw new Error(receipt?.create_mismatch?receipt.error:'Graph effect needs reconciliation');
       }
-      state.receipts.push({ id: effect.id, kind, parameters: effect.parameters, verified: true, receipt: structuredClone(receipt),...(kind==='move'?{before:effect.before}:{}) });
+      state.receipts.push({ id: effect.id, kind, parameters: effect.parameters, verified: true, receipt: structuredClone(receipt),...(keepBefore(effect,request)?{before:effect.before}:{}) });
       state.pending = null; state.last_graph=structuredClone(after);
       await commit();
       return after;
@@ -389,6 +422,9 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
   }
   try {
     let graph = await observe();
+    const checkpoint=state.last_graph??state.baseline;
+    if(state.graph_conflict_reconciled&&!state.pending&&!state.completed&&!sameDomainGraph(checkpoint,graph))
+      throw graphRefusal(checkpoint,graph,'Graph changed again after the checked target checkpoint');
     if(state.move_mismatch)return structuredClone(state.result);
     if (state.pending) {
       // Adapter reads the receipt; it is never allowed to reissue the gesture.
@@ -404,7 +440,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       }else{
       const proof=verifyPreparedTargetEffect({...state.pending,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
       if (!recovery?.verified || recovery.cleanup_complete !== true || !proof) throw new Error('Pending graph effect is unresolved');
-      state.receipts.push({ id: state.pending.id, kind: state.pending.kind, parameters: state.pending.parameters, verified: true, receipt: recovery,...(state.pending.kind==='move'?{before:state.pending.before}:{}) });
+      state.receipts.push({ id: state.pending.id, kind: state.pending.kind, parameters: state.pending.parameters, verified: true, receipt: recovery,...(keepBefore(state.pending,request)?{before:state.pending.before}:{}) });
       if (state.pending.kind === 'create') rememberCreatedTarget(state,proof);
       state.pending = null;state.last_graph=structuredClone(graph); await commit(); graph = await observe();
       }
@@ -612,6 +648,12 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
     }
     // Native links derive these default captions. Preserve an explicitly
     // requested label after the owned transitions, without relinking.
+    if(request.target.kind==='new'&&['transform.join_data','variables.to_table','variables.column_union'].includes(request.target.type)
+      &&state.receipts.at(-1)?.kind==='connect'){
+      const current=await observe();
+      if(!sameDomainGraph(graph,current)&&!lateNativeCaption(graph,current))throw Error('Graph effect needs reconciliation');
+      graph=current;
+    }
     const finalTarget=node(graph,state.targetId);
     const joinCaption=request.target.type==='transform.join_data'&&request.target.label===joinDesignTitle&&finalTarget.label==='Левое';
     if(request.target.kind==='new'&&(joinCaption||['variables.to_table','variables.column_union'].includes(request.target.type))
@@ -620,9 +662,12 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
     }
     if(addOnly){
       const quiet=await observe();
-      if(!quiet.interaction_ready||!sameDomainGraph(graph,quiet)
-        ||['links','variable_links','foreign_links','rest_connection_links'].some(key=>!same(quiet[key]??[],state.baseline[key]??[])))
-        throw conflict('Complete quiet graph without new connections required');
+      const addedNode=new Set([state.targetId]);
+      const linksUnchanged=state.graph_conflict_reconciled
+        ?same(connectionsTouching(quiet,addedNode),connectionsTouching(state.baseline,addedNode))
+        :[...connectionKeys,'foreign_links'].every(key=>same(quiet[key]??[],state.baseline[key]??[]));
+      if(!quiet.interaction_ready||!sameDomainGraph(graph,quiet)||!linksUnchanged)
+        throw Error('Complete quiet graph without new connections required');
       graph=quiet;
     }
     state.completed=true;state.final_graph=structuredClone(graph);
@@ -642,14 +687,50 @@ let capacity=request.target.kind==='new'?NODE_TYPES[request.target.type].tabular
   }
 }
 
+// The verified creation and its input dependencies must survive reconciliation.
+// Edits to connections between independent nodes do not change that proof.
+function canKeepCreatedTarget(request,state,checkpoint,graph) {
+  if(request.target.kind!=='new'||!state.targetId||state.completed||state.add_only_unowned_links
+    ||!state.receipts.some(effect=>effect.kind==='create'&&effect.verified===true)
+    ||graph.complete!==true||graph.interaction_ready!==true||graph.nodes.some(node=>node.locked!==false))return false;
+  const bound=new Set([state.targetId,...[...request.inputs,...request.variable_inputs??[]].map(input=>input.source.node_id)]);
+  for(const edge of [...(state.auto_created_links??[]),...(state.auto_created_variable_links??[]),
+    ...(state.auto_created_service_links??[]),...state.receipts.map(effect=>effect.parameters?.edge).filter(Boolean)]){
+    bound.add(edge.source);
+    bound.add(edge.target);
+  }
+  const inputs=new Map();
+  for(const key of connectionKeys)for(const {source,target} of checkpoint[key]??[]){
+    if(!inputs.has(target))inputs.set(target,[]);
+    inputs.get(target).push(source);
+  }
+  // Set iteration visits newly discovered sources, including across data and
+  // variable links. Cycles terminate because a GUID is visited only once.
+  for(const id of bound)for(const source of inputs.get(id)??[])bound.add(source);
+  const captions=new Map(checkpoint.nodes.map(node=>[node.ref.node_id,node.label]));
+  const nodes=graph.nodes.map(node=>bound.has(node.ref.node_id)||!captions.has(node.ref.node_id)
+    ?node:{...node,label:captions.get(node.ref.node_id)});
+  return sameDomainGraph({...checkpoint,...connectionsTouching(checkpoint,bound)},
+    {...graph,...connectionsTouching(graph,bound),nodes});
+}
+
+export function sameObservedNodeGraph(observed,graph) {
+  // Add-only additionally tracks native link GUIDs in its private receipts.
+  const publicGraph={...graph};
+  for(const key of connectionKeys)if(graph[key])publicGraph[key]=graph[key].map(({native_link_guid,...link})=>link);
+  return sameDomainGraph(observed,publicGraph);
+}
+
 // Read-only reconciliation: inspect must never continue the remaining gestures.
-export async function inspectNodeTarget({request,operation,adapter,record,deadline}) {
+export async function inspectNodeTarget({request,operation,adapter,record,deadline,signal,graphConflict=false,checkedGraph}) {
   const state=structuredClone(operation.targetPhase);
   if(!state)throw new Error('Node target has no checkpoint');
-  const graph=await adapter.observe(request,deadline);
+  const graph=await adapter.observe(request,deadline,signal);
+  signal?.throwIfAborted();
+  if(checkedGraph&&!sameObservedNodeGraph(checkedGraph,graph))throw Error('Graph changed since step state observation');
   if(state.pending){
     const effect=state.pending;
-    const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline);
+    const recovery=await reconcileTargetEffect(adapter,effect,graph,deadline,signal);
     if(recovery.completed===true&&recovery.cleanup_complete===true
       &&await settleMoveMismatch({operation,state,effect,receipt:recovery.receipt,graph,adapter,record})){
       operation.targetPhase=state;return structuredClone(state.result);
@@ -662,10 +743,22 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
     const proof=verifyPreparedTargetEffect({...effect,receipt:recovery.receipt},graph,adapter.positionMatches,request,state);
     if(!recovery.verified || recovery.cleanup_complete!==true || !proof)return {status:'AMBIGUOUS',phase:'target_incomplete',cleanup_complete:recovery.cleanup_complete===true,pending:effect.id};
     if(effect.kind==='create')rememberCreatedTarget(state,proof);
-    state.receipts.push({id:effect.id,kind:effect.kind,parameters:effect.parameters,verified:true,receipt:recovery,...(effect.kind==='move'?{before:effect.before}:{})});
+    state.receipts.push({id:effect.id,kind:effect.kind,parameters:effect.parameters,verified:true,receipt:recovery,...(keepBefore(effect,request)?{before:effect.before}:{})});
     state.pending=null;state.last_graph=structuredClone(graph);
     }
-  }else if(!same(state.completed?state.final_graph:(state.last_graph??state.baseline),graph))throw new Error('Partial node target graph changed');
+  }else{
+    const checkpoint=state.completed?state.final_graph:(state.last_graph??state.baseline);
+    const matches=checkpoint&&(state.graph_conflict_reconciled?sameDomainGraph(checkpoint,graph):same(checkpoint,graph));
+    if(!matches){
+      if(!graphConflict||!checkpoint||!canKeepCreatedTarget(request,state,checkpoint,graph))
+        throw Error('Partial node target graph changed');
+      const confirmed=await adapter.observe(request,deadline,signal);
+      signal?.throwIfAborted();
+      if(!sameDomainGraph(graph,confirmed))throw Error('Graph changed during target reconciliation');
+      state.last_graph=structuredClone(confirmed);
+    }
+    if(graphConflict&&!state.completed)state.graph_conflict_reconciled=true;
+  }
   if(state.completed && !same(state.final_graph,graph))throw new Error('Completed node target changed');
   const event={operation_id:operation.id,phase:'node_target_checkpoint',internal_provenance:'node_target_v1',target_state:structuredClone(state)};
   const ack=await record(event);if(!same(ack?.target_state,journalCopy(event).target_state))throw new Error('Node target journal acknowledgement differs');
@@ -677,7 +770,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
 
 // A pre-target release observes only. In particular, it cannot finish creation,
 // repair links, cancel a foreign draft or infer a target from its label.
-export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now}) {
+export async function releaseNodeTarget({operation,adapter,record,readReceipt,settleChild,deadline,signal,now=Date.now,checkedPreCreateGraph}) {
   const state=operation.nodeApply,request=state.request;
   const phase=state.pending?.phase??(state.target_reconciled?'target':null);
   if(state.node||state.result||!['source','workflow','target'].includes(phase)||operation.transportUncertain)
@@ -723,7 +816,8 @@ export async function releaseNodeTarget({operation,adapter,record,readReceipt,se
     &&new Set(g.nodes.map(n=>n.ref.node_id)).size===g.nodes.length;
   if(!quiet(first))throw Error('Complete quiet original graph required for pre-target release');
   const baseline=target?.final_graph??target?.last_graph??target?.baseline??operation.preTargetGraph;
-  if(baseline&&!sameDomainGraph(baseline,first))throw Error('Pre-target graph differs from its settled checkpoint');
+  if(checkedPreCreateGraph?!sameObservedNodeGraph(checkedPreCreateGraph,first):baseline&&!sameDomainGraph(baseline,first))
+    throw Error('Pre-target graph differs from its settled checkpoint');
   if(!baseline&&(target?.effect_possible||target?.receipts?.length||target?.targetId))
     throw Error('Target effects have no settled graph checkpoint');
   const id=target?.targetId??(request.target.kind==='existing'?request.target.ref.node_id:null);

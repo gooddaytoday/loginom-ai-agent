@@ -11,7 +11,7 @@ import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
 import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
-import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, normalizeGraphRefusal } from './node-target.mjs';
+import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
@@ -24,7 +24,7 @@ import { requireCapability } from './capability-registry.mjs';
 import { actionDescribeTool, actionRunTool, assertActionOutcome, validateActionParameters } from './action-catalog.mjs';
 import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspace-ui.mjs';
 import { createObservationPages } from './observation-pages.mjs';
-import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice } from './workspace.mjs';
+import { editedDraftAdvice, makeWorkspaceBootstrapCode, packageReadOnlyAdvice, retainedDraftCaptureCode, verifyRetainedDraft, verifyRetainedStep } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
 import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
@@ -2384,7 +2384,7 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
 // The receipt lives on the Playwright Page in the local browser server, outside
 // the web application's JS world. Losing an MCP response does not lose proof
 // that this exact operation finished its finally/cleanup block.
-function browserReceipt(page, task, perform) {
+function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   const symbol = Symbol.for('loginom-dock.operation-receipts.v1');
   const ledger = page[symbol] ??= new Map();
   const key = task.receipt_namespace + '/' + (task.receipt_id ?? task.operation_id);
@@ -2409,12 +2409,32 @@ function browserReceipt(page, task, perform) {
   const entry = { state: 'running', signature: task.receipt_signature };
   ledger.set(key, entry);
   return (async () => {
-    try { const outcome = await perform(); entry.outcome = outcome; entry.state = 'completed'; return outcome; }
+    const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
+    const proof=task.retained_step??task.release_draft;
+    const guard=proof&&(()=>page.evaluate(verifyRetained,proof.ticket).catch(()=>false));
+    try {
+      const checked=guard?await guard():true;
+      if(checked!==true){
+        entry.outcome={status:'NOT_APPLIED',action_key:proof.action_key,action_revision:'1',
+          operation_id:task.receipt_id,phase:'preconditions',effect_possible:false,cleanup_complete:true,output:{},trace:[],
+          error:{code:checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
+            message:'The checked Loginom window or draft changed before continuation'}};
+      }else{
+        if(guard)page[guardKey]=guard;
+        try{entry.outcome=await perform();}
+        finally{if(guard)delete page[guardKey];}
+        if(captureDraft)await captureDraft(page,task.retained_workspace,entry.outcome,key).catch(()=>{});
+      }
+      entry.state='completed';
+      return entry.outcome;
+    }
     catch (error) { entry.state = 'unknown'; throw error; }
   })();
 }
 export function withBrowserReceipt(body, options) {
-  return `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify(options)}, () => ${body})`;
+  const guard=options.retained_step?verifyRetainedStep.toString():options.release_draft?verifyRetainedDraft.toString():'undefined';
+  const capture=options.retained_workspace&&!options.receipt_read?retainedDraftCaptureCode():'undefined';
+  return `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify(options)}, () => ${body}, ${guard}, ${capture})`;
 }
 
 export function parseCapabilityResult(response,{redactor}={}) {
@@ -2443,7 +2463,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
   throw error;
 }
 
-export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
+export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, retainedWorkspace, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
   browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation }) {
@@ -2627,8 +2647,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     action_key: operation.action.action_key, action_revision: operation.action.revision,
     operation_id: operation.id, phase: 'unverified', effect_possible: status === 'AMBIGUOUS', output: {}, error: { code, message }, trace: [] });
   const receiptOptions = (operation, id, key, signature) => {
+    const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
-    return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature };
+    return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
+      ...(retainedWorkspace&&key==='ui.act'&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
+        binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}}}:{}),
+      ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
+      ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
   };
   const invoke = async (operation, mode, { receiptId, stopSignal, ...options } = {}) => {
     if (operation.action.capability === 'node.configure_text_import.v1') {
@@ -2949,11 +2974,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return true;
     }finally{running=false;}
   };
-  const inspectApply=async(operation,signal)=>{
+  const inspectApply=async(operation,signal,{graphConflict=false,checkedGraph,expiresAt=Infinity}={})=>{
     // An inspection never calls configuration, execution or generic action
     // reconciliation. Unknown phases keep the gate until a phase-specific
     // verifier is available. A durable node checkpoint is safe to redeliver.
     if(running)return failed(operation,'OPERATION_STILL_PENDING','The original node operation is not yet confirmed. Inspect its operation_id after the active Dock call completes; do not repeat effects.');
+    if(operation.retainedDraftChanged)return structuredClone(operation.outcome);
     if(await inspectChangedNodeDocument(operation,signal))return structuredClone(operation.outcome);
     if(!nodeJobs.busy)await inspectInputPortOpening(operation);
     if(operation.storageAdmissionChild?.transportUncertain){
@@ -2978,13 +3004,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if(operation.nodeApply?.pending?.phase==='input_mapping'&&operation.nodeApplyDrivers?.inspectInputMapping){
       running=true;
-      try{operation.inputMappingRecovery=await operation.nodeApplyDrivers.inspectInputMapping({readReceipt:ref=>readReceipt(operation,ref)});}
+      try{operation.inputMappingRecovery=await operation.nodeApplyDrivers.inspectInputMapping({readReceipt:ref=>readReceipt(operation,ref),signal});}
       catch(error){operation.inputMappingRecovery={available:false,phase:'input_mapping',reason:String(error.message).slice(0,1000)};}
       finally{running=false;}
     }
     if(operation.nodeApply?.pending?.phase==='output_mapping'&&operation.nodeApplyDrivers?.inspectOutputMapping){
       running=true;
-      try{operation.outputMappingRecovery=await operation.nodeApplyDrivers.inspectOutputMapping({readReceipt:ref=>readReceipt(operation,ref)});}
+      try{operation.outputMappingRecovery=await operation.nodeApplyDrivers.inspectOutputMapping({readReceipt:ref=>readReceipt(operation,ref),signal});}
       catch(error){operation.outputMappingRecovery={available:false,phase:'output_mapping',reason:String(error.message).slice(0,1000)};}
       finally{running=false;}
     }
@@ -3009,7 +3035,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const state=operation.nodeApply;
         const {graph}=validateNodeApplyRequest(state.request,nodeApplyHandlers);
         const result=await inspectNodeTarget({request:graph,operation,adapter:operation.nodeTargetAdapter,
-          record:nodeTargetRecord,deadline:now()+15000});
+          record:nodeTargetRecord,deadline:Math.min(expiresAt,now()+15000),signal,graphConflict,checkedGraph});
         if(result.status==='FAILED'&&result.cleanup_complete===true&&operation.targetPhase.move_mismatch&&!operation.targetPhase.pending){
           const outcome={...operation.outcome.output,status:'FAILED',pending_phase:null,cleanup_complete:true,
             error:{code:'NODE_APPLY_STOPPED',message:result.error}};
@@ -3181,7 +3207,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         instruction:'Follow the original user request with a NEW operation_id, the verified references below, and the full intended filter settings. Use the retained input links when the target already exists. Read the node card before applying.'}};
     const event={operation_id:operation.id,action_key:'node.apply',action_revision:request.contract_revision,
       phase:'node_operation_released',signature:state.signature,receipt:{...state.pending,proof},result};
-    return {result,publish:recordRelease=>reopened.publish(async()=>{
+    return {result,ref,publish:recordRelease=>reopened.publish(async()=>{
       const ack=await onRecord(event);
       if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
         throw Error('Node phase journal acknowledgement differs');
@@ -3196,9 +3222,50 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return {tool:'dock_operation_inspect',arguments:{operation_id:operation.id},
       instruction:'Ask the user to close the window for this node and wait for the graph to settle. Then inspect this same operation and use abandon_operation with a new recovery_operation_id.'};
   };
+  const markEditedDraft=id=>{
+    const operation=operations.get(id);
+    if(operation)operation.retainedDraftChanged=true;
+  };
+  const draftReceiptKey=operation=>receiptNamespace+'/'+operation.lastReceipt.id;
+  const checkDraftBeforeRelease=async(operation,signal)=>{
+    if(!operation.retainedDraftChanged&&retainedWorkspace&&operation.lastReceipt?.action_key==='ui.act'){
+      const key=draftReceiptKey(operation);
+      const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
+        phase:'observed',effect_possible:false,error:null,trace:[],output:{
+          draft:await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify(key)})}})`;
+      const checked=await execute(code,{timeout:6000,signal}).catch(()=>null);
+      if(checked?.status==='SUCCEEDED'&&checked.output?.draft==='RETAINED_DRAFT_CHANGED')markEditedDraft(operation.id);
+      signal?.throwIfAborted();
+      if(checked?.output?.draft===true)return key;
+    }
+    if(operation.retainedDraftChanged)throw Error(editedDraftAdvice);
+  };
+  // A quiet graph after the user's own action releases the stopped phase.
+  // Never run the normal release driver here: it can dismiss the wizard.
+  const settleEditedDraft=async(id,graph,signal,verifyWindow)=>{
+    const operation=pending,state=operation?.nodeApply,node=state?.node;
+    if(operation?.id!==id||!operation.retainedDraftChanged||!node||!state.pending||running||leased||nodeJobs.busy
+      ||operation.transportUncertain||!graph.nodes.some(n=>n.ref.document_id===node.document_id
+        &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id))return false;
+    running=true;
+    try{
+      const browser=await readReceipt(operation);
+      if(browser?.state!=='completed'||browser.receipt.cleanup_complete!==true||!await verifyWindow()||signal.aborted)return false;
+      const result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,editedDraft:true,
+        failure:{code:'RETAINED_DRAFT_CHANGED',message:'The original step stopped and the edited Loginom window was resolved by the user.'},
+        drivers:{releasePending:()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}})}});
+      operation.outcome=nodeApplyOutcome(operation,result);
+      operation.cleanupConfirmed=true;
+      settlePending(operation);
+      nodeJobs.settle(id,operation.outcome);
+      return true;
+    }finally{running=false;}
+  };
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
     if(strategy!=='abandon_operation')throw new Error('Only abandon_operation can release a stopped node operation; every other strategy is refused for it. If abandon_operation is refused too, follow its next_step instead of another strategy');
     if(running||nodeJobs.busy)throw new Error('Another Dock action is still running');
+    const draftKey=await checkDraftBeforeRelease(operation,signal);
+    if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     if(operation.transportUncertain&&isRecoverableInputOpening(operation)){
       await inspectInputPortOpening(operation);
       signal?.throwIfAborted();
@@ -3211,6 +3278,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
     running=true;
+    operation.releaseDraftKey=draftKey;
     try{
       const record={...operation,id:recoveryOperationId,parameters:{original_operation_id:operation.id,strategy}};
       await remember(record,'recovery_prepared');
@@ -3239,6 +3307,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           Object.assign(operation.nodeApply,{pending:null,cleanup_complete:true,result:structuredClone(reload.result)});
           operation.transportUncertain=false;
+          // The Dock workspace now names the verified original package in its new tab.
+          operation.reboundScope=structuredClone(reload.ref);
         }else await remember(operation,'operation_abandoned',outcome);
         operation.outcome=outcome;operation.cleanupConfirmed=true;
         settlePending(operation);nodeJobs.settle(operation.id,operation.outcome);
@@ -3246,6 +3316,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           effect_possible:false,error:null,trace:[],recovery_operation_id:recoveryOperationId,
           output:{resolution:'released_after_proof',goal_verified:false,original_outcome:structuredClone(operation.outcome)}};
       }catch(error){
+        if(operation.retainedDraftChanged)throw Error(editedDraftAdvice);
         // The original operation keeps its gate. A blocker the user can clear is
         // named explicitly instead of leaving an empty recovery list.
         const message=String(error?.message??error).slice(0,1000);
@@ -3275,7 +3346,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       await remember(record,'recovery_completed',returned);
       auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(returned)});
       return structuredClone(returned);
-    }finally{running=false;}
+    }finally{delete operation.releaseDraftKey;running=false;}
   };
   const saveConnectionPending=operation=>!operation?.transportUncertain
     &&['package.save_as','package.save_checkpoint'].includes(operation?.action.action_key)
@@ -3284,6 +3355,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const base = [{ tool: 'dock_workspace_observe', arguments: {}, required_fields: [],
       requires: [], provides: ['observation_id', 'fresh_ui_refs'] }];
     if (!operation || pending !== operation) return { recovery_options: [], next_steps: base };
+    if(operation.retainedDraftChanged)return {recovery_options:[],next_steps:[],internal_resume_available:false,
+      next_step:{instruction:editedDraftAdvice}};
     if(operation.releaseRefused?.identityChanged){
       if(canReleaseAfterReload(operation))return {recovery_options:['abandon_operation'],next_steps:[{
         tool:'dock_operation_recover',arguments:{operation_id:operation.id,strategy:'abandon_operation'},
@@ -3418,7 +3491,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         || other.nodeApply.request.parameters.destination === destination));
   }
   function browserRecoveryTrigger(operation, advice) {
-    if (operation?.releaseRefused?.identityChanged) return null;
+    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged) return null;
     const exported = exportRecoveryTrigger(operation);
     if (exported) return exported;
     if (!browserRecovery || !operation || addOnlyWindowStep(operation) || pending !== operation || operation.action.capability !== 'node.apply'
@@ -3484,6 +3557,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return { stopped: false, reason: 'The operation is no longer eligible for browser recovery' };
       if (running || nodeJobs.busy || delivery.busy || delivery.blocksMutations || sourceReads.busy) return { stopped: false, reason: 'A Dock action is still running' };
       if (operation.transportUncertain) return { stopped: false, reason: 'The last browser call of this operation is unconfirmed' };
+      try{await checkDraftBeforeRelease(operation);}
+      catch(error){return {stopped:false,reason:error.message};}
       if(operation.nodeApply?.pending?.phase==='workflow'){
         try{await verifyPendingWorkflowReceipt({operation,adapter:operation.nodeTargetAdapter,deadline:now()+10000,now});}
         catch(error){return {stopped:false,reason:String(error.message).slice(0,1000)};}
@@ -3651,9 +3726,27 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       &&!operation.nodeApply.finish_resume_refused&&typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function';
     return !operation||pending!==operation||!configureContinuation&&!openContinuation&&!finishContinuation&&(!!operation.nodeApply?.pending||!operation.cleanupConfirmed);
   };
-  const nodeJobs=createNodeOperationRunner({run:(request,options)=>runtime.runNodeApply(request,options),
+  const nodeJobs=createNodeOperationRunner({async run(request,options){
+      const {continuation}=options;
+      if(!continuation)return runtime.runNodeApply(request,options);
+      const operation=operations.get(request.operation_id);
+      if(!options.resume||pending!==operation||!operation||now()>=continuation.expiresAt)
+        throw Error('The checked Loginom continuation is no longer available');
+      const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
+        phase:'observed',effect_possible:false,error:null,trace:[],output:{
+          unchanged:await page.evaluate(${verifyRetainedStep.toString()},${JSON.stringify(continuation.ticket)})}})`;
+      const checked=await execute(code,{timeout:6000,signal:options.signal}).catch(()=>null);
+      if(checked?.status==='SUCCEEDED'&&checked.output?.unchanged==='RETAINED_DRAFT_CHANGED')continuation.refuseDraft();
+      options.signal.throwIfAborted();
+      if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED'||checked.output?.unchanged!==true)
+        throw Error('The checked Loginom window or draft changed before continuation');
+      operation.retainedContinuation=continuation;
+      try{return await runtime.runNodeApply(request,options);}
+      finally{delete operation.retainedContinuation;}
+    },
     admitResume:id=>{
       const operation=operations.get(id),phase=operation?.nodeApply?.pending?.phase,drivers=operation?.nodeApplyDrivers;
+      if(operation?.retainedDraftChanged)throw Error(editedDraftAdvice);
       if(operation?.nodeApply?.result?.checkpoint_kind==='local_node_released')
         throw new Error('The original node operation was released; follow its next_step with a NEW operation_id');
       // Эти фазы сначала сверяют собственные квитанции; итоговую проверку делает runNodeApply.
@@ -4831,6 +4924,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(auxiliary.has(operationId))throw new Error('Operation ID conflicts with a recovery or UI operation');
       if(operation&&operation.signature!==signature)throw new Error('operation_id was already used with different parameters or handler');
       if(pending&&pending!==operation)throw new Error('Another Dock operation remains pending');
+      if(resume&&operation?.retainedDraftChanged)throw Error(editedDraftAdvice);
       if(operation&&!resume)return inspectApply(operation);
       if(resume&&operation?.nodeApply?.pending?.phase==='input_mapping'&&operation.nodeApplyDrivers?.recoverInputMapping){
         running=true;
@@ -4944,7 +5038,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }
             const response=await execute(wrap(code),options);
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
-            return response.output.value;
+            const result=response.output.value;
+            if(result?.operation_id===reference?.id&&result?.action_key===reference?.action_key){
+              if(result?.error?.code==='RETAINED_DRAFT_CHANGED'){
+                if(operation.releaseDraftKey)markEditedDraft(operation.id);
+                operation.retainedContinuation?.refuseDraft();
+              }else if(result?.effect_possible===true)delete operation.retainedContinuation;
+            }
+            return result;
           };
           operation.nodeApplyDrivers=addOnly?{
             verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
@@ -5285,27 +5386,86 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // node/recovery gate still blocks package cleanup; it cannot block draining
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
+    markEditedDraft,settleEditedDraft,isEditedDraft:id=>operations.get(id)?.retainedDraftChanged===true,
     stepReceipt:id=>operations.get(id)?.outcome,
+    stepReboundScope:id=>operations.get(id)?.reboundScope,
+    stepContinuationWindow(id){
+      const state=pending?.nodeApply,ref=pending?.lastReceipt;
+      if(pending?.id!==id||!state?.node||ref?.action_key!=='ui.act'||pending.transportUncertain)return;
+      const advice=dockRecoveryAdvice(pending);
+      if(!advice.internal_resume_available&&!advice.next_steps.some(next=>next.tool==='dock_node_resume'))return;
+      return {binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node},
+        reference:{key:receiptNamespace+'/'+ref.id,id:ref.id,signature:ref.signature}};
+    },
+    async checkStepContinuation(id,signal,checkedGraph){
+      const operation=pending;
+      if(operation?.id!==id||running||nodeJobs.busy)return;
+      const state=operation.nodeApply;
+      if(!state)return;
+      const phase=state.pending?.phase;
+      const expiresAt=Math.min(state.deadline,state.configure_deadline??Infinity,state.pending?.deadline??Infinity);
+      if(now()>=expiresAt)return;
+      const graphConflict=phase==='target'&&operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT';
+      const drivers=operation.nodeApplyDrivers;
+      const mapping=phase==='input_mapping'&&typeof drivers?.inspectInputMapping==='function'
+        ||phase==='output_mapping'&&typeof drivers?.inspectOutputMapping==='function';
+      if(graphConflict||mapping)await inspectApply(operation,signal,{graphConflict,checkedGraph,expiresAt});
+      else if(state.target_reconciled&&!phase&&!state.node&&operation.targetPhase){
+        running=true;
+        try{
+          const {graph}=validateNodeApplyRequest(state.request,nodeApplyHandlers);
+          const result=await inspectNodeTarget({request:graph,operation,adapter:operation.nodeTargetAdapter,
+            record:nodeTargetRecord,deadline:Math.min(expiresAt,now()+8000),signal,
+            graphConflict:operation.targetPhase.graph_conflict_reconciled===true,checkedGraph});
+          if(result.resume_available!==true&&result.status!=='SUCCEEDED')return;
+        }finally{running=false;}
+      }
+      signal?.throwIfAborted();
+      const current=operation.outcome;
+      // The step guard admits exactly the continuation that inspection offers.
+      // Resume reverifies its phase receipt and may still refuse before any effect.
+      const advice=dockRecoveryAdvice(operation);
+      const offered=advice.internal_resume_available===true||advice.next_steps.some(next=>next.tool==='dock_node_resume');
+      if(pending===operation&&now()<expiresAt&&(current?.error?.code==='NODE_PHASE_RECOVERED'&&current.cleanup_complete===true
+        ||offered))return {receipt:current,expiresAt};
+    },
     stepCheckBusy:()=>!!(running||nodeJobs.busy||leased||storageNavigating||serverDownloads?.unsettled||delivery.unsettled||sourceReads.unsettled),
     async settleUnappliedStep(id,graph,{signal,deadline}){
       const operation=pending;
       if(operation?.id!==id||running||nodeJobs.busy||operation.transportUncertain)return false;
       const target=operation.targetPhase,effect=target?.pending,state=operation.nodeApply;
-      if(!effect||target.receipts.length||state&&(state.pending?.phase!=='target'||state.phases.some(p=>p.effect_possible!==false))
-        ||!sameDomainGraph(effect.before,graph))return false;
-      // Inspect the exact native receipt. An equal graph alone cannot disprove a write.
+      // The workflow activation can have an acknowledged UI effect. Here the
+      // target stopped before preparing any graph gesture, with its cleanup proved.
+      const preCreateConflict=operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT'
+        &&state?.pending?.phase==='target'&&state.cleanup_complete===true&&state.request.target.kind==='new'
+        &&state.phases.every(phase=>phase.effect_possible===false||phase.phase==='workflow')
+        &&target?.baseline&&!target.effect_possible&&!effect&&!target.targetId&&!target.receipts.length
+        &&!sameObservedNodeGraph(graph,target.baseline);
+      if(!preCreateConflict&&(!effect||target.receipts.length
+        ||state&&(state.pending?.phase!=='target'||state.phases.some(p=>p.effect_possible!==false))
+        ||!sameDomainGraph(effect.before,graph)))return false;
       running=true;
       try{
-        const result=await operation.nodeTargetAdapter.reconcile(effect,graph,deadline,signal);
-        const receipt=normalizeGraphRefusal(effect,result?.receipt);
-        if(result?.completed!==true||result.cleanup_complete!==true||receipt?.status!=='NOT_APPLIED'
-          ||receipt.effect_possible!==false)return false;
-        const request=state?validateNodeApplyRequest(state.request,nodeApplyHandlers).graph:operation.parameters;
-        const after=await operation.nodeTargetAdapter.observe(request,deadline,signal);
-        signal?.throwIfAborted();
-        if(!after.interaction_ready||!sameDomainGraph(graph,after))return false;
+        let after;
+        if(preCreateConflict){
+          const proof=await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
+            record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref),deadline,signal,now,checkedPreCreateGraph:graph});
+          if(proof.target_state!=='not_created')return false;
+          after=proof.graph;
+        }else{
+          // Inspect the exact native receipt. An equal graph alone cannot disprove a write.
+          const result=await operation.nodeTargetAdapter.reconcile(effect,graph,deadline,signal);
+          const receipt=normalizeGraphRefusal(effect,result?.receipt);
+          if(result?.completed!==true||result.cleanup_complete!==true||receipt?.status!=='NOT_APPLIED'
+            ||receipt.effect_possible!==false)return false;
+          const request=state?validateNodeApplyRequest(state.request,nodeApplyHandlers).graph:operation.parameters;
+          after=await operation.nodeTargetAdapter.observe(request,deadline,signal);
+          signal?.throwIfAborted();
+          if(!after.interaction_ready||!sameDomainGraph(graph,after))return false;
+        }
         const outcome={...operation.outcome,status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,phase:'checked',
-          error:{code:'NODE_WRITE_NOT_APPLIED',message:'The original graph gesture was confirmed not applied.'}};
+          error:{code:'NODE_WRITE_NOT_APPLIED',message:preCreateConflict
+            ?'The original step stopped before creating the node.':'The original graph gesture was confirmed not applied.'}};
         if(state)outcome.output={...outcome.output,status:outcome.status,effect_possible:false,cleanup_complete:true,pending_phase:null,error:outcome.error};
         await remember(operation,'reconciled_without_effect',outcome);
         target.pending=null;target.effect_possible=false;target.last_graph=after;

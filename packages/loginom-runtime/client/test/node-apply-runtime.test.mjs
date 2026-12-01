@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createActionRuntime,parseCapabilityResult} from '../lib/executor.mjs';
+import {createActionRuntime,parseCapabilityResult,withBrowserReceipt} from '../lib/executor.mjs';
+import {createStepRetry} from '../lib/step-retry.mjs';
+import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
+import {readGraph} from '../lib/node-target-browser.mjs';
+import {readPreparedNodeContext} from '../lib/node-context.mjs';
+import {chromium} from 'playwright-core';
+import {releasePendingNode} from '../lib/node-pending-release.mjs';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import vm from 'node:vm';
@@ -22,7 +28,7 @@ const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br
 const request=()=>({operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'done',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,wrapAdapter,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e,protectOperation}={}){
+function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,wrapAdapter,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e,protectOperation,retainedWorkspace}={}){
  const calls=[],events=[];const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async e=>{calls.push(e.kind);if(e.kind==='create')graph.nodes.push({ref:{document_id:'doc',workflow_id:'wf',node_id:'new'},type:e.parameters.type,label:'Source',position:e.parameters.position,inputs:[],outputs:[0]});return {status:'SUCCEEDED',cleanup_complete:true};}};
  const ok=(name,extra={})=>async()=>{calls.push(name);return {verified:true,cleanup_complete:true,effect_possible:false,...extra}};
@@ -32,10 +38,696 @@ function fixture({execute=async()=>{throw Error('Unexpected public transport')},
  let failRecord;
  const handlers=new Map([['imports.text',handler]]);
  const runtime=createActionRuntime({pinned:{actions:pinnedActions,selectors:new Map(),pins:{}},allowCandidate:pinnedActions.size>0,execute,now,
-  browserRecovery,protectOperation,nodeTargetAdapterFactory:options=>wrapAdapter?wrapAdapter(adapter,options):adapter,nodeApplyHandlers:handlers,nodeApplyDriverFactory:context=>wrapDrivers?wrapDrivers(context,drivers):drivers,
+  browserRecovery,protectOperation,retainedWorkspace,nodeTargetAdapterFactory:options=>wrapAdapter?wrapAdapter(adapter,options):adapter,nodeApplyHandlers:handlers,nodeApplyDriverFactory:context=>wrapDrivers?wrapDrivers(context,drivers):drivers,
   onRecord:async e=>{events.push(e);if(e.phase===failRecord)throw Error('disk unavailable');return record(e);}});
  return {runtime,adapter,calls,events,graph,drivers,handler,handlers,failRecord:p=>{failRecord=p}};
 }
+
+for(const variant of ['neighbour','new','during_gesture','changed_again'])test('step check after confirmed creation and manual caption change: '+variant,async()=>{
+ const edited=variant==='new'?'new':'neighbour';
+ let editedOnce=false;
+ const f=fixture({record:async event=>{
+  if(variant!=='during_gesture'&&!editedOnce&&event.phase==='node_target_checkpoint'&&event.target_state.receipts.some(effect=>effect.kind==='create')){
+   editedOnce=true;
+   f.graph.nodes.find(node=>node.ref.node_id===edited).label='Manual caption';
+  }
+  return event;
+ }});
+ f.graph.nodes.push({ref:{document_id:'doc',workflow_id:'wf',node_id:'neighbour'},type:'imports.text',label:'Neighbour',
+  position:{x:160,y:80},inputs:[],outputs:[0],locked:false});
+ const mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  if(variant==='during_gesture'&&!editedOnce&&effect.kind==='rename'){
+   editedOnce=true;
+   f.graph.nodes.find(node=>node.ref.node_id==='neighbour').label='Manual caption';
+   return {status:'NOT_APPLIED',cleanup_complete:true,effect_possible:false,error_code:'NODE_GRAPH_CONFLICT'};
+  }
+  const reply=await mutate(effect);
+  const target=f.graph.nodes.find(node=>node.ref.node_id==='new');
+  target.locked=false;
+  if(effect.kind==='rename')target.label=effect.parameters.label;
+  return reply;
+ };
+ const r=request();r.target.label='Step caption';
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
+ assert.deepEqual(f.calls,['source','create']);
+ if(edited==='new'){
+  await assert.rejects(f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000)),/graph changed/);
+  assert.deepEqual(f.calls,['source','create']);
+  return;
+ }
+ const checked=await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000));
+ assert.equal(checked.receipt.error.code,'NODE_PHASE_RECOVERED');
+ assert.deepEqual(f.calls,['source','create']);
+ const caption=variant==='changed_again'?'Second manual caption':'Manual caption';
+ if(variant==='changed_again'){
+  f.graph.nodes.find(node=>node.ref.node_id==='neighbour').label=caption;
+  assert.equal((await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000))).receipt.error.code,'NODE_PHASE_RECOVERED');
+ }
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(f.graph.nodes.map(node=>[node.ref.node_id,node.label]),[['neighbour',caption],['new','Step caption']]);
+ assert.equal(f.calls.filter(name=>name==='create').length,1);
+});
+
+for(const variant of ['independent','add_only','upstream','verified','reverted_then_changed','changed_during_check'])test('step check after confirmed creation and manual link removal: '+variant,async()=>{
+ const addOnly=variant==='add_only';
+ const removed=['upstream','verified'].includes(variant)?variant:'independent';
+ const ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
+ const edge=(source,target)=>({source,output:0,target,input:0});
+ const independent=edge('other-source','other-target');
+ const secondIndependent={...independent,input:1};
+ const upstream=edge('ancestor','parent');
+ const verified=edge('source','new');
+ const deleted={independent,upstream,verified}[removed];
+ let edited=false;
+ const f=fixture({record:async event=>{
+  if(!edited&&event.phase==='node_target_checkpoint'&&event.target_state.receipts.some(effect=>effect.kind==='create')){
+   edited=true;
+   f.graph.links=f.graph.links.filter(link=>link!==deleted);
+  }
+  return event;
+ }});
+ f.handlers.set('transform.filter_data',f.handler);
+ for(const [index,id] of ['source','other-source','other-target','ancestor','parent'].entries()){
+  f.graph.nodes.push({ref:ref(id),type:'imports.text',label:id,position:{x:index*48,y:80},inputs:[0],outputs:[0],locked:false});
+ }
+ const retained=[upstream,edge('parent','source')];
+ f.graph.links.push(independent,...retained);
+ if(variant==='changed_during_check')f.graph.links.push(secondIndependent);
+ const mutate=f.adapter.mutate;
+ f.adapter.mutate=async effect=>{
+  const reply=await mutate(effect);
+  const created=f.graph.nodes.find(node=>node.ref.node_id==='new');
+  if(effect.kind==='create'){
+   created.locked=false;
+   created.inputs=[0];
+   if(removed==='verified')f.graph.links.push(verified);
+  }
+  if(effect.kind==='rename')created.label=effect.parameters.label;
+  if(effect.kind==='connect')f.graph.links.push(effect.parameters.edge);
+  return reply;
+ };
+ const r=request();
+ r.target={...r.target,type:'transform.filter_data',label:'Step caption'};
+ r.inputs=addOnly?[]:[{source:ref('source'),output:0,input:0}];
+ if(addOnly)r.mode='add_only';
+ const expectedStart=addOnly?['create']:['source','create'];
+ const apply='dock_node_apply',resume='dock_node_resume',args={operation_id:r.operation_id};
+ const signal=AbortSignal.timeout(2000);
+ const scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ const step=createStepRetry({
+  workspace:()=>scope,
+  observe:async()=>({status:'READY',...scope,graph:structuredClone(f.graph),package_ref:{path:null},modified:true}),
+  busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+  settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label,
+ });
+ const admitted=step.admit(apply,r);
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
+ await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ assert.deepEqual(f.calls,expectedStart);
+ if(variant==='reverted_then_changed')f.graph.links.unshift(independent);
+ if(variant==='changed_during_check'){
+  const observe=f.adapter.observe;
+  f.adapter.observe=async (...args)=>{
+   f.graph.links=f.graph.links.filter(link=>link!==secondIndependent);
+   return observe(...args);
+  };
+  assert.deepEqual(await step.check(r.operation_id,signal),{state:'unavailable',retryAvailable:false});
+  assert.ok(step.admit(resume,args).blocked);
+ }
+ const checked=await step.check(r.operation_id,signal);
+ assert.equal(checked.state,'observed');
+ assert.equal(checked.retryAvailable,false);
+ assert.deepEqual(f.calls,expectedStart);
+ if(removed!=='independent'){
+  assert.equal(checked.resumeAvailable,undefined);
+  assert.ok(step.admit(resume,args).blocked);
+  return;
+ }
+ assert.equal(checked.resumeAvailable,true);
+ assert.equal(checked.window.linkCount,f.graph.links.length);
+ if(variant==='reverted_then_changed'){
+  f.graph.nodes.find(node=>node.ref.node_id==='new').label='Manual target rename';
+  const afterRename=await step.check(r.operation_id,signal);
+  assert.equal(afterRename.state,'observed');
+  assert.equal(afterRename.resumeAvailable,undefined);
+  assert.ok(step.admit(resume,args).blocked);
+  assert.deepEqual(f.calls,expectedStart);
+  return;
+ }
+ assert.equal(step.admit(resume,args),undefined);
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(result.output.node,ref('new'));
+ assert.deepEqual(f.graph.links,addOnly?retained:[...retained,verified]);
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+});
+
+for(const variant of ['before_create','expired_before_check','expires_during_check','expires_before_resume',
+ 'retained_edit','retained_edit_workflow_changed','retained_edit_during_check'])test('step check after a manual edit before creation: '+variant,async()=>{
+ let time=1000,edited=false,reads=0;
+ const retained=variant.startsWith('retained_edit');
+ const ref=id=>({document_id:'doc',workflow_id:'wf',node_id:id});
+ const f=fixture({now:()=>time,record:async event=>{
+  if(!edited&&event.phase==='node_target_checkpoint'&&event.target_state.baseline){
+   edited=true;
+   f.graph.nodes[0].label='Manual change';
+  }
+  return event;
+ }});
+ f.graph.nodes.push({ref:ref('neighbour'),type:'imports.text',label:'Neighbour',position:{x:80,y:80},inputs:[],outputs:[0],locked:false});
+ const verifiedWorkflow={status:'SUCCEEDED',verified:true,cleanup_complete:true,document_id:'doc',workflow_ref:workflow};
+ f.adapter.activateWorkflow=async()=>({...verifiedWorkflow,effect_possible:true});
+ f.adapter.verifyWorkflow=async()=>({...verifiedWorkflow,effect_possible:false,
+  document_id:variant==='retained_edit_workflow_changed'?'other-doc':'doc'});
+ const r=request(),signal=AbortSignal.timeout(2000),scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ if(variant==='retained_edit_during_check'){
+  const observe=f.adapter.observe;
+  f.adapter.observe=async(...args)=>{
+   if(reads===1)f.graph.nodes[0].label='Second manual change';
+   return observe(...args);
+  };
+ }
+ const deadline=time+r.budgets.configure_ms;
+ const step=createStepRetry({
+  workspace:()=>scope,now:()=>time,
+  observe:async()=>{
+   if(++reads===2&&variant==='expires_during_check')time=deadline;
+   return {status:'READY',...scope,graph:structuredClone(f.graph),package_ref:{path:null},modified:true};
+  },
+  busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+  settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:time+6000}),
+  confirmedSave:()=>null,label:()=>r.target.label,
+ });
+ const apply='dock_node_apply',resume='dock_node_resume',args={operation_id:r.operation_id};
+ const admitted=step.admit(apply,r);
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
+ assert.ok(stopped.output.phases.some(phase=>phase.phase==='workflow'));
+ await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ if(!retained)f.graph.nodes[0].label='Neighbour';
+ if(variant==='expired_before_check')time=deadline;
+ const checked=await step.check(r.operation_id,signal);
+ if(retained){
+  const canRetry=variant==='retained_edit';
+  assert.equal(checked.state,variant==='retained_edit_during_check'?'unavailable':'observed');
+  assert.equal(checked.retryAvailable,canRetry);
+  assert.equal(checked.resumeAvailable,undefined);
+  assert.ok(!f.calls.includes('create'));
+  const retry={...r,operation_id:'retry'};
+  if(!canRetry){
+   assert.ok(step.admit(apply,retry)?.blocked);
+   assert.equal(f.runtime.hasUnsettledWork(),true);
+   return;
+  }
+  assert.equal(f.runtime.stepReceipt(r.operation_id).status,'NOT_APPLIED');
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.ok(step.admit(apply,retry)?.step);
+  const result=await f.runtime.runNodeApply(retry);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.operation_id,'retry');
+  assert.deepEqual(result.output.node,ref('new'));
+  assert.equal(f.graph.nodes[0].label,'Manual change');
+  assert.equal(f.calls.filter(call=>call==='create').length,1);
+  return;
+ }
+ assert.equal(checked.state,'observed');
+ assert.equal(checked.retryAvailable,false);
+ assert.equal(checked.resumeAvailable,time<deadline?true:undefined);
+ assert.ok(!f.calls.includes('create'));
+ if(variant==='expires_before_resume')time=deadline;
+ if(time>=deadline){
+  assert.ok(step.admit(resume,args).blocked);
+  return;
+ }
+ assert.equal(step.admit(resume,args),undefined);
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.deepEqual(result.output.node,ref('new'));
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+});
+
+for(const phase of ['input_mapping','output_mapping'])test('step check accepts only a verified Calculator Done for '+phase,async()=>{
+ let mapped=0,doneVerified=false,probes=0;
+ const direction=phase==='input_mapping'?'Input':'Output';
+ const f=fixture({wrapDrivers:(_context,drivers)=>({...drivers,
+  mapPorts:async()=>{
+   if(++mapped===(phase==='input_mapping'?1:2))throw Error('Lost mapping Done response');
+   return {verified:true,cleanup_complete:true};
+  },
+  [`inspect${direction}Mapping`]:async()=>({available:doneVerified,phase}),
+  [`recover${direction}Mapping`]:async()=>{
+   probes++;
+   return {verified:true,cleanup_complete:true,finish:{settings_applied:true,execution_started:false},recovery:{verified:true}};
+  },
+  finish:async()=>({verified:true,cleanup_complete:true,mode:'done',settings_applied:true,execution_started:false}),
+  finishGraph:drivers.finish,
+ })});
+ f.handlers.set('transform.calculator',{...f.handler,output_wizard:'separate'});
+ const r=request();r.target.type='transform.calculator';
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.output.pending_phase,phase);
+ assert.equal(await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000)),undefined);
+ doneVerified=true;
+ const checked=await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000));
+ assert.equal(checked.receipt.operation_id,'apply');
+ assert.equal(checked.receipt.output.pending_phase,phase);
+ assert.equal(probes,0);
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.equal(probes,1);
+ assert.equal(mapped,2);
+ assert.equal(f.calls.filter(name=>name==='create').length,1);
+});
+
+// Every phase whose inspection offers dock_node_resume must pass the step guard:
+// in CLI after that inspection, in Desktop after Check Step State. New writes stay blocked.
+const guardedSteps={
+ open:f=>{
+  let opens=0;const ref={id:'apply:n1',signature:'sig'};
+  f.drivers.openWizard=async()=>{
+   f.calls.push('open');if(++opens>1)return {verified:true,cleanup_complete:true};
+   f.operation.lastReceipt=ref;const error=Error('UI_EPOCH_CHANGED');error.receipt={error:{code:'UI_EPOCH_CHANGED'}};throw error;
+  };
+  f.drivers.verifyPendingOpen=async()=>({verified:true,wizard_open:false,cleanup_complete:true,effect_possible:false});
+ },
+ finish:f=>{
+  let finishes=0;
+  f.drivers.finish=async mode=>{
+   f.calls.push('finish');if(++finishes===1)throw Error('Wizard Done was not confirmed');
+   return {verified:true,cleanup_complete:true,mode,execution_started:false,execution_id:null};
+  };
+  f.drivers.verifyPendingFinish=async()=>({verified:true,launch_effect:false,receipts:[]});
+ },
+ input_mapping:f=>mappingStop(f,'input_mapping','transform.filter_data'),
+ recovery_input_mapping:f=>mappingStop(f,'input_mapping','preprocessing.data_recovery'),
+ output_mapping:f=>mappingStop(f,'output_mapping','transform.calculator'),
+};
+function mappingStop(f,phase,type){
+ const direction=phase==='input_mapping'?'Input':'Output';let mapped=0;
+ f.handlers.set(type,{...f.handler,output_wizard:'separate'});f.type=type;
+ f.drivers.mapPorts=async()=>{
+  f.calls.push('mapping');
+  if(++mapped===(phase==='input_mapping'?1:2))throw Error('Lost mapping Done response');
+  return {verified:true,cleanup_complete:true};
+ };
+ f.drivers[`inspect${direction}Mapping`]=async()=>({available:true,phase});
+ f.drivers[`recover${direction}Mapping`]=async()=>({verified:true,cleanup_complete:true,
+  finish:{settings_applied:true,execution_started:false},recovery:{verified:true}});
+ f.drivers.finishGraph=f.drivers.finish;
+ f.drivers.finish=async()=>({verified:true,cleanup_complete:true,mode:'done',settings_applied:true,execution_started:false});
+}
+for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])test('step guard admits the continuation inspection offers: '+phase+' via '+path,async()=>{
+ const f=fixture({wrapDrivers:(context,drivers)=>{f.operation=context.operation;return drivers;}});
+ guardedSteps[phase](f);
+ const r=request();r.target.type=f.type??r.target.type;
+ const signal=AbortSignal.timeout(5000),scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+ let reads=0;
+ const guard=createStepRetry({workspace:()=>scope,
+  observe:async()=>{reads++;return {status:'READY',...scope,package_ref:{path:null},modified:true,
+   graph:{...structuredClone(f.graph),nodes:f.graph.nodes.map(node=>({...node,locked:false}))}};},
+  busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+  receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+  settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
+  confirmedSave:()=>null,label:()=>r.target.label});
+ const reply=value=>({content:[{type:'text',text:JSON.stringify(compactActionResult(value))}]});
+ const resume={operation_id:r.operation_id};
+ const admitted=guard.admit('dock_node_apply',r);
+ const stopped=await f.runtime.runNodeApply(r);
+ assert.equal(stopped.status,'AMBIGUOUS');assert.equal(stopped.output.pending_phase,phase.replace(/^recovery_/,''));
+ await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
+ assert.ok(guard.admit('dock_node_resume',resume).blocked);
+ const inspected=await f.runtime.inspect({operationId:r.operation_id});
+ assert.equal(inspected.output.state,'pending');
+ assert.ok(inspected.output.next_steps.some(next=>next.tool==='dock_node_resume'),JSON.stringify(inspected.output.next_steps));
+ if(path==='cli')await guard.finish('dock_operation_inspect',resume,reply(inspected),undefined,signal);
+ else assert.equal((await guard.check(r.operation_id,signal)).resumeAvailable,true);
+ assert.equal(reads,2);
+ assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'other'}).blocked);
+ assert.equal(guard.admit('dock_node_resume',resume),undefined);
+ const result=await f.runtime.runNodeApply(r,{resume:true});
+ assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+ assert.equal(f.calls.filter(call=>call==='create').length,1);
+ await guard.finish('dock_node_resume',resume,reply(result),undefined,signal);
+ assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'})?.step);
+});
+
+test('step guard reads the original retained node window through CLI and RPC', {
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
+},async t=>{
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true});
+ t.after(()=>browser.close());
+ const origin='http://loginom.test',build='7.4.2',sessionId='session';
+ for(const [surface,path,fault] of [
+  ['wizard','cli'],['wizard','rpc'],['dialog','rpc'],['nested','cli'],
+  ['wizard','rpc','foreign_node'],['wizard','cli','remounted_wizard'],
+  ['dialog','cli','foreign_dialog'],['nested','rpc','changed_during_check'],
+  ['wizard','cli','manual_input'],['wizard','rpc','manual_input'],
+  ['wizard','cli','manual_input_then_recover'],['wizard','rpc','manual_input_then_recover'],
+  ['wizard','cli','manual_input_before_check'],['wizard','rpc','manual_input_before_check'],
+  ['wizard','cli','manual_checkbox_before_check'],['wizard','rpc','manual_checkbox_before_check'],
+  ['wizard','cli','manual_input_before_recover'],['wizard','cli','manual_input_before_close_confirmation'],
+  ['wizard','cli','unchanged_recovery'],
+  ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
+  ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
+ ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
+  const lateInput=fault==='manual_input_during_resume',afterCheck=fault==='manual_input_after_check';
+  const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
+  const recoverEdited=fault==='manual_input_then_recover',earlyCheckbox=fault==='manual_checkbox_before_check';
+  const earlyInput=fault==='manual_input_before_check'||earlyCheckbox;
+  const beforeRecovery=fault==='manual_input_before_recover',duringRecovery=fault==='manual_input_before_close_confirmation';
+  const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||fault==='unchanged_recovery';
+  const page=await browser.newPage();
+  t.after(()=>page.close());
+  const r=request(),prefix=r.workflow_ref.prefix;
+  r.workflow_ref={...r.workflow_ref,navigation_path:['Server','Package','Workflow'].map((label,i)=>({label,tid:prefix+';cnrNaviMode;b.s_'+i}))};
+  const scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+  const node={document_id:r.document_id,workflow_id:r.workflow_ref.workflow_id,node_id:'new'};
+  const binding={...scope,node},wizardTid=prefix+';WizrdMCF';
+  await page.route(origin+'/app',route=>route.fulfill({contentType:'text/html',body:
+   '<div class="x-tab-active" data-tid="'+r.workflow_ref.tab_tid+'">tab</div>'
+   +r.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
+   +'<div style="display:none" data-tid="'+prefix+';ModelForm;cmpDiagram"></div>'
+   +'<div id="wizard" data-tid="'+wizardTid+'"><div id="screen">Settings <input id="condition" value="17"></div></div>'
+   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
+  }));
+  await page.goto(origin+'/app');
+  if(earlyCheckbox)await page.locator('#screen').evaluate(screen=>{
+   const owner=document.createElement('div'),input=document.createElement('input');
+   owner.id='flag';input.type='button';input.setAttribute('role','checkbox');input.className='x-form-checkbox';
+   input.onclick=()=>owner.classList.toggle('x-form-cb-checked');owner.append(input);screen.append(owner);
+  });
+  if(supportsRecovery)await page.locator('#wizard').evaluate(root=>{
+   const close=document.createElement('button');
+   close.id='cancel';close.textContent='Cancel';root.append(close);
+   close.onclick=()=>{
+    const dialog=document.createElement('div');dialog.id='confirm-close';dialog.setAttribute('role','dialog');
+    const yes=document.createElement('button');yes.id='yes';yes.textContent='Да';yes.onclick=()=>root.remove();
+    const no=document.createElement('button');no.id='no';no.textContent='Нет';no.onclick=()=>dialog.remove();
+    dialog.append(yes,no);root.append(dialog);
+   };
+  });
+  await page.evaluate(({binding,build,sessionId})=>{
+   class PackageTreeNode {}
+   class WorkFlowTreeNode {}
+   class ModelNodeTreeNode {}
+   class ModelForm {}
+   class WizardModelComponentForm {}
+   const tab=document.querySelector('.x-tab-active'),root=document.querySelector('#wizard');
+   const pkg=Object.assign(new PackageTreeNode(),{Package:{},PackageName:'Draft',HasRunningNodes:()=>false});
+   const owner=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
+   const node=Object.assign(new ModelNodeTreeNode(),{ParentNode:owner,FGuid:binding.node.node_id,FModelNode:{}});
+   const model=Object.assign(new WizardModelComponentForm(),{FModelNode:node.FModelNode,FView:{el:{dom:root}}});
+   const card={Controller:{Node:{data:{node}},FController:model}};
+   const connection={Connected:true,UserName:'test',Session:{IsPackageModified:async()=>true}};
+   globalThis.bg={app:{Version:build,PackageTreeNode,WorkFlowTreeNode,ModelNodeTreeNode,ModelForm,
+    Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>card}}}}}}};
+   globalThis.__loginomDockPreparationV1={document,id:binding.document_id,receipts:new Map([['prepare',{
+    phase:'verified',workflowId:binding.workflow_ref.workflow_id,tab,packageNode:pkg,nodeTargetWorkflowNode:owner,
+    request:JSON.stringify({session:sessionId}),crumbs:binding.workflow_ref.navigation_path,
+    stepSession:{connection,nativeSession:connection.Session,account:connection.UserName},
+   }]])};
+   globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]={
+    document,epoch:'ui-doc',ids:new WeakMap([[tab,'tab'],[root,'wizard'],[document.querySelector('#screen'),'screen']]),
+    refs:new Map([['screen',new WeakRef(document.querySelector('#screen'))]]),
+    captureMutations(records){this.revision+=records.length;},revision:0,
+   };
+   const ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+   ui.observer=new MutationObserver(records=>ui.captureMutations(records));
+   ui.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
+   const dialog=document.querySelector('#dialog');if(dialog)ui.ids.set(dialog,'dialog');
+   globalThis.changeOwner=()=>{node.FGuid='other';};
+   globalThis.remountWizard=()=>{const replacement=root.cloneNode(true);root.replaceWith(replacement);model.FView.el.dom=replacement;};
+   globalThis.reopenManualWizard=()=>{
+    const replacement=root.cloneNode(true);
+    root.replaceWith(replacement);
+    card.Controller.FController=Object.assign(new WizardModelComponentForm(),{FModelNode:node.FModelNode,FView:{el:{dom:replacement}}});
+    ui.ids.set(replacement,'manual-wizard');
+    replacement.querySelector('input').value='42';
+   };
+   globalThis.finishManually=()=>{
+    const graph=document.querySelector('[data-tid$=";cmpDiagram"]');
+    graph.dataset.savedCondition=root.querySelector('#condition').value;
+    graph.style.cssText='width:100px;height:100px';
+    card.Controller.FController=Object.assign(new ModelForm(),{FDiagram:{FmxGraph:{container:graph}}});
+    root.remove();
+   };
+   globalThis.replaceWizardController=()=>{
+    card.Controller.FController=Object.assign(new WizardModelComponentForm(),{FModelNode:node.FModelNode,FView:{el:{dom:root}}});
+   };
+  },{binding,build,sessionId});
+  const runCode=code=>vm.runInNewContext('('+code+')')(page);
+  let openReceipt,reads=0,manuallyFinished=false;
+  const observations=[];
+  const f=fixture({execute:runCode,retainedWorkspace:{origin,pathname:'/app',sessionId,expectedBuild:build},wrapDrivers:(ctx,drivers)=>{
+   f.handler.configure=async()=>{
+    const id='apply:n2',action_key='ui.act';
+    const outcome={operation_id:id,action_key,status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+    const result=await ctx.execute(withBrowserReceipt(`(async()=>{
+      await page.evaluate(()=>{ document.querySelector('#condition').value='configured'; });
+      return ${JSON.stringify(outcome)};
+    })()`,ctx.receiptOptions(id,action_key,'configure')));
+    if(result.status!=='SUCCEEDED')throw Error(result.error.message);
+    f.calls.push('configure');
+    return {verified:true,cleanup_complete:true,effect_possible:true};
+   };
+   let samples=0,releaseGestures=0;
+   const channel={
+    async observe({ready}){
+     const opened=await page.locator('#wizard').count()===1;
+     const confirming=await page.locator('#confirm-close').count()===1;
+     const snapshot={wizard:opened?{status:'observed',root_tid:wizardTid,root_ref:'wizard',stage:'text_import_format',owner_context:{status:'observed'}}:{status:'absent'},
+      prepared_node_context:{...node,verified:true,surface:opened?'wizard':'graph',locked:false},
+      ui:{masks:[],dialogs:confirming?[{ref:'confirm-close',title:'Подтвердить',text:'Подтвердить Вы действительно хотите закрыть мастер настройки? Да Нет'}]:[],
+       elements:confirming?[['yes','Да'],['no','Нет']].map(([ref,label])=>({tid:'msgbox;tlb;'+ref,ref,label,signature:{dialog_ref:'confirm-close'},allowed_actions:['click']}))
+        :opened?[{tid:wizardTid+';btnClose',ref:'cancel',allowed_actions:['click']}]:[]}};
+     assert.equal(ready(snapshot),true);
+     return snapshot;
+    },
+    async perform({ready,resolve,initialObservation}){
+     assert.equal(ready(initialObservation),true);
+     const action=resolve(initialObservation);
+     const expected=initialObservation.ui.dialogs.length?{verb:'confirm_wizard_close',ref:'yes'}:{verb:'click',ref:'cancel'};
+     assert.deepEqual(action,expected);
+     if(duringRecovery&&action.ref==='yes')await page.locator('#condition').evaluate(input=>{input.value='42';});
+     const id='apply:release'+(++releaseGestures),action_key='ui.act';
+     const outcome={operation_id:id,action_key,action_revision:'1',phase:'observed',
+      status:'SUCCEEDED',cleanup_complete:true,effect_possible:true,output:{},error:null,trace:[]};
+     const result=await ctx.execute(withBrowserReceipt(`(async()=>{
+       await page.locator(${JSON.stringify('#'+action.ref)}).click();
+       return ${JSON.stringify(outcome)};
+     })()`,ctx.receiptOptions(id,action_key,'release:'+action.ref)));
+     if(result.status!=='SUCCEEDED')throw Error(result.error.message);
+    },
+   };
+   return {...drivers,...(supportsRecovery?{releasePending:(_state,{signal})=>releasePendingNode({operation:ctx.operation,
+    channel,readReceipt:async()=>({state:'completed',receipt:openReceipt}),deadline:Date.now()+10000,signal})}:{}),openWizard:async()=>{
+   f.calls.push('open');
+   const ref={id:'apply:n1',signature:'sig',operation_id:'apply:n1',action_key:'ui.act'};
+   const options=ctx.receiptOptions(ref.id,ref.action_key,ref.signature);
+   const prepared=await readPreparedNodeContext(page,binding);
+   assert.equal(prepared.surface,'wizard');
+   const output={prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
+    wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
+    ...(surface==='nested'?{observation_root:{ref:'screen'}}:{})};
+   openReceipt={operation_id:ref.id,action_key:'ui.act',action_revision:'1',phase:'observed',status:'SUCCEEDED',
+    cleanup_complete:true,effect_possible:true,output,error:null,trace:[]};
+   await runCode(withBrowserReceipt('('+JSON.stringify(openReceipt)+')',options));
+   const error=Error('UI_EPOCH_CHANGED');error.receipt={error:{code:'UI_EPOCH_CHANGED'}};throw error;
+  },verifyPendingOpen:()=>inspectPendingWizardOpen({operation:ctx.operation,checkpoint:{step:0},now:Date.now,
+   channel:{lastPreparedStep:{step:1,internal_operation_id:'apply:n1',signature:'sig',action:{verb:'begin_wizard'}},
+    observe:async()=>{
+     if(++samples===2&&lateInput)await page.locator('#condition').evaluate(input=>{input.value='42';});
+     return {wizard:{status:'observed',owner_context:{status:'observed'}},prepared_node_context:await readPreparedNodeContext(page,binding)};
+    }},
+   readReceipt:async()=>({state:'completed',receipt:openReceipt})})};
+  }});
+  f.graph.workflow_ref=r.workflow_ref;
+  const guard=createStepRetry({workspace:()=>scope,observe:async(scope,signal,id)=>{
+   reads++;
+   if(reads===2&&fault==='changed_during_check')await page.locator('#screen').evaluate(e=>{e.textContent='Other page';});
+   if(reads===2&&(fault==='manual_input'||recoverEdited))await page.locator('#condition').evaluate(input=>{input.value='42';});
+   const continuation=id&&f.runtime.stepContinuationWindow(id);
+   const readSettledGraph=async(_page,{request})=>({...request,complete:true,interaction_ready:true,links:[],foreign_links:[],
+    nodes:[{ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:'new'},locked:false}]});
+   const value=await runCode(makeWorkspaceStepCode({loginomUrl:origin+'/app',build,sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
+    types:{},readGraph:manuallyFinished?readSettledGraph:readGraph,inspectState:true,continuation}));
+   observations.push(value.output);
+   return value.output;
+  },busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+   receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+   checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+   markEditedDraft:f.runtime.markEditedDraft,isEditedDraft:f.runtime.isEditedDraft,settleEditedDraft:f.runtime.settleEditedDraft,
+   inspectReleasedDraft:async(id,signal)=>({structuredContent:await f.runtime.inspect({operationId:id,signal,observeOnly:true})}),
+   settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label});
+  const signal=AbortSignal.timeout(10000),args={operation_id:r.operation_id};
+  const reply=structuredContent=>({structuredContent});
+  const admitted=guard.admit('dock_node_apply',r);
+  f.runtime.startNodeApply(r);
+  const {outcome:stopped}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
+  assert.equal(stopped.output.pending_phase,'open',JSON.stringify(stopped));
+  assert.equal(stopped.error.message,'UI_EPOCH_CHANGED');
+  await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
+  if(earlyCheckbox)await page.locator('#flag input').click();
+  else if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
+  const recover=()=>f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'recover',signal});
+  if(beforeRecovery||duringRecovery){
+   await assert.rejects(recover,/Keep the manual changes/);
+   assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
+   assert.equal(await page.locator('#condition').inputValue(),'42');
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   return;
+  }
+  if(fault==='unchanged_recovery'){
+   assert.equal((await recover()).status,'SUCCEEDED');
+   assert.equal(await page.locator('#wizard').count(),0);
+   return;
+  }
+  const inspect=await f.runtime.inspect({operationId:r.operation_id});
+  assert.ok(inspect.output.next_steps.some(next=>next.tool==='dock_node_resume'));
+  if(earlyInput){
+   let offered;
+   if(path==='cli'){
+    const checked=await guard.finish('dock_operation_inspect',args,
+     {content:[{type:'text',text:JSON.stringify(inspect)}]},undefined,signal);
+    const {output}=JSON.parse(checked.content[0].text);
+    offered=output.next_steps.some(next=>next.tool==='dock_node_resume');
+   }else offered=(await guard.check(r.operation_id,signal)).resumeAvailable??false;
+   const admission=guard.admit('dock_node_resume',args);
+   let status='blocked';
+   if(!admission?.blocked){
+    f.runtime.startNodeApply(args,{resume:true,continuation:admission?.continuation});
+    const {outcome}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:3000});
+    status=outcome?.status;
+   }
+   assert.deepEqual({offered,status,configured:f.calls.includes('configure'),value:await page.locator('#condition').inputValue()},
+    {offered:false,status:'blocked',configured:false,value:earlyCheckbox?'17':'42'});
+   if(earlyCheckbox)assert.equal(await page.locator('#flag').evaluate(e=>e.classList.contains('x-form-cb-checked')),true);
+   await assertEditedRecoveryRefused();
+   return;
+  }
+  if(fault==='foreign_node')await page.evaluate(()=>globalThis.changeOwner());
+  if(fault==='remounted_wizard')await page.evaluate(()=>globalThis.remountWizard());
+  if(fault==='foreign_dialog')await page.locator('#dialog').evaluate(e=>e.replaceWith(e.cloneNode(true)));
+  if(path==='cli')await guard.finish('dock_operation_inspect',args,reply(inspect),undefined,signal);
+  else {
+   const result=await guard.check(r.operation_id,signal);
+   if(fault&&!replaced&&!lateInput&&!afterCheck)assert.equal(result.resumeAvailable,undefined);
+   else {
+    assert.equal(result.resumeAvailable,true,JSON.stringify(observations));
+    assert.deepEqual(result.window,{path:null,modified:true,nodeCount:null,linkCount:null});
+    assert.equal(result.retryAvailable,false);
+   }
+  }
+  if(recoverEdited){
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   await assertEditedRecoveryRefused();
+   await page.evaluate(()=>globalThis.finishManually());
+   manuallyFinished=true;
+   if(path==='cli'){
+    const checked=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
+    assert.equal(checked.structuredContent.output.state,'resolved');
+    assert.equal(checked.structuredContent.output.outcome.error.code,'RETAINED_DRAFT_CHANGED');
+   }else{
+    const checked=await guard.check(r.operation_id,signal);
+    assert.equal(checked.state,'observed');
+    assert.equal(checked.step.reason,'partial_effect');
+    assert.equal(checked.resumeAvailable,undefined);
+   }
+   assert.equal(f.runtime.hasUnsettledWork(),false);
+   assert.equal(await page.locator('[data-tid$=";cmpDiagram"]').getAttribute('data-saved-condition'),'42');
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'}).step);
+   return;
+  }
+  async function assertEditedRecoveryRefused(){
+   const inspected=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
+   assert.deepEqual(inspected.structuredContent.output.recovery_options,[]);
+   assert.deepEqual(inspected.structuredContent.output.next_steps,[]);
+   assert.match(inspected.structuredContent.output.next_step.instruction,/new operation_id/);
+   await assert.rejects(recover,/Keep the manual changes/);
+   assert.equal(await page.locator('#confirm-close').count(),0);
+   assert.equal(await page.locator('#condition').inputValue(),earlyCheckbox?'17':'42');
+  }
+  const save={action_key:'package.save_checkpoint',operation_id:'save'};
+  assert.ok(guard.admit('dock_action_run',save).blocked);
+  assert.ok(guard.admit('dock_node_resume',{operation_id:'other'}).blocked);
+  if(fault&&!replaced&&!lateInput&&!afterCheck){
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   if(fault==='manual_input'){
+    const revision=await page.evaluate(()=>globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')].revision);
+    assert.equal(revision,observations[0].surface.revision);
+    assert.equal(await page.locator('#condition').inputValue(),'42');
+    // The conflict has already been observed. The user leaves the manual draft in place.
+    const checkAgain=async()=>{
+     if(path==='rpc')return (await guard.check(r.operation_id,signal)).resumeAvailable??false;
+     const raw=await f.runtime.inspect({operationId:r.operation_id});
+     const checked=await guard.finish('dock_operation_inspect',args,{content:[{type:'text',text:JSON.stringify(raw)}]},undefined,signal);
+     const {output}=JSON.parse(checked.content[0].text);
+     return output.internal_resume_available===true||output.next_steps.some(next=>next.tool==='dock_node_resume');
+    };
+    const offered=await checkAgain();
+    const retry=guard.admit('dock_node_resume',args);
+    let resumed='blocked';
+    if(!retry?.blocked){
+     f.runtime.startNodeApply(args,{resume:true,continuation:retry?.continuation});
+     const {outcome}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:3000});
+     resumed=outcome?.status;
+    }
+    assert.deepEqual({
+     offered,
+     resumed,
+     value:await page.locator('#condition').inputValue(),
+    },{offered:false,resumed:'blocked',value:'42'});
+    await page.locator('#condition').evaluate(input=>{input.value='17';});
+    assert.equal(await checkAgain(),false);
+    assert.ok(guard.admit('dock_node_resume',args).blocked);
+   }else assert.deepEqual(observations.map(window=>window.status),
+    fault==='changed_during_check'?['READY','UNAVAILABLE']:['UNAVAILABLE']);
+   assert.equal(f.calls.includes('configure'),false);
+   return;
+  }
+  assert.equal(reads,2,JSON.stringify(observations));
+  if(fault==='reopened_after_check')await page.evaluate(()=>globalThis.reopenManualWizard());
+  if(fault==='controller_changed_after_check')await page.evaluate(()=>globalThis.replaceWizardController());
+  if(afterCheck)await page.locator('#condition').evaluate(input=>{input.value='42';});
+  const admission=guard.admit('dock_node_resume',args);
+  assert.ok(admission?.continuation);
+  assert.ok(guard.admit('dock_node_resume',args).blocked);
+  assert.ok(guard.admit('dock_action_run',save).blocked);
+  f.runtime.startNodeApply(args,{resume:true,continuation:admission.continuation});
+  const {outcome:result,error}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:3000});
+  if(replaced||lateInput||afterCheck){
+   assert.equal(result.status,'AMBIGUOUS');
+   assert.match((error??result.error).message,/window or draft changed/);
+   assert.equal(result.output.pending_phase,lateInput?'configure':'open');
+   assert.equal(f.calls.includes('configure'),false);
+   assert.equal(await page.locator('#condition').inputValue(),fault==='controller_changed_after_check'?'17':'42');
+   if(lateInput||afterCheck){
+    await page.locator('#condition').evaluate(input=>{input.value='17';});
+    assert.equal((await guard.check(r.operation_id,signal)).resumeAvailable,undefined);
+    assert.ok(guard.admit('dock_node_resume',args).blocked);
+   }
+   assert.ok(guard.admit('dock_action_run',save).blocked);
+   assert.equal(f.calls.filter(call=>call==='create').length,1);
+   assert.equal(f.calls.filter(call=>call==='open').length,1);
+   return;
+  }
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(f.calls.filter(call=>call==='create').length,1);
+  assert.equal(f.calls.filter(call=>call==='open').length,1);
+  await guard.finish('dock_node_resume',args,reply(result),undefined,signal);
+  assert.ok(guard.admit('dock_action_run',save).step);
+ });
+});
 
 test('interrupting Wait does not cancel Apply or clear its busy signal',async()=>{
  const tracker=createProtectedOperation(undefined,'http://loginom.test');
@@ -113,6 +805,8 @@ for(const variant of ['absent','opened','missing-node','unknown-receipt','change
  if(variant==='changed-graph')f.graph.links.push({source:'foreign',target:'new',input:0});
  if(variant==='expired')time=40000;
  if(variant==='journal')f.failRecord('node_open_recovery_checked');
+ // The step guard admits the offered continuation; resume itself refuses an unproven boundary.
+ assert.equal(!!await f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000)),variant!=='expired');
  f.runtime.startNodeApply({operation_id:'apply'},{resume:true});const resumed=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  if(['absent','opened'].includes(variant)){
   assert.equal(resumed.outcome.status,'SUCCEEDED',JSON.stringify(resumed));assert.equal(opens,variant==='opened'?1:2);
