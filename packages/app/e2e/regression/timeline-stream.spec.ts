@@ -5,7 +5,11 @@ import { createTwoFilesPatch } from "diff"
 import { readFile } from "node:fs/promises"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import {
+  compareSavedPackageGraph,
+  readSavedPackageFacts,
+  savedGraphMessage,
+} from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import { Schema } from "effect"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
@@ -3425,10 +3429,9 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   const bytes = await readFile(
     new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
   )
-  const graph = await compareSavedPackageGraph({
-    bytes,
-    before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
-  })
+  const before = { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] }
+  const { graphs } = await readSavedPackageFacts({ file: { fileExists: true, bytes }, before })
+  const graph = await compareSavedPackageGraph({ bytes, graphs, before })
   const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
   const save = {
     action_key: "package.save_checkpoint",
