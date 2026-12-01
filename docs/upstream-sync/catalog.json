@@ -176,13 +176,13 @@
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
         "packages/app/src/runtime/server/data.test.ts", "packages/core/src/config.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
-        "packages/server/test/loginom-model-server.test.ts"
+        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
       ],
       "notes": {
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
-        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location.",
+        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window.",
         "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",

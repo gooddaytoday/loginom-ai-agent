@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {decodePortCell,makeNodePortOutputCode,readNodePortOutput,variantCapability} from '../lib/node-port-output.mjs';
+import {cancelNodePortOutput,decodePortCell,makeNodePortOutputCode,nodePortOutputCleanupConfirmed,readNodePortOutput,variantCapability} from '../lib/node-port-output.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {collectNativeRuntime} from '../lib/collapse-native-runtime.mjs';
 import {nativeRuntimePins} from '../lib/collapse-native-runtime-pins.mjs';
@@ -64,9 +64,109 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
   return link;
  };
  const schema=()=>readGraph(page,{request:binding,types:[],origin:'http://example.test',build:'7.4.2',read_only:true,snapshot_details:true});
- return {page,binding,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addLink,schema,diagram:d,
-  run:request=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000})+')')(page)};
+ return {page,binding,diagram:d,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addLink,schema,
+  run:(request,options)=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000,...options})+')')(page)};
 }
+
+test('cancellation stops a live receipt read at the next native checkpoint and waits for disposal',async()=>{
+ for(const refuse of [false,true]){
+  const {page,binding,dataSource,output,run,disposed}=fixture();
+  const receipt={documentId:binding.document_id,cancelId:1,origin:'http://example.test'};
+  const inFlight=Promise.withResolvers(),reply=Promise.withResolvers(),disposing=Promise.withResolvers(),release=Promise.withResolvers();
+  dataSource.get_RowCount=async()=>{inFlight.resolve();return reply.promise;};
+  dataSource.get_Columns=async()=>assert.fail('cancelled sample must not acquire more proxies');
+  const dispose=output.dispose;
+  output.dispose=async()=>{disposing.resolve();await release.promise;if(refuse)throw Error('refused');await dispose();};
+  const sample=run({port:0,execution,sampleRows:100,requireExactNumbers:false,expectedPortGuid:portGuid},{cancelId:1});
+  await Promise.race([inFlight.promise,sample.then(()=>assert.fail('native read not reached'))]);
+  await cancelNodePortOutput([page],binding.document_id,1);
+  reply.resolve(1);
+  await Promise.race([disposing.promise,sample.then(()=>assert.fail('sample settled before disposal'))]);
+  assert.deepEqual(disposed,['dataSource']);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],receipt),false);
+  release.resolve();
+  assert.deepEqual(await sample,{verified:false,cleanup_complete:!refuse,reason:refuse?'dispose_failed':'sample_cancelled'});
+  assert.deepEqual(disposed,refuse?['dataSource']:['dataSource','output']);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],receipt),!refuse);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],{...receipt,cancelId:2}),false);
+  assert.equal(await nodePortOutputCleanupConfirmed([page],{...receipt,documentId:'foreign'}),false);
+ }
+});
+
+test('receipt-bound reread refuses a different port or replaced execution before opening its source',async()=>{
+ const f=fixture(),request={port:0,execution,sampleRows:100,requireExactNumbers:false,expectedPortGuid:'old-port'};
+ f.port.data.get_Output=async()=>assert.fail('refused read must not open any output');
+ assert.equal((await f.run(request)).reason,'port_changed');
+ f.root.childNodes.push({internalId:'new-root',data:{id:'2',Status:3,ErrorDetails:'',loaded:true},childNodes:[
+  {internalId:'new-child',data:{id:'2.1',Status:3,ErrorDetails:'',ModelNode:f.node.data},childNodes:[]},
+ ]});
+ const stale=await f.run({...request,expectedPortGuid:portGuid},{cancelId:1});
+ assert.equal(stale.verified,false);
+ assert.equal(stale.cleanup_complete,true);
+ assert.deepEqual(f.disposed,[]);
+});
+
+test('a failed sample source acquisition without a returned proxy is not cleanup proof',async()=>{
+ const {output,run,disposed}=fixture();
+ output.QueryInterface=async()=>{throw Error('reply was lost');};
+ const result=await run({port:0,execution,sampleRows:100,requireExactNumbers:false,expectedPortGuid:portGuid},{cancelId:1});
+ assert.deepEqual(result,{verified:false,cleanup_complete:false,reason:'acquire_unconfirmed'});
+ assert.deepEqual(disposed,['output']);
+});
+
+test('a failed preliminary page observation is a clean sample refusal, before opening a native source',async()=>{
+ for(const failAt of [1,2]){
+  const {page,port,run,disposed}=fixture();
+  const request={port:0,execution,sampleRows:1,requireExactNumbers:false,expectedPortGuid:portGuid};
+  const evaluate=page.evaluate,open=port.data.get_Output;
+  let observed=0,opened=0;
+  page.evaluate=(...args)=>++observed===failAt?Promise.reject(Error('page temporarily unavailable')):evaluate(...args);
+  port.data.get_Output=async()=>{opened++;return open();};
+  const refused=await run(request,{cancelId:1});
+  assert.deepEqual(structuredClone(refused),{verified:false,cleanup_complete:true,reason:failAt===1?'node_context':'output_context'});
+  assert.equal(opened,0);
+  assert.deepEqual(disposed,[]);
+  assert.equal((await run(request,{cancelId:2})).verified,true);
+  assert.equal(opened,1);
+ }
+});
+
+test('context drift does not expose a sample or invalidate confirmed proxy disposal',async()=>{
+ const {dataSource,diagram,run,disposed}=fixture();
+ const dispose=dataSource.dispose;
+ dataSource.dispose=async()=>{await dispose();diagram.FNodes.FCollection=[];};
+ const result=await run({port:0,execution,sampleRows:1,requireExactNumbers:false,expectedPortGuid:portGuid},{cancelId:1});
+ assert.equal(result.verified,false);
+ assert.equal(result.cleanup_complete,true);
+ assert.equal(result.output,undefined);
+ assert.deepEqual(disposed,['stringColumn','realColumn','integerColumn','columns','dataSource','output']);
+});
+
+test('private input proof identifies the actual single linked port and disappears if the link changes',async()=>{
+ const f=fixture();
+ const sourceNode={FGuid:'source',FStatus:1,FRunning:false,data:{}};
+ const source={FGuid:'source-port',parent:sourceNode,FStatus:1,FType:1,FSubType:1,FCell:{}};
+ const input={FGuid:'target-input',parent:f.node,FType:0,FSubType:1,FCell:{}};
+ const edge={source:source.FCell,target:input.FCell};
+ source.FCell.edges=input.FCell.edges=[edge];
+ const link={FGuid:'native-link',FSourcePort:source,FTargetPort:input,FCell:edge};
+ f.diagram.FLinks={FCollection:[link]};f.diagram.FNodes.FCollection.push(sourceNode);
+ f.group.data.id='3';f.child.data.id='3.1';
+ f.root.childNodes.unshift({internalId:'source-group',data:{id:'1',Status:3,ErrorDetails:'',loaded:true},childNodes:[
+  {internalId:'source-process',data:{id:'1.1',Status:3,ErrorDetails:'',ModelNode:sourceNode.data},childNodes:[]},
+ ]},{internalId:'neighbour-group',data:{id:'2',Status:3,ErrorDetails:'',loaded:true},childNodes:[]});
+ const request={port:0,execution:{...execution,execution_id:'doc:root:3',process_id:'3.1'},sampleRows:1,requireExactNumbers:false,captureInput:true};
+ const first=await f.run(request);
+ assert.equal(first.verified,true);
+ assert.deepEqual(first.input_source,{nodeId:'source',portGuid:'source-port',inputPortGuid:'target-input',linkGuid:'native-link',executionId:'doc:root:1'});
+ f.diagram.FLinks.FCollection.push({...link,FGuid:'second-link'});
+ assert.equal((await f.run(request)).input_source,undefined);
+ f.diagram.FLinks.FCollection.pop();
+ f.dataSource.get_RowCount=async()=>{f.diagram.FLinks.FCollection=[];return 1;};
+ const changed=await f.run(request);
+ assert.equal(changed.verified,true);
+ assert.equal(changed.input_source,undefined);
+});
 
 const schemaPortRequest={port:0,execution,sampleRows:0,requireExactNumbers:true};
 
@@ -82,6 +182,8 @@ test('a completed table port receipt labels each confirmed outgoing edge, includ
   {source:'node',output:'another-output',target:'other-filter',input:'other-filter-input'},
   {source:'node',output:'variable-output',target:'variable-user',input:'variable-user-input'},
  ]);
+ assert.equal((await f.run({...schemaPortRequest,sampleRows:100,expectedPortGuid:portGuid},{cancelId:1})).verified,true);
+ assert.deepEqual((await f.schema()).links,before.links);
  assert.equal((await f.run(schemaPortRequest)).output.row_count,0);
  const {links,nodes}=await f.schema();
  const receipt={execution_id:execution.execution_id,port_guid:portGuid,row_count:0};

@@ -104,7 +104,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentNodeReply, protectOperation, browserSecrets = [] } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -204,6 +204,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let pinnedActions = null;
   let recoveryContext = null;
   const redactor=createRedactor(knownSecrets,{sanitizeNativeErrors:true});
+  const nodeOutputRedactor=nodeOutputPages&&createRedactor(knownSecrets);
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
   const startup = catalogStartup(startupOptions);
@@ -319,7 +320,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         },
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
-        browserRecovery: config.browserRecovery === true && userProfile,
+        browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,nodeOutputPages,
         ...(userProfile&&managedBrowserTransport&&config.loginomUrl?{retainedWorkspace:{
           origin:new URL(config.loginomUrl).origin,pathname:new URL(config.loginomUrl).pathname,
           sessionId:session.metadata.sessionId,expectedBuild:pinned.compatibility?.loginom_build}}:{}),
@@ -327,9 +328,11 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
         } : {}),
-        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, ...options } = {}) => {
+        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, onStorageIdentityRefusal, ...options } = {}) => {
+        const binding=session.metadata.storageBinding;
+        if(config.storageDirectories&&!binding&&onStorageIdentityRefusal)return onStorageIdentityRefusal;
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: config.storageDirectories ? withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect) : code,
+          code: config.storageDirectories ? withStorageIdentity(code, binding, options.storageSession, onPendingReconnect, onStorageIdentityRefusal) : code,
         } }, undefined, options);
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){
@@ -1297,8 +1300,10 @@ export async function createBridge(config, session, { browserTransport: managedB
     };
     const presentDeliveredNode = (reply, tool) => {
       if(!presentNodeReply||!userProfile||!isNodeApiTool(tool)||reply.structuredContent?.result_version!=='user-v1')return reply;
-      const facts=actionRuntime?.nodeFeedFacts(reply.structuredContent.operation_id);
-      return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts}));
+      const operationId=reply.structuredContent.operation_id;
+      const facts=actionRuntime?.nodeFeedFacts(operationId);
+      const inputReceipt=port=>actionRuntime?.nodeOutputInput(operationId,port);
+      return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts,inputReceipt}));
     };
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       let saveProjection;
@@ -1312,6 +1317,12 @@ export async function createBridge(config, session, { browserTransport: managedB
       || recovery.unsettled() || clipboardUncertain || heldLeases.size;
     const ownedPackage = page => packageTarget(session.metadata, page, config.loginomUrl && new URL(config.loginomUrl).origin);
     return { server, catalog,
+      readNodeOutput(receipt,signal) {
+        if(shutdownStarted||!nodeOutputRedactor||!userProfile||packageBusy())return null;
+        return actionRuntime?.readNodeOutput(receipt,signal)??null;
+      },
+      hasUnconfirmedNodeOutputCleanup: () => actionRuntime?.hasUnconfirmedNodeOutputCleanup() === true,
+      recheckNodeOutputCleanup: () => actionRuntime?.recheckNodeOutputCleanup() ?? true,
       async packageState(page, busy, inventory = false) {
         const state = await readPackageState(page, lastConfirmedSave, busy, inventory);
         if (state || !inventory) return state;

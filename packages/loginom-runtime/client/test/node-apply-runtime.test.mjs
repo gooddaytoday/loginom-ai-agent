@@ -22,13 +22,15 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
+import {createStorageBinding,withStorageIdentity} from '../lib/storage-policy.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 const validateJob=new AjvJsonSchemaValidator().getValidator(nodeJobResultSchema);
 const assertJob=job=>{const result=validateJob(job);assert.equal(result.valid,true,result.errorMessage);};
 const workflow={workflow_id:'wf',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const request=()=>({operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'done',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,wrapAdapter,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e,protectOperation,retainedWorkspace}={}){
+function fixture({execute=async()=>{throw Error('Unexpected public transport')},wrapDrivers,wrapAdapter,now=Date.now,pinnedActions=new Map(),browserRecovery=false,record=async e=>e,protectOperation,retainedWorkspace,sampleRuntime}={}){
  const calls=[],events=[];const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async e=>{calls.push(e.kind);if(e.kind==='create')graph.nodes.push({ref:{document_id:'doc',workflow_id:'wf',node_id:'new'},type:e.parameters.type,label:'Source',position:e.parameters.position,inputs:[],outputs:[0]});return {status:'SUCCEEDED',cleanup_complete:true};}};
  const ok=(name,extra={})=>async()=>{calls.push(name);return {verified:true,cleanup_complete:true,effect_possible:false,...extra}};
@@ -39,7 +41,7 @@ function fixture({execute=async()=>{throw Error('Unexpected public transport')},
  const handlers=new Map([['imports.text',handler]]);
  const runtime=createActionRuntime({pinned:{actions:pinnedActions,selectors:new Map(),pins:{}},allowCandidate:pinnedActions.size>0,execute,now,
   browserRecovery,protectOperation,retainedWorkspace,nodeTargetAdapterFactory:options=>wrapAdapter?wrapAdapter(adapter,options):adapter,nodeApplyHandlers:handlers,nodeApplyDriverFactory:context=>wrapDrivers?wrapDrivers(context,drivers):drivers,
-  onRecord:async e=>{events.push(e);if(e.phase===failRecord)throw Error('disk unavailable');return record(e);}});
+  onRecord:async e=>{events.push(e);if(e.phase===failRecord)throw Error('disk unavailable');return record(e);},...sampleRuntime});
  return {runtime,adapter,calls,events,graph,drivers,handler,handlers,failRecord:p=>{failRecord=p}};
 }
 
@@ -727,6 +729,89 @@ test('step guard reads the original retained node window through CLI and RPC', {
   await guard.finish('dock_node_resume',args,reply(result),undefined,signal);
   assert.ok(guard.admit('dock_action_run',save).step);
  });
+});
+
+test('sample refuses a changed document or disconnected session without restoring it, but a lost native read requires cleanup',async()=>{
+ const origin='https://loginom.invalid',build='7.4.2',document_id='doc';
+ const binding=createStorageBinding({sessionId:'worker',origin,build,documentId:document_id,account:'fixture',
+  directories:{packages:'/fixture',inputs:'/fixture',exports:'/fixture'}});
+ const nativePreparation={id:'foreign'};
+ const connection={UserName:'fixture',Connected:true,FRemoteSession:{},FSession:{}};
+ const form={FMapTree:{FServerConnection:connection,PackageNodes:{Count:0}},FReconnecting:false};
+ const globals={location:{origin},document:{},__loginomDockPreparationV1:nativePreparation,
+  Ext:{Msg:{cfg:{}}},
+  bg:{app:{Version:build,Application:{FInstance:{FMainForm:form}}}}};
+ const execution={verified:true,owner_verified:true,status:'completed',execution_id:'exec',process_id:'1',process_record_id:'row'};
+ const node={document_id,workflow_id:'wf',node_id:'new',verified:true,surface:'graph'};
+ const port={port:0,port_guid:'output',fresh:true,freshness_basis:'completed_execution_port_source',execution_id:'exec',
+  schema:[{index:0,name:'value',type:'string'}],row_count:1,sample:[[{type:'string',is_null:false,value:'row'}]],
+  sample_rows:1,sample_complete:true,precision:{numbers_verified:true,limitations:[],strings:'exact'}};
+ let guardChecks=0,opens=0,restores=0,loseReply=false;
+ const page={locator:selector=>({
+  waitFor:async()=>{},count:async()=>1,isVisible:async()=>true,
+  innerText:async()=>selector.includes('p.h;p.t')?'Восстановление сессии':
+   selector.includes('tlb;yes')?'Восстановить':'Обнаружен разрыв связи. Восстановить сессию?',
+  click:async()=>{restores++;},
+ }),waitForFunction:async()=>{throw Error('recovery did not settle');},evaluate:async(fn,input)=>{
+  if(input?.node)return node;
+  if(input?.context)return {verified:true,ports:[{index:0,port_guid:port.port_guid,kind:'table',active:true}]};
+  if(input?.decoder){
+   opens++;
+   if(loseReply)throw Error('Loginom account or document changed; prepare the workspace again');
+   return {verified:true,cleanup_complete:true,output:port};
+  }
+  if(input?.mode)guardChecks++;
+  return vm.runInNewContext('('+fn.toString()+')(input)',{...globals,input});
+ }};
+ const {runtime}=fixture({
+  sampleRuntime:{nodeOutputRedactor:createRedactor(),nodeOutputPages:()=>[page],targetOrigin:origin,targetBuild:build},
+  execute:async(code,{storageSession,onStorageIdentityRefusal}={})=>{
+   const run=vm.runInNewContext('('+withStorageIdentity(code,binding,storageSession,undefined,onStorageIdentityRefusal)+')');
+   let response;
+   try{response={content:[{type:'text',text:JSON.stringify(await run(page))}]};}
+   catch(error){response={isError:true,content:[{type:'text',text:String(error)}]};}
+   return parseCapabilityResult(response);
+  },
+  wrapDrivers:({operation},drivers)=>({...drivers,
+   finish:async mode=>({verified:true,cleanup_complete:true,mode,execution_started:true,execution_id:'exec'}),
+   waitExecution:async()=>({...execution,cleanup_complete:true}),
+   readOutput:async()=>{
+    operation.nodeOutputWitnesses.set(port.port_guid,{binding:{document_id,workflow_ref:workflow,node:{document_id,workflow_id:'wf',node_id:'new'}},
+     request:{execution,port:0,sampleRows:1,requireExactNumbers:false}});
+    return {verified:true,cleanup_complete:true,status:'complete',execution_id:'exec',evidence_ref:'fixture',ports:[port]};
+   },
+  }),
+ });
+ const args={...request(),finish:'execute',read:{ports:[0],sample_rows:1,require_exact_numbers:false}};
+ const original=await runtime.runNodeApply(args);
+ assert.equal(original.status,'SUCCEEDED',JSON.stringify(original.error));
+ const receipt={operationId:args.operation_id,executionId:'exec',portGuid:port.port_guid};
+ assert.equal(await runtime.readNodeOutput(receipt),null);
+ assert.deepEqual([guardChecks,opens],[1,0]);
+ assert.equal(runtime.hasUnconfirmedNodeOutputCleanup(),false);
+ nativePreparation.id=document_id;
+ const foreground=vm.runInNewContext('('+withStorageIdentity('async()=>true',binding)+')');
+ assert.equal(await foreground(page),true);
+ assert.deepEqual(JSON.parse(JSON.stringify(await runtime.readNodeOutput(receipt))),{rows:port.sample});
+ assert.deepEqual([guardChecks,opens],[3,1]);
+ connection.Connected=false;
+ assert.equal(await runtime.readNodeOutput(receipt),null);
+ assert.deepEqual([restores,opens,runtime.hasUnconfirmedNodeOutputCleanup()],[0,1,false]);
+ connection.Connected=true;
+ form.FReconnecting=true;
+ assert.equal(await runtime.readNodeOutput(receipt),null);
+ assert.deepEqual([restores,opens,runtime.hasUnconfirmedNodeOutputCleanup()],[0,1,false]);
+ form.FReconnecting=false;
+ assert.deepEqual(JSON.parse(JSON.stringify(await runtime.readNodeOutput(receipt))),{rows:port.sample});
+ loseReply=true;
+ assert.equal(await runtime.readNodeOutput(receipt),null);
+ assert.equal(opens,3);
+ assert.equal(runtime.hasUnconfirmedNodeOutputCleanup(),true);
+ // A lost sample reply is its own signal: it never becomes unsettled write
+ // work, so replies do not report recoveryPending and Host settles writes.
+ assert.equal(runtime.hasUnsettledWork(),false);
+ assert.equal(runtime.hasActiveWork(),false);
+ assert.equal(await runtime.recheckNodeOutputCleanup(),false);
 });
 
 test('interrupting Wait does not cancel Apply or clear its busy signal',async()=>{
