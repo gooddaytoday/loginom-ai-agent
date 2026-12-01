@@ -1,5 +1,6 @@
 import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
 import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
+import { LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
 import { Step } from "@loginom-ai-agent/loginom-host/step-state"
@@ -143,11 +144,6 @@ export const PackageSchemaRef = Schema.Struct({
   workflow_id: id,
 })
 
-const identity = Schema.Struct({
-  v: Schema.Literal(1),
-  operationId: id,
-  state: Schema.Literals(["running", "settled"]),
-})
 export const ExportMetadata = Schema.Struct({
   artifactId: id,
   verificationId: id,
@@ -248,7 +244,7 @@ const optional = Object.fromEntries(
   [K in keyof typeof rawFields]: Schema.optional<(typeof rawFields)[K]>
 }
 
-export const LoginomMetadata = Schema.Struct({ ...identity.fields, ...optional }).check(
+export const LoginomMetadata = Schema.Struct({ ...LoginomReceiptIdentity.fields, ...optional }).check(
   Schema.makeFilter((metadata) => loginomMetadataBytes(metadata) <= LOGINOM_METADATA_MAX_BYTES, {
     expected: "Loginom metadata of at most 16 KiB in UTF-8 JSON",
   }),
@@ -273,7 +269,7 @@ export type LoginomMetadataInput = {
   duplicateArtifactId?: string
 }
 
-const decodeIdentity = Schema.decodeUnknownOption(identity)
+const decodeIdentity = Schema.decodeUnknownOption(LoginomReceiptIdentity)
 const decodeBlock = Schema.decodeUnknownOption(LoginomMetadata)
 const fieldDecoders = Object.entries(rawFields).map(([key, schema]) => ({
   key,
@@ -292,7 +288,7 @@ function readFields(value: Record<string, unknown>, extensionOnly = false) {
   const accepted: Record<string, unknown> = {}
   const dropped = Object.keys(value).filter(
     (key) =>
-      !Object.hasOwn(identity.fields, key) &&
+      !Object.hasOwn(LoginomReceiptIdentity.fields, key) &&
       !Object.hasOwn(extensionOnly ? extensionFields : fields, key) &&
       key !== "omitted" &&
       key !== "dropped",

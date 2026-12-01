@@ -44,6 +44,7 @@ const state = {
   updateWindow: undefined,
   session: undefined,
   browser: undefined,
+  packageQuit: undefined,
   windowPage: undefined,
   windowControl: false,
   windowBaseline: undefined,
@@ -174,6 +175,8 @@ async function handle(message) {
   if (!message || typeof message !== "object" || typeof message.id !== "string" || typeof message.operation !== "string") return
   try {
     if (state.closing && message.operation !== "close") throw Error("LOGINOM_RUNTIME_CLOSING")
+    if (state.packageQuit && !["close", "releasePackageQuit", "packageState", "work", "interrupt"].includes(message.operation))
+      throw Error("LOGINOM_RUNTIME_CLOSING")
     if (message.operation === "start") {
       if (state.starting) throw Error("LOGINOM_ALREADY_STARTED")
       state.starting = true
@@ -427,7 +430,7 @@ async function handle(message) {
           busy: () => !!state.controller || state.bridge.hasActiveWork(),
           async readPackage() {
             // C3.5 owns the live package-open observation.
-            const read = state.packageStateRead ??= state.bridge.packageState(state.browser, false)
+            const read = state.packageStateRead ??= state.bridge.packageState(state.windowPage, false)
               .finally(() => { state.packageStateRead = undefined })
             const observation = await read
             if (observation?.open === false) return null
@@ -565,7 +568,7 @@ async function handle(message) {
         if (message.input?.generation !== state.owner.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
         if (message.input.origin !== state.owner.origin) throw Error("DASHBOARD_ORIGIN_MISMATCH")
       }
-      if (state.controller) throw Error("LOGINOM_REQUEST_INVALID")
+      if (state.controller || state.packageAction || state.packageReleased) throw Error("LOGINOM_REQUEST_INVALID")
       const controller = new AbortController()
       state.controller = controller
       const cancellation = { close: undefined }
@@ -588,7 +591,7 @@ async function handle(message) {
       return
     }
     if (message.operation === "packageSchema") {
-      if (state.controller) {
+      if (state.controller || state.packageAction || state.packageReleased) {
         send({ id: message.id, result: null })
         return
       }
@@ -606,14 +609,108 @@ async function handle(message) {
       }
       return
     }
-    if (message.operation === "packageState") {
-      if (state.controller || state.bridge.hasActiveWork()) {
-        send({ id: message.id, result: await state.bridge.packageState(state.browser, true) })
+    if (message.operation === "preparePackageQuit") {
+      const page = state.windowPage
+      const browser = state.browser
+      const ownsAllPages = () => {
+        const pages = browser.pages()
+        return page.isClosed() ? pages.length === 0 : pages.length === 1 && pages.includes(page)
+      }
+      if (!page || !ownsAllPages() || state.controller || state.packageAction
+        || state.packageReleased || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()) {
+        send({ id: message.id, result: false })
         return
       }
-      const read = state.packageStateRead ??= state.bridge.packageState(state.browser, false)
+      const closeNewPage = (newPage) => { if (newPage !== page) void newPage.close().catch(() => undefined) }
+      browser.on("page", closeNewPage)
+      const lock = state.packageQuit = {
+        attempt: message.input,
+        page,
+        closeNewPage,
+        acquisition: Promise.resolve().then(async () => {
+          if (page.isClosed()) return
+          const session = await browser.newCDPSession(page)
+          lock.session = session
+          await session.send("Input.setIgnoreInputEvents", { ignore: true })
+          lock.inputLocked = true
+        }),
+      }
+      const ready = lock.acquisition.then(async () => {
+        await state.packageStateRead
+        if (lock.cancelled) return false
+        const snapshot = await state.bridge.packageState(page, false, true)
+        return !lock.cancelled && ownsAllPages() && (page.isClosed() || lock.inputLocked === true)
+          && (snapshot?.open === false || snapshot?.modified === false)
+      })
+      send({ id: message.id, result: await ready.catch(() => false) })
+      return
+    }
+    if (message.operation === "releasePackageQuit") {
+      const lock = state.packageQuit
+      if (!lock || lock.attempt !== message.input || lock.releasing && !lock.page.isClosed()) {
+        send({ id: message.id, result: !lock })
+        return
+      }
+      lock.cancelled = true
+      const clear = () => {
+        state.browser.off("page", lock.closeNewPage)
+        if (state.packageQuit === lock) state.packageQuit = undefined
+        if (lock.session) void lock.session.detach().catch(() => undefined)
+        return true
+      }
+      if (lock.page.isClosed()) {
+        send({ id: message.id, result: clear() })
+        return
+      }
+      let timeout
+      let expired = false
+      const deadline = new Promise((resolve) => {
+        timeout = setTimeout(() => {
+          expired = true
+          resolve(false)
+        }, 2500).unref()
+      })
+      const acknowledged = lock.acquisition.catch(() => undefined).then(async () => {
+        if (expired || state.packageQuit !== lock) return false
+        if (lock.session && !lock.page.isClosed()) {
+          await lock.session.send("Input.setIgnoreInputEvents", { ignore: false })
+        }
+        return true
+      }).catch(() => false)
+      lock.releasing = Promise.race([acknowledged, deadline])
+        .then((ok) => ok || lock.page.isClosed() ? clear() : false)
+        .finally(() => {
+          clearTimeout(timeout)
+          lock.releasing = undefined
+        })
+      send({ id: message.id, result: await lock.releasing })
+      return
+    }
+    if (message.operation === "packageState") {
+      const busy = !!state.controller || !!state.packageAction || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()
+      if (busy || message.input?.inventory) {
+        send({ id: message.id, result: await state.bridge.packageState(state.windowPage, busy, message.input?.inventory) })
+        return
+      }
+      const read = state.packageStateRead ??= state.bridge.packageState(state.windowPage, false)
         .finally(() => { state.packageStateRead = undefined })
       send({ id: message.id, result: await read })
+      return
+    }
+    if (message.operation === "packageAction") {
+      if (state.controller || state.packageAction || state.packageReleased) {
+        send({ id: message.id, result: { status: message.input.decision === "save" ? "not_attempted" : "blocked" } })
+        return
+      }
+      state.packageAction = true
+      try {
+        await state.packageStateRead
+        const result = await state.bridge.packageAction(state.windowPage, message.input)
+        if (result.status === "closed") state.packageReleased = true
+        send({ id: message.id, result })
+      } finally {
+        state.packageAction = false
+      }
       return
     }
     if (message.operation === "work") {
@@ -681,7 +778,7 @@ async function handle(message) {
         send({ id: message.id, result: "owner_lost" })
         return
       }
-      if (state.controller) {
+      if (state.controller || state.packageAction || state.packageReleased) {
         send({ id: message.id, result: { state: "busy", retryAvailable: false } })
         return
       }
@@ -695,7 +792,8 @@ async function handle(message) {
       }
       return
     }
-    if (message.operation !== "call" || (state.controller && !state.schemaRead)) throw Error("LOGINOM_REQUEST_INVALID")
+    if (message.operation !== "call" || (state.controller && !state.schemaRead) || state.packageAction || state.packageReleased)
+      throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
     const { controller, schemaRead } = reserveBrowserCall()

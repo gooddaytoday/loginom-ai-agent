@@ -7,6 +7,7 @@ import { hostException, hostFailure, uncertainCall } from "./errors"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { Step, StepCheckRequest, StepMetadata, StepOperationId } from "./step-state"
 import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
+import { isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { PackageRecheck } from "./package-access"
@@ -16,6 +17,7 @@ import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
+import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({
@@ -934,6 +936,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           dispatched = true
           const graph = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
+          const reopensWorkflow =
+            input.name === prepareTool.name && packageArtifact === undefined &&
+            typeof callArgs === "object" && callArgs !== null && "intent" in callArgs &&
+            (callArgs.intent === "open_package" || callArgs.intent === "existing_workflow")
+          const opensSavedPackage = reopensWorkflow && callArgs.intent === "open_package"
+          const readCall = isReadCall({ name: input.name, arguments: callArgs, packageArtifact })
+          // A lost write reply can leave agent changes in the graph.
+          if (!readCall) graph.invalidateComparison()
           const result = await runtime.request(
             "call",
             {
@@ -998,10 +1008,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
-          const manualEdits = graph.settle(
-            "graphBefore" in result ? result.graphBefore : undefined,
-            !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined,
-          )
+          const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
+          const graphBefore = "graphBefore" in result
+            ? result.graphBefore
+            : reopensWorkflow && !opensSavedPackage ? graphAfter : undefined
+          const pendingEdits = graph.settle(graphBefore, graphAfter, {
+            openedSavedPackage: opensSavedPackage,
+            stableRead: readCall && !reopensWorkflow && !result.recoveryPending,
+          })
           const candidate = input.name === prepareTool.name && "packagePath" in result
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined
@@ -1009,6 +1023,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
           const body = result.result
+          const manualEdits =
+            pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
+            (Schema.is(LoginomReceiptIdentity)(body._meta?.loginom) ||
+              Schema.is(StepMetadata)(body._meta?.loginomStep) ||
+              loginomReceiptId(body))
+              ? pendingEdits
+              : undefined
           if ((packageAccess || manualEdits) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
@@ -1027,6 +1048,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               },
             }
             reply({ id: data.id, result: enriched }, lease.generation)
+            if (manualEdits) graph.delivered()
             return
           }
           reply({ id: data.id, result: body }, lease.generation)

@@ -92,14 +92,11 @@ export const plugins: readonly InternalPlugin[] = [
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
-        const ownsSession = (id: string) =>
+        const readSession = (id: string) =>
           Effect.runPromise(
             decodeSessionID(id).pipe(
               Effect.flatMap(sessions.get),
-              Effect.map(({ location }) =>
-                location.directory === ctx.location.directory && location.workspaceID === ctx.location.workspaceID,
-              ),
-              Effect.orElseSucceed(() => false),
+              Effect.orElseSucceed(() => undefined),
             ),
           )
         async function* copiedAssistants(sessionID: Session.ID) {
@@ -118,7 +115,7 @@ export const plugins: readonly InternalPlugin[] = [
             if (messages.length < limit || !after) return
           }
         }
-        const product = createLoginomAgent(ownsSession, policy.terminalDisabled, copiedAssistants)
+        const product = createLoginomAgent(readSession, policy.terminalDisabled, copiedAssistants)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service
