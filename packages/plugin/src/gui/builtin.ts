@@ -739,11 +739,6 @@ export interface BuiltinSlotMap extends SlotMap {
     /** Whether the session currently has work in progress. */
     readonly busy: boolean
   }
-  /** A note at a turn with confirmed model input from instruction sources. */
-  readonly "session.timeline.instructions": {
-    /** The initial instruction-entry source keys present in the model's system prompt. */
-    readonly sources: readonly string[]
-  }
   /** A passive status mark for the conversation in the sidebar or tab strip. */
   readonly "session.sidebar.status": {
     /** The connection key for the server that owns this row. */

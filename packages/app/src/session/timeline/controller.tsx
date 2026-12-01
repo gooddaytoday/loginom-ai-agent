@@ -1,3 +1,4 @@
+import { profileInstructionSource } from "@opencode/gui-plugins/loginom-gui/contract"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { Button } from "@opencode/ui/button"
@@ -217,6 +218,7 @@ export function createTimelineController(input: {
     queuedCompactionIDs,
     turnDiffs: settings.general.showTurnDiffs,
     toolSeparate: toolRenderers?.separate,
+    instructionSource: profileInstructionSource,
   }
 
   const projection = input.next

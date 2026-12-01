@@ -186,6 +186,8 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
       requests.find((request) => gateToolReceipts(request).some((reply) => receipt.asymmetricMatch(reply)))
 
     const label = page.getByText("Учёл ваши инструкции", { exact: true })
+    const summary = page.getByRole("button", { name: /^Работал.* · учёл ваши инструкции$/ })
+    const expanded = page.getByRole("button", { name: /^Работал/ })
     await sendGatePrompt(page, existingConversation.first.prompt)
     await expect(page.getByText(existingConversation.first.answer, { exact: true })).toBeVisible()
     await expect(page).toHaveURL(/\/session\//)
@@ -201,6 +203,7 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
       await expect(settings.getByRole("status")).toHaveText("")
       await page.reload()
       await expect(text).toHaveValue(rules)
+      await expect(settings.getByText(/При ответвлении агент берёт инструкции исходного разговора/)).toBeVisible()
     })
     await test.step("Следующий ход в открытом ранее разговоре сохраняет прежний контекст", async () => {
       await page.goto(existing)
@@ -211,6 +214,7 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
       expect(request).toBeDefined()
       expect(gateMessageContents(request, "system").join("\n")).not.toContain(rules)
       await expect(label).toHaveCount(0)
+      await expect(summary).toHaveCount(0)
     })
     await test.step("Дымовая проверка чтения пакета «Продажи» в новом разговоре", async () => {
       await page.goto(new URL(draftHref("gate-rules"), url).href)
@@ -223,13 +227,27 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
     await test.step("Модель получила сохранённые правила в новом разговоре", async () => {
       expect(gateMessageContents(readingRequest(), "system").join("\n")).toContain(rules)
     })
-    await test.step("В ленте видна метка «Учёл ваши инструкции»", async () => {
-      await expect(label).toBeVisible()
-      await expect(label).toHaveCount(1)
+    await test.step("Метка входит в сводку работы и в список шагов при раскрытии", async () => {
+      await expect(summary).toHaveAttribute("aria-expanded", "false")
+      await expect(label).toBeHidden()
       await page.reload()
-      await expect(label).toBeVisible()
-      await label.scrollIntoViewIfNeeded()
-      await gateScreenshot(page, info, "4-sales-review")
+      await expect(summary).toBeVisible()
+      await summary.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "4-sales-compact")
+
+      await summary.click()
+      await expect(expanded).toHaveAttribute("aria-expanded", "true")
+      const step = page.getByRole("listitem").filter({ has: label })
+      await expect(step).toBeVisible()
+      await expect(label).toHaveCount(1)
+      await expanded.click()
+      await expect(label).toBeHidden()
+
+      await page.getByRole("button", { name: "Подробно", exact: true }).filter({ visible: true }).click()
+      await expect(summary).toHaveCount(0)
+      await expect(step).toBeVisible()
+      await step.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "4-sales-detailed")
     })
   })
 })

@@ -313,7 +313,6 @@ SDK icon fields take an `IconName` from `@opencode/plugin/gui`: the names of the
 | [`MenubarItem`](../plugin/src/gui/main.ts)           | main    | An item of the native app menu                                                                                                                                                                                                       |
 
 Only built-ins can add `session.timeline.end` (after the last timeline row) or `session.sidebar.status` (a passive mark beside a conversation in the sidebar or tab strip). Neither slot replaces the timeline or its tool rows.
-The `session.timeline.instructions` slot receives the keys of initial instruction entries included in the system prompt once the model produces output for the turn. Its input contains only keys.
 
 `BuiltinSlot` has separate draft-screen slots: `session.new.heading`, `session.new.composer.placeholder`,
 `session.new.composer.project` and `session.new.below`. Register Add-menu rows in `ComposerAddItem`;
@@ -549,7 +548,7 @@ A built-in always runs, whatever setting is saved under its id, so Extensions â€
 - **The lint bans raw effects.** `createEffect`, `createRenderEffect` and `createComputed` may not be imported in `packages/gui-plugins/src`; the SDK (`packages/plugin/src/gui`) wraps them. An escape hatch needs an `oxlint-disable` comment with a reason.
 - **Suspense only on first load.** Wrap each `lazy()` component in its own `<Suspense>`, read async data through `.latest` or `createLatest`, and never read a refetching resource in render: it blanks the nearest boundary.
 - **Stable objects.** Return the same object from `Panel.list` and reactive contributions while nothing changed, so the host never remounts.
-- **Keep timeline work on the available surfaces.** Use `session.header`, the built-in timeline slots above, or `CodeBlock` and `CodeBlockAction` content for a complete fenced block of a language you list.
+- **No timeline work.** `session.header` is the only timeline surface, besides `CodeBlock` and `CodeBlockAction` content, which the host renders only for a complete fenced block of a language you list.
 - **No module state.** Keep state inside setup; module state survives a reload and leaks across windows.
 
 ## Testing

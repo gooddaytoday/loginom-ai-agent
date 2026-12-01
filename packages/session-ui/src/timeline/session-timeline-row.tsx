@@ -47,6 +47,7 @@ import {
 } from "../message/message-content"
 import { taskAgentName, ToolRegistry, type ContextGroupPart } from "../tools/tool-renderer"
 import { GenericTool } from "../components/basic-tool"
+import { WorkedRow } from "./worked-row"
 import { SessionRetry, type SessionRetryOverride } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
 import { timelineCategory, type TimelineDetail } from "./detail"
@@ -101,7 +102,6 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
   renderError?: (presentation: Accessor<ErrorPresentation>) => JSX.Element
   renderRetry?: SessionRetryOverride
   renderUserNotice?: (message: SessionMessageUser) => JSX.Element
-  renderTurnNote?: (userMessageID: string) => JSX.Element
   renderAnswerNote?: (userMessageID: string, answer: SessionMessageAssistant) => JSX.Element
   reasoningMode: Accessor<ReasoningMode>
   shellToolDefaultOpen: Accessor<boolean>
@@ -710,7 +710,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
         "md:max-w-session md:mx-auto": input.centered?.(),
         "pt-2": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "tool",
         "pt-4": Predicate.isTagged(props.row, "AssistantPart") && props.row.spacing === "content",
-        "pt-6": Predicate.isTagged(props.row, "Error"),
+        "pt-6": Predicate.isTagged(props.row, "Error") || Predicate.isTagged(props.row, "Worked"),
       }}
     >
       <div data-component="session-turn" class="min-w-0 w-full relative" style={{ height: "auto" }}>
@@ -1100,13 +1100,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
             {(message) => {
               const notice = input.renderUserNotice?.(message())
 
-              if (notice)
-                return (
-                  <div class={`w-full ${padding()}`}>
-                    {notice}
-                    {input.renderTurnNote?.(message().id)}
-                  </div>
-                )
+              if (notice) return <div class={`w-full ${padding()}`}>{notice}</div>
 
               const presentation = () => input.presentation(message())
 
@@ -1141,7 +1135,6 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
                       onExpandedChange={(open) => input.disclosure.set(`user-expanded:${message().id}`, open)}
                     />
                   </div>
-                  {input.renderTurnNote?.(message().id)}
                 </div>
               )
             }}
@@ -1319,6 +1312,34 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
             <TurnDiff row={current()} onSizeChange={onSizeChange} />
+          </div>
+        </Frame>
+      )
+    }
+
+    if (Predicate.isTagged(row(), "Worked")) {
+      const current = () => {
+        const value = row()
+
+        if (!Predicate.isTagged(value, "Worked")) throw new Error("Expected a worked timeline row")
+
+        return value
+      }
+
+      const id = () => current().userMessageID
+      const disclosureKey = () => TimelineRow.key(current())
+
+      return (
+        <Frame row={current()}>
+          <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
+            <WorkedRow
+              user={input.projection.messageByID().get(id())}
+              steps={input.projection.assistantMessagesByParent().get(id()) ?? emptyAssistantMessages}
+              instructions={current().instructions}
+              detail={input.timelineDetail?.()}
+              open={input.disclosure.value(disclosureKey()) ?? false}
+              onOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
+            />
           </div>
         </Frame>
       )

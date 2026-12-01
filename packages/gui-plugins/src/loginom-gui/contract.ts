@@ -6,6 +6,9 @@ import { Schema } from "effect"
 import type { NodeContext } from "./node-context"
 import type { Package } from "./package-model"
 
+/** The instruction-entry source recorded when the model receives the profile rules. */
+export const profileInstructionSource = "api/loginom-profile"
+
 export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
 
 /** A package for an action: from Loginom, a file picked on this computer, or an `.lgp` attached to the composer by its server path. */

@@ -1,3 +1,4 @@
+import { instructionWorkedRow } from "./worked"
 import type { ToolSeparation } from "../context/data"
 import { currentToolMetadata } from "../message/current-tool-state"
 import { collapseToolGroups, toolGroupSummary } from "../message/tool-group"
@@ -96,6 +97,7 @@ export type TimelineProjectionInput = {
   queuedCompactionIDs?: readonly string[]
   turnDiffs?: boolean
   toolSeparate?: ToolSeparation
+  instructionSource?: string
   previousRows?: TimelineRow.TimelineRow[]
 }
 
@@ -114,6 +116,7 @@ export function createTimelineProjection(input: TimelineProjectionInput) {
     input.queuedCompactionIDs,
     input.turnDiffs,
     input.toolSeparate,
+    input.instructionSource,
   )
 
   const rows = reuseTimelineRows(input.previousRows, projection.rows)
@@ -156,6 +159,7 @@ export function createReactiveTimelineProjection(input: {
   /** Summarize each finished turn's changed files after it. */
   turnDiffs?: Accessor<boolean>
   toolSeparate?: Accessor<ToolSeparation | undefined>
+  instructionSource?: string
 }) {
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
@@ -203,6 +207,7 @@ export function createReactiveTimelineProjection(input: {
       input.queuedCompactionIDs?.(),
       input.turnDiffs?.(),
       input.toolSeparate?.(),
+      input.instructionSource,
     ),
   )
 
@@ -279,6 +284,7 @@ export namespace Timeline {
     queuedCompactionIDs: readonly string[] = [],
     turnDiffs = false,
     toolSeparate?: ToolSeparation,
+    instructionSource?: string,
   ) {
     type Turn = {
       id: string
@@ -472,6 +478,7 @@ export namespace Timeline {
           detail,
           commentary,
           toolSeparate,
+          instructionSource,
         )
       }),
     ]
@@ -532,6 +539,7 @@ export namespace Timeline {
     detail?: TimelineDetail,
     commentary: ReadonlySet<Content> = new Set(),
     toolSeparate?: ToolSeparation,
+    instructionSource?: string,
   ) {
     const rows: TimelineRow.TimelineRow[] = []
     const assistantMessages = entries.flatMap((entry) => (entry.type === "assistant" ? [entry.message] : []))
@@ -545,6 +553,8 @@ export namespace Timeline {
     if (previousUserMessage) rows.push(new TimelineRow.TurnGap({ userMessageID: turnID }))
 
     if (userMessage) rows.push(new TimelineRow.UserMessage({ userMessageID: turnID }))
+    const worked = instructionWorkedRow(turnID, assistantMessages, instructionSource)
+    if (worked) rows.push(worked)
 
     let assistantGroupIndex = 0
     let previousAssistantTool = false

@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
+import { InstructionEntry } from "../instruction-entry.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
@@ -312,13 +313,7 @@ const layer = Layer.effect(
             // A tool call can arrive during a reload; its permission check reads the session's agent.
             executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
           },
-          // A context hook may drop or rewrite the system part after assembly.
-          instructionSources: loaded.initial
-            .filter(
-              ({ key, text }) =>
-                key.startsWith("api/") && prepared.request.system.some((part) => part.text.includes(text)),
-            )
-            .map(({ key }) => key),
+          instructionSources: InstructionEntry.sourcesInSystem(loaded.initial, prepared.request.system),
           retryAttempt,
           retry: (cause, error, proposed) =>
             retry.decide({

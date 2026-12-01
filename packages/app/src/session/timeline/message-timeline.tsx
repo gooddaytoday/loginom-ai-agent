@@ -5,7 +5,7 @@ import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
 import { createEffect, createMemo, createSignal, onCleanup, Show, type Accessor, type JSX } from "solid-js"
-import { Option, Predicate, Schema } from "effect"
+import { Predicate } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
 import { createAnimatedPresence } from "@/runtime/animated-presence"
@@ -47,8 +47,6 @@ import {
 import { SessionHeaderSpacer } from "@/session/header/session-header"
 import { SessionHeaderGap } from "@/session/header/drag-area"
 import { SessionWorkingIndicator } from "@/session/header/session-working-indicator"
-
-const decodeInstructionSources = Schema.decodeUnknownOption(Schema.Array(Schema.String))
 
 type BlockingTask = { type: "shell"; partID: string; id?: string; label?: string; started: number }
 
@@ -442,28 +440,6 @@ function MessageTimelineView(
         <div class="text-sm text-v2-text-text-muted" role="status">
           {language.t("session.modelStop.continued", { model: continuation.modelContinuation })}
         </div>
-      )
-    },
-    renderTurnNote: (userMessageID: string) => {
-      const sources = createMemo(() => {
-        const messages = projection.assistantMessagesByParent().get(userMessageID) ?? []
-
-        return messages.flatMap((message) =>
-          Option.getOrElse(decodeInstructionSources(message.metadata?.instructionSources), () => []),
-        )
-      })
-
-      return (
-        <Show when={sources().length}>
-          <PluginSlot
-            at="session.timeline.instructions"
-            input={{
-              get sources() {
-                return sources()
-              },
-            }}
-          />
-        </Show>
       )
     },
     renderAnswerNote: (userMessageID: string, answer: SessionMessageAssistant) => {

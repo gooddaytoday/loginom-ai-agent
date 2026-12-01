@@ -91,14 +91,31 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/In
 
 const renderValue = (value: Schema.Json) => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
 
-const renderBlock = (key: Key, value: Schema.Json) =>
-  [`<context key="${key}">`, renderValue(value), "</context>"].join("\n")
+const sourcePrefix = "api/"
+const blockStart = (key: string) => `<context key="${key}">\n`
+const blockEnd = "\n</context>"
+const renderBlock = (key: Key, value: Schema.Json) => blockStart(key) + renderValue(value) + blockEnd
+
+/** Verify the entry payload in the prepared system, after context hooks can reformat or drop it. */
+export function sourcesInSystem(initial: readonly Instructions.Rendered[], system: readonly { text: string }[]) {
+  return initial.flatMap(({ key, text }) => {
+    if (!key.startsWith(sourcePrefix)) return []
+    const start = blockStart(key.slice(sourcePrefix.length))
+    if (!text.startsWith(start) || !text.endsWith(blockEnd)) return []
+    const body = text.slice(start.length, -blockEnd.length).trim()
+
+    // A short entry must not match inside unrelated system words after a hook drops it.
+    const present =
+      body && system.some((part) => part.text.includes(text) || `\n${part.text}\n`.includes(`\n${body}\n`))
+    return present ? [key] : []
+  })
+}
 
 // Rendering stays mechanism-neutral: the model sees session context, not how
 // it was attached. Only chronological updates and removals carry narration.
 const source = (entry: Info & { readonly removed: boolean }) =>
   Instructions.make<Schema.Json>({
-    key: Instructions.Key.make(`api/${entry.key}`),
+    key: Instructions.Key.make(`${sourcePrefix}${entry.key}`),
     codec: Schema.toCodecJson(Schema.Json),
     read: Effect.succeed(entry.removed ? Instructions.removed : entry.value),
     render: {
