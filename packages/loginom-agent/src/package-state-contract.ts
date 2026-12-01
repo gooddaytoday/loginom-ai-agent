@@ -3,6 +3,12 @@ import { Schema } from "effect"
 const sessionID = { type: "string", minLength: 1 } as const
 const path = { type: ["string", "null"] } as const
 const targetId = { type: "string", minLength: 1, maxLength: 512 } as const
+const workspaceID = { type: "string", minLength: 1 } as const
+const closeInput = {
+  type: "object",
+  required: ["sessionID", "path", "decision"],
+  additionalProperties: false,
+} as const
 const quitRequest = {
   type: "object",
   properties: { attempt: { type: "string", format: "uuid" } },
@@ -60,8 +66,7 @@ export const PackageSnapshot = Schema.Struct({
 export const PackageActionReply = Schema.Struct({
   status: Schema.Literals(statuses),
   lastSave: Schema.optional(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
-  operationId: Schema.optional(Schema.String),
-  _meta: Schema.optional(Schema.Struct({ loginomFields: Schema.Unknown })),
+  _meta: Schema.optional(Schema.Struct({ loginom: Schema.Unknown })),
 })
 
 /**
@@ -107,8 +112,14 @@ export const packageStateRpc = {
         type: "array",
         items: {
           type: "object",
-          properties: { sessionID, directory: path, state: { anyOf: [inventoryState, { type: "null" }] } },
-          required: ["sessionID", "directory", "state"],
+          properties: {
+            sessionID,
+            directory: path,
+            workspaceID: { type: ["string", "null"] },
+            title: { type: ["string", "null"] },
+            state: { anyOf: [inventoryState, { type: "null" }] },
+          },
+          required: ["sessionID", "directory", "workspaceID", "title", "state"],
           additionalProperties: false,
         },
       },
@@ -117,15 +128,22 @@ export const packageStateRpc = {
     releaseQuit: { input: quitRequest, output: { type: "boolean" } },
     save: {
       ...action,
-      input: { type: "object", properties: { sessionID, path, targetId }, required: ["sessionID", "path", "targetId"], additionalProperties: false },
+      input: { type: "object", properties: { sessionID, path, targetId, workspaceID }, required: ["sessionID", "path", "targetId"], additionalProperties: false },
     },
     close: {
       ...action,
       input: {
-        type: "object",
-        properties: { sessionID, path, targetId, decision: { enum: ["clean", "save", "discard", "cancel"] } },
-        required: ["sessionID", "path", "targetId", "decision"],
-        additionalProperties: false,
+        anyOf: [
+          {
+            ...closeInput,
+            properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["clean", "cancel"] } },
+          },
+          {
+            ...closeInput,
+            properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["save", "discard"] } },
+            required: [...closeInput.required, "targetId"],
+          },
+        ],
       },
     },
   },

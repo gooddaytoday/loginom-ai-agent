@@ -240,7 +240,7 @@
       }
     },
     {
-      "id": "CAT-29",
+      "id": "CAT-30",
       "title": "Desktop quit confirmation before stopping the background service (S10-11)",
       "note": "Shared Russian runtime strings are classified by CAT-25; keep the S10-11 keys documented here.",
       "paths": [
@@ -250,6 +250,7 @@
         "packages/desktop/src/main/plugin/lifecycle.test.ts",
         "packages/desktop/src/main/loginom/quit-packages.ts",
         "packages/desktop/src/main/loginom/quit-packages.test.ts",
+        "packages/desktop/src/main/loginom/quit-dialog.ts",
         "packages/desktop/src/main/windows/index.ts",
         "packages/desktop/test/system-proxy.fixture.ts",
         "packages/app/src/runtime/i18n/desktop-native.ts"

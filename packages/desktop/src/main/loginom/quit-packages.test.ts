@@ -6,6 +6,8 @@ const path = "/alice/package.lgp"
 const conversation = (modified: boolean | null) => ({
   sessionID: "ses_chat",
   directory: "/project",
+  workspaceID: null,
+  title: "Test conversation",
   state: { open: true, path, modified, targetId: "original" },
 })
 
@@ -102,7 +104,7 @@ test.each([
         return { output: row.output }
       },
     },
-    ask: async (kind, choices) => {
+    ask: async ({ kind }, choices) => {
       dialogs.push(kind)
       expect(choices).toEqual(kind === "unknown" ? ["cancel"] : ["save", "discard", "cancel"])
 
@@ -144,7 +146,7 @@ test.each(["during-dialog", "replacement", "after-close", "after-clean-inventory
           return { output: false }
         },
       },
-      ask: async (kind, choices) => {
+      ask: async ({ kind }, choices) => {
         if (when === "foreign") {
           expect(kind).toBe("unknown")
           expect(choices).toEqual(["cancel"])
@@ -163,3 +165,54 @@ test.each(["during-dialog", "replacement", "after-close", "after-clean-inventory
     expect(notices).toEqual(when === "foreign" ? [] : ["changed"])
   },
 )
+
+test.each(["discard", "cancel"] as const)("Desktop asks about each package by name, second choice: %s", async (second) => {
+  const otherPath = "C:\\packages\\other.lgp"
+  const inventory = [
+    { ...conversation(true), workspaceID: "wrk_first" },
+    {
+      ...conversation(true),
+      workspaceID: "wrk_second",
+      sessionID: "ses_other",
+      title: "Other conversation",
+      state: { open: true, path: otherPath, modified: true, targetId: "other-instance" },
+    },
+  ]
+  const prompts: unknown[] = []
+  const actions: unknown[] = []
+  const allowed = await confirmPackageQuit({
+    rpc: {
+      call: async ({ method, location, input }) => {
+        if (method === "active") return { output: inventory }
+        actions.push({ method, location, ...(method !== "prepareQuit" && { input }) })
+        if (method === "save") return { output: { status: "saved", lastSave: { path, confirmedAt: 101 } } }
+        if (method === "close") return { output: { status: "closed" } }
+        return { output: true }
+      },
+    },
+    ask: async (prompt) => {
+      prompts.push(prompt)
+      return prompts.length === 1 ? "save" : second
+    },
+    failed: async (key) => { throw Error(key) },
+  })
+
+  expect(prompts).toEqual([
+    { kind: "unsaved", name: "package.lgp", conversation: "Test conversation" },
+    { kind: "unsaved", name: "other.lgp", conversation: "Other conversation" },
+  ])
+  expect(allowed).toBe(second === "discard")
+  expect(actions).toEqual(second === "cancel" ? [] : [
+    {
+      method: "save",
+      location: { directory: "/project" },
+      input: { sessionID: "ses_chat", path, targetId: "original", workspaceID: "wrk_first" },
+    },
+    {
+      method: "close",
+      location: { directory: "/project" },
+      input: { sessionID: "ses_other", path: otherPath, targetId: "other-instance", workspaceID: "wrk_second", decision: "discard" },
+    },
+    { method: "prepareQuit", location: undefined },
+  ])
+})
