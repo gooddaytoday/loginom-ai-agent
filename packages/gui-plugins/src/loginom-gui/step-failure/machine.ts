@@ -2,12 +2,13 @@ import {
   attemptsIn,
   facts,
   failedRead,
-  failureOf,
   isPoll,
   isRead,
   receiptPending,
+  repeatedRead,
   sameStep,
   succeeded,
+  unresolvedWrite,
   type Attempt as StepAttempt,
   type Failure,
   type OriginCall as StepOrigin,
@@ -19,6 +20,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Schema } from "effect"
 
 export type { Failure }
+
 export type Retry = { id: string; status: "pending" | "failed" }
 
 type Recovery = { failure: Failure; retry?: Retry }
@@ -26,6 +28,7 @@ type Recovery = { failure: Failure; retry?: Retry }
 type TurnRecovery = { current?: Recovery; confirmed?: string; missing?: RetryOrigin }
 
 export type OriginCall = StepOrigin<SessionMessageAssistantTool>
+
 type Attempt = StepAttempt<SessionMessageAssistantTool>
 
 type Source = OriginCall & { failure: Failure }
@@ -49,8 +52,8 @@ type History = {
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
 
-function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: Failure) {
-  if (failure?.kind === "write") {
+function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: WriteFailure) {
+  if (failure) {
     writes.set(failure.operationId, failure)
 
     return
@@ -78,18 +81,28 @@ function recoverTurn(
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
   const original = source ? sources.get(source) : undefined
   const attempts = attemptsIn<SessionMessageAssistantTool>(turn, roots)
-  let failure: Failure | undefined
-  let previous: Attempt | undefined
+  const read = repeatedRead(attempts)
+  let write: WriteFailure | undefined
 
   for (const attempt of attempts) {
-    failure = failureOf(attempt, previous)
+    write = unresolvedWrite(attempt)
 
-    if (failure) sources.set(failure.id, { failure, messageID: attempt.messageID, call: attempt.call })
+    if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 
-    recordWrite(writes, attempt, failure)
-    previous = attempt
+    recordWrite(writes, attempt, write)
   }
 
+  const readFailure: Failure | undefined = read && {
+    id: read.call.id,
+    messageID: read.messageID,
+    tool: read.call.name,
+    kind: "read",
+  }
+
+  if (read && readFailure)
+    sources.set(readFailure.id, { failure: readFailure, messageID: read.messageID, call: read.call })
+
+  const failure = write ?? readFailure
   const current = failure ? { failure } : undefined
 
   if (!user || !source) return { current }
@@ -110,10 +123,10 @@ function recoverTurn(
   if (result && succeeded(result)) {
     if (original?.failure.kind === "write") writes.delete(original.failure.operationId)
 
-    return { confirmed: result.id, current: failure?.kind === "write" ? current : undefined }
+    return { confirmed: result.id, current }
   }
 
-  if (failure?.kind === "write") return { current }
+  if (failure?.kind === "write" || (read && !sameStep(origin.call, read.call))) return { current }
 
   const restored = matched && failedRead(matched) && isRead(origin.call) && !isPoll(origin.call.name)
 

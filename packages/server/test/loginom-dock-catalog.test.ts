@@ -15,7 +15,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Deferred, Effect, Layer, Schema, type Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
-import { LanguageModel, LLMClient, type LLMRequest } from "../../ai/src/effect"
+import { LanguageModel, LLMClient, LLMEvent, type LLMRequest } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
@@ -33,7 +33,8 @@ import { dockTool, scriptedHost } from "./fixture/loginom-dock-host"
 // skills come from a verified resource catalog, as in B2.2. A user message carries its script as `SCRIPT<json>SCRIPT`:
 // one entry per step (model call).
 
-type Step = { tool: string; input?: unknown } | { text: string }
+type ToolCall = { tool: string; input?: unknown }
+type Step = ToolCall | { parallel: ToolCall[] } | { text: string }
 const script = (...steps: Step[]) => `SCRIPT<${JSON.stringify(steps)}>SCRIPT`
 // Each case boots a server Location and runs one or two scripted sessions, about 1 s locally.
 const timeout = 30_000
@@ -617,12 +618,76 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   }
 
   it.live(
+    "two failures of one Loginom read stop the turn when an independent read also succeeds in the model step",
+    () =>
+      Effect.gen(function* () {
+        const read = tool("dock_node_read", {
+          operation_id: { type: "string" },
+          source_operation_id: { type: "string" },
+        })
+        const host = scriptedHost({
+          catalog: () => [read],
+          call(input) {
+            const args = Schema.decodeUnknownSync(
+              Schema.Struct({ operation_id: Schema.String, source_operation_id: Schema.String }),
+            )(input.args)
+            const status = args.operation_id.startsWith("failed-") ? "FAILED" : "SUCCEEDED"
+            const receipt = { operation_id: args.operation_id, state: "settled", status }
+            return {
+              content: [{ type: "text", text: JSON.stringify(receipt) }],
+              _meta: { loginom: { v: 1, operationId: args.operation_id, state: "settled", status, kind: "read" } },
+            }
+          },
+        })
+        const test = yield* boot(host)
+        const id = yield* test.create("recover a read from a parallel step")
+        const call = (operation: string, source: string) => ({
+          tool: "loginom_dock_node_read",
+          input: { operation_id: operation, source_operation_id: source },
+        })
+        yield* test.wizard(
+          id,
+          script(
+            call("failed-1", "orders"),
+            { parallel: [call("inventory", "inventory"), call("failed-2", "orders"), call("customers", "customers")] },
+            call("failed-3", "orders"),
+          ),
+        )
+
+        const calls = yield* test.calls(id)
+        expect(calls.map((item) => item.state.status).sort()).toEqual(["completed", "completed", "error", "error"])
+        expect(host.requests("call")).toHaveLength(4)
+        expect(yield* test.requests(id)).toHaveLength(2)
+
+        const replay = yield* test.create("a replay and a recovered read")
+        yield* test.wizard(
+          replay,
+          script(
+            call("failed-first", "orders"),
+            { parallel: [call("inventory-again", "inventory"), call("failed-first", "orders")] },
+            call("success", "orders"),
+            call("failed-after-success", "orders"),
+            { text: "continued after one new failure" },
+          ),
+        )
+        expect(yield* test.requests(replay)).toHaveLength(5)
+        expect((yield* test.answers(replay)).at(-1)?.text).toBe("continued after one new failure")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "failures on different nodes and failed Execute calls do not stop the turn as repeated reads",
     () =>
       Effect.gen(function* () {
         const read = tool("dock_node_read", {
           source_operation_id: { type: "string" },
           execution: { type: "string" },
+          kind: { type: "string" },
+          node: {
+            type: "object",
+            properties: { document_id: { type: "string" }, workflow_id: { type: "string" }, node_id: { type: "string" } },
+          },
         })
         const host = scriptedHost({ catalog: () => [read], call: () => ({ isError: true, content: [] }) })
         const test = yield* boot(host)
@@ -631,6 +696,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           tool: "loginom_dock_node_read",
           input: { source_operation_id: source, execution },
         })
+        const source = (node: string) => ({
+          tool: "loginom_dock_node_read",
+          input: { kind: "source", node: { document_id: "package", workflow_id: "workflow", node_id: node } },
+        })
         yield* test.wizard(
           id,
           script(
@@ -638,10 +707,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             call("right", "existing"),
             call("right", "execute"),
             call("right", "execute"),
+            source("left-script"),
+            source("right-script"),
             { text: "finished without a repeated read" },
           ),
         )
-        expect(host.requests("call")).toHaveLength(4)
+        expect(host.requests("call")).toHaveLength(6)
         expect((yield* test.answers(id)).at(-1)?.text).toBe("finished without a repeated read")
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
@@ -1188,8 +1259,16 @@ function respond(request: LLMRequest) {
   if ("text" in step) return TestLLM.text(step.text, `text_${crypto.randomUUID()}`)
   // `@retained` stands for the file an earlier oversized Dock reply was kept in, as the model reads it from that reply.
   const retained = JSON.stringify(request.messages).match(/retained at (.+?)\. Do not/)?.[1]
-  const input = JSON.parse(JSON.stringify(step.input ?? {}).replaceAll('"@retained"', JSON.stringify(retained ?? "")))
-  return TestLLM.toolCall(`call_${crypto.randomUUID()}`, step.tool, input)
+  const calls = "parallel" in step ? step.parallel : [step]
+  return TestLLM.toolCalls(
+    ...calls.map((call) =>
+      LLMEvent.toolCall({
+        id: `call_${crypto.randomUUID()}`,
+        name: call.tool,
+        input: JSON.parse(JSON.stringify(call.input ?? {}).replaceAll('"@retained"', JSON.stringify(retained ?? ""))),
+      }),
+    ),
+  )
 }
 
 function text(message: LLMRequest["messages"][number]) {

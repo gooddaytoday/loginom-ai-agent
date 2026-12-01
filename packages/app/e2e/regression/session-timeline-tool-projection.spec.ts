@@ -167,7 +167,14 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
       },
     )
 
-  const history: SessionMessageInfo[] = [userMessage(), assistantMessage([failedRead(1), failedRead(2)])]
+  const history: SessionMessageInfo[] = [
+    userMessage(),
+    assistantMessage([failedRead(1)]),
+    assistantMessage(
+      [failedRead(2), toolPart("prt_inventory_read", readTool, "completed", { source_operation_id: "inventory" })],
+      { id: "msg_loginom_parallel_step" },
+    ),
+  ]
 
   let retries = 0
   let retryID: string | undefined
@@ -187,7 +194,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
       expect(prompt.text).toContain(readTool)
       expect(prompt.metadata.displayText).toBe("Запрос на повтор отправлен")
       expect(prompt.metadata.loginomRetry).toBe("prt_loginom_read_second")
-      expect(prompt.metadata.loginomRetryMessage).toBe(history[1]?.id)
+      expect(prompt.metadata.loginomRetryMessage).toBe("msg_loginom_parallel_step")
       const retryMessage = userMessage([], { id: prompt.id, created: 1700000004000 })
       retryMessage.text = prompt.text
       retryMessage.metadata = prompt.metadata
@@ -426,7 +433,7 @@ for (const count of [1, 2]) {
   })
 }
 
-test("Loginom: counts distinct terminal failures of the same asynchronous read", async ({ page }) => {
+test("Loginom: counts distinct terminal failures of the same asynchronous read", async ({ page }, testInfo) => {
   const args = { source_operation_id: "configured-node" }
   const node = { guid: "source-guid", label: "Импорт", type: "imports.text" }
 
@@ -477,6 +484,7 @@ test("Loginom: counts distinct terminal failures of the same asynchronous read",
 
   await setupTimeline(page, {
     locale: "ru",
+    viewport: { width: 1280, height: 860 },
     tabs: [sessionID],
     pageMessages: () => ({ items: history }),
     onRpc: ({ rpcID, method }) =>
@@ -489,19 +497,28 @@ test("Loginom: counts distinct terminal failures of the same asynchronous read",
     .locator("[data-titlebar-tab]:visible")
     .getByRole("img", { name: "Шаг Loginom требует внимания" })
 
+  await expect(page.locator('[data-timeline-part-id="prt_late_first"]')).toBeVisible()
   await expect(retry).toHaveCount(0)
   await expect(attention).toHaveCount(0)
 
   history[1] = assistantMessage([
     start("read-1"),
     poll("prt_poll_first", "read-1"),
+    toolPart("prt_interleaved_read", readTool, "completed", { source_operation_id: "inventory" }),
     start("read-2"),
     poll("prt_poll_second", "read-2"),
+    poll("prt_late_first", "read-1"),
+    toolPart("prt_unrelated_read", readTool, "completed", { source_operation_id: "customers" }),
   ])
   await page.reload()
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
   await expect(retry).toBeEnabled()
   await expect(attention).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("step-failed-1280.png"), animations: "disabled" })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(retry).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath("step-failed-390.png"), animations: "disabled" })
 })
 
 test("Loginom: an unknown write survives unrelated success and the next user message", async ({ page }) => {

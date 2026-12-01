@@ -48,7 +48,8 @@ function requestedPhase(input: Record<string, unknown>, tool: string) {
 
 function stepInput(input: Record<string, unknown>, tool: string, nodeKnown: boolean) {
   const target = Predicate.isObject(input.target) ? input.target : undefined
-  const ref = Predicate.isObject(target?.ref) ? target.ref : undefined
+  const node = tool === "loginom_dock_node_read" && Predicate.isObject(input.node) ? input.node : undefined
+  const ref = Predicate.isObject(target?.ref) ? target.ref : node
   const workflow = Predicate.isObject(input.workflow_ref) ? input.workflow_ref : undefined
   const parameters = Predicate.isObject(input.parameters) ? input.parameters : undefined
   const read = Predicate.isObject(input.read) ? input.read : undefined
@@ -206,7 +207,7 @@ export function receiptPending(result: StepTool) {
   )
 }
 
-function unresolvedWrite(attempt: Attempt) {
+export function unresolvedWrite(attempt: Attempt) {
   const failure = writeFailure(attempt)
 
   if (failure || attempt.call === attempt.result || succeeded(attempt.result)) return failure
@@ -230,19 +231,46 @@ export function failedRead(attempt: Attempt) {
   return value?.status ? value.status === "FAILED" : state.status === "error"
 }
 
-export function failureOf(attempt: Attempt, previous?: Attempt): Failure | undefined {
-  const write = unresolvedWrite(attempt)
+export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<Tool>[]) {
+  const byTarget = new Map<string, Attempt<Tool>[]>()
+  const receipts = new Set<string>()
+  const repeated = new Set<Attempt<Tool>>()
 
-  if (write) return write
+  for (const attempt of attempts) {
+    const call = attempt.call
+    if (call.state.status === "streaming" || isPoll(call.name) || !isRead(call)) continue
 
-  if (!previous || !failedRead(previous) || !failedRead(attempt) || !sameStep(previous.call, attempt.call)) return
+    const failed = failedRead(attempt)
+    if (
+      !failed &&
+      (attempt.result.state.status !== "completed" || receiptPending(attempt.result) || unresolvedWrite(attempt))
+    )
+      continue
 
-  const current = facts(attempt.result)
-  const prior = facts(previous.result)
+    const receipt = facts(attempt.result)
+    if (receipt) {
+      const key = JSON.stringify([receipt.operationId, receipt.attempt])
+      if (receipts.has(key)) continue
+      receipts.add(key)
+    }
 
-  if (current && prior?.operationId === current.operationId && prior.attempt === current.attempt) return
+    // The input key narrows the search. sameStep also compares receipt facts when both calls provide them.
+    const key = call.name + ":" + stepInput(call.state.input, call.name, true)
+    const prior = byTarget.get(key) ?? []
+    const index = prior.findLastIndex((previous) => sameStep(previous.call, call))
+    const previous = prior[index]
+    if (previous) {
+      repeated.delete(previous)
+      prior.splice(index, 1)
+      if (failed) repeated.add(attempt)
+    }
+    if (failed) {
+      prior.push(attempt)
+      byTarget.set(key, prior)
+    }
+  }
 
-  return { id: attempt.call.id, messageID: attempt.messageID, tool: attempt.call.name, kind: "read" }
+  return [...repeated].at(-1)
 }
 
 export function succeeded(result: StepTool) {
@@ -258,7 +286,5 @@ export function succeeded(result: StepTool) {
 }
 
 export function repeatedReadFailed(messages: readonly SessionMessage.Info[]) {
-  const attempts = attemptsIn(messages)
-  const last = attempts.at(-1)
-  return last !== undefined && failureOf(last, attempts.at(-2))?.kind === "read"
+  return repeatedRead(attemptsIn(messages)) !== undefined
 }
