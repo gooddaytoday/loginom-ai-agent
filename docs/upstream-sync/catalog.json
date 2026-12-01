@@ -455,6 +455,7 @@
         "packages/server/src/handlers/persistent-pty.ts", "packages/protocol/src/groups/experimental.ts",
         "packages/schema/src/session-event.ts", "packages/protocol/openapi.json",
         "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/client/test/promise.test.ts",
         "packages/gui-plugins/README.md", "packages/gui-plugins/AGENTS.md",
         "packages/app/component-tests/plugin-host.spec.ts", "packages/app/component-tests/plugin-host.fixture.tsx",
         "packages/app/e2e/regression/composer.spec.ts", "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/windows-menu.fixture.tsx"

@@ -64,11 +64,14 @@ test("exposes every standard HTTP API group", () => {
     "schedule",
     "artifacts",
     "job",
+    "rpc",
     "migration",
     "usage",
     "config",
   ])
   expect(Object.keys(client.experimental.job)).toEqual(["list"])
+  expect(Object.keys(client.experimental.rpc)).toEqual(["session"])
+  expect(Object.keys(client.experimental.rpc.session)).toEqual(["call"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
     "import",
