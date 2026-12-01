@@ -28,9 +28,10 @@ import { launchNodeHost, NodeHostStartupError } from "./node-client"
 import { decodeBusy } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
-import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
+import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
 import { windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
+import type { WindowIdentity } from "./window-identity"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
 export async function verifyInstallationResources(options: {
@@ -786,16 +787,21 @@ export async function createLoginomHost(options: {
     for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))
     for (const controller of packageOperations) controller.abort(Error("LOGINOM_PACKAGE_FOLDER_CANCELLED"))
   }
-  async function windowRequest(sessionID: string, operation: "placeWindow" | "showWindow", bounds?: WindowBounds) {
+  async function windowRequest(target: WindowChat, operation: "placeWindow" | "showWindow", bounds?: WindowBounds) {
     if (options.headless) return "no-window"
     const { generation } = await service.api.status()
+    const identity = target.identity
+    if (identity && identity.generation !== generation) return "no-window"
     const current = generations.get(generation)
-    const chat = createHash("sha256").update(sessionID).digest("hex")
+    const chat = createHash("sha256").update(target.sessionID).digest("hex")
     const child = current?.children.get(chat)
     if (!child || stale.has(chat) || lost.has(chat)) return "no-window"
     const runtime = await Promise.race([child.catch(() => undefined), setTimeout(250, "starting" as const, { ref: false })])
+    if (identity && (await service.api.status()).generation !== generation) return "no-window"
     if (current?.children.get(chat) !== child || stale.has(chat) || lost.has(chat) || !runtime) return "no-window"
-    if (runtime === "starting") return runtime
+    if (runtime === "starting") return identity ? "no-window" : runtime
+    if (identity && (!("windowOpenedAt" in runtime.ready) || runtime.ready.windowOpenedAt !== identity.openedAt))
+      return "no-window"
     return runtime.request(operation, bounds, 2700).catch(() => operation === "placeWindow" ? "layout-unavailable" : "manual")
   }
 
@@ -1175,11 +1181,11 @@ export async function createLoginomHost(options: {
       if (observedBusy || lockMarker === "present") return { packagePath, kind: "other_loginom_session" }
       return { packagePath, kind: "read_only", lockMarker }
     },
-    placeWindow({ sessionID, bounds }: WindowPlacement) {
-      return windowRequest(sessionID, "placeWindow", bounds)
+    placeWindow(input: WindowPlacement) {
+      return windowRequest(input, "placeWindow", input.bounds)
     },
-    showWindow(sessionID: string) {
-      return windowRequest(sessionID, "showWindow")
+    showWindow(sessionID: string, identity?: WindowIdentity) {
+      return windowRequest({ sessionID, identity }, "showWindow")
     },
     checkStepState,
     async workState(generation: number, chat: string) {
