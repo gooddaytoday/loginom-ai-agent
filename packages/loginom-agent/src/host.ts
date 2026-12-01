@@ -41,6 +41,8 @@ type Started = {
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
+  sessions: Set<string>
+  packageQuit?: string
   closing?: Promise<void>
 }
 
@@ -105,6 +107,7 @@ export async function start(input: {
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
+    sessions: new Set(),
   }
   current.ready = (connect?.() ?? Promise.resolve(undefined)).then(
     (connection) => {
@@ -204,6 +207,40 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
   return result == null
     ? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
     : decodePackageSnapshot(result)
+}
+
+export async function packageInventory() {
+  const sessions = [...(state.current?.sessions ?? [])]
+  return sessions.length ? request("package.inventory", sessions) : []
+}
+
+export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+  return request("package.action", input)
+}
+
+export async function preparePackageQuit(attempt: string) {
+  const current = state.current
+  if (!current) return true
+  if (current.packageQuit || current.closing) return false
+  current.packageQuit = attempt
+  if (!connected() && !current.sessions.size) {
+    setTimeout(() => {
+      if (current.packageQuit === attempt) current.packageQuit = undefined
+    }, 120_000).unref()
+    return true
+  }
+  try {
+    return await request("package.quit.prepare", attempt, 8000).catch(() => false) === true
+  } finally {
+    if (current.packageQuit === attempt) current.packageQuit = undefined
+  }
+}
+
+export async function releasePackageQuit(attempt: string) {
+  const current = state.current
+  const released = !connected() || await request("package.quit.release", attempt, 4500).catch(() => false) === true
+  if (released && current?.packageQuit === attempt) current.packageQuit = undefined
+  return released
 }
 
 export async function checkStepState(input: typeof StepCheckRequest.Type): Promise<typeof StepCheckResult.Type> {
@@ -312,8 +349,8 @@ export function close() {
  */
 export async function acquire(session: string) {
   const current = state.current
-  if (!current || current.closing) return undefined
-  if (!(await current.ready) || current.closing) return undefined
+  if (!current || current.closing || current.packageQuit) return undefined
+  if (!(await current.ready) || current.closing || current.packageQuit) return undefined
   // Recorded before the Host run exists, so a process killed at any point after this leaves the record behind.
   const file = join(current.directory, randomUUID() + ".json")
   await writeFile(file + ".tmp", JSON.stringify({ session, pid: process.pid }), { mode: 0o600 })
@@ -327,6 +364,7 @@ export async function acquire(session: string) {
     return undefined
   }
   current.held.set(lease, file)
+  current.sessions.add(session)
   return lease
 }
 

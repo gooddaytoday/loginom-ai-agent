@@ -189,6 +189,32 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result })
       return
     }
+    if (message.method === "package.inventory") {
+      if (!Array.isArray(input) || !input.every((sessionID): sessionID is string => typeof sessionID === "string"))
+        throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageInventory(input) })
+      return
+    }
+    if (message.method === "package.quit.prepare" || message.method === "package.quit.release") {
+      const attempt = Schema.decodeUnknownSync(Schema.String.check(Schema.isUUID()))(input)
+      const result = message.method === "package.quit.prepare"
+        ? await state.host.preparePackageQuit(attempt)
+        : await state.host.releasePackageQuit(attempt)
+      reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "package.action") {
+      if (!input || typeof input !== "object" || !("sessionID" in input) || typeof input.sessionID !== "string"
+        || !("path" in input) || (input.path !== null && typeof input.path !== "string")
+        || !("decision" in input) || (input.decision !== "save" && input.decision !== "discard" && input.decision !== "clean")
+        || !("close" in input) || typeof input.close !== "boolean"
+        || ("targetId" in input && input.targetId !== undefined && typeof input.targetId !== "string")) throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageAction({
+        sessionID: input.sessionID, decision: input.decision, path: input.path, close: input.close,
+        targetId: "targetId" in input && typeof input.targetId === "string" ? input.targetId : undefined,
+      }) })
+      return
+    }
     if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema") {
       const host = state.host
       const run = message.method === "packages.list"

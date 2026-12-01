@@ -37,3 +37,25 @@ export function savedState(snapshot: Snapshot) {
 export function lastSave(snapshot: Snapshot) {
   if (snapshot.lastSave && (!snapshot.open || snapshot.lastSave.path === snapshot.path)) return snapshot.lastSave
 }
+
+type CopyState = { type: "idle" } | { type: "copying"; attempt: object } | { type: "disposed" }
+
+type CopyEvent =
+  | { type: "start" | "settled"; attempt: object }
+  | { type: "disposed" }
+
+export const initialCopy: CopyState = { type: "idle" }
+
+export function copyAttempt(state: CopyState) {
+  if (state.type === "copying") return state.attempt
+}
+
+export function transitionCopy(state: CopyState, event: CopyEvent): CopyState {
+  if (event.type === "disposed" && state.type !== "disposed") return { type: "disposed" }
+
+  if (event.type === "start" && state.type === "idle") return { type: "copying", attempt: event.attempt }
+
+  if (event.type === "settled" && copyAttempt(state) === event.attempt) return initialCopy
+
+  return state
+}

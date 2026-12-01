@@ -12,7 +12,7 @@ import { batch, createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import { copyText, reportUnavailableCopy, samePackage } from "./copy"
 import type definition from "./index"
-import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
+import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage } from "./package-window-machine"
 import { BusySnapshot, WindowList, Windows, Work, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
@@ -32,7 +32,11 @@ const accessRetryDelays = [0, 2_000, 4_000]
 function observe(session: MountedSession) {
   const lifetime = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  const [copyState, setCopyState] = createSignal(initialCopy)
+  const dispatchCopy = (event: Parameters<typeof transitionCopy>[1]) => setCopyState((state) => transitionCopy(state, event))
+
   onCleanup(() => {
+    dispatchCopy({ type: "disposed" })
     lifetime.abort()
     clearTimeout(timer)
   })
@@ -173,6 +177,8 @@ function observe(session: MountedSession) {
     visit: session.visit,
     state,
     busy,
+    dispatchCopy,
+    copyAttempt: () => copyAttempt(copyState()),
     async readCopy(signal: AbortSignal) {
       if (!session.location || !session.server.connected) return
 
@@ -293,8 +299,6 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
         if (value?.type === "stale") return value
       }
 
-      const [copying, setCopying] = createSignal(false)
-
       const confirmedCopy = () => {
         const value = status()
 
@@ -307,19 +311,22 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
         const observer = current()
         const shown = confirmedCopy()
 
-        if (!observer || !shown || copying()) return
+        if (!observer || !shown) return
 
-        setCopying(true)
+        const attempt = {}
+
+        if (copyAttempt(observer.dispatchCopy({ type: "start", attempt })) !== attempt) return
 
         try {
           const fresh = await observer.readCopy(ctx.signal)
 
-          if (current() !== observer || observer.signal.aborted || ctx.signal.aborted) return
+          if (current() !== observer || observer.copyAttempt() !== attempt || observer.signal.aborted || ctx.signal.aborted)
+            return
 
           if (fresh && !observer.busy() && samePackage(fresh, shown)) await copyText(ctx, fresh.path)
           else reportUnavailableCopy(ctx, fresh)
         } finally {
-          setCopying(false)
+          observer.dispatchCopy({ type: "settled", attempt })
         }
       }
 
@@ -351,7 +358,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
               {(value) => (
                 <>
                   <Show when={value().lastSave}><span>{ctx.t("copy.lastSave")}</span></Show>
-                  <Button type="button" size="small" variant="ghost" disabled={copying()} onClick={() => void copyPath()}>
+                  <Button type="button" size="small" variant="ghost" disabled={!!current()?.copyAttempt()} onClick={() => void copyPath()}>
                     {ctx.t("copy.path")}
                   </Button>
                 </>
