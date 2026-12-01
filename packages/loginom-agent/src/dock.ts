@@ -374,8 +374,17 @@ export async function dockTools(input: {
       .catch((error) => {
         const message = hostErrorText(error)
         const { details } = hostFailure(error)
+        const failureFields = confirmedUpload?.upload ? { ...editFields, upload: confirmedUpload.upload } : editFields
         if (details && "operationId" in details && details.operationId) throw new Tool.Error({
-          message, metadata: { generation: lease.generation, isError: true, loginom: decodeLoginomMetadata(uncertainStep(details.operationId), { toolCallId: call.id, host: editFields }) },
+          message,
+          metadata: {
+            generation: lease.generation,
+            isError: true,
+            loginom: decodeLoginomMetadata(uncertainStep(details.operationId), {
+              toolCallId: call.id,
+              host: failureFields,
+            }),
+          },
         })
         if (editFields) throw new Tool.Error({
           message,
@@ -385,7 +394,7 @@ export async function dockTools(input: {
             loginom: decodeLoginomMetadata(undefined, {
               toolCallId: call.id,
               operation: { operationId, state: "settled" },
-              host: editFields,
+              host: failureFields,
             }),
           },
         })
