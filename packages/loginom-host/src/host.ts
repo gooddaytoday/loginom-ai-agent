@@ -787,6 +787,15 @@ export async function createLoginomHost(options: {
     }
   }
   const recoveries = new Map<string, NonNullable<ReturnType<typeof service.acquire>>>()
+  const browserDispatches = new Set<string>()
+  const timedOutStepChecks = new WeakSet<Runtime>()
+  function reserveBrowserDispatch(chat: string) {
+    if (browserDispatches.has(chat)) return
+    browserDispatches.add(chat)
+    return () => {
+      browserDispatches.delete(chat)
+    }
+  }
   const packageChild = (generation: number, chat: string) => {
     const owner = generations.get(generation)
     const child = owner?.children.get(chat)
@@ -870,19 +879,32 @@ export async function createLoginomHost(options: {
   }
 
   async function checkStepState(chat: string, operationId: string, originalGeneration?: number, owner?: string): Promise<typeof StepCheckResult.Type | "owner_lost"> {
-    const unavailable = { state: "unavailable", retryAvailable: false } as const
-    const unavailableOwner = owner === undefined ? unavailable : "owner_lost"
-    const status = await service.api.status()
-    if (originalGeneration !== undefined && status.generation !== originalGeneration) return unavailableOwner
-    const children = generations.get(status.generation)?.children
-    const child = children?.get(chat)
-    if (!child || lost.has(chat) || (originalGeneration === undefined && stale.has(chat))) return unavailableOwner
-    const result = await child.then((runtime) => runtime.request("checkStepState", { operationId, owner }, 25000))
-      .catch((error: unknown) => error instanceof Error && error.message === "LOGINOM_RUNTIME_DISCONNECTED" ? unavailableOwner : unavailable)
-    const after = await service.api.status()
-    if (children?.get(chat) !== child || status.generation !== after.generation) return unavailableOwner
-    if (owner !== undefined && result === "owner_lost") return result
-    return Schema.is(StepCheckResult)(result) ? result : unavailable
+    const release = reserveBrowserDispatch(chat)
+    if (!release) return { state: "busy", retryAvailable: false }
+    try {
+      const unavailable = { state: "unavailable", retryAvailable: false } as const
+      const unavailableOwner = owner === undefined ? unavailable : "owner_lost"
+      const status = await service.api.status()
+      if (originalGeneration !== undefined && status.generation !== originalGeneration) return unavailableOwner
+      const children = generations.get(status.generation)?.children
+      const child = children?.get(chat)
+      if (!child || lost.has(chat) || (originalGeneration === undefined && stale.has(chat))) return unavailableOwner
+      const result = await child.then((runtime) =>
+        runtime.request("checkStepState", { operationId, owner }, 25000).catch((error: unknown) => {
+          if (error instanceof Error) {
+            if (error.message === "LOGINOM_RUNTIME_DISCONNECTED") return unavailableOwner
+            if (error.message === "LOGINOM_RUNTIME_TIMEOUT") timedOutStepChecks.add(runtime)
+          }
+          return unavailable
+        }),
+      ).catch(() => unavailable)
+      const after = await service.api.status()
+      if (children?.get(chat) !== child || status.generation !== after.generation) return unavailableOwner
+      if (owner !== undefined && result === "owner_lost") return result
+      return Schema.is(StepCheckResult)(result) ? result : unavailable
+    } finally {
+      release()
+    }
   }
 
   function uploadDirectory(generation: number) {
@@ -1227,6 +1249,15 @@ export async function createLoginomHost(options: {
     },
     hasRuntime(generation: number, chat: string) {
       return generations.get(generation)?.children.has(chat) === true
+    },
+    reserveBrowserDispatch,
+    async assertBrowserDispatchIdle(runtime: Runtime) {
+      if (!timedOutStepChecks.has(runtime)) return
+      // The Host timeout does not prove the child released its controller.
+      const work = await runtime.request("work", undefined, 5000).catch(() => undefined)
+      if (!work || typeof work !== "object" || !("dispatching" in work) || work.dispatching !== false)
+        throw new Error("LOGINOM_CALL_BUSY")
+      timedOutStepChecks.delete(runtime)
     },
     async packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type) {
       const chat = chatId(sessionID)

@@ -1,19 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
 
 const apply='dock_node_apply';
 const save='dock_action_run';
 const signal=new AbortController().signal;
-function fixture() {
+function fixture({beforeObserve} = {}) {
   const graph={document_id:'page',workflow_ref:{workflow_id:'workflow'},complete:true,interaction_ready:true,
     nodes:[{locked:false,label:'Импорт'}],links:[],foreign_links:[]};
   const window={status:'READY',document_id:'page',workflow_ref:graph.workflow_ref,graph,
     package_ref:{path:'/scenario.lgp'},modified:true};
   const receipts=new Map(),saves=new Map();
-  let canProveNoWrite=false;
+  let canProveNoWrite=false,doneVerified=false;
   const retry=createStepRetry({
-    workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async()=>structuredClone(window),receipt:id=>receipts.get(id),
+    workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async(_scope,_signal,continuationId)=>{
+      return structuredClone(beforeObserve?.(window,continuationId)??window);
+    },receipt:id=>receipts.get(id),rebound:()=>null,
+    checkContinuation:async id=>{
+      const result=receipts.get(id);
+      if(doneVerified||result?.error?.code==='NODE_PHASE_RECOVERED'&&result.cleanup_complete)return {receipt:result,expiresAt:Infinity};
+    },
     unsettled:()=>[...receipts.values()].some(item=>item.status==='AMBIGUOUS'),
     busy:()=>false,confirmedSave:id=>saves.get(id),label:(_name,args)=>args.operation_id,
     settleUnapplied:async id=>{
@@ -27,10 +34,15 @@ function fixture() {
     const admission=retry.admit(name,args);
     assert.ok(admission.step);
     receipts.set(id,value);
-    const reply=await retry.finish(name,args,{content:[],structuredContent:{operation_id:id,...value}},admission.step,signal);
-    return reply._meta.loginomStep.step;
+    const original=withLoginomMetadata({content:[],structuredContent:{operation_id:id,...value}},
+      {operationId:id,state:'settled',verificationStale:true});
+    const reply=await retry.finish(name,args,original,admission.step,signal);
+    assert.equal(reply._meta.loginom.verificationStale,true);
+    assert.deepEqual(reply._meta.loginom,original._meta.loginom);
+    assert.equal(reply._meta.loginomFields.operationId,id);
+    return reply._meta.loginomFields.step;
   };
-  return {retry,window,receipts,saves,finish,noWrite:()=>{canProveNoWrite=true;}};
+  return {retry,window,receipts,saves,finish,verifyDone:()=>{doneVerified=true;},noWrite:()=>{canProveNoWrite=true;}};
 }
 
 test('lost write requires a read-only check and positive evidence before a fresh operation is admitted',async()=>{
@@ -42,6 +54,7 @@ test('lost write requires a read-only check and positive evidence before a fresh
 
   // The graph looks identical, but the original write is still unconfirmed.
   assert.equal((await f.retry.check('write',signal)).retryAvailable,false);
+  assert.equal(f.retry.admit('dock_node_resume',{operation_id:'write'}).blocked.operationId,'write');
   f.noWrite();
   const checked=await f.retry.check('write',signal);
   assert.equal(checked.state,'observed');
@@ -69,11 +82,17 @@ test('a manual edit is retained and distinguishes a known pre-write conflict fro
 test('a clean refusal can be retried straight away and carries the last confirmed Save cutoff',async()=>{
   const f=fixture();
   const done=await f.finish(apply,'import',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
-  assert.equal(done.persistence,'step_unsaved');
+  assert.equal(done.persistence,'unknown');
   assert.equal(done.save,null);
   f.window.modified=false;
+  const manualSave=await f.retry.check('import',signal);
+  assert.equal(manualSave.window.modified,false);
+  assert.equal(manualSave.step.persistence,'unknown');
+  assert.equal(manualSave.step.save,null);
   f.saves.set('save',{path:'/scenario.lgp'});
-  await f.finish(save,'save',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
+  const saved=await f.finish(save,'save',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
+  assert.equal(saved.persistence,'unknown');
+  assert.equal(saved.save.throughStep.operationId,'import');
   const refused=await f.finish(apply,'refused',{status:'FAILED',effect_possible:false,cleanup_complete:true});
   assert.equal(refused.outcome,'not_applied');
   assert.equal(refused.retryAvailable,true);
@@ -94,17 +113,149 @@ test('a lost reply later confirmed successful cannot be replayed',async()=>{
   assert.equal(checked.retryAvailable,false);
   assert.equal(f.retry.admit(apply,{operation_id:'write'}),undefined);
   const replay=await f.retry.finish(apply,{operation_id:'write'},{content:[]},undefined,signal);
-  assert.equal(replay._meta.loginomStep.step.outcome,'completed');
+  assert.equal(replay._meta.loginomFields.step.outcome,'completed');
   assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
 });
 
-test('a mismatched Save receipt is not proof that nothing was written',async()=>{
+const recoveryArgs={operation_id:'write',strategy:'abandon_operation',recovery_operation_id:'release-write'};
+const checkpoint={operation_id:'save',action_key:'package.save_checkpoint'};
+const recoverReply=original=>({content:[{type:'text',text:JSON.stringify({
+  status:'SUCCEEDED',action_key:'operation.recover',operation_id:original.operation_id,phase:'resolved',
+  recovery_operation_id:recoveryArgs.recovery_operation_id,output:{resolution:'released_after_proof',original_outcome:original},
+})}]});
+
+test('confirmed cleanup permits a fresh operation and keeps the edited draft blocked for its original ID',async()=>{
+  let edited=true;
+  const f=fixture({beforeObserve:(_window,id)=>edited&&id==='write'
+    ?{status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'}:undefined});
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  assert.equal((await f.retry.check('write',signal)).resumeAvailable,undefined);
+  edited=false;
+  f.verifyDone();
+  assert.equal((await f.retry.check('write',signal)).resumeAvailable,undefined);
+  assert.ok(f.retry.admit(apply,{operation_id:'next'}).blocked);
+  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true};
+  f.receipts.set('write',original);
+  await f.retry.finish('dock_operation_recover',recoveryArgs,recoverReply(original),undefined,signal);
+  assert.ok(f.retry.admit('dock_node_resume',{operation_id:'write'}).blocked);
+  assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
+});
+
+for(const variant of ['released','direct','without_cleanup','mismatching_save','refused'])test('CLI recovery before Save: '+variant,async()=>{
   const f=fixture();
-  const meta=await f.finish(save,'save',{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+  await f.finish(variant==='mismatching_save'?save:apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:variant!=='without_cleanup',
+    ...(variant==='mismatching_save'&&{error:{code:'SAVE_RESULT_MISMATCH'}})};
+  f.receipts.set('write',original);
+  const reply=variant==='direct'
+    ?{content:[{type:'text',text:JSON.stringify({...original,recovery_operation_id:recoveryArgs.recovery_operation_id})}]}
+    :variant==='refused'
+      ?{content:[{type:'text',text:JSON.stringify({action_key:'operation.recover',operation_id:'write',
+        recovery_operation_id:recoveryArgs.recovery_operation_id,status:'AMBIGUOUS',phase:'release_refused'})}]}
+      :recoverReply(original);
+  const finished=await f.retry.finish('dock_operation_recover',recoveryArgs,reply,undefined,signal);
+  const status=finished._meta.loginomFields.step;
+  assert.equal(status.retryAvailable,false);
+  assert.equal(status.persistence,'unknown');
+  const saveAttempt=f.retry.admit(save,checkpoint);
+  if(variant==='released'||variant==='direct'){
+    assert.ok(saveAttempt?.step);
+    assert.equal(status.reason,'partial_effect');
+  }else{
+    assert.equal(saveAttempt?.blocked.operationId,'write');
+  }
+});
+
+test('CLI recovery waits for a stable window and can recheck it through inspection',async()=>{
+  let drift=true;
+  const f=fixture({beforeObserve:window=>{if(drift)window.modified=!window.modified;}});
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true};
+  f.receipts.set('write',original);
+  await f.retry.finish('dock_operation_recover',recoveryArgs,recoverReply(original),undefined,signal);
+  assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+  drift=false;
+  const inspected={content:[{type:'text',text:JSON.stringify({
+    status:'SUCCEEDED',action_key:'operation.inspect',operation_id:'write',
+    output:{state:'resolved',cleanup_confirmed:true,outcome:original},
+  })}]};
+  await f.retry.finish('dock_operation_inspect',{operation_id:'write'},inspected,undefined,signal);
+  assert.ok(f.retry.admit(save,checkpoint)?.step);
+});
+
+// After inspection settles the original, recovery refuses it: inspection is the only CLI release.
+for(const variant of ['settled','without_cleanup','pending'])test('inspection releases a settled failure only with confirmed cleanup: '+variant,async()=>{
+  const f=fixture();
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  const original={operation_id:'write',status:variant==='pending'?'AMBIGUOUS':'FAILED',effect_possible:true,
+    cleanup_complete:variant!=='without_cleanup'};
+  f.receipts.set('write',original);
+  const inspected={content:[{type:'text',text:JSON.stringify({
+    status:'SUCCEEDED',action_key:'operation.inspect',operation_id:'write',
+    output:{state:variant==='pending'?'pending':'resolved',cleanup_confirmed:variant!=='without_cleanup',outcome:original},
+  })}]};
+  const result=await f.retry.finish('dock_operation_inspect',{operation_id:'write'},inspected,undefined,signal);
+  assert.equal(result._meta.loginomFields.step.retryAvailable,false);
+  assert.equal(result._meta.loginomFields.step.persistence,'unknown');
+  if(variant==='settled'){
+    assert.equal(result._meta.loginomFields.step.reason,'partial_effect');
+    assert.ok(f.retry.admit(save,checkpoint)?.step);
+  }else assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+});
+
+test('Check Step State releases a settled failure with confirmed cleanup only in a stable window',async()=>{
+  let drift=true;
+  const f=fixture({beforeObserve:window=>{if(drift)window.modified=!window.modified;}});
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  f.receipts.set('write',{operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true});
+  assert.equal((await f.retry.check('write',signal)).state,'unavailable');
+  assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+  drift=false;
+  const checked=await f.retry.check('write',signal);
+  assert.equal(checked.state,'observed');
+  assert.equal(checked.retryAvailable,false);
+  assert.equal(checked.step.reason,'partial_effect');
+  assert.ok(f.retry.admit(save,checkpoint)?.step);
+});
+
+test('a completed read opens one continuation only for the reconciled original phase',async()=>{
+  const f=fixture();
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  f.receipts.set('write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:true,error:{code:'NODE_PHASE_RECOVERED'}});
+  const resume={operation_id:'write'};
+  assert.equal(f.retry.admit('dock_node_resume',resume).blocked.operationId,'write');
+  const checked=await f.retry.check('write',signal);
+  assert.equal(checked.retryAvailable,false);
+  assert.equal(checked.resumeAvailable,true);
+  assert.equal(f.retry.admit(apply,{operation_id:'new'}).blocked.operationId,'write');
+  assert.equal(f.retry.admit('dock_node_resume',resume),undefined);
+  assert.equal(f.retry.admit('dock_node_resume',resume).blocked.operationId,'write');
+});
+
+test('verified Calculator Done can authorize the original continuation despite an ambiguous outer receipt',async()=>{
+  const f=fixture(),resume={operation_id:'write'};
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  assert.equal((await f.retry.check('write',signal)).resumeAvailable,undefined);
+  assert.ok(f.retry.admit('dock_node_resume',resume).blocked);
+  f.verifyDone();
+  const checked=await f.retry.check('write',signal);
+  assert.equal(checked.resumeAvailable,true);
+  assert.equal(checked.retryAvailable,false);
+  assert.strictEqual(f.retry.admit('dock_node_resume',resume),undefined);
+  assert.ok(f.retry.admit('dock_node_resume',resume).blocked);
+  f.receipts.set('write',{status:'SUCCEEDED',effect_possible:true,cleanup_complete:true});
+  const reply=await f.retry.finish('dock_node_resume',resume,{content:[]},undefined,signal);
+  assert.equal(reply._meta.loginomFields.step.outcome,'completed');
+  assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
+});
+
+test('a mismatching Save retains the unknown outcome and refuses a new write',async()=>{
+  const f=fixture();
+  const meta=await f.finish(save,'save',{status:'FAILED',effect_possible:false,cleanup_complete:true,
     error:{code:'SAVE_RESULT_MISMATCH'}});
   assert.equal(meta.outcome,'check_required');
-  assert.equal(meta.reason,'partial_effect');
-  const checked=await f.retry.check('save',signal);
-  assert.equal(checked.step.outcome,'check_required');
-  assert.equal(checked.retryAvailable,false);
+  assert.equal(meta.retryAvailable,false);
+  assert.equal((await f.retry.check('save',signal)).retryAvailable,false);
+  assert.equal(f.retry.admit(save,{operation_id:'new',action_key:'package.save_checkpoint'}).blocked.operationId,'save');
 });

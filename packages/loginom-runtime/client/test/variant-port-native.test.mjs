@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {adaptCell,temporalProfile} from '../lib/variant-native-values.mjs';
 import {decodeVariantFrame} from '../lib/variant-native-decode.mjs';
 import {createNativeVariantReader} from '../lib/variant-native-read.mjs';
@@ -295,7 +296,7 @@ test('generic fixed321 timeout retains native ownership until the late callback 
 });
 
 test('observed serial retains 006ms in UTC and Europe/Moscow',async()=>{
- const browser=await chromium.launch({headless:true,executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox,args:['--no-proxy-server']});
  try{
   for(const timezoneId of ['UTC','Europe/Moscow']){
    const context=await browser.newContext({timezoneId});

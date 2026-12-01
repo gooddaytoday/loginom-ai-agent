@@ -21,7 +21,7 @@ import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {readGraph} from './node-target-browser.mjs';
 import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
-import { makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
+import { editedDraftAdvice, makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
 import { makeBrowserGeometryCode, parseBrowserGeometry } from './browser-geometry.mjs';
 import { createExecutionJournal } from './execution-journal.mjs';
 import {createRedactor} from './redact.mjs';
@@ -41,7 +41,7 @@ import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageRelea
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
-import {createStepRetry} from './step-retry.mjs';
+import {createStepRetry,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
 // Keep the runtime receipt byte-for-byte meaningful to reconciliation/journal
@@ -171,7 +171,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let packageSaveFloor=0;
   let openedPackage=null;
   const knownSecrets = [config.apiKey, ...browserSecrets];
-  const maskSavedGraph = createRedactor(knownSecrets).text;
+  const maskSavedGraph = createRedactor(knownSecrets,{includeShortKnownValues:true}).text;
   let savedFileRead;
   const savedFileReleased = async () => {
     if (!savedFileRead) return true;
@@ -340,6 +340,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
         browserRecovery: config.browserRecovery === true && userProfile,
+        ...(userProfile&&managedBrowserTransport&&config.loginomUrl?{retainedWorkspace:{
+          origin:new URL(config.loginomUrl).origin,pathname:new URL(config.loginomUrl).pathname,
+          sessionId:session.metadata.sessionId,expectedBuild:pinned.compatibility?.loginom_build}}:{}),
         ...(userProfile ? { probePreparedPage } : {}),
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
@@ -463,19 +466,24 @@ export async function createBridge(config, session, { browserTransport: managedB
           documentId: session.metadata.workspacePreparation?.state?.document_id,
           tabTid: session.metadata.workspacePreparation?.state?.workflow_ref?.tab_tid ?? null });
       } });
-    async function observeStep(scope,signal,includeNativeLinks=false){
+    async function observeStep(scope,signal,includeNativeLinks=false,continuation){
       const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
         sessionId:session.metadata.sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
-        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks});
+        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks,continuation});
       return parseCapabilityResult(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},
         undefined,{timeout:6000,signal}),{redactor}).output;
     }
     const stepRetry=userProfile&&managedBrowserTransport&&actionRuntime?createStepRetry({
       workspace:()=>session.metadata.workspaceReady===true?session.metadata.workspacePreparation?.state:null,
-      observe:observeStep,
+      observe:(scope,signal,id)=>observeStep(scope,signal,false,id&&actionRuntime.stepContinuationWindow(id)),
       busy:()=>recovery.unsettled()||clipboardUncertain||heldLeases.size>0||actionRuntime.stepCheckBusy(),
       unsettled:()=>actionRuntime.hasUnsettledWork(),
       receipt:id=>actionRuntime.stepReceipt(id),
+      rebound:id=>actionRuntime.stepReboundScope(id),
+      checkContinuation:(id,signal,graph)=>actionRuntime.checkStepContinuation(id,signal,graph),
+      markEditedDraft:actionRuntime.markEditedDraft,isEditedDraft:actionRuntime.isEditedDraft,
+      settleEditedDraft:actionRuntime.settleEditedDraft,
+      inspectReleasedDraft:async(id,signal)=>deliverAction(await actionRuntime.inspect({operationId:id,signal,observeOnly:true})),
       settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
       confirmedSave:id=>lastSavedPackage?.operation_id===id?lastSavedPackage:null,
       label:(name,args)=>redactor.text((typeof args?.target?.label==='string'&&args.target.label?args.target.label:undefined)??NODE_TYPES[args?.target?.type]?.title
@@ -906,7 +914,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return actionRuntime.startNodeApply(admission,options);
                 },
               }:actionRuntime;
-              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt});
+              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt,
+                continuation:extra.checkedNodeContinuation});
               if(userProfile)userWorkflows.rememberDelivery(result,args);
               await logResult(request.params.name,result);
               const reply=nodeResultReply(result,{userProfile,tool:request.params.name});
@@ -1063,8 +1072,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(ownedConfirmation)admission.confirmed??=receiptSequence.next();
             // Reconciliation confirms the original admission, not a new Save.
             // An older receipt can never supersede a later confirmed mutation.
-            if(admission&&confirmedSave.status==='SUCCEEDED'&&confirmedSave.action_key===admission.action_key
-              &&confirmedSave.output?.package_ref?.path===admission.path
+            if(ownedConfirmation
               &&admission.document_id===session.metadata.workspacePreparation?.state?.document_id
               &&admission.sequence>packageSaveFloor
               &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)
@@ -1493,16 +1501,25 @@ export async function createBridge(config, session, { browserTransport: managedB
       async trackedStep(name,args,dispatch,signal){
         if(!stepRetry)return dispatch();
         const admitted=stepRetry.admit(name,args);
-        if(admitted?.blocked)return {isError:true,content:[{type:'text',text:
-          'Check the state of the original Loginom operation before another mutation: '+admitted.blocked.operationId}],
-          _meta:{loginomStep:admitted.blocked}};
+        if(admitted?.blocked)return withStepFields({isError:true,content:[{type:'text',text:
+          admitted.retainedDraftChanged
+            ? 'Resume is unavailable for operation_id '+admitted.blocked.operationId+'. '+editedDraftAdvice
+            : 'Call dock_operation_inspect with operation_id '+admitted.blocked.operationId
+          +' and follow its offered step: dock_node_resume with the same operation_id, or dock_operation_recover with a new recovery_operation_id. '
+          +'After confirmed cleanup, inspect the original operation again if the window was still changing. Wait for release before another mutation, including Save.'}]},
+          admitted.blocked);
         let reply;
-        try{reply=await dispatch();}
+        try{reply=await dispatch(admitted?.continuation);}
         catch(error){
           await stepRetry.finish(name,args,null,admitted?.step,signal);
           throw error;
         }
         return stepRetry.finish(name,args,reply,admitted?.step,signal);
+      },
+      async resumeCheckedStep(args,continuation,extra){
+        const tool='dock_node_resume';
+        const reply=await callTool({params:{name:tool,arguments:args}},{...extra,checkedNodeContinuation:continuation});
+        return presentDeliveredNode(boundedUserToolReply(reply,{tool,operationId:args.operation_id}),tool);
       },
       checkStepState:(id,signal)=>browserGate(()=>stepRetry?.check(id,signal)??{state:'unavailable',retryAvailable:false}),
       async applyWithScanReceipt(args,receipt,extra) {

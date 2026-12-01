@@ -17,7 +17,7 @@ import {
   loginomResultSummary,
 } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
-import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
+import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -55,7 +55,7 @@ const Catalog = Schema.Struct({
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(DockReply)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
-const decodeStep = Schema.decodeUnknownOption(StepMetadata)
+const decodeStep = Schema.decodeUnknownOption(StepFields)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
 const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
@@ -454,7 +454,7 @@ export async function dockToolResult(
           ? { operationId, state: state === "pending" ? "running" : "settled" }
           : feed.operation,
     },
-    Option.getOrUndefined(decodeStep(result._meta?.loginomStep)),
+    Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
