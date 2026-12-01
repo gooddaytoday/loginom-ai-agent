@@ -149,7 +149,7 @@ test('an unverified deletion stays ambiguous and is never repeated',async()=>{
 
 // Native gesture: select exactly the node cell, toolbar Delete, confirm.
 function page({selected=true,alreadySelected=false,text='Удалить выделенный узел?',locked=false,extraEdges=0,
- toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,advanceClock=()=>{}}={}) {
+ toolbarHidden=false,toolbarCovered=false,toolbarDisabled=false,toolbarForeign=false,graphFocused=true,editDuringConfirmation=false,advanceClock=()=>{}}={}) {
  let graph=chain(),selection=alreadySelected?['b']:[],clicks=[],dialog=false;
  const value={graph:()=>graph,clicks,
   evaluate:async(fn,arg)=>{
@@ -182,7 +182,10 @@ function page({selected=true,alreadySelected=false,text='Удалить выде
      return {x:10,y:10};
     },waitFor:async()=>{},textContent:async()=>text,
     press:async key=>{assert.ok(canvas);assert.equal(key,'Delete');clicks.push('diagram:Delete');dialog=true;},
-    click:async()=>{clicks.push(selector);if(removeButton)dialog=true;if(selector.includes('msgbox;tlb;'))dialog=false;if(selector.includes('msgbox;tlb;yes'))graph=remove(graph,'b');}};
+    click:async()=>{clicks.push(selector);if(removeButton){
+      dialog=true;
+      if(editDuringConfirmation){graph.nodes.find(n=>n.ref.node_id==='b').label='Edited by hand';selection=[];}
+     }if(selector.includes('msgbox;tlb;'))dialog=false;if(selector.includes('msgbox;tlb;yes'))graph=remove(graph,'b');}};
   },
   mouse:{click:async()=>{clicks.push('body');if(selected)selection=['b'];},move:async()=>{}},
   keyboard:{press:async()=>{}},waitForTimeout:async ms=>advanceClock(ms),
@@ -203,6 +206,15 @@ test('native deletion selects the owned node body and confirms once',async()=>{
  assert.deepEqual(clicks,['body','[data-tid="MF;TF-1;ModelForm;btnRemoveSelected"]','[data-tid="msgbox;tlb;yes"]']);
  assert.equal(receipt.deletion.confirmation_text,'Удалить выделенный узел?');
  assert.ok(verifyNodeTargetEffect({kind:'delete_node',parameters:{ref:ref('b')},before},graph));
+});
+test('native deletion cancels its open confirmation when the user edits the selected node',async()=>{
+ const {receipt,clicks,graph}=await gesture({editDuringConfirmation:true});
+ assert.equal(receipt.status,'AMBIGUOUS');
+ assert.equal(receipt.cleanup_complete,true);
+ assert.equal(receipt.error_code,undefined);
+ assert.equal(clicks.at(-1),'[data-tid="msgbox;tlb;no"]');
+ assert.ok(!clicks.includes('[data-tid="msgbox;tlb;yes"]'));
+ assert.equal(graph.nodes.find(node=>node.ref.node_id==='b').label,'Edited by hand');
 });
 test('native deletion does not re-click an already selected node whose body hit is unavailable',async()=>{
  const {receipt,clicks,graph,before}=await gesture({alreadySelected:true});
