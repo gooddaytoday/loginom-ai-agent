@@ -314,7 +314,9 @@ function MessageTimelineView(
   const api = useServerSDK().api
   const history = props.session.history.messages
   const config = useSessionConfig(sessionDirectory)
-  const modelsManaged = createMemo(() => config.isSuccess && modelConnectionRestricted(config.data))
+  const [modelsManaged, setModelsManaged] = createSignal(false)
+  // A new timeline's config observer can suspend even with cached data. Keep that read off the render path.
+  createEffect(() => setModelsManaged(config.isSuccess && modelConnectionRestricted(config.data)))
 
   const modelName = (model: ModelRef | undefined) =>
     model ? (models.find({ modelID: model.id, providerID: model.providerID })?.name ?? model.id) : "—"
