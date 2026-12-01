@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createExecutionJournal } from '../lib/execution-journal.mjs';
 import { createObservationPages } from '../lib/observation-pages.mjs';
 import { makeWorkspaceUiCode, validateUiAction, validateNodeUiAction, workspaceUiCapability, makeBlockingWindowDiagnosticCode } from '../lib/workspace-ui.mjs';
 import { assertActionOutcome } from '../lib/action-catalog.mjs';
@@ -1860,7 +1864,7 @@ async function importFormatBatchFixture() {
   const field=(name,text)=>({ref:snapshot.wizard.settings.fields[name].input_ref,text});
   const action={verb:'set_wizard_fields',fields:[field('delimiter',';'),field('null_marker','\\N')]};
   const act=()=>run({mode:'act',snapshot,action});
-  return {page,input,delimiter,act,node,snapshot,action,run};
+  return {page,form,input,delimiter,act,node,snapshot,action,run};
 }
 
 test('the private validator binds batch fields, order and values to the observed page',async()=>{
@@ -2065,6 +2069,56 @@ function showWizardMessage(page,wizard) {
   };
   return {dialog,clearMask,close(){dialog.remove();clearMask();}};
 }
+
+async function assertWizardRefusalJournal(t, outcome) {
+  const directory=await mkdtemp(join(tmpdir(),'wizard-refusal-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=createExecutionJournal({directory,metadata:{}});
+  await record({phase:'node_step_completed',outcome});
+  const saved=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  assert.doesNotMatch(saved,/Fixture (?:dialog|mask) (?:title|text)/);
+  const receipt=JSON.parse(saved).outcome;
+  assert.equal(receipt.status,'AMBIGUOUS');
+  assert.equal(receipt.output.observation_required,true);
+  assert.ok(receipt.output.wizard.root_ref);
+  assert.equal(receipt.output.prepared_node_context.node_id,'node');
+  const refused=receipt.trace.find(e=>e.event==='wizard_readback_refused');
+  assert.ok(refused.elapsed_ms>0&&refused.reads>1);
+  assert.equal(refused.mask_present,true);
+  assert.equal(refused.dialog_present,true);
+}
+
+test('import format batch budgets each post-write dialog separately within the operation deadline',async t=>{
+  for(const deadline of [30000,23500])await t.test(String(deadline),async()=>{
+    const {page,form,delimiter,input,snapshot,action,run}=await importFormatBatchFixture();
+    const writes=[],closed=[];
+    let popup,closeAt;
+    page.onPress=(key,element)=>{
+      if(key!=='Tab')return;
+      writes.push(element);
+      popup=showWizardMessage(page,form);
+      closeAt=page.clock.Date.now()+12000;
+    };
+    page.waitForTimeout=async ms=>{
+      page.clock.advance(ms);
+      if(popup&&page.clock.Date.now()>=closeAt){
+        popup.close();closed.push(page.clock.Date.now());popup=null;
+      }
+    };
+    const result=await run({mode:'act',snapshot,action,settlement_timeout_ms:30000,deadline});
+    assert.deepEqual(writes,[delimiter,input]);
+    if(deadline===30000){
+      assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+      assert.equal(closed.length,2);
+      assert.equal(result.output.wizard.settings.fields.delimiter.value,';');
+      assert.equal(result.output.wizard.settings.fields.null_marker.value,'\\N');
+    }else{
+      assert.equal(result.status,'AMBIGUOUS');
+      assert.equal(closed.length,1);
+      assert.equal(page.clock.Date.now(),deadline);
+    }
+  });
+});
 
 function wizardStepFixture(page,direction='next') {
   const base='MF;TF-1;WizrdMCF',form=page.add('div',base);
@@ -2422,6 +2476,29 @@ test('wizard destination is verified after its post-gesture modal clears',async(
   assert.equal(result.output.wizard.stage,'input_mapping');
   assert.ok(result.trace.some(e=>e.event==='wizard_step_settled'&&e.quiet_samples===3));
   assert.deepEqual(page.events,['click']);
+});
+
+test('wizard step does not persist the text of a blocking post-gesture dialog',async t=>{
+  const page=new Page(),c=wizardStepFixture(page);
+  const node={verified:true,surface:'wizard',document_id:'doc',workflow_id:'wf',node_id:'node',tid:c.base};
+  const binding={node,workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
+  const primitive=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
+  const run=options=>primitive(page,{expected_build:build,expected_origin:origin,prepared_node_context:binding,...options},
+    async()=>structuredClone(node));
+  const snapshot=(await run({mode:'observe'})).output;
+  const button=snapshot.ui.elements.find(e=>e.wizard_step);
+  const click=page.mouse.click;
+  page.mouse.click=async(...args)=>{
+    await click(...args);c.advance();
+    const {dialog}=showWizardMessage(page,c.form);
+    dialog.attrs['aria-label']='Fixture dialog title';
+  };
+  page.waitForTimeout=async ms=>page.clock.advance(ms);
+  const result=await run({mode:'act',snapshot,settlement_timeout_ms:30000,
+    action:{verb:'wizard_step',ref:button.ref,expected_stage:'input_mapping'}});
+  assert.equal(result.error?.code,'WIZARD_STEP_NOT_CONFIRMED');
+  assert.deepEqual(page.events,['click']);
+  await assertWizardRefusalJournal(t,result);
 });
 
 test('wizard step rejects unsupported destinations and changed original form before input',async()=>{
@@ -4306,10 +4383,10 @@ test('import column choice closes editor and settles both type and kind without 
 });
 
 test('import column readback settles a post-selection modal without repeating the gesture',async t=>{
-  for (const mode of ['transient','transient_busy_mask','persistent','persistent_busy_mask','changed_owner','wrong_value','replacement_dialog'])
-  await t.test(mode,async()=>{
+  for (const mode of ['transient','transient_busy_mask','transient_nested_message','unrelated_message','persistent','persistent_scoped','persistent_busy_mask','late_clean_read','changed_owner','wrong_value','replacement_dialog'])
+  await t.test(mode,async t=>{
     const page=new Page(),c=importChoiceFixture(page);
-    if(mode==='persistent_busy_mask'){
+    if(['persistent_busy_mask','persistent_scoped','late_clean_read'].includes(mode)){
       const node={verified:true,surface:'wizard',document_id:'doc',workflow_id:'wf',node_id:'node',tid:'MF;TF-1;WizrdMCF'};
       const binding={node,workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
       const primitive=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
@@ -4332,8 +4409,23 @@ test('import column readback settles a post-selection modal without repeating th
       c.cells[2].ownText=mode==='wrong_value'?'Строковый':'Вещественный';
       c.cells[3].ownText='Дискретный';
       popup=showWizardMessage(page,c.form);
+      popup.dialog.attrs['aria-label']='Fixture dialog title';
+      if(['transient_nested_message','unrelated_message'].includes(mode)){
+        popup.dialog.attrs.class='x-window';
+        page.add('div',null,'Fixture dialog text',undefined,mode==='transient_nested_message'?popup.dialog:undefined).attrs.class='bg-message';
+      }
       postGesture=await page.observe();
     };
+    if(mode==='late_clean_read'){
+      const evaluate=page.evaluate.bind(page);
+      page.evaluate=async(fn,arg)=>{
+        if(arg?.preparedNodeWizard && waited===19750 && page.clock.Date.now()===19750){
+          page.clock.advance(500);
+          popup.close();
+        }
+        return evaluate(fn,arg);
+      };
+    }
     page.waitForTimeout=async ms=>{
       page.clock.advance(ms);waited+=ms;
       if(waited===1250 && mode.endsWith('_busy_mask'))popup.dialog.remove();
@@ -4347,7 +4439,8 @@ test('import column readback settles a post-selection modal without repeating th
     const result=await page.act({verb:'select_wizard_option',ref:option.ref},snapshot);
     assert.deepEqual(postGesture.ui.masks.map(m=>[m.kind,m.ref]),[['modal_background',snapshot.wizard.root_ref]]);
     assert.equal(postGesture.ui.dialogs.length,1);
-    assert.ok(postGesture.ui.messages.some(m=>m.ref===postGesture.ui.dialogs[0].ref));
+    assert.equal(postGesture.ui.messages.some(m=>m.ref===postGesture.ui.dialogs[0].ref),
+      !['transient_nested_message','unrelated_message'].includes(mode));
     assert.equal(postGesture.wizard.import_column_editor,undefined);
     assert.equal(postGesture.wizard.import_columns.fields[0].type,mode==='wrong_value'?'string':'real');
     const succeeds=mode.startsWith('transient');
@@ -4362,13 +4455,19 @@ test('import column readback settles a post-selection modal without repeating th
       assert.equal(result.error.code,mode==='changed_owner'?'WIZARD_CONTEXT_CHANGED':'WIZARD_OPTION_NOT_CONFIRMED');
       const refused=result.trace.find(e=>e.event==='wizard_readback_refused');
       assert.ok(refused.reads>=1&&refused.elapsed_ms>=0);
-      assert.equal(refused.mask_present,true);
-      assert.equal(refused.dialog_present,mode!=='persistent_busy_mask');
+      assert.equal(refused.mask_present,mode!=='late_clean_read');
+      assert.equal(refused.dialog_present,!['persistent_busy_mask','late_clean_read'].includes(mode));
       assert.deepEqual(Object.keys(refused).sort(),['at_ms','dialog_present','elapsed_ms','event','mask_present','reads']);
       if(mode==='wrong_value')assert.equal(waited,0);
       if(mode==='replacement_dialog')assert.equal(waited,1250);
       if(mode==='persistent')assert.equal(waited,15000);
       if(mode==='persistent_busy_mask')assert.equal(waited,20000);
+      if(mode==='late_clean_read'){
+        assert.equal(waited,19750);
+        assert.equal(page.clock.Date.now(),20250);
+      }
+      if(mode==='unrelated_message')assert.equal(waited,0);
+      if(mode==='persistent_scoped')await assertWizardRefusalJournal(t,result);
     }
   });
 });

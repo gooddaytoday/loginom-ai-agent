@@ -132,6 +132,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
   const started = Date.now(), deadline = Math.min(task.deadline??Infinity,task.deadline_at??Infinity,
     started + (task.output_settlement_read?.timeout_ms??task.settlement_timeout_ms??task.opening_timeout_ms??15000));
   const trace = [], handles = [];
+  const wizardMessageObservations = new WeakSet();
   let postActionRoot;
   let wizardReadback;
   const wizardReadbackErrors={
@@ -233,7 +234,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&typeof previousPort?.port_guid==='string'&&previousPort.port_guid.length>0
       &&typeof previousPort?.opening_operation_id==='string'&&previousPort.opening_operation_id.length>0;
     if(wizardReadback)wizardReadback.reads++;
-    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
+    const observed = await page.evaluate(({rootRef,discoverRoots,classifyWizardDialog,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
     try {
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
@@ -3984,7 +3985,6 @@ function readRenderedInputMapping(observation) {
         }
       }
     } catch { /* A dialog or non-workflow tab may have no cached package node. */ }
-    const readTexts = selector => select(selector).filter(visible).map(element => ({ ref: refOf(element), text: textOf(element), bounding_box: boxOf(element) }));
     const foregroundDialog = dialogs.reduce((top, dialog) => !top || dialog.z_index >= top.z_index ? dialog : top, null);
     const foregroundElement = foregroundDialog ? dialogElements.find(element => refOf(element) === foregroundDialog.ref) : null;
     const masks = select('.bg-mask-message,.x-mask-msg').filter(visible).map(element => {
@@ -4041,7 +4041,10 @@ function readRenderedInputMapping(observation) {
         ...(containedLoading?{wizard_loading_owner_ref:wizard.root_ref}:{}),
         ...(graphLoading?{graph_loading_owner_ref:refOf(graphs.find(g=>visible(g)&&element.contains(g)))}:{}) };
     });
-    const messages = readTexts('[role="alert"],[role="status"],.bg-message,.x-message-box,.x-form-invalid-under');
+    const messageElements = select('[role="alert"],[role="status"],.bg-message,.x-message-box,.x-form-invalid-under').filter(visible);
+    const messages = messageElements.map(element => ({ ref: refOf(element), text: textOf(element), bounding_box: boxOf(element) }));
+    const wizardMessageDialog = classifyWizardDialog && dialogElements.length===1
+      && messageElements.some(element=>element===dialogElements[0] || dialogElements[0].contains(element));
     const definitionOnly=!!definitionPrefix && wizard.status==='observed';
     if(definitionOnly)omittedRegions.add('generic_table_cells');
     const allCells = definitionOnly?[]:select('td,th,[role="gridcell"],[role="columnheader"],.x-column-header[data-tid],.x-grid-cell-inner');
@@ -4421,6 +4424,7 @@ function readRenderedInputMapping(observation) {
       workflow_ref: workflow, graph_identity:graphIdentity, active_tab_ref:active?refOf(active):null, active_identity: active ? textOf(active) : null, package_identity: packageIdentity,
       geometry,file_storage:fileStorage,wizard,wizard_pending_owner:pendingWizardOwner,workflow_navigation:workflowNavigation,navigation_context:navigationContext,node_context:nodeContext,table_settings:tableSettings,table_coverage:tableCoverage,process_console:processConsole,
       dom_epoch: {document:state.epoch,revision:state.revision},
+      ...(wizardMessageDialog?{wizard_message_dialog:true}:{}),
       ...(selectedRoot ? {observation_root:{ref:rootRef,identity:identityOf(selectedRoot),detail_scope:'elements_and_cells',global_scan:false,global_guards:'fixed_native_queries'}} : {}),
       scan: { complete: true, mutation_counts:{...state.mutations}, visited_elements: dom.length, detail_elements:detailElements, max_elements: maxElements, max_work: maxWork, max_ms: maxMs,
         ...(definitionPrefix?{scope:omittedRegions.has('table_data_cells')?'node_output_controls':'node_definition_controls',omitted_regions:[...omittedRegions]}:{}) },
@@ -4436,7 +4440,7 @@ function readRenderedInputMapping(observation) {
       return {ui_read_failure:{code,...(code==='UI_SCAN_LIMIT' && ['work','time','elements','traversal'].includes(error?.limit_kind)?{limit_kind:error.limit_kind}:{})
         ,...(['collect','metadata','output_definitions','import_definitions','controls','data_views'].includes(error?.scan_stage)?{scan_stage:error.scan_stage}:{})}};
     }
-  },{downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
+  },{classifyWizardDialog:!!wizardReadback,downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
     inventoryTypes:!task.prepared_node_context?task.node_types_by_icon:null,
     quietGraphObservation:task.quiet_graph_observation===true,
     rootRef:rediscover ? null : postActionRoot ?? task.root_ref ?? task.snapshot?.observation_root?.ref ?? null,discoverRoots:rediscover || task.discover_roots===true,storageName:task.storage_name ?? null,
@@ -4608,6 +4612,10 @@ function readRenderedInputMapping(observation) {
       wizardReadback.mask_present=observed.ui.masks.length>0;
       wizardReadback.dialog_present=observed.ui.dialogs.length>0;
     }
+    if(observed.wizard_message_dialog) {
+      wizardMessageObservations.add(observed);
+      delete observed.wizard_message_dialog;
+    }
     // Private Table reads change only the time allowance. Root discovery
     // intentionally omits blockers; the procedure checks the same owner,
     // output port and blockers on the following full observation as usual.
@@ -4627,9 +4635,9 @@ function readRenderedInputMapping(observation) {
   const settleWizardDialog=async(before,fresh,effectObserved)=>{
     const dialog=fresh.ui.dialogs[0],root=before.wizard;
     const ownerMask=mask=>mask.ref===root.root_ref && mask.target_tid===root.root_tid && !mask.dialog_ref;
-    if(!wizardReadback || !dialog || (wizardReadback.dialogRef && wizardReadback.dialogRef!==dialog.ref)
+    if(!wizardReadback || !dialog || (wizardReadback.dialog && wizardReadback.dialog.ref!==dialog.ref)
       || fresh.ui.dialogs.length!==1 || before.ui.dialogs.some(d=>d.ref===dialog.ref)
-      || !fresh.ui.messages.some(message=>message.ref===dialog.ref) || fresh.ui.masks.length!==1
+      || !wizardMessageObservations.has(fresh) || fresh.ui.masks.length!==1
       || fresh.ui.masks[0].kind!=='modal_background' || !ownerMask(fresh.ui.masks[0]))return fresh;
     const waiting=sample=>{
       const {dialogs,masks}=sample.ui;
@@ -4640,15 +4648,17 @@ function readRenderedInputMapping(observation) {
     };
     if(!waiting(fresh))return fresh;
     // Observe the proved effect under the same owner. The overlay grants no gesture.
-    wizardReadback.dialogRef=dialog.ref;
-    wizardReadback.dialogDeadline??=Math.min(deadline,Date.now()+20000);
-    while(Date.now()<wizardReadback.dialogDeadline && waiting(fresh)) {
-      await page.waitForTimeout(Math.min(250,wizardReadback.dialogDeadline-Date.now()));
-      if(Date.now()>=wizardReadback.dialogDeadline)break;
+    wizardReadback.dialog??={ref:dialog.ref,deadline:Math.min(deadline,Date.now()+20000)};
+    const dialogDeadline=wizardReadback.dialog.deadline;
+    while(Date.now()<dialogDeadline && waiting(fresh)) {
+      await page.waitForTimeout(Math.min(250,dialogDeadline-Date.now()));
+      if(Date.now()>=dialogDeadline)break;
       fresh=await readUi(false,false,false);
+      if(Date.now()>=dialogDeadline)break;
       if(!sameWizardOwner(before,fresh))fail('WIZARD_CONTEXT_CHANGED','Wizard owner changed during post-gesture readback');
     }
-    if(waiting(fresh))fail(wizardReadbackErrors[task.action.verb],'The post-gesture wizard dialog or mask did not settle; inspect before retry');
+    if(Date.now()>=dialogDeadline || waiting(fresh))
+      fail(wizardReadbackErrors[task.action.verb],'The post-gesture wizard dialog or mask did not settle; inspect before retry');
     return fresh;
   };
 
@@ -4909,7 +4919,7 @@ function readRenderedInputMapping(observation) {
         await writeWizardField(fresh,before,text,target);
         record('ui_gesture_applied',{verb:task.action.verb,field:name});
         wizardReadback??=startWizardReadback();
-        delete wizardReadback.dialogRef;
+        delete wizardReadback.dialog;
       }
       applies(fieldsOf(expected)[name],text);
     }
@@ -4926,7 +4936,7 @@ function readRenderedInputMapping(observation) {
   };
 
   return (async () => {
-    let outcome, cleanupComplete = true, refreshedAfterCleanup = false;
+    let outcome, cleanupComplete = true, refreshedAfterCleanup = false, wizardReadbackBlocked = false;
     record('ui_observation_started');
     try {
       const current = await readUi();
@@ -5961,9 +5971,10 @@ function readRenderedInputMapping(observation) {
       record('ui_action_failed', { code: error?.code ?? 'UI_BROWSER_CALL_FAILED' });
       if(wizardReadback)record('wizard_readback_refused',{elapsed_ms:Date.now()-wizardReadback.started,
         reads:wizardReadback.reads,mask_present:wizardReadback.mask_present,dialog_present:wizardReadback.dialog_present});
+      wizardReadbackBlocked=wizardReadback?.mask_present||wizardReadback?.dialog_present;
       let observed = {};
       if (error?.code === 'UI_SCAN_LIMIT') observed = { observation_required: true, scan: { complete: false, limit_exceeded: true } };
-      else try { observed = await readUi(false,false,wizardReadback?.dialogDeadline===undefined); } catch { /* Never replace uncertainty with a fabricated observation. */ }
+      else try { observed = await readUi(false,false,!(wizardReadback?.dialog||wizardReadbackBlocked)); } catch { /* Never replace uncertainty with a fabricated observation. */ }
       if(error?.code==='WIZARD_CALCULATOR_VALIDATION_FAILED'&&calculatorDialogFailure
         &&observed.prepared_node_context?.verified===true&&observed.wizard?.stage==='calculator'
         &&observed.wizard.root_ref===calculatorDialogFailure.root_ref&&!observed.ui.dialogs.length&&!observed.ui.masks.length)
@@ -5980,6 +5991,17 @@ function readRenderedInputMapping(observation) {
     if (refreshedAfterCleanup) {
       try { outcome.output = { ...await readUi(), verification_required: true }; }
       catch { outcome.output = { observation_required: true, verification_required: true }; }
+    }
+    if(wizardReadback && outcome.status==='AMBIGUOUS'
+      && (wizardReadbackBlocked || outcome.output.ui?.dialogs.length || outcome.output.ui?.masks.length)) {
+      // A fresh inspect must supply actionable controls. Keep the owner
+      // binding for recovery without journaling a blocked page's contents.
+      const {wizard,prepared_node_context,scan,verification_required}=outcome.output;
+      outcome.output={observation_required:true,
+        ...(wizard?{wizard:{status:wizard.status,root_ref:wizard.root_ref}}:{}),
+        ...(prepared_node_context?{prepared_node_context}:{}),
+        ...(scan?.limit_exceeded?{scan}:{}),
+        ...(verification_required?{verification_required}:{})};
     }
     return { ...outcome, cleanup_complete: cleanupComplete };
   })();
