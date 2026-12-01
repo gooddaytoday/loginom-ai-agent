@@ -6,11 +6,15 @@ import {
   BuiltinProviderSetup,
   Page,
   QuestionRenderer,
+  ShellNavigation,
   subscribeBuiltinDeepLinks,
+  type NavigationActivity,
+  type NavigationSession,
   type ProviderSetupProps,
+  type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
+import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { registerComposer } from "./composer"
 import {
@@ -23,11 +27,13 @@ import {
 } from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type { ChatAction } from "./documentation-run"
+import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
+import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
 
 import setupSteps from "./step-renderer"
@@ -36,6 +42,59 @@ import windowSetup from "./window-renderer"
 import { createConnection } from "./connection"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
+
+const activityLabels: Record<NavigationActivity, Parameters<SidebarText>[0]> = {
+  input: "conversationWaiting",
+  running: "conversationRunning",
+  idle: "conversationNavigation",
+}
+
+function Navigation(props: {
+  input: ShellNavigationInput
+  text: SidebarText
+  create(name: string, signal: AbortSignal): Promise<void>
+}) {
+  const loose = createMemo(() => props.input.sessions.filter((session) => session.hiddenProject))
+
+  const projects = createMemo(() => {
+    const sessions = new Map<string, NavigationSession[]>()
+
+    for (const session of props.input.sessions) {
+      if (session.hiddenProject) continue
+      const conversation = sessions.get(session.directory)
+
+      if (conversation) conversation.push(session)
+      else sessions.set(session.directory, [session])
+    }
+
+    return props.input.projects.map((project) => ({
+      ...project,
+      conversations: sessions.get(project.directory) ?? [],
+    }))
+  })
+
+  createKeyed(
+    () => {
+      const status = folderActivity([...loose(), ...projects().flatMap((project) => project.conversations)])
+
+      return { status, label: props.text(activityLabels[status]) }
+    },
+    ({ status, label }) => props.input.announce(status, label),
+    { equals: (previous, next) => previous.status === next.status && previous.label === next.label },
+  )
+
+  return (
+    <ConversationSidebar
+      projects={projects()}
+      conversations={loose()}
+      text={props.text}
+      onCreate={props.create}
+      onLoadProjectSessions={props.input.loadProjectSessions}
+      onOpenProject={props.input.openProject}
+      onOpenConversation={props.input.openSession}
+    />
+  )
+}
 
 function packageInput(selection: PackageSelection): PackageInput {
   return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
@@ -352,6 +411,78 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: connection.renderSettings,
   })
+
+  if (ctx.desktop) {
+    const folders = ctx.main(ManagedFolders)
+    const ProjectPage = lazy(() => import("./project-page"))
+
+    ctx.add(ShellNavigation, {
+      get newSessionTitle() {
+        return ctx.t("newConversation")
+      },
+      sidebarShortcut: "mod+b",
+      projectPage: (input) => (
+        <Suspense>
+          <ProjectPage input={input} folders={folders} />
+        </Suspense>
+      ),
+      render: (input) => (
+        <Navigation
+          input={input}
+          text={(key) => ctx.t(key)}
+          create={async (requested, attempt) => {
+            const signal = AbortSignal.any([attempt, ctx.signal])
+            const names = await input.projectNames(signal)
+            signal.throwIfAborted()
+
+            const name = availableProjectName(requested, names)
+
+            await allocateManagedFolder(
+              folders.project(name),
+              (directory) => {
+                signal.throwIfAborted()
+
+                return input.createProject({ directory, name, signal })
+              },
+              input.forgetProject,
+            )
+          }}
+        />
+      ),
+      async draft({ directory, draftID, hidden, register, forget, signal }) {
+        if (directory && !hidden) return directory
+
+        const active = AbortSignal.any([signal, ctx.signal])
+
+        const draft = await allocateManagedFolder(
+          folders.draftDirectory(draftID),
+          async (directory) => {
+            active.throwIfAborted()
+            await register({ directory, hidden: true })
+            active.throwIfAborted()
+          },
+          forget,
+        )
+
+        return draft.directory
+      },
+      async discardDraft(input) {
+        const options = { signal: ctx.signal }
+
+        if (await folders.isDraftDirectory(input.directory, options)) await input.forget()
+      },
+      prepare({ hidden, prompt, register, forget }) {
+        if (!hidden) return
+
+        return () =>
+          allocateManagedFolder(
+            folders.conversation(conversationTitle(prompt, ctx.t("newConversation"))),
+            (directory) => register({ directory, hidden: true }),
+            forget,
+          )
+      },
+    })
+  }
 
   ctx.add(SettingsPage, {
     id: "instructions",

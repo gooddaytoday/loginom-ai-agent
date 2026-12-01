@@ -98,8 +98,14 @@ def main():
     if arrived:
         problems.append("pending entries with divergent files (describe the change, drop pending): " + ", ".join(arrived))
     doc = open(os.path.join(repo, os.path.dirname(a.catalog), "catalog.md"), encoding="utf-8").read()
-    ids = {entry_id for entry_id, _ in entries}
-    documented = set(re.findall(r"^##+ (CAT-\d+)\b", doc, re.M))
+    entry_counts = collections.Counter(entry_id for entry_id, _ in entries)
+    heading_counts = collections.Counter(re.findall(r"^##+ (CAT-\d+)\b", doc, re.M))
+    for source, counts in [("catalog.json", entry_counts), ("catalog.md", heading_counts)]:
+        duplicates = sorted(key for key, count in counts.items() if count > 1)
+        if duplicates:
+            problems.append(f"duplicate ids in {source}: " + ", ".join(duplicates))
+    ids = set(entry_counts)
+    documented = set(heading_counts)
     if ids - documented:
         problems.append("ids missing from catalog.md: " + ", ".join(sorted(ids - documented)))
     if documented - ids:
