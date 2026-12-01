@@ -119,6 +119,65 @@ test("a failed destination read after MoveFile leaves the staged bytes for inspe
   assert.deepEqual([...files], [["/user/.loginom-agent-no-readback.part", bytes]])
 })
 
+for (const callerAborted of [false, true]) {
+  test(callerAborted
+    ? "caller cancellation still rejects an upload with a late confirmation"
+    : "returns a confirmed upload received after the upload timeout", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const f = fixture()
+    const abort = new AbortController()
+    const reason = Error("picker closed")
+    const reading = Promise.withResolvers()
+    const readback = Promise.withResolvers()
+    const cancelling = Promise.withResolvers()
+    const files = new Map()
+    const bytes = Buffer.from("demo")
+    const path = "/user/Copy.lgp"
+    const date = new Date("2026-11-25T15:11:00Z")
+    Object.assign(f.storage, {
+      CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
+      MoveFile(from, to) {
+        files.set(to, files.get(from))
+        files.delete(from)
+        return true
+      },
+      async GetFileInfo(name) {
+        reading.resolve()
+        await readback.promise
+        return { Size: files.get(name).length, Time: date }
+      },
+      DeleteFile(name) { return files.delete(name) },
+    })
+    const evaluate = f.page.evaluate
+    let response
+    f.page.evaluate = (fn, input) => {
+      if (typeof input !== "string") {
+        response = evaluate(fn, input)
+        return response
+      }
+      cancelling.resolve()
+      return response.then(() => evaluate(fn, input))
+    }
+    const upload = uploadPackage(f.page, {
+      origin, username, temporary: "late-move", signal: abort.signal, upload: {
+        name: "Copy.lgp", content: bytes.toString("base64"),
+      },
+    })
+    const result = callerAborted
+      ? assert.rejects(upload, error => error === reason)
+      : upload.then(entry => assert.deepEqual({ ...entry }, {
+        kind: "package", name: "Copy.lgp", path, sizeBytes: bytes.length, modifiedAt: date.toISOString(),
+      }))
+    await reading.promise
+    if (callerAborted) abort.abort(reason)
+    else t.mock.timers.tick(60_000)
+    await cancelling.promise
+    readback.resolve()
+    await result
+    assert.deepEqual([...files], [[path, bytes]])
+  })
+}
+
 test("a move that never replies before the upload deadline leaves the copy and reports uncertainty", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const f = fixture()

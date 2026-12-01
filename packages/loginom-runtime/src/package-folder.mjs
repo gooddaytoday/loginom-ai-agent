@@ -285,7 +285,8 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
         }, temporary)
         return pending
       }, 6_000).catch(() => "cleanup_failed")
-    if (saved !== "cleanup_failed" && saved !== "uncertain") throw error
+    // A confirmed move can arrive while cancellation is in flight.
+    if (!saved || saved === "name_taken") throw error
   }
   if (saved === "cleanup_failed") throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
   if (saved === "uncertain") throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
