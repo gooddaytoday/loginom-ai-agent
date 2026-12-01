@@ -16,6 +16,7 @@ import {inspectPendingWizardOpen} from '../lib/node-wizard-open.mjs';
 import {preflightCalculatorSource} from '../lib/calculator-preflight.mjs';
 import {prepareImportBinding,settleImportBindingBeforeTarget} from '../lib/import-bindings.mjs';
 import {actions} from './support/executor-fixture.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compactActionResult,compactNodeResult} from '../lib/user-results.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -383,7 +384,7 @@ for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])tes
 test('step guard reads the original retained node window through CLI and RPC', {
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
 },async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox});
  t.after(()=>browser.close());
  const origin='http://loginom.test',build='7.4.2',sessionId='session';
  for(const [surface,path,fault] of [
@@ -392,18 +393,26 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['dialog','cli','foreign_dialog'],['nested','rpc','changed_during_check'],
   ['wizard','cli','manual_input'],['wizard','rpc','manual_input'],
   ['wizard','cli','manual_input_then_recover'],['wizard','rpc','manual_input_then_recover'],
+  ['wizard','cli','manual_edit_then_node_deleted'],['wizard','rpc','manual_edit_then_node_deleted'],
   ['wizard','cli','manual_input_before_check'],['wizard','rpc','manual_input_before_check'],
+  ['wizard','cli','page_edit_before_check'],
   ['wizard','cli','manual_checkbox_before_check'],['wizard','rpc','manual_checkbox_before_check'],
   ['wizard','cli','manual_input_before_recover'],['wizard','cli','manual_input_before_close_confirmation'],
+  ['wizard','cli','page_edit_before_recover'],['wizard','cli','grid_check_before_recover'],['wizard','cli','field_reorder_before_recover'],
+  ['wizard','cli','page_edit_before_close_confirmation'],
   ['wizard','cli','unchanged_recovery'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
   const lateInput=fault==='manual_input_during_resume',afterCheck=fault==='manual_input_after_check';
   const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
-  const recoverEdited=fault==='manual_input_then_recover',earlyCheckbox=fault==='manual_checkbox_before_check';
-  const earlyInput=fault==='manual_input_before_check'||earlyCheckbox;
-  const beforeRecovery=fault==='manual_input_before_recover',duringRecovery=fault==='manual_input_before_close_confirmation';
+  const nodeRemoved=fault==='manual_edit_then_node_deleted';
+  const recoverEdited=fault==='manual_input_then_recover'||nodeRemoved,earlyCheckbox=fault==='manual_checkbox_before_check';
+  const earlyPage=fault==='page_edit_before_check';
+  const earlyInput=fault==='manual_input_before_check'||earlyCheckbox||earlyPage;
+  const pageEdit=fault?.startsWith('page_edit_before_'),gridCheck=fault==='grid_check_before_recover',reorder=fault==='field_reorder_before_recover';
+  const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder;
+  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation';
   const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||fault==='unchanged_recovery';
   const page=await browser.newPage();
   t.after(()=>page.close());
@@ -420,6 +429,19 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
   }));
   await page.goto(origin+'/app');
+  if(gridCheck||reorder)await page.locator('#screen').evaluate(screen=>{
+   screen.insertAdjacentHTML('beforeend','<table><tbody><tr class="x-grid-row"><td>First</td><td><button class="x-grid-checkcolumn">Use</button></td></tr><tr class="x-grid-row"><td>Second</td></tr></tbody></table>');
+   const check=screen.querySelector('.x-grid-checkcolumn');
+   check.onclick=()=>check.classList.toggle('x-grid-checkcolumn-checked');
+  });
+  const editCondition=()=>page.locator('#condition').evaluate((input,changePage)=>{
+   if(changePage){
+    const newField=input.cloneNode();
+    input.replaceWith(newField);
+    input=newField;
+   }
+   input.value='42';
+  },pageEdit);
   if(earlyCheckbox)await page.locator('#screen').evaluate(screen=>{
    const owner=document.createElement('div'),input=document.createElement('input');
    owner.id='flag';input.type='button';input.setAttribute('role','checkbox');input.className='x-form-checkbox';
@@ -473,9 +495,9 @@ test('step guard reads the original retained node window through CLI and RPC', {
     ui.ids.set(replacement,'manual-wizard');
     replacement.querySelector('input').value='42';
    };
-   globalThis.finishManually=()=>{
+   globalThis.finishManually=(nodeRemoved)=>{
     const graph=document.querySelector('[data-tid$=";cmpDiagram"]');
-    graph.dataset.savedCondition=root.querySelector('#condition').value;
+    if(!nodeRemoved)graph.dataset.savedCondition=root.querySelector('#condition').value;
     graph.style.cssText='width:100px;height:100px';
     card.Controller.FController=Object.assign(new ModelForm(),{FDiagram:{FmxGraph:{container:graph}}});
     root.remove();
@@ -517,7 +539,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
      const action=resolve(initialObservation);
      const expected=initialObservation.ui.dialogs.length?{verb:'confirm_wizard_close',ref:'yes'}:{verb:'click',ref:'cancel'};
      assert.deepEqual(action,expected);
-     if(duringRecovery&&action.ref==='yes')await page.locator('#condition').evaluate(input=>{input.value='42';});
+     if(duringRecovery&&action.ref==='yes')await editCondition();
      const id='apply:release'+(++releaseGestures),action_key='ui.act';
      const outcome={operation_id:id,action_key,action_revision:'1',phase:'observed',
       status:'SUCCEEDED',cleanup_complete:true,effect_possible:true,output:{},error:null,trace:[]};
@@ -556,8 +578,9 @@ test('step guard reads the original retained node window through CLI and RPC', {
    if(reads===2&&fault==='changed_during_check')await page.locator('#screen').evaluate(e=>{e.textContent='Other page';});
    if(reads===2&&(fault==='manual_input'||recoverEdited))await page.locator('#condition').evaluate(input=>{input.value='42';});
    const continuation=id&&f.runtime.stepContinuationWindow(id);
-   const readSettledGraph=async(_page,{request})=>({...request,complete:true,interaction_ready:true,links:[],foreign_links:[],
-    nodes:[{ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:'new'},locked:false}]});
+   const readSettledGraph=async(page,{request})=>({...request,complete:true,interaction_ready:true,links:[],foreign_links:[],
+    nodes:await page.locator('[data-saved-condition]').count()===1
+      ?[{ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:'new'},locked:false}]:[]});
    const value=await runCode(makeWorkspaceStepCode({loginomUrl:origin+'/app',build,sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
     types:{},readGraph:manuallyFinished?readSettledGraph:readGraph,inspectState:true,continuation}));
    observations.push(value.output);
@@ -577,12 +600,17 @@ test('step guard reads the original retained node window through CLI and RPC', {
   assert.equal(stopped.error.message,'UI_EPOCH_CHANGED');
   await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
   if(earlyCheckbox)await page.locator('#flag input').click();
+  else if(gridCheck)await page.locator('.x-grid-checkcolumn').click();
+  else if(reorder)await page.locator('tbody').evaluate(rows=>rows.append(rows.firstElementChild));
+  else if(pageEdit&&(beforeRecovery||earlyPage))await editCondition();
   else if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
   const recover=()=>f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'recover',signal});
   if(beforeRecovery||duringRecovery){
    await assert.rejects(recover,/Keep the manual changes/);
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
-   assert.equal(await page.locator('#condition').inputValue(),'42');
+   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder?'17':'42');
+   if(gridCheck)assert.equal(await page.locator('.x-grid-checkcolumn-checked').count(),1);
+   if(reorder)assert.match(await page.locator('.x-grid-row').first().innerText(),/Second/);
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    return;
   }
@@ -599,7 +627,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
     const checked=await guard.finish('dock_operation_inspect',args,
      {content:[{type:'text',text:JSON.stringify(inspect)}]},undefined,signal);
     const {output}=JSON.parse(checked.content[0].text);
-    offered=output.next_steps.some(next=>next.tool==='dock_node_resume');
+    offered=output.recovery_options.includes('resume')||output.next_steps.some(next=>next.tool==='dock_node_resume');
    }else offered=(await guard.check(r.operation_id,signal)).resumeAvailable??false;
    const admission=guard.admit('dock_node_resume',args);
    let status='blocked';
@@ -630,7 +658,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   if(recoverEdited){
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    await assertEditedRecoveryRefused();
-   await page.evaluate(()=>globalThis.finishManually());
+   await page.evaluate(deleted=>globalThis.finishManually(deleted),nodeRemoved);
    manuallyFinished=true;
    if(path==='cli'){
     const checked=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
@@ -643,7 +671,13 @@ test('step guard reads the original retained node window through CLI and RPC', {
     assert.equal(checked.resumeAvailable,undefined);
    }
    assert.equal(f.runtime.hasUnsettledWork(),false);
-   assert.equal(await page.locator('[data-tid$=";cmpDiagram"]').getAttribute('data-saved-condition'),'42');
+   assert.equal(await page.locator('[data-tid$=";cmpDiagram"]').getAttribute('data-saved-condition'),nodeRemoved?null:'42');
+   if(nodeRemoved){
+    const {output}=await f.runtime.inspect({operationId:r.operation_id});
+    assert.equal(output.outcome.output.node,null);
+    assert.match(output.outcome.output.next_step.instruction,/node is no longer/);
+    assert.deepEqual(output.recovery_options,[]);
+   }
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'}).step);
    return;
@@ -690,8 +724,10 @@ test('step guard reads the original retained node window through CLI and RPC', {
     await page.locator('#condition').evaluate(input=>{input.value='17';});
     assert.equal(await checkAgain(),false);
     assert.ok(guard.admit('dock_node_resume',args).blocked);
-   }else assert.deepEqual(observations.map(window=>window.status),
-    fault==='changed_during_check'?['READY','UNAVAILABLE']:['UNAVAILABLE']);
+   }else if(fault==='changed_during_check'){
+    assert.equal(observations[0].status,'READY');
+    assert.equal(observations[1].reason,'RETAINED_DRAFT_CHANGED');
+   }else assert.deepEqual(observations.map(window=>window.status),['UNAVAILABLE']);
    assert.equal(f.calls.includes('configure'),false);
    return;
   }
@@ -711,6 +747,9 @@ test('step guard reads the original retained node window through CLI and RPC', {
    assert.equal(result.output.pending_phase,lateInput?'configure':'open');
    assert.equal(f.calls.includes('configure'),false);
    assert.equal(await page.locator('#condition').inputValue(),fault==='controller_changed_after_check'?'17':'42');
+   const {output}=await f.runtime.inspect({operationId:r.operation_id});
+   assert.ok(!output.recovery_options.includes('resume'));
+   assert.ok(!output.next_steps.some(next=>next.tool==='dock_node_resume'));
    if(lateInput||afterCheck){
     await page.locator('#condition').evaluate(input=>{input.value='17';});
     assert.equal((await guard.check(r.operation_id,signal)).resumeAvailable,undefined);

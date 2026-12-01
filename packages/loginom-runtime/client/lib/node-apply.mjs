@@ -809,6 +809,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const proof=await drivers.releasePending(state,{signal});
   requireValue(proof?.verified===true&&proof.cleanup_complete===true
     &&['document_id','workflow_id','node_id'].every(k=>proof.node_context?.[k]===state.node[k]),'Release proof differs from the stopped node');
+  const nodeRemoved=editedDraft&&proof.node_removed===true;
   const verified=name=>state.phases.some(p=>p.phase===name);
   const committed=request.finish!=='close'&&(verified('finish')||handler.output_wizard==='separate'&&verified('node_finish')&&verified('output_mapping'));
   const launch=['materialization_start','materialization_execute','execute'].includes(pending.phase)||pending.phase==='finish'&&request.finish==='execute';
@@ -820,7 +821,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   // settings or any internal JavaScript materialization effects.
   const javascriptDraft=request.target.type==='programming.javascript'&&request.mode==='script'
     &&(pending.boundary_settled===true||['input_mapping','open','configure','node_finish'].includes(pending.phase));
-  const configuration=readingOnly?{status:'not_requested'}:exportRelease||javascriptDraft?{status:'unknown'}:committed?{status:'applied',...(verified('finish')&&handler.configurationReadback
+  const configuration=readingOnly?{status:'not_requested'}:nodeRemoved||exportRelease||javascriptDraft?{status:'unknown'}:committed?{status:'applied',...(verified('finish')&&handler.configurationReadback
     ?{readback:handler.configurationReadback({node:state.node,phases:state.phases,operation_id:operation.id})}:{})}
     :{status:proof.cleanup.wizard_closed&&!verified('node_finish')?'discarded':'unknown'};
   const execution=exportRelease||javascriptDraft?{status:'unknown',execution_id:state.execution.execution_id??null}
@@ -830,7 +831,7 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
   const readSource=readingOnly&&!state.read_schema_changed?request.parameters.source_operation_id
     :pending.phase==='read'&&execution.status==='completed'&&configuration.readback?operation.id:null;
   const result={operation_id:operation.id,status:'FAILED',effect_possible:true,phases:state.phases.map(({value,...p})=>p),
-    node:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
+    node:nodeRemoved?null:state.node,execution,output:state.output,package_saved:false,cleanup_complete:true,
     warnings:[...(proof.cleanup.wizard_closed?['The unsaved wizard draft of this node was cancelled during release.']:[]),
       ...(!readingOnly&&proof.cleanup.read_view_restored?['The output Table view opened for reading was restored and closed during release.']:[]),
       ...(proof.cleanup.views_returned?[readingOnly?'The node visualizers were left during release.'
@@ -839,7 +840,9 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     error:failure??(cancelledRead?{code:'NODE_READ_CANCELLED',message:'The local output read was cancelled after confirmed cleanup on the same quiet graph; the completed execution is retained.'}
       :{code:'NODE_OPERATION_RELEASED',message:'Phase '+pending.phase+' stopped without a verified receipt. The operation was released after Dock proved the node rests unlocked on an unchanged quiet graph; nothing of the stopped phase was repeated.'}),
     next_step:editedDraft?{original_operation_id:operation.id,
-      instruction:'The original node is on the current scenario graph. Preserve the manual changes. Read the current scenario and continue with a new operation_id.'}
+      instruction:(nodeRemoved?'The original node is no longer on the current scenario graph. Its draft cannot be saved to that node.'
+        :'The original node is on the current scenario graph. Preserve the manual changes.')
+        +' Read the current scenario and continue with a new operation_id.'}
       :exportRelease?{tool:'dock_action_run',original_operation_id:operation.id,
       instruction:'The stopped text export was released, but its settings, execution and file output remain unverified. '
         +'Do not resume this operation, repeat the export or recreate the node: a file may already have been written. '

@@ -7,7 +7,8 @@ export const editedDraftAdvice = 'Keep the manual changes in the open Loginom wi
 
 export function verifyRetainedDraft(key) {
   const draft=globalThis.__loginomDockPreparationV1?.retainedDraft;
-  return !!draft&&draft.key===key&&draft.verify(false);
+  if(draft?.key!==key)return false;
+  return draft.verify(false)===true?true:'RETAINED_DRAFT_CHANGED';
 }
 
 export function verifyRetainedStep(ticket) {
@@ -130,9 +131,10 @@ async function captureWorkspaceStep(page, options) {
       const roots=[root,...dialogs], modelNode=model.FModelNode, proxy=packageNode.Package;
       const diagram=model.FDiagram, view=model.FView, enginePort=model.FModelEnginePort, socket=model.FModelSocket;
       const file=packageNode.PackageFileName, nodeGuid=activeNode?.FGuid;
+      const fieldSelector='input,textarea,select,[contenteditable],.CodeMirror,.monaco-editor,.ace_editor,.x-form-checkbox,.x-form-radio'
+        +(node.surface==='wizard'?',.x-grid-row,.x-grid-checkcolumn':'');
       const draft=()=>{
-        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(
-          'input,textarea,select,[contenteditable],.CodeMirror,.monaco-editor,.ace_editor,.x-form-checkbox,.x-form-radio')]))].filter(visible);
+        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(fieldSelector)]))].filter(visible);
         if(fields.length>512)return null;
         const values=[];let size=0;
         for(const field of fields){
@@ -140,6 +142,7 @@ async function captureWorkspaceStep(page, options) {
           let value;
           // Loginom Ext check state lives on the owner, not in input.value or .checked.
           if(field.matches('.x-form-checkbox,.x-form-radio'))value=JSON.stringify(['ext',!!field.closest('.x-form-cb-checked')]);
+          else if(field.matches('.x-grid-checkcolumn'))value=JSON.stringify(field.classList.contains('x-grid-checkcolumn-checked'));
           else if(field.matches('.CodeMirror')){
             const editor=field.CodeMirror,doc=editor?.getDoc?.();
             if(editor?.getWrapperElement?.()!==field||!doc||typeof doc.getLine!=='function')return null;
@@ -238,10 +241,11 @@ async function captureWorkspaceStep(page, options) {
         return refused('WORKFLOW_CHANGED');
       if(surface){
         const key=continuation.observed.key,previous=state.retainedStep,opening=state.retainedDraft;
-        const openingState=opening?.key===key&&opening.verify(false);
+        const hasOpening=opening?.key===key;
+        const openingState=hasOpening&&opening.verify(false);
         const previousState=previous?.key===key&&previous.verify();
         const currentState=verifySurface();
-        if([openingState,previousState,currentState].includes('RETAINED_DRAFT_CHANGED'))
+        if(hasOpening&&openingState!==true||[previousState,currentState].includes('RETAINED_DRAFT_CHANGED'))
           return refused('RETAINED_DRAFT_CHANGED');
         if(openingState!==true||currentState!==true)return refused('WORKFLOW_CHANGED');
         if(previousState!==true){
