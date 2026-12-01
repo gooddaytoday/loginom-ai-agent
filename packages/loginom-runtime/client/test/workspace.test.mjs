@@ -360,6 +360,7 @@ for (const [scenario, expectedPath] of [
   ['Save As replacing the native node between preparation and closure', undefined],
   ['Save As replacing the native node observed before closure', '/user/Sales-v2.lgp'],
   ['Save As replacing the native node during the first poll', undefined],
+  ['Save As replacing the native node after a successful poll', undefined],
 ]) test('package path on the first poll after '+scenario, async () => {
   const fixture = pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
   const url = 'http://loginom.example/app?testable=true';
@@ -394,6 +395,11 @@ for (const [scenario, expectedPath] of [
     assert.equal((await snapshot()).copy,undefined);
     return;
   }
+  if (scenario.endsWith('after a successful poll')) {
+    const before = await snapshot();
+    assert.equal(before.open,true);
+    assert.equal(before.copy?.path,path);
+  }
   if (scenario.includes('replacing the native node')) {
     fixture.replaceActivePackage('/user/Sales-v2.lgp');
     assert.equal(node.PackageFileName,path);
@@ -408,14 +414,14 @@ for (const [scenario, expectedPath] of [
     assert.equal(observed.copy?.path,expectedPath);
   }
   fixture.closeActivePackage();
+  const copyPaths = [];
   for (let poll=0;poll<2;poll++) {
     const observed = await snapshot();
-    assert.equal(observed.copy?.path,expectedPath);
+    copyPaths.push(observed.copy?.path);
     if (expectedPath || scenario === 'ordinary close') assert.equal(observed.open,false);
-    if (expectedPath) {
-      assert.equal(observed.copy.lastSave,true);
-    }
+    if (expectedPath) assert.equal(observed.copy.lastSave,true);
   }
+  assert.deepEqual(copyPaths,[expectedPath,expectedPath]);
 });
 
 for(const situation of ['home','other-package','blank-page'])test('bindOpenOnly refuses without a package gesture: '+situation,async()=>{

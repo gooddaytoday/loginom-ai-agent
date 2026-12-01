@@ -441,7 +441,7 @@ test('busy polling keeps the aged state but cannot copy a path that may have cha
   assert.equal(closed.copy.lastSave, true);
 });
 
-for (const proof of ['original native node', 'observed replacement node', 'missing native proxy'])
+for (const proof of ['original native node', 'observed replacement node', 'unobserved replacement node', 'missing native proxy'])
 test('copy after Save As and closure between polls: '+proof, async () => {
   const { copySnapshot, data, owned, packages, metadata } = fixture();
   metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
@@ -453,6 +453,7 @@ test('copy after Save As and closure between polls: '+proof, async () => {
     packages[0] = { ...owned };
     assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
   }
+  if (proof === 'unobserved replacement node') packages[0] = { ...owned };
   packages[0].PackageFileName = 'user/Sales-v2.lgp';
   if (proof === 'missing native proxy') packages[0].Package = undefined;
   packages.shift();
@@ -462,6 +463,9 @@ test('copy after Save As and closure between polls: '+proof, async () => {
     const closed = await copySnapshot(options);
     if (proof === 'missing native proxy') {
       assert.equal(closed.open, null);
+      assert.equal(closed.copy, undefined);
+    } else if (proof === 'unobserved replacement node') {
+      assert.equal(closed.open, false);
       assert.equal(closed.copy, undefined);
     } else {
       assert.equal(closed.open, false);
@@ -505,11 +509,15 @@ test('copy after a package transition during native state read: '+transition, as
     assert.equal(changed.copy, undefined);
     assert.equal(closed.open, null);
     assert.equal(closed.copy, undefined);
-  } else {
-    const path = transition === 'close' ? '/user/Sales.lgp' : '/user/Sales-v2.lgp';
-    assert.equal(changed.copy.path, path);
+  } else if (transition === 'close') {
+    assert.equal(changed.open, false);
+    assert.equal(changed.copy, undefined);
     assert.equal(closed.open, false);
-    assert.equal(closed.copy.path, path);
+    assert.equal(closed.copy, undefined);
+  } else {
+    assert.equal(changed.copy.path, '/user/Sales-v2.lgp');
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
     assert.equal(closed.copy.lastSave, true);
   }
 });

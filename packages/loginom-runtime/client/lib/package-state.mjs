@@ -83,7 +83,10 @@ export async function readPackageState({
       session: connection.Session, proxy: node?.Package, path: packagePath(node), workflowIds };
   };
 
-  const remember = state => ({ node: state.node, proxy: state.proxy, inventory: state.inventory, path: state.path, observedAt });
+  const remember = state => ({
+    node: state.node, proxy: state.proxy, inventory: state.inventory, path: state.path, observedAt,
+    pathChanged: state.previous?.pathChanged === true || !!state.previous && state.previous.path !== state.path,
+  });
   const closedWithoutPath = { open: false, path: null, modified: null };
   const closed = (state, lastOpen) => {
     const unresolved = () => {
@@ -107,15 +110,15 @@ export async function readPackageState({
         if (fromPreparation && path === saved.path) return closedWithoutPath;
         if (path !== saved.path) {
           if (!/^\/[^\r\n]+\.lgp$/i.test(path ?? '')) return unresolved();
-          previous = { ...saved, path, observedAt };
+          previous = { ...saved, path, observedAt, pathChanged: true };
         }
       } catch {
         return unresolved();
       }
     }
-    if (previous) state.bindings.set(state.boundNode, previous);
+    state.bindings.set(state.boundNode, previous);
     return { open: false, path: null, modified: null, workflowIds: state.workflowIds,
-      savedPath: previous?.path, pathObservedAt: previous?.observedAt };
+      savedPath: previous.path, pathObservedAt: previous.observedAt, pathChanged: previous.pathChanged };
   };
   const before = snapshot();
   if (!before) return null;
@@ -199,7 +202,6 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
   let evaluation;
   let dirty;
   let lastConfirmed;
-  const confirmedPaths = new Map();
   return async (page, lastConfirmedSave, busy, inventory = false, confirmedLogout = false, { save, openedPackage } = {}) => {
     const lastSave = lastConfirmedSave ? { path: lastConfirmedSave.path, confirmedAt: lastConfirmedSave.confirmedAt } : null;
     const preparation = metadata.workspacePreparation;
@@ -281,7 +283,6 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
     if (!stillPrepared() || !workflowId || !workflowIds?.includes(workflowId)) return snapshot;
 
     const documentId = prepared.document_id;
-    const packageKey = JSON.stringify([documentId, prepared.loginom_account, workflowIds[0]]);
     const ownsPath = (document, workflow) => document === documentId && workflowIds.includes(workflow);
     const ownedSave = save && ownsPath(save.document_id, save.workflow_id) ? save : undefined;
     const opened = openedPackage && ownsPath(openedPackage.documentID, openedPackage.workflowID) ? openedPackage.path : undefined;
@@ -292,11 +293,13 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
       && (isPackagePath(knownPath) || prepared.package_ref?.path === null || prepared.package_ref?.persisted === true)
       ? nativePath : undefined;
     const pathObservedAt = observation.pathObservedAt ?? at;
-    if (observedPath && pathObservedAt >= (confirmedPaths.get(packageKey)?.at ?? 0))
-      confirmedPaths.set(packageKey, { path: observedPath, at: pathObservedAt });
-    const confirmed = confirmedPaths.get(packageKey);
-    const path = observation.open ? observedPath
-      : confirmed && confirmed.at >= (ownedSave?.confirmedAt ?? 0) ? confirmed.path : knownPath;
+    // A detached node can retain its original name after an unseen Save As.
+    // Only keep a closed package's path when a new filename was observed.
+    const closedPath = observedPath
+      && (observation.pathChanged || isPackagePath(opened) && observedPath !== opened)
+      && (!ownedSave || ownedSave.path === observedPath || pathObservedAt >= ownedSave.confirmedAt)
+      ? observedPath : undefined;
+    const path = observation.open ? observedPath : closedPath;
     return isPackagePath(path) ? { ...snapshot, copy: {
       document_id: documentId, workflow_id: workflowId, workflow_ids: workflowIds, path,
       lastSave: observation.modified !== false,
