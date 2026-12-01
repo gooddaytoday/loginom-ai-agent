@@ -194,7 +194,7 @@ const layer = Layer.effect(
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const rules = yield* configured(input.sessionID, input.agent)
       if (denied(input, rules)) return { effect: "deny" as const, rules }
-      // An explicit empty save scope opts out of project approvals, including approvals saved by older callers.
+      // An explicitly empty save scope is a per-request decision. A wider project grant cannot answer it.
       const all = input.save?.length === 0 ? rules : [...rules, ...(yield* savedRules())]
       const effects = input.resources.map((resource) => evaluate(input.action, resource, all).effect)
       const effect: Permission.Effect = effects.includes("ask") ? "ask" : "allow"

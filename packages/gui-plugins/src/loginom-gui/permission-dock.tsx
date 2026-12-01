@@ -10,7 +10,7 @@ import { Option, Schema } from "effect"
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
 import { initialPermission, permissionTransition } from "./machine"
-import { conversationScope, packageLocation, permissionDescription } from "./permission-model"
+import { conversationScope, isPackageUpload, packageLocation, permissionDescription } from "./permission-model"
 
 const decodeDetails = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -23,6 +23,9 @@ const decodeDetails = Schema.decodeUnknownOption(
 )
 
 const decodeInput = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+const decodeUpload = Schema.decodeUnknownOption(
+  Schema.Struct({ file: Schema.NonEmptyString, destination: Schema.NonEmptyString }),
+)
 
 const isString = Schema.is(Schema.String)
 
@@ -59,9 +62,12 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const path = details?.path
   const { name, folder } = packageLocation(path)
   const save = scope === "scopeSave" && request.action !== "dashboard_publish"
-  const uploading = scope === "scopePackageUpload"
   const copying = scope === "scopePackageCopy"
-  const upload = uploading ? details?.upload : undefined
+  const uploadingPackage = isPackageUpload(request)
+  const descriptionKey = permissionDescription(request)
+  const uploading = descriptionKey === "permissionUploadData"
+  const upload = uploading ? Option.getOrUndefined(decodeUpload(request.metadata?.input)) : undefined
+  const legacyUpload = uploadingPackage ? details?.upload : undefined
   const showTable = !uploading && (save || path)
 
   const savingPackage =
@@ -73,7 +79,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const operation =
     conflictPolicy === "replace"
       ? ctx.t("permissionReplace")
-      : (props.description ?? ctx.t(permissionDescription(request) ?? "permissionAction"))
+      : (props.description ?? ctx.t(descriptionKey ?? "permissionAction"))
 
   const consequence =
     conflictPolicy === "replace"
@@ -84,13 +90,15 @@ export default function PermissionPrompt(props: PermissionDockInput) {
           ? ctx.t("permissionSaveAs")
           : operation
 
-  const description = upload
-    ? ctx.t("permissionUpload", { name: upload.name })
-    : name
-      ? `${operation} «${name}»`
+  const file = upload?.file ?? legacyUpload?.name
+  const label = file ?? name
+  const description = uploadingPackage && file
+    ? ctx.t("permissionUpload", { name: file })
+    : label
+      ? `${operation} «${label}»`
       : operation
 
-  const input = Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
+  const input = uploading ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
   const resources = uploading || copying ? [] : request.resources.filter((resource) => !save || resource !== "*")
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
@@ -206,9 +214,28 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       header={
         <>
           <strong class="block px-3 py-2 text-sm">{copying && request.message ? request.message : ctx.t("permissionTitle", { action: description })}</strong>
-          <Show when={upload}>
+          <Show when={upload} fallback={
+            <Show when={legacyUpload}>
+              {(target) => (
+                <p class="m-0 px-3 text-sm break-all">{ctx.t("permissionUploadFolder", { folder: target().folder })}</p>
+              )}
+            </Show>
+          }>
             {(target) => (
-              <p class="m-0 px-3 text-sm break-all">{ctx.t("permissionUploadFolder", { folder: target().folder })}</p>
+              <div class="mx-3">
+                <table class="w-full table-fixed text-sm">
+                  <tbody>
+                    <tr>
+                      <th scope="row" class="w-28 pe-3 text-start align-top">{ctx.t("permissionUploadFile")}</th>
+                      <td class="break-all">{target().file}</td>
+                    </tr>
+                    <tr>
+                      <th scope="row" class="pe-3 text-start align-top">{ctx.t("permissionUploadDestination")}</th>
+                      <td class="break-all">{target().destination}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             )}
           </Show>
           <Show when={!copying && request.message}>

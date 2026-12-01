@@ -18,11 +18,17 @@ export const serverPackageCopyPermission = { action: "loginom_dock_prepare:copy"
 
 const conversationPackagePermissions = [localPackageUploadPermission, serverPackageCopyPermission]
 
-export function conversationPackageAction({ action, resources }: { action: string; resources: readonly string[] }) {
+export function packagePermissionAction({ action, resources }: { action: string; resources: readonly string[] }) {
   if (resources.length !== 1) return
   return conversationPackagePermissions.find((permission) =>
     permission.action === action && permission.resource === resources[0],
   )?.action
+}
+
+export function conversationPackageAction(request: Parameters<typeof packagePermissionAction>[0] & {
+  metadata?: Readonly<Record<string, unknown>>
+}) {
+  if (request.metadata?.approvalScope === "conversation") return packagePermissionAction(request)
 }
 
 export const permissionTable: readonly Entry[] = [

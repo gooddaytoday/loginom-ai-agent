@@ -1,7 +1,7 @@
-import { conversationPackageAction, serverPackageCopyPermission, settingRules } from "@loginom-ai-agent/product/permissions"
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission, settingRules } from "@loginom-ai-agent/product/permissions"
 import type { PermissionRequest } from "@opencode/client/promise"
 
-export function conversationScope(request: Pick<PermissionRequest, "action" | "resources">) {
+export function conversationScope(request: Pick<PermissionRequest, "action" | "resources" | "metadata">) {
   if (settingRules("read").some((rule) => rule.action === request.action)) return "scopeRead"
 
   const packageAction = conversationPackageAction(request)
@@ -22,6 +22,7 @@ export function conversationScope(request: Pick<PermissionRequest, "action" | "r
 }
 
 const productDescriptions = {
+  loginom_dock_artifact_deliver: "permissionUploadData",
   loginom_file_admit: "permissionRead",
   loginom_file_profile: "permissionRead",
   loginom_file_scan: "permissionRead",
@@ -33,7 +34,13 @@ const productDescriptions = {
 
 const coreActions: readonly string[] = ["read", "glob", "grep", "edit", "external_directory", "webfetch", "websearch"]
 
-export function permissionDescription(request: Pick<PermissionRequest, "action" | "resources">) {
+export function isPackageUpload(request: Pick<PermissionRequest, "action" | "resources">) {
+  return packagePermissionAction(request) === localPackageUploadPermission.action
+}
+
+export function permissionDescription(request: Pick<PermissionRequest, "action" | "resources" | "metadata">) {
+  if (isPackageUpload(request)) return "permissionUploadData"
+
   if (Object.hasOwn(productDescriptions, request.action)) {
     // SAFETY: The own-key check above rules out inherited and missing properties.
     return productDescriptions[request.action as keyof typeof productDescriptions]
@@ -41,7 +48,6 @@ export function permissionDescription(request: Pick<PermissionRequest, "action" 
 
   switch (conversationScope(request)) {
     case "scopeSave":
-    case "scopePackageUpload":
       return "permissionSave"
     case "scopePackageCopy":
       return "permissionCopy"

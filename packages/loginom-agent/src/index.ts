@@ -1,4 +1,4 @@
-import { conversationPackageAction, localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
@@ -431,12 +431,14 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
-      const packageAction = conversationPackageAction(event)
+      const packageAction = packagePermissionAction(event)
+      const grantScope = packageAction ? conversationPackageAction(event) : entry?.kind
       const granted =
         event.effect !== "deny" &&
         entry &&
         eligible(entry) &&
-        (await ctx.storage.get(conversationKey(event.sessionID, packageAction ?? entry.kind))) === true
+        grantScope &&
+        (await ctx.storage.get(conversationKey(event.sessionID, grantScope))) === true
       const settled = settle(
         event,
         event.agent !== undefined && subagents.has(event.agent),
@@ -445,7 +447,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         eligible,
       )
       const packageAllowed =
-        settled.effect === "ask" && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
+        settled.effect === "ask" && packageAction && grantScope && packageGrants.get(packageAction)?.has(event.sessionID)
       event.effect = packageAllowed ? "allow" : settled.effect
       // A deny keeps its own reason; only a question gets the request's text (В-75).
       const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
@@ -883,7 +885,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         })
         if (!request) return closed()
         const entry = classify(request.action, request.resources)
-        if (!entry || !eligible(entry))
+        const packageAction = conversationPackageAction(request)
+        if (!entry || !eligible(entry) || (packagePermissionAction(request) && !packageAction))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -899,7 +902,6 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           return call.error("not_grantable", `the administrator's policy sets «${kinds[entry.kind]}»`, {
             action: request.action,
           })
-        const packageAction = conversationPackageAction(request)
         const key = conversationKey(input.sessionID, packageAction ?? entry.kind)
         let saved = false
         // Only the client whose reply was accepted can grant this kind for the conversation.
@@ -936,7 +938,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return eligible(other) && other?.kind === entry.kind && conversationPackageAction(item) === packageAction
+              return eligible(other) && other?.kind === entry.kind &&
+                (packageAction ? conversationPackageAction(item) === packageAction : !packagePermissionAction(item))
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )

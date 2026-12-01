@@ -15,13 +15,15 @@ type Request = { method: string; input: Record<string, unknown> & { run: string 
 export function scriptedHost(
   options: {
     catalog?: (generation: number) => Tool[]
-    call?: (request: Record<string, unknown>) => unknown
+    call?: (request: Record<string, unknown>, progress: (value: unknown) => void) => unknown
     admit?: (files: { name: string }[]) => unknown
     interrupt?: () => void
+    artifactUploadTarget?: { name: string; destination: string }
     acquire?: () => string | undefined
     tools?: () => string | undefined
     /** Runs start with a browser runtime, as after `dock_prepare`. */
     prepared?: boolean
+    publicStand?: boolean
     /** Answers a dashboard storage request (`publications`); a thrown error's message is the Host's error code. */
     dashboard?: (method: string, input: Record<string, unknown>) => unknown
   } = {},
@@ -47,6 +49,7 @@ export function scriptedHost(
     if (!run) return fail("LOGINOM_RUN_INVALID")
     if (request.method === "interrupt") options.interrupt?.()
     if (request.method === "release" || request.method === "interrupt") return reply(true)
+    if (request.method === "artifactUploadTarget") return reply(options.artifactUploadTarget)
     if (request.method === "scope") {
       const mode = input.mode
       const scope = input.scope as Scope
@@ -87,7 +90,13 @@ export function scriptedHost(
     }
     if (request.method === "packageUploadTarget") {
       if (run.scope?.profile !== "loginom-automation") return fail("LOGINOM_SCOPE_DENIED")
-      return reply({ generation: state.generation, folder: "/sales-user" })
+      const folder = "/sales-user"
+      return reply({
+        generation: state.generation,
+        folder,
+        destination: `${folder}/${"a".repeat(64)}-0-${input.name}`,
+        ...(!options.publicStand && { approvalScope: "conversation" }),
+      })
     }
     if (request.method === "admit") {
       if (run.scope?.profile !== "loginom-automation" || !run.prepared) return fail("LOGINOM_SCOPE_DENIED")
@@ -110,7 +119,7 @@ export function scriptedHost(
       if (input.name === "dock_prepare") run.prepared = true
       try {
         return reply(
-          (await options.call?.(input)) ?? { content: [{ type: "text", text: JSON.stringify({ called: input.name }) }] },
+          (await options.call?.(input, (progress) => send({ id: request.id, progress }))) ?? { content: [{ type: "text", text: JSON.stringify({ called: input.name }) }] },
         )
       } catch (error) {
         return fail(error instanceof Error ? error.message : String(error))
