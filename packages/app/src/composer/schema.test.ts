@@ -46,7 +46,7 @@ describe("composer persistence schemas", () => {
           comment: "",
         },
       ],
-    }
+    } satisfies NonNullable<ComposerStore["queueEdits"]>[number]
 
     expect(decode({ queueEdits: [saved] }).queueEdits).toEqual([saved])
   })
