@@ -11,7 +11,7 @@ export function makePackageCleanupCode(options) {
       || packagePath.split('/').some(p => p === '.' || p === '..')) || loginomBuild !== '7.4.2'
       || typeof unsavedDraft !== 'boolean' || unsavedDraft && (diagnosticDiscard || diagnosticReadOnly || diagnosticWaitForIdle)
       || typeof diagnosticReadOnly !== 'boolean' || typeof diagnosticDiscard !== 'boolean'
-      || typeof diagnosticWaitForIdle !== 'boolean' || diagnosticWaitForIdle && !diagnosticDiscard
+      || typeof diagnosticWaitForIdle !== 'boolean'
       || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000) throw Error('Exact isolated cleanup identity required');
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid cleanup origin');
@@ -246,7 +246,17 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         &&state.serverSession===m.FServerConnection.Session;
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
-      if (!o.failedOpenOperation&&[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
+      const findBlocker = () => {
+        const element = [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].find(visible);
+        if (!element) return null;
+        const blocker_kind = element.matches('.x-message-box') ? 'message_box' :
+          element.matches('[role="dialog"]') ? 'dialog' : 'mask';
+        return {reason:'DIALOG_OR_OPERATION_OPEN',blocker_kind};
+      };
+      if (!o.failedOpenOperation) {
+        const blocker = findBlocker();
+        if (blocker) return blocker;
+      }
       // Absence is safe only after our OK, with the original empty inventory
       // and submitted Open still bound to these exact native session handles.
       if(o.failedOpenOperation&&state.open_error_dismiss_started&&m.PackageNodes?.Count===0) {
@@ -407,7 +417,8 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(!openOwnerBound())return {reason:'FAILED_OPEN_OWNER_CHANGED'};
       if (o.diagnosticWaitForIdle) {
         if (Date.now() >= deadline) return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
-        if ([...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
+        const blocker = findBlocker();
+        if (blocker) return blocker;
       }
       if(Date.now()>=deadline)return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
@@ -439,6 +450,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       before=ready.gesture_returned===true?{reason:'OWNED_OPEN_ERROR_CLOSING'}:
         ready.reason==='OWNED_OPEN_LOADING'?ready:await beginClose();
     }
+    const finishBlocked = () => finish('BLOCKED', before.reason, before.blocker_kind ? {blocker_kind:before.blocker_kind} : {});
     const idleDeadline = Math.min(deadline, Date.now()+timeoutMs);
     // Cold owns an isolated diagnostic session. Wait only for a blocked gate;
     // every read repeats the original guards and never dismisses a dialog.
@@ -451,13 +463,13 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       receipt.stage = 'idle_wait';
       const waitDeadline=before.reason==='RUNNING_NODES'||before.reason.startsWith('OWNED_OPEN_')?deadline:idleDeadline;
       const left = waitDeadline-Date.now();
-      if (left <= 0) return finish('BLOCKED', before.reason);
+      if (left <= 0) return finishBlocked();
       await page.waitForTimeout(Math.min(100, left));
-      if (Date.now() >= waitDeadline) return finish('BLOCKED', before.reason);
+      if (Date.now() >= waitDeadline) return finishBlocked();
       receipt.stage = 'close_request';
       before = await beginClose();
     }
-    if (!before.started) return finish('BLOCKED', before.reason);
+    if (!before.started) return finishBlocked();
     closeStarted=true;receipt.modified_before_close=before.modified;
     receipt.stage = 'close_wait';
     await page.waitForFunction(() => {
