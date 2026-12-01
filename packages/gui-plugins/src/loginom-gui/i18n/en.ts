@@ -410,6 +410,8 @@ export default {
   "facts.to": "→ {{nodes}}",
   "facts.disconnected": "not connected",
   "facts.condition": "Condition",
+  "facts.bounds": "{{lower}} and {{upper}}",
+  "facts.hiddenSourceChanged": "{{source}} · hidden part changed",
   "facts.group": "Group",
   "facts.measures": "Measures",
   "facts.file": "File name/URL",

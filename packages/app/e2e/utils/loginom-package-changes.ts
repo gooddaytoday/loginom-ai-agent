@@ -185,7 +185,9 @@ export async function setupPackageChanges(
       v: 1,
       operationId: "fixture-package-changes",
       state: "settled",
-      ...(options.diagram === "missing-lineage" ? {} : { agentCopy: { originalPath: original, path: copy } }),
+      ...(options.diagram && options.diagram !== "missing-lineage"
+        ? { agentCopy: { originalPath: original, path: copy } }
+        : {}),
     },
     loginomPackageChanges: changes,
   }

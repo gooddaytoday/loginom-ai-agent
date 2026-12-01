@@ -417,6 +417,8 @@ export default {
   "facts.to": "→ {{nodes}}",
   "facts.disconnected": "не подключён",
   "facts.condition": "Условие",
+  "facts.bounds": "{{lower}} и {{upper}}",
+  "facts.hiddenSourceChanged": "{{source}} · скрытая часть изменена",
   "facts.group": "Группа",
   "facts.measures": "Показатели",
   "facts.file": "Имя файла/URL",

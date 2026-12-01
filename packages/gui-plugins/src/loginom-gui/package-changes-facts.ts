@@ -17,7 +17,16 @@ const node = Schema.Struct({
   guid,
   label: Schema.String,
   filter_conditions: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ field: Schema.String, relation: Schema.String, join: guid, value: guid })),
+    Schema.Array(
+      Schema.Struct({
+        field: Schema.String,
+        relation: Schema.String,
+        join: guid,
+        value: guid,
+        lower_bound: Schema.optionalKey(Schema.String),
+        upper_bound: Schema.optionalKey(Schema.String),
+      }),
+    ),
   ),
   grouping_fields: Schema.optionalKey(
     Schema.Array(Schema.Struct({ field: Schema.String, role: Schema.Literals(["group", "measure"]), functions: guid })),
@@ -25,6 +34,7 @@ const node = Schema.Struct({
   text_import: Schema.optionalKey(
     Schema.Struct({
       file_or_url: Schema.optionalKey(Schema.String),
+      hidden_source_changed: Schema.optionalKey(Schema.Boolean),
       column_separator: Schema.optionalKey(Schema.String),
     }),
   ),
@@ -113,11 +123,17 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
   }
 
   if (entry.filter_conditions) {
-    const conditions = entry.filter_conditions.map(({ field, relation, join, value }, index) => {
-      const prefix = index ? t(join === "ctOr" ? "facts.or" : "facts.and") + " " : ""
+    const conditions = entry.filter_conditions.map(
+      ({ field, relation, join, value, lower_bound, upper_bound }, index) => {
+        const prefix = index ? t(join === "ctOr" ? "facts.or" : "facts.and") + " " : ""
+        const operand =
+          lower_bound !== undefined || upper_bound !== undefined
+            ? t("facts.bounds", { lower: lower_bound ?? "—", upper: upper_bound ?? "—" })
+            : value
 
-      return prefix + [field, settingValue(relation, t), value].filter((part) => part != null).join(" ")
-    })
+        return prefix + [field, settingValue(relation, t), operand].filter((part) => part != null).join(" ")
+      },
+    )
 
     add("facts.condition", conditions.join(" "), JSON.stringify(entry.filter_conditions))
   }
@@ -141,7 +157,13 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
     )
   }
 
-  add("facts.file", importSourceLabel(entry.text_import?.file_or_url))
+  const file = importSourceLabel(entry.text_import?.file_or_url)
+  add(
+    "facts.file",
+    entry.text_import?.hidden_source_changed
+      ? t("facts.hiddenSourceChanged", { source: file || t("facts.empty") })
+      : file,
+  )
   const separator = entry.text_import?.column_separator
   add("facts.separator", separator === undefined ? undefined : settingValue(separator, t))
 
