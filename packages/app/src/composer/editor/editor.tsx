@@ -191,6 +191,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   }
 
   const mode = createMemo(() => props.controller.mode())
+  const historyMode = () => (state.popover.type === "history" ? mode() : undefined)
 
   const placeholder = () => (mode() === "normal" && !props.controller.value() ? props.placeholder : undefined)
 
@@ -252,7 +253,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           viewport={props.suggestionViewport}
           activeID={composerPopoverActiveID(state)}
           search={search()}
-          history={state.popover.type === "history" ? mode() : undefined}
+          history={historyMode()}
           // Clicking into the draft keeps the previewed entry to edit; anywhere else cancels back to the draft.
           onClose={(target) =>
             props.controller.dispatch({ type: editor?.contains(target) ? "popover.close" : "popover.dismiss" })
