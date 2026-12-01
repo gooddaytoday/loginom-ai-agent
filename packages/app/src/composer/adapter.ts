@@ -62,7 +62,7 @@ export type ComposerQueue = {
   first: (inboxID: string) => void
   // Steers the next prompt only while the queue is idle; never skips a busy first row.
   steerFirst: () => void
-  recovery: {
+  recovery?: {
     save: (prompt: NonNullable<ComposerStore["queueEdits"]>[number]) => void
     discard: (inboxID: string) => void
   }

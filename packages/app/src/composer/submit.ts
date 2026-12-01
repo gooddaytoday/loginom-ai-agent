@@ -3,7 +3,7 @@ import type { SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
-import { isCommentItem, type ContextItem, type ImageAttachmentPart, type Prompt } from "./state"
+import { isCommentItem, type ContextItem, type ImageAttachmentPart, type NoteContextItem, type Prompt } from "./state"
 import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt } from "./prompt-parts"
 import type {
   ComposerAdapter,
@@ -899,7 +899,13 @@ async function sendPrompt(
   recovery: ComposerQueue["recovery"] | undefined,
 ) {
   const request = await buildSubmissionRequest(session, value)
-  const notes = recovery && value.context.filter((item) => item.type === "note" && item.data !== undefined)
+
+  const notes =
+    recovery &&
+    value.context.filter(
+      (item): item is NoteContextItem & { key: string } => item.type === "note" && item.data !== undefined,
+    )
+
   const saved = notes?.length ? { id: value.id, prompt: await pinPromptMedia(value.prompt), notes } : undefined
 
   // Switching agent or model reconfigures the session immediately, and with it
