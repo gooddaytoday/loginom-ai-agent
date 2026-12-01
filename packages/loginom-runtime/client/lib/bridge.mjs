@@ -11,6 +11,7 @@ import { createSkillLoader, prepareTool } from './skill.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {savedPackagePath} from './write-outcome.mjs';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
@@ -1058,18 +1059,22 @@ export async function createBridge(config, session, { browserTransport: managedB
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
+              const continuation = saveContinuations.find(c => c.document_id === previous?.document_id
+                && c.workflow_ref.workflow_id === previous?.workflow_ref.workflow_id);
               const bindingRequest = {intent:'open_package',package_path:savedOutcome.output.package_ref.path,operation_id:'rest-save-bind-'+randomUUID()};
               try {
+                if(!continuation)throw Error('Current workflow missing from the verified Save receipt');
                 normalizedWorkspace = await prepareWorkspaceSession({metadata:session.metadata,request:bindingRequest,signal:extra.signal,
                   assertAllowed:() => actionRuntime.assertPreparationAllowed(),
                   prepare:async () => {
                     const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
                       sessionId:session.metadata.sessionId,operationId:bindingRequest.operation_id,intent:'open_package',
-                      packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000});
+                      packagePath:bindingRequest.package_path,bindOpenOnly:true,saveOperationId:savedOutcome.operation_id,
+                      workflowRef:{...continuation.workflow_ref,document_id:continuation.document_id},timeoutMs:5000});
                     const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000}));
                     if(state.status!=='READY'||state.effect_possible!==false||state.document_id!==previous.document_id
                       ||state.loginom_account!==previous.loginom_account||state.package_ref?.path!==bindingRequest.package_path
-                      ||state.workflow_ref.workflow_id!==previous.workflow_ref.workflow_id)
+                      ||!isDeepStrictEqual(state.workflow_ref,continuation.workflow_ref))
                       throw Error('Save succeeded, but its reopened workspace could not be bound');
                     return state;
                   },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
@@ -1080,8 +1085,6 @@ export async function createBridge(config, session, { browserTransport: managedB
                 Object.assign(session.metadata,beforeBinding);
                 try { await session.save(catalog); } catch {}
                 normalizedWorkspace = null;
-                const continuation = saveContinuations.find(c => c.document_id === previous?.document_id
-                  && c.workflow_ref.workflow_id === previous?.workflow_ref.workflow_id);
                 workspaceBindingAdvice = {kind:'dock_saved_package_workspace',state:'unbound',package_ref:savedOutcome.output.package_ref,
                   instruction:'Save succeeded. Do not repeat Save. Use dock_prepare existing_workflow to bind the saved workflow before continuing.',
                   next_step:{tool:'dock_prepare',arguments:{intent:'existing_workflow',operation_id:'rest-save-prepare-'+randomUUID(),

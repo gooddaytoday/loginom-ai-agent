@@ -21,7 +21,7 @@ import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
-import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
+import {makeWorkspacePrepareCode, makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
 
@@ -1147,7 +1147,8 @@ async function continuationPage() {
  const page=linkPage();await page.execute('async page=>true');
  class WorkFlowTreeNode{};page.app.WorkFlowTreeNode=WorkFlowTreeNode;
  let pkg=new page.app.PackageTreeNode(),flow=new WorkFlowTreeNode();flow.ParentNode=pkg;
- let tab={tid:page.tabTid,getAttribute(){return this.tid;},classList:{contains:name=>name==='x-tab-active'}};
+ const activeTab=()=>page.element(page.tabTid,{isConnected:true,classList:{contains:name=>name==='x-tab-active'}});
+ let tab=activeTab();
  const card={Controller:{FController:page.model,Node:{data:{node:flow}}}};
  page.app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab=()=>card;
  let parentLength=0;const components=new Map();
@@ -1169,8 +1170,12 @@ async function continuationPage() {
  page.afterDoubleClick=async()=>{parentLength=0;page.editor=null;};
  const document={querySelectorAll:selector=>{
    if(selector.includes('cnrNaviMode'))return crumbs().filter(e=>selector.includes('^=')||selector==='[data-tid='+JSON.stringify(e.tid)+']');
-   if(selector.includes('cmpDiagram'))return [page.model.FDiagram.FmxGraph.container];
-   if(selector==='[data-tid='+JSON.stringify(page.tabTid)+']'&&page.active)return [tab];return [];
+   if(selector==='[data-tid='+JSON.stringify(page.prefix+';ModelForm;cmpDiagram')+']'){
+    const graph=page.model.FDiagram.FmxGraph.container;
+    return page.active&&graph?[graph]:[];
+   }
+   if(selector.includes('Workspace;t.br;tb'))return page.active?page.match(selector,[tab]):[];
+   return selector.startsWith('[data-tid')?page.match(selector):[];
  }};
  page.context.Ext={getCmp:id=>components.get(id)};
  page.context.document=document;
@@ -1178,7 +1183,7 @@ async function continuationPage() {
  return {page,flow,card,reopenNative(){
   pkg=new page.app.PackageTreeNode();flow=new WorkFlowTreeNode();flow.ParentNode=pkg;
   card.Controller.Node.data.node=flow;
-  tab={tid:page.tabTid,getAttribute(){return this.tid;},classList:{contains:name=>name==='x-tab-active'}};
+  tab=activeTab();
   return pkg;
  }};
 }
@@ -1209,6 +1214,82 @@ async function restSavePage(modified, restReference = true) {
  page.click=async item=>{if(item.symbol==='native-save'){page.events.push('native_save');page.save();page.menu=false;return;}return click(item);};
  return page;
 }
+
+for (const [name, inputs, reopened] of [
+ ['text import',['importtextfile'],false], ['sorting',['sorting'],true],
+ ['mixed',['importtextfile','calcdata'],true], ['foreign endpoint',['importtextfile'],true],
+ ['missing links',['importtextfile'],true], ['unreadable links',['importtextfile'],true],
+ ['second grouping without input',['importtextfile'],true],
+]) test('checkpoint Save normalizes Grouping unless all its inputs are verified imports: '+name,async()=>{
+ const page=await restSavePage(reopened?[true,false]:[false],false);
+ const diagram=page.model.FDiagram;
+ const [group,extra,source]=diagram.FNodes.FCollection;
+ group.FIconCls='bg-vendor-icon-groupdata';
+ const sources=[source,extra];
+ const links=inputs.map((icon,index)=>{
+  const native=sources[index];
+  native.FIconCls='bg-vendor-icon-'+icon;
+  return {FSourcePort:{parent:name==='foreign endpoint'?{...native}:native},FTargetPort:{parent:group}};
+ });
+ diagram.FLinks={FCollection:name==='missing links'?{}:links};
+ if(name==='unreadable links')Object.defineProperty(diagram,'FLinks',{get(){throw Error('Native link inventory unavailable');}});
+ if(name==='second grouping without input')extra.FIconCls='bg-vendor-icon-groupdata';
+ const saved=await run(page,'package.save_checkpoint',{path:'/user/data/packages/grouping.lgp',conflict_policy:'fail'});
+ assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved.error));
+ assert.equal(saved.output.reopened,reopened);
+ assert.equal(saved.output.workflow_preserved,!reopened);
+ assert.equal(page.events.includes('package_closed'),reopened);
+ assert.equal(page.events.includes('package_reopened'),reopened);
+ assert.equal(page.saveWrites,reopened?2:1);
+});
+
+for(const fault of ['none','GUID','account','session','tab','path','operation'])
+test('checkpoint Save binds its exact current workflow on the same page: '+fault,async()=>{
+ const page=await restSavePage([false]);
+ const preparation=page.context.__loginomDockPreparationV1;
+ const earlier=preparation.receipts.get('prepared');
+ preparation.receipts.set('current',{...earlier,workflowId:'current-workflow'});
+ const path='/user/data/packages/rebind.lgp';
+ const saved=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'},{operation_id:'save-for-bind'});
+ assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved.error));
+ assert.equal(saved.output.reopened,true);
+ const [other,current]=saved.output.workflow_continuations;
+ assert.equal(other.workflow_ref.workflow_id,'workflow');
+ assert.equal(current.workflow_ref.workflow_id,'current-workflow');
+ assert.equal(current.workflow_ref.tab_tid,other.workflow_ref.tab_tid);
+ assert.notEqual(current.workflow_ref.tab_tid,current.previous_workflow_ref.tab_tid);
+
+ const browserLocation=new URL('/app',page.storageBinding.origin);
+ page.url=()=>browserLocation.href;
+ Object.assign(page.context,{location:browserLocation,innerWidth:1600,innerHeight:1000,outerWidth:1600,outerHeight:1000,
+  screen:{availWidth:1600,availHeight:1000}});
+ const diagram=page.model.FDiagram;
+ diagram.FmxGraph.container.isConnected=true;
+ const connection=page.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+ if(fault==='GUID')diagram.FNodes.FCollection[0].FGuid='manual-edit';
+ if(fault==='account')connection.UserName='foreign';
+ if(fault==='session')connection.Session={};
+ if(fault==='tab'){
+  page.prefix='MF;TF-9';
+  page.tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-9';
+  preparation.receipts.get('current').tab.tid=page.tabTid;
+ }
+ if(fault==='path')page.packagePath='/user/data/packages/other.lgp';
+ const gestures=page.events.slice();
+ const rebound=await page.execute(makeWorkspacePrepareCode({loginomUrl:page.url(),platform:'linux',
+  compatibility:{profile_id:'test',loginom_build:build,platform:'linux',browser:'chromium'},
+  sessionId:page.storageBinding.session_id,operationId:'bind-after-save',intent:'open_package',packagePath:path,
+  bindOpenOnly:true,saveOperationId:fault==='operation'?'older-save':saved.operation_id,
+  workflowRef:{...current.workflow_ref,document_id:current.document_id},timeoutMs:500}));
+ assert.equal(rebound.status,fault==='none'?'READY':'NOT_READY',JSON.stringify(rebound));
+ assert.equal(rebound.effect_possible,false);
+ if(fault==='none'){
+  assert.equal(rebound.document_id,current.document_id);
+  assert.equal(rebound.package_ref.path,path);
+  assert.deepEqual(rebound.workflow_ref,current.workflow_ref);
+ }else assert.notEqual(preparation.receipts.get('bind-after-save')?.phase,'verified');
+ assert.deepEqual(page.events,gestures);
+});
 
 const saveJournalSecret='fixture-save-journal-value-2604';
 

@@ -1120,7 +1120,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         ...(endpoints?.missingEndpoints?{incomplete_link_endpoints:true}:{})},bound_node_keys,redraw};
     };
     if(target.reopen){
-      const {current,path,binding,mode,graph:expectedGraph,nativePrefix,deferNavigationChange,restNormalization,allowPartialRedraw}=target.reopen;
+      const {current,path,binding,mode,operationId,graph:expectedGraph,nativePrefix,deferNavigationChange,restNormalization,allowPartialRedraw}=target.reopen;
       let {previous,nativeNodes}=target.reopen;
       const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
       if(!binding)return [];
@@ -1191,6 +1191,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}
       }
       delete prep.savedPackageReopen;
+      if(previous.some(prior=>prior.workflow_ref.tab_tid!==current.tab_tid)){
+        prep.savedWorkspaceBinding={operationId,path,packageNode,workflowNode,tab:tabs[0],nativeNodes:observed,
+          connection,serverSession:connection.Session,account:connection.UserName};
+      }
       return rebound;
     }
     const {binding,publication}=target,previous=publication?.previous;
@@ -1713,19 +1717,49 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
             || typeof path !== 'string' || '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') !== expected.path)
             throw Error('Package no longer matches the confirmed Save target');
         }
-        const diagrams = [app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController?.FDiagram];
-        const pending = [node], seen = new Set();
-        while (pending.length) {
-          const current = pending.pop();
-          if (seen.has(current)) continue;
-          if (seen.size >= 10000) throw Error('Package reference inventory exceeds bound');
-          seen.add(current);
-          diagrams.push(current.FCustomForm?.FDiagram);
-          pending.push(...(current.FSubNodes?.FItems ?? []));
+        const controller=app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController;
+        let activeDiagram,restReference;
+        try {
+          activeDiagram=controller?.FDiagram;
+          const diagrams=new Set([activeDiagram]);
+          const pending=[node], visited=new Set();
+          while(pending.length){
+            const current=pending.pop();
+            if(visited.has(current))continue;
+            if(visited.size>=10000)throw Error('Package reference inventory exceeds bound');
+            visited.add(current);
+            diagrams.add(current.FCustomForm?.FDiagram);
+            pending.push(...(current.FSubNodes?.FItems??[]));
+          }
+          // LAB-2096 cold-open probes l2096-narrow-native-r/2/probe.jsonl:11,17
+          // and 3/probe.jsonl:11,12 verify Text Import -> Grouping.
+          const verifiedGroupingImports=['bg-vendor-icon-importtextfile'];
+          // Cold Open can dirty these observed node types; Save normalizes once.
+          restReference=[...diagrams].some(diagram=>{
+            const nodes=diagram?.FNodes?.FCollection;
+            if(nodes==null)return false;
+            if(!Array.isArray(nodes))return true;
+            if(nodes.some(n=>['bg-vendor-icon-restclientconnection','bg-vendor-icon-linregression','bg-vendor-icon-clusterization','bg-vendor-icon-condition','bg-vendor-icon-datatovariables'].includes(n.FIconCls)))return true;
+            const withoutProvenInput=new Set(nodes.filter(n=>n.FIconCls==='bg-vendor-icon-groupdata'));
+            if(!withoutProvenInput.size)return false;
+            const links=diagram.FLinks?.FCollection;
+            if(!Array.isArray(links))return true;
+            const owners=new Set(nodes);
+            for(const link of links){
+              const source=link?.FSourcePort?.parent,target=link?.FTargetPort?.parent;
+              if(!source||!target||!owners.has(source)||!owners.has(target))return true;
+              if(target.FIconCls==='bg-vendor-icon-groupdata'){
+                if(!verifiedGroupingImports.includes(source.FIconCls))return true;
+                withoutProvenInput.delete(target);
+              }
+            }
+            return withoutProvenInput.size>0;
+          });
+        } catch {
+          // Keep the normalization when the cached graph cannot prove its inputs.
+          restReference=true;
         }
-        // Cold Open can dirty these observed node types; Save normalizes once.
-        const restReference=diagrams.some(d=>d?.FNodes?.FCollection?.some(n=>['bg-vendor-icon-restclientconnection','bg-vendor-icon-groupdata','bg-vendor-icon-linregression','bg-vendor-icon-clusterization','bg-vendor-icon-condition','bg-vendor-icon-datatovariables'].includes(n.FIconCls)));
-        const nativeNodes=diagrams[0]?.FNodes?.FCollection?.map(n=>[n.FGuid,n.FIconCls]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))??null;
+        const nativeNodes=(activeDiagram??controller?.FDiagram)?.FNodes?.FCollection?.map(n=>[n.FGuid,n.FIconCls]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))??null;
         if(restReference&&(!nativeNodes?.length||nativeNodes.some(n=>typeof n[0]!=='string'||!n[0])||new Set(nativeNodes.map(n=>n[0])).size!==nativeNodes.length))throw Error('Saved REST graph native identities unavailable');
         return { path: typeof path === 'string' ? path : null, name: node.PackageName ?? null, read_only: node.ReadOnly === true,
           running: node.HasRunningNodes?.() === true,
@@ -1810,6 +1844,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   const packageContinuations = (binding, publication = null) => inspectSavedContinuations({binding,publication});
   const bindSavedContinuations = (before, previous, mode, {deferNavigationChange=false,redrawDeadline,restNormalization} = {}) => inspectSavedContinuations({reopen:{
     previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,deferNavigationChange,
+    operationId:task.operation_id,
     graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding?.native_prefix??null,
     restNormalization,allowPartialRedraw:!!redrawDeadline}},redrawDeadline);
 
