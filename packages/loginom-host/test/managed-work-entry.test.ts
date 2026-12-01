@@ -197,6 +197,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
+        hasReadCleanupPending: () => work().readCleanupPending === true,
         graphSnapshot: async () => work().graph ?? null,
         schemaSnapshot: async signal => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
@@ -340,6 +341,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     for (const state of [
       { activeWork: true, unsettledWork: true },
       { activeWork: false, unsettledWork: true },
+      { activeWork: false, unsettledWork: false, readCleanupPending: true },
       { activeWork: false, unsettledWork: false },
     ]) {
       await Bun.write(work, JSON.stringify(state))
@@ -443,6 +445,13 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       result: { content: [] },
       recoveryPending: true,
       activeWork: false,
+    })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, readCleanupPending: true }))
+    expect(await runtime.request("call", { name: "fixture", arguments: {} })).toEqual({
+      result: { content: [] },
+      recoveryPending: false,
+      activeWork: false,
+      readCleanupPending: true,
     })
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
     const pendingSnapshot = runtime.request("packageState")
