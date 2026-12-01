@@ -172,6 +172,19 @@ test("keeps the changed separator after 320 other edits exceed the snapshot budg
   ])
 })
 
+test("keeps settings of the added and removed imports after 320 other edits", async () => {
+  const reply = await publishReviewFixture("large-replaced-import", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toHaveLength(322)
+  expect(review?.schemas?.scope).toBe("changed_settings")
+  expect(review?.schemas?.before.nodes).toMatchObject([
+    { guid: "old-import", ports: [], text_import: { file_or_url: "старый.csv", column_separator: ";" } },
+  ])
+  expect(review?.schemas?.after.nodes).toMatchObject([
+    { guid: "new-import", ports: [], text_import: { file_or_url: "новый.csv", column_separator: "," } },
+  ])
+})
+
 test("omits a source whose authority crosses an ambiguous pipe", async () => {
   const file = (separator: string) =>
     reviewPackageFile(

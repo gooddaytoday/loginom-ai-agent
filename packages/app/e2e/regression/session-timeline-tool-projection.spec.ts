@@ -355,6 +355,43 @@ test("explains when a changed setting itself exceeds the snapshot budget", async
 })
 
 for (const { review, width } of [
+  { review: "replaced-import", width: 1280 },
+  { review: "large-replaced-import", width: 1280 },
+  { review: "large-replaced-import", width: 390 },
+] as const) {
+  test(`compares settings of an added and a removed import (${review}, ${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review, width })
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    for (const [name, before, after] of [
+      ["Новый импорт CSV", "—", "запятая (,)"],
+      ["Прежний импорт CSV", "точка с запятой (;)", "—"],
+    ]) {
+      const imported = card.getByRole("listitem").filter({ has: page.getByText(name, { exact: true }) })
+      await imported.getByText("Настройки и связи", { exact: true }).click()
+      const row = imported.getByRole("row", { name: /^Разделитель столбцов / })
+      await expect(row.getByRole("cell")).toHaveText(
+        width === 390 ? [`Было: ${before}`, `Стало: ${after}`] : [before, after], { useInnerText: true },
+      )
+      if (review === "large-replaced-import") {
+        await row.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`replaced-import-${before === "—" ? "added" : "removed"}-${width}.png`), animations: "disabled" })
+      }
+    }
+  })
+}
+
+test("explains when added and removed import settings exceed the snapshot budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "oversize-replaced-import" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).nth(0).click()
+  await card.getByText("Настройки и связи", { exact: true }).nth(1).click()
+  const notes = card.getByText("Изменённые значения настроек недоступны.", { exact: true })
+  await expect(notes).toHaveCount(2)
+  await expect(notes.nth(0)).toBeVisible()
+  await expect(notes.nth(1)).toBeVisible()
+})
+
+for (const { review, width } of [
   { review: "ports", width: 1280 },
   { review: "large-ports", width: 1280 },
   { review: "large-ports", width: 390 },

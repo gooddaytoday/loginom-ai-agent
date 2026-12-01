@@ -105,8 +105,9 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const hasPortSnapshots = hasSnapshots && changes.schemas?.scope === "changed_nodes"
     const fallback = hasPortSnapshots ? undefined : linkFallback(row.links, t)
     const settings = hasSnapshots ? compareFacts(before?.settings, after?.settings) : []
-    const settingsUnavailable = row.reasons.some((reason) => reason.kind === "configured") &&
-      !settings.some((fact) => !fact.same)
+    const settingsUnavailable = row.kind === "changed"
+      ? row.reasons.some((reason) => reason.kind === "configured") && !settings.some((fact) => !fact.same)
+      : !hasSnapshots
     const facts = [
       ...settings,
       ...(hasPortSnapshots ? compareFacts(before?.ports, after?.ports) : (fallback?.facts ?? [])),

@@ -14,7 +14,10 @@ export async function reviewPackageFile(nodes: string, links: string) {
   return Buffer.from(await zip.close()).toString("base64")
 }
 
-const scenarios = ["changes", "setting", "large-setting", "oversize-setting", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout"] as const
+const scenarios = [
+  "changes", "setting", "large-setting", "oversize-setting", "replaced-import", "large-replaced-import",
+  "oversize-replaced-import", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout",
+] as const
 type Scenario = (typeof scenarios)[number]
 const source =
   "продажи.csv|https://demoUser:examplePass@example.test/sales.csv?token=stubQueryValue|stubQueryTail#stubFragment|stubFragmentTail"
@@ -53,8 +56,8 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
     )
     return publishPackagePair(await filter("before"), await filter("after"), sessionID, turnID)
   }
-  const imported = (separator: string, file = source) =>
-    `<Item Guid="import" DisplayName="Импорт продаж"><Component><Engine xsi:type="TBGImportTextFile" FileName="${file}" DelimiterChar="${separator}"/></Component><OutputPorts><Item Guid="import-out" DisplayName="Выходной набор данных"/></OutputPorts></Item>`
+  const imported = (separator: string, file = source, guid = "import", label = "Импорт продаж") =>
+    `<Item Guid="${guid}" DisplayName="${label}"><Component><Engine xsi:type="TBGImportTextFile" FileName="${file}" DelimiterChar="${separator}"/></Component><OutputPorts><Item Guid="${guid}-out" DisplayName="Выходной набор данных"/></OutputPorts></Item>`
   const input = (guid: string) =>
     `<InputPorts><Item Guid="${guid}" DisplayName="Входной источник данных"/></InputPorts>`
   const connection = (from: string, to: string, port = `${from}-out`) =>
@@ -81,6 +84,19 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
   const renamed = (label: string) => Array.from({ length: 320 }, (_, index) =>
     `<Item Guid="renamed-${index}" DisplayName="${label.repeat(112)} ${index}"/>`,
   ).join("")
+  if (scenario === "replaced-import" || scenario === "large-replaced-import" || scenario === "oversize-replaced-import") {
+    const large = scenario === "large-replaced-import"
+    const file = (label: string) => (scenario === "oversize-replaced-import" ? label.repeat(34 * 1024) : label) + ".csv"
+    const original = await reviewPackageFile(
+      imported(";", file("старый"), "old-import", "Прежний импорт CSV") + (large ? renamed("а") : ""),
+      "",
+    )
+    const copy = await reviewPackageFile(
+      imported(",", file("новый"), "new-import", "Новый импорт CSV") + (large ? renamed("б") : ""),
+      "",
+    )
+    return publishPackagePair(original, copy, sessionID, turnID)
+  }
   if (scenario === "large-setting") {
     const original = await reviewPackageFile(renamed("а") + imported(";"), "")
     const copy = await reviewPackageFile(renamed("б") + imported(","), "")

@@ -178,30 +178,32 @@ function settingsSchema(before: Graph, after: Graph, edits: readonly Edit[]): Pa
   }
   let bytes = jsonBytes(schema)
   for (const edit of edits) {
-    if (edit.kind !== "node_configured") continue
-    const previous = before.nodes.get(edit.guid)
-    const next = after.nodes.get(edit.guid)
-    if (!previous || !next) continue
-    const pair = changedSettings(historyNode(previous), historyNode(next, previous))
+    if (edit.kind !== "node_configured" && edit.kind !== "node_added" && edit.kind !== "node_removed") continue
+    const guid = "node" in edit ? edit.node.guid : edit.guid
+    const previous = before.nodes.get(guid)
+    const next = after.nodes.get(guid)
+    const pair = changedSettings(previous && historyNode(previous), next && historyNode(next, previous))
     if (!pair) continue
 
     const [left, right] = pair
-    const addition = jsonBytes(left) + jsonBytes(right) + (beforeNodes.length ? 2 : 0)
+    const leftBytes = left ? jsonBytes(left) + (beforeNodes.length ? 1 : 0) : 0
+    const rightBytes = right ? jsonBytes(right) + (afterNodes.length ? 1 : 0) : 0
+    const addition = leftBytes + rightBytes
     if (bytes + addition > maxSchemaBytes) continue
-    beforeNodes.push(left)
-    afterNodes.push(right)
+    if (left) beforeNodes.push(left)
+    if (right) afterNodes.push(right)
     bytes += addition
   }
-  if (beforeNodes.length) return schema
+  if (beforeNodes.length || afterNodes.length) return schema
 }
 
-function changedSettings(before: HistoryNode, after: HistoryNode) {
-  const filter = after.hidden_filter_changed ||
-    JSON.stringify(before.filter_conditions) !== JSON.stringify(after.filter_conditions)
-  const grouping = JSON.stringify(before.grouping_fields) !== JSON.stringify(after.grouping_fields)
-  const file = after.text_import?.hidden_source_changed ||
-    before.text_import?.file_or_url !== after.text_import?.file_or_url
-  const separator = before.text_import?.column_separator !== after.text_import?.column_separator
+function changedSettings(before: HistoryNode | undefined, after: HistoryNode | undefined) {
+  const filter = after?.hidden_filter_changed ||
+    JSON.stringify(before?.filter_conditions) !== JSON.stringify(after?.filter_conditions)
+  const grouping = JSON.stringify(before?.grouping_fields) !== JSON.stringify(after?.grouping_fields)
+  const file = after?.text_import?.hidden_source_changed ||
+    before?.text_import?.file_or_url !== after?.text_import?.file_or_url
+  const separator = before?.text_import?.column_separator !== after?.text_import?.column_separator
   if (!filter && !grouping && !file && !separator) return
 
   const pick = (node: HistoryNode): HistoryNode => {
@@ -224,7 +226,7 @@ function changedSettings(before: HistoryNode, after: HistoryNode) {
       }),
     }
   }
-  return [pick(before), pick(after)] as const
+  return [before && pick(before), after && pick(after)] as const
 }
 
 function hiddenFilterChanged(before: ReviewNode, after: ReviewNode) {
