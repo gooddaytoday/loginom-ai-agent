@@ -105,15 +105,37 @@ function changeFacts(projection: true | "changed_settings") {
       ports: [],
       text_import: { column_separator },
     })
+
+    const condition = {
+      guid: filter.guid,
+      label: filter.label,
+      ports: [],
+      filter_conditions: [{ field: "Authorization", relation: "frtEqual", join: null, value: "[redacted]" }],
+    }
+
+    const groupInput = {
+      sourceLabel: filter.label,
+      targetLabel: revenue.label,
+      targetPortName: inputName,
+    }
+
     return {
       edits: [
         { kind: "node_configured", guid: importer.guid, label: importer.label },
+        { kind: "node_configured", guid: filter.guid, label: filter.label },
         { kind: "link_removed", link: toFilter, sourceLabel: importer.label, targetLabel: filter.label },
+        { kind: "link_removed", link: oldInput, ...groupInput, sourcePortName: outputName },
+        {
+          kind: "link_added",
+          link: { ...oldInput, output: "filter-else" },
+          ...groupInput,
+          sourcePortName: "Не соответствуют условию",
+        },
       ],
       schemas: {
         scope: projection,
-        before: snapshot([source(";")], []),
-        after: snapshot([source(",")], []),
+        before: snapshot([source(";"), condition], []),
+        after: snapshot([source(","), { ...condition, hidden_filter_changed: true }], []),
       },
     } satisfies Record<string, JsonValue>
   }
@@ -208,17 +230,13 @@ export async function setupPackageChanges(
   }
 
   if (options.schema) Object.assign(changes, { schemaUrl })
-  const metadata = {
-    loginom: {
-      v: 1,
-      operationId: "fixture-package-changes",
-      state: "settled",
-      ...(options.diagram && options.diagram !== "missing-lineage"
-        ? { agentCopy: { originalPath: original, path: copy } }
-        : {}),
-    },
-    loginomPackageChanges: changes,
-  }
+
+  const loginom = { v: 1, operationId: "fixture-package-changes", state: "settled" } satisfies Record<string, JsonValue>
+
+  if (options.diagram && options.diagram !== "missing-lineage")
+    Object.assign(loginom, { agentCopy: { originalPath: original, path: copy } })
+
+  const metadata = { loginom, loginomPackageChanges: changes }
 
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
@@ -255,6 +273,7 @@ export async function setupPackageChanges(
         })
 
       if (method === "save-version") return { output: { path: version, name: "Продажи — v2.lgp", fingerprint } }
+
       if (method === "open") return { output: { path: copy } }
 
       if (method === "replace-original") return { output: { path: original, backupPath: backup } }

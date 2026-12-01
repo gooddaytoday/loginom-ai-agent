@@ -1,3 +1,4 @@
+import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
 import { schemaNodeChanges } from "./compare-schemas"
 import type { SchemaPair } from "./schema-contract"
@@ -45,6 +46,8 @@ const edit = Schema.Union([
     link,
     sourceLabel: node.fields.label,
     targetLabel: node.fields.label,
+    sourcePortName: Schema.optionalKey(Schema.String),
+    targetPortName: Schema.optionalKey(Schema.String),
   }),
 ])
 
@@ -66,6 +69,7 @@ const packagePath = Schema.String.check(
   Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i),
   Schema.makeFilter((path) => !path.split("/").some((part) => part === "." || part === "..")),
 )
+
 const AgentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
 
 const metadata = Schema.Struct({
@@ -105,18 +109,21 @@ export type ChangesWithSchema = PackageChanges & { schemaDiff: SchemaPair }
 
 const decodeMetadata = Schema.decodeUnknownOption(metadata)
 
-export function decodePackageChanges(value: unknown): PackageChanges | undefined {
+export function decodePackageChanges(value?: ToolRendererProps["metadata"]): PackageChanges | undefined {
   const decoded = Option.getOrUndefined(decodeMetadata(value))
+
   if (!decoded) return
 
   const { loginom, loginomPackageChanges: changes } = decoded
   const { schemas } = changes
 
   if (changes.originalPath === changes.copyPath) return
+
   // Confirmed Save receipts can carry partial projections. A full pair also carries capture paths.
   if (!schemas || "scope" in schemas) return changes
 
   const agentCopy = loginom?.agentCopy
+
   if (
     loginom?.v === 1 &&
     Schema.is(AgentCopy)(agentCopy) &&
@@ -132,7 +139,7 @@ export function decodePackageChanges(value: unknown): PackageChanges | undefined
 
 type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "settings" }
 
-type LinkPort = { direction: Direction; peers: Parameters<typeof portFact>[1][number][] }
+type LinkPort = { direction: Direction; name?: string; peers: Parameters<typeof portFact>[1][number][] }
 
 type NodeRow = {
   label: string
@@ -183,13 +190,16 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     ports: Map<string, LinkPort>,
     direction: Direction,
     id: string,
+    name: string | undefined,
     peer: LinkPort["peers"][number],
   ) => {
     const key = JSON.stringify([direction, id])
     const existing = ports.get(key)
 
-    if (existing) existing.peers.push(peer)
-    else ports.set(key, { direction, peers: [peer] })
+    if (existing) {
+      existing.name ||= name
+      existing.peers.push(peer)
+    } else ports.set(key, { direction, name, peers: [peer] })
   }
 
   for (const entry of changes.edits) {
@@ -198,8 +208,18 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const from = row(source, entry.sourceLabel)
     const to = row(target, entry.targetLabel)
     const side = entry.kind === "link_removed" ? "before" : "after"
-    noteLink(from[side], "output", output, { node: target, port: input, label: entry.targetLabel })
-    noteLink(to[side], "input", input, { node: source, port: output, label: entry.sourceLabel })
+    noteLink(from[side], "output", output, entry.sourcePortName, {
+      node: target,
+      port: input,
+      label: entry.targetLabel,
+      portName: entry.targetPortName,
+    })
+    noteLink(to[side], "input", input, entry.targetPortName, {
+      node: source,
+      port: output,
+      label: entry.sourceLabel,
+      portName: entry.sourcePortName,
+    })
 
     for (const endpoint of [from, to]) {
       if (endpoint.kind === "changed" && !endpoint.reasons.some((reason) => reason.kind === "links"))
@@ -226,12 +246,13 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
 
     if (before && compareFacts(before.settings, after.settings).some((fact) => !fact.same)) {
       const current = row(guid, after.label)
+
       if (!current.reasons.some((reason) => reason.kind === "settings")) current.reasons.push({ kind: "settings" })
     }
   }
 
   const editPorts = (ports: Map<string, LinkPort>) =>
-    new Map([...ports].map(([id, port]) => [id, portFact(port.direction, port.peers, t)]))
+    new Map([...ports].map(([id, port]) => [id, portFact(port.direction, port.peers, t, port.name)]))
 
   const coords = ({ x, y }: typeof position.Type) => `${x}, ${y}`
 
@@ -241,6 +262,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const hasSnapshots = (row.kind === "added" || !!before) && (row.kind === "removed" || !!after)
 
     const hasPortSnapshots = hasSnapshots && !settingsOnly
+
     const facts = [
       ...(hasSnapshots ? compareFacts(before?.settings, after?.settings) : []),
       ...compareFacts(

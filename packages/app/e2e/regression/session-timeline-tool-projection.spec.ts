@@ -156,6 +156,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
     width: 390,
     schema: true,
   })
+
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
   await expect(replace).toBeEnabled()
   await card.scrollIntoViewIfNeeded()
@@ -262,10 +263,12 @@ test("shows settings and connections before and after each package change", asyn
 test("shows projected settings alongside recorded connection edits", async ({ page }) => {
   const { card } = await setupPackageChanges(page, { facts: "changed_settings" })
   await card.getByText("Изменённые узлы", { exact: true }).click()
+
   const importer = card
     .getByRole("list", { name: "Изменённые узлы" })
     .getByRole("listitem")
     .filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+
   await importer.getByText("Настройки и связи", { exact: true }).click()
   const settings = importer.getByRole("table", { name: "Настройки и связи" })
   await expect(settings.getByRole("row", { name: /^Разделитель столбцов / }).getByRole("cell")).toHaveText(
@@ -274,6 +277,24 @@ test("shows projected settings alongside recorded connection edits", async ({ pa
   )
   await expect(settings.getByRole("row", { name: /^Выход / }).getByRole("cell")).toHaveText(
     ["→ «Фильтр по дате»", "—"],
+    { useInnerText: true },
+  )
+  const nodes = card.getByRole("list", { name: "Изменённые узлы" })
+  const filter = nodes.getByRole("listitem").filter({ has: page.getByText("Фильтр по дате", { exact: true }) })
+  await filter.getByText("Настройки и связи", { exact: true }).click()
+  const condition = filter.getByRole("row", { name: /^Условие / })
+  await expect(condition.getByRole("cell")).toHaveText(
+    ["Authorization равно [redacted]", "Authorization равно [redacted] · скрытая часть изменена"],
+    { useInnerText: true },
+  )
+  await expect(condition).not.toContainText("не менялось")
+  await filter.getByText("Настройки и связи", { exact: true }).click()
+
+  const group = nodes.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+  await group.getByText("Настройки и связи", { exact: true }).click()
+  const input = group.getByRole("row", { name: /^Вход «Входной источник данных» / })
+  await expect(input.getByRole("cell")).toHaveText(
+    ["← «Фильтр по дате» · «Соответствуют условию»", "← «Фильтр по дате» · «Не соответствуют условию»"],
     { useInnerText: true },
   )
   await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)

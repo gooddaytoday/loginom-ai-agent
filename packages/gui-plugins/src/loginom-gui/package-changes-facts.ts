@@ -16,6 +16,7 @@ const port = Schema.Struct({
 const node = Schema.Struct({
   guid,
   label: Schema.String,
+  hidden_filter_changed: Schema.optionalKey(Schema.Boolean),
   filter_conditions: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -58,6 +59,7 @@ const workflow: Schema.Codec<Workflow> = Schema.Struct({
 })
 
 const capturedSchema = Schema.Struct({ ...SchemaPair.fields.before.fields, packagePath: Schema.NonEmptyString })
+
 const changedNodes = Schema.Struct({ nodes: Schema.Array(node), links: Schema.Array(link) })
 
 export const packageChangeSchemas = Schema.UndefinedOr(
@@ -130,6 +132,7 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
     const conditions = entry.filter_conditions.map(
       ({ field, relation, join, value, lower_bound, upper_bound }, index) => {
         const prefix = index ? t(join === "ctOr" ? "facts.or" : "facts.and") + " " : ""
+
         const operand =
           lower_bound !== undefined || upper_bound !== undefined
             ? t("facts.bounds", { lower: lower_bound ?? "—", upper: upper_bound ?? "—" })
@@ -139,7 +142,12 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
       },
     )
 
-    add("facts.condition", conditions.join(" "), JSON.stringify(entry.filter_conditions))
+    const condition = conditions.join(" ")
+    add(
+      "facts.condition",
+      entry.hidden_filter_changed ? t("facts.hiddenConditionChanged", { condition }) : condition,
+      JSON.stringify(entry.filter_conditions),
+    )
   }
 
   if (entry.grouping_fields) {
@@ -174,7 +182,7 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
   return result
 }
 
-type Peer = { node: string; port: string; label: string }
+type Peer = { node: string; port: string; label: string; portName?: string }
 
 export function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
   const ordered = peers.toSorted((a, b) => a.node.localeCompare(b.node) || a.port.localeCompare(b.port))
@@ -187,7 +195,13 @@ export function portFact(direction: Direction, peers: readonly Peer[], t: Transl
     label,
     value: ordered.length
       ? t(direction === "input" ? "facts.from" : "facts.to", {
-          nodes: ordered.map((peer) => t("facts.quoted", { name: peer.label })).join(", "),
+          nodes: ordered
+            .map((peer) =>
+              peer.portName
+                ? t("facts.connectedPort", { name: peer.label, port: peer.portName })
+                : t("facts.quoted", { name: peer.label }),
+            )
+            .join(", "),
         })
       : t("facts.disconnected"),
     identity: JSON.stringify(ordered.map(({ node, port }) => [node, port])),
