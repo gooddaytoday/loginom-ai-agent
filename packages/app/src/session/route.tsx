@@ -44,13 +44,16 @@ export function TargetSessionRouteContent() {
   const server = useServer()
   const tabs = useTabs()
 
-  const toolRenderers = createToolRenderers(() => {
-    const messages = data.session.message.list(params.id)
-    const reverted = data.session.get(params.id)?.revert?.messageID
-    const index = reverted ? messages.findIndex((message) => message.id === reverted) : -1
+  const toolRenderers = createToolRenderers(
+    () => {
+      const messages = data.session.message.list(params.id)
+      const reverted = data.session.get(params.id)?.revert?.messageID
+      const index = reverted ? messages.findIndex((message) => message.id === reverted) : -1
 
-    return index < 0 ? messages : messages.slice(0, index)
-  })
+      return index < 0 ? messages : messages.slice(0, index)
+    },
+    () => (params.id ? `${server.key}\n${params.id}` : undefined),
+  )
 
   const resolution = createSessionResolution(
     () => params.id,
