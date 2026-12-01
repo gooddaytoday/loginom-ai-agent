@@ -1,10 +1,11 @@
 import { expect, test, type Page } from "@playwright/test"
 import { filename, mockDocumentPackage, output, sessionID } from "../utils/document-package"
+import { expectAppVisible } from "../utils/waits"
 
 async function open(page: Page, mode: Parameters<typeof mockDocumentPackage>[1]) {
   const fixture = await mockDocumentPackage(page, mode)
   await page.goto("/page/loginom-gui/document-package")
-  await expect(page.getByRole("heading", { name: "Документировать пакет" })).toBeVisible()
+  await expectAppVisible(page.getByRole("heading", { name: "Документировать пакет" }))
 
   return fixture
 }
