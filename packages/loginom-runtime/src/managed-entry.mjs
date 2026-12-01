@@ -520,7 +520,7 @@ async function handle(message) {
       const controller = new AbortController()
       state.controller = controller
       try {
-        state.schemaRead = state.bridge.packageGraphSnapshot(controller.signal).catch(() => null)
+        state.schemaRead = state.bridge.schemaSnapshot(controller.signal).catch(() => null)
         const result = await state.schemaRead
         send({ id: message.id, result: controller.signal.aborted ? null : result })
       } finally {
@@ -625,9 +625,10 @@ async function handle(message) {
         signal: controller.signal,
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
-      const before = state.session.metadata.workspacePreparation
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
+      controller.signal.throwIfAborted()
+      const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const result = await withStepProgress({
         name,

@@ -28,8 +28,8 @@ import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
-import { rememberSavedPackage } from "./package-schema"
 import { manualEditNotice } from "./manual-edits"
+import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
 type Lease = ServiceHost.Lease
@@ -385,7 +385,7 @@ export async function dockToolResult(
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
     feed && {
-      toolCallId: feed.toolCallId,
+      toolCallId: prepareOperationId(feed.toolCallId),
       agent: feed.agent,
       host,
       operation:

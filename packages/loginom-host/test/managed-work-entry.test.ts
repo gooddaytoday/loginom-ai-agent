@@ -176,12 +176,12 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
-        packageGraphSnapshot: async signal => {
+        graphSnapshot: async () => work().graph ?? null,
+        schemaSnapshot: async signal => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
           return work().schema;
         },
-        graphSnapshot: async () => work().graph ?? null,
         async packageState(_context, busy) {
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
           return { staleForSeconds: busy ? 2 : null };

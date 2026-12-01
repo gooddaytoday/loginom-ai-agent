@@ -400,14 +400,6 @@ export async function createBridge(config, session, { browserTransport: managedB
           documentId: session.metadata.workspacePreparation?.state?.document_id,
           tabTid: session.metadata.workspacePreparation?.state?.workflow_ref?.tab_tid ?? null });
       } });
-    function snapshotScope(){
-      const prepared=session.metadata.workspacePreparation?.state;
-      if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
-        ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||actionRuntime?.hasActiveWork()
-        ||recovery.unsettled()||clipboardUncertain||heldLeases.size>0)
-        return null;
-      return prepared;
-    }
     async function observeStep(scope,signal,includeNativeLinks=false){
       const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
         sessionId:session.metadata.sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
@@ -1035,8 +1027,10 @@ export async function createBridge(config, session, { browserTransport: managedB
     });
     return { server, catalog,
       async graphSnapshot(signal) {
-        const prepared=snapshotScope();
-        if(!prepared)return null;
+        const prepared=session.metadata.workspacePreparation?.state;
+        if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
+          ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||recovery.unsettled()||clipboardUncertain)
+          return null;
         const state=await observeStep(prepared,signal,true);
         const graph=state?.graph;
         if(state?.status!=='READY'||graph?.complete!==true||graph.interaction_ready!==true||!graph.native_links)
@@ -1049,9 +1043,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           links:graph.native_links,
         });
       },
-      async packageGraphSnapshot(signal) {
-        const prepared=snapshotScope();
-        if(!prepared)return null;
+      async schemaSnapshot(signal) {
+        const prepared=session.metadata.workspacePreparation?.state;
+        if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
+          ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||actionRuntime?.hasActiveWork()
+          ||recovery.unsettled()||clipboardUncertain||heldLeases.size>0)
+          return null;
         const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
           sessionId:session.metadata.sessionId,workflowRef:{...prepared.workflow_ref,document_id:prepared.document_id},
           readGraph,types:NODE_TYPES,snapshotDetails:true});

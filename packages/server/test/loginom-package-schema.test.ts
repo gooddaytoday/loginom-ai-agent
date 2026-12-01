@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { WorkspaceID } from "@opencode/schema/workspace-id"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
@@ -124,6 +125,13 @@ test("loginom.package.schema reads the requested source and confines it to the c
         location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
         model: model.ref,
       })
+      const otherWorkspace = yield* sessions.create({
+        location: Location.Ref.make({
+          directory: AbsolutePath.make(project),
+          workspaceID: WorkspaceID.make("wrk_schema_other"),
+        }),
+        model: model.ref,
+      })
       yield* sessions.prompt({ sessionID: session.id, text: "Schema", files: [{ uri: pathToFileURL(path).href }] })
       yield* sessions.wait(session.id)
       expect((yield* llm.requests()).length).toBeGreaterThan(0)
@@ -145,10 +153,13 @@ test("loginom.package.schema reads the requested source and confines it to the c
           )
           return { status: response.status, body: await response.json() }
         })
-      const call = (directory: string, source?: "window" | "saved") =>
-        rpc(directory, "schema", { sessionID: session.id, source })
+      const call = (directory: string, source?: "window" | "saved", sessionID = session.id) =>
+        rpc(directory, "schema", { sessionID, source })
 
       expect(yield* call(other, "window")).toEqual({ status: 200, body: { output: { snapshot: null } } })
+      expect(yield* call(project, "window", otherWorkspace.id)).toEqual({
+        status: 200, body: { output: { snapshot: null } },
+      })
       expect(requests).toEqual([])
       expect(yield* call(project)).toEqual({ status: 200, body: { output: { snapshot: seen } } })
       expect(requests).toEqual([{ sessionID: session.id }])
