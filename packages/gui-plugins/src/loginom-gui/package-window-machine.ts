@@ -28,7 +28,9 @@ export function updatePackage(state: State, value: Snapshot | undefined, now: nu
 
 export function savedState(snapshot: Snapshot) {
   if (snapshot.modified === true || !snapshot.path) return "package.unsaved"
+
   if (snapshot.modified === false) return "package.saved"
+
   return "package.unknown"
 }
 
