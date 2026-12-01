@@ -158,11 +158,11 @@ test("the settings RPC reports an unavailable service without a transport error"
 })
 
 test.skipIf(process.platform !== "linux")(
-  "Linux settings distinguish a missing password store from a failed save",
+  "Linux settings distinguish an unavailable password store, and Retry reads the profile again",
   async () => {
     const settings = connectionSettings(async (method) => {
       const failure = "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE"
-      if (method !== "connection.status") throw Error(failure)
+      if (method === "connection.settings.save") throw Error(failure)
       return {
         revision: 0,
         generation: 0,
@@ -171,12 +171,16 @@ test.skipIf(process.platform !== "linux")(
         folder: "/analyst",
         hasPassword: false,
         state: "recoverable-error",
-        failure,
+        failure: method === "connection.read" ? "LOGINOM_CREDENTIAL_KEY_MISSING" : failure,
       }
     })
     const expected = { ok: false, issue: "secretServiceUnavailable" } as const
     expect(await settings.status()).toEqual(expected)
     expect(await settings.save({ revision: 0, validationId: "checked" })).toEqual(expected)
+    const retried = await settings.status({ retryProfile: true })
+    expect(await ConnectionSettingsRpc.methods.status.output["~standard"].validate(retried)).toMatchObject({
+      value: { ok: true, value: { secretServiceKeyMissing: true, failed: true, hasPassword: false } },
+    })
   },
 )
 
