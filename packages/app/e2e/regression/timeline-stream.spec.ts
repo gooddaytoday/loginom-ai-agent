@@ -3473,7 +3473,9 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     messages: [
       userMessage(),
       assistantMessage([
-        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, { metadata: { loginom } }),
+        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, {
+          metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(loginom) },
+        }),
       ]),
     ],
   })
