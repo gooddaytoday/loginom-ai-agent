@@ -16,7 +16,8 @@ export async function linuxSecretService(root: string, create: boolean) {
     if (key.length !== 32 || key.toString("base64") !== existing) throw unavailable()
     return { profile, key }
   }
-  if (!create) throw unavailable()
+  await secretTool(["search", ...attributes])
+  if (!create) throw Error("LOGINOM_CREDENTIAL_KEY_MISSING")
   const key = randomBytes(32)
   try {
     await secretTool(["store", "--collection=default", "--label=Loginom AI Agent Desktop", ...attributes], key)
@@ -30,8 +31,8 @@ export async function linuxSecretService(root: string, create: boolean) {
 function secretTool(args: string[], key?: Buffer) {
   return new Promise<string | undefined>((resolve, reject) => {
     const child = execFile("secret-tool", args, { timeout: 15000, maxBuffer: 1024 }, (error, stdout, stderr) => {
-      if (!error) return resolve(stdout)
-      if (!key && error.code === 1 && !stderr && !stdout) return resolve(undefined)
+      if (!error && (args[0] !== "search" || (!stdout && !stderr))) return resolve(stdout)
+      if (args[0] === "lookup" && error?.code === 1 && !stderr && !stdout) return resolve(undefined)
       reject(unavailable())
     })
     child.stdin?.on("error", () => reject(unavailable()))

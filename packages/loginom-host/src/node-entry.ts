@@ -9,13 +9,12 @@ import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
 import { PackageSchemaSession } from "./package-schema"
-import { ReadFolder } from "./package-folder"
+import { ReadFolder, StoredPackage } from "./package-folder"
 import { ReadReferences } from "./package-references-contract"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
-
 import { PackageRecheck } from "./package-access"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
@@ -191,13 +190,42 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result })
       return
     }
-    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.references") {
+    if (message.method === "package.inventory") {
+      if (!Array.isArray(input) || !input.every((sessionID): sessionID is string => typeof sessionID === "string"))
+        throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageInventory(input) })
+      return
+    }
+    if (message.method === "package.quit.prepare" || message.method === "package.quit.release") {
+      const attempt = Schema.decodeUnknownSync(Schema.String.check(Schema.isUUID()))(input)
+      const result = message.method === "package.quit.prepare"
+        ? await state.host.preparePackageQuit(attempt)
+        : await state.host.releasePackageQuit(attempt)
+      reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "package.action") {
+      if (!input || typeof input !== "object" || !("sessionID" in input) || typeof input.sessionID !== "string"
+        || !("path" in input) || (input.path !== null && typeof input.path !== "string")
+        || !("decision" in input) || (input.decision !== "save" && input.decision !== "discard" && input.decision !== "clean")
+        || !("close" in input) || typeof input.close !== "boolean"
+        || ("targetId" in input && input.targetId !== undefined && typeof input.targetId !== "string")) throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageAction({
+        sessionID: input.sessionID, decision: input.decision, path: input.path, close: input.close,
+        targetId: "targetId" in input && typeof input.targetId === "string" ? input.targetId : undefined,
+      }) })
+      return
+    }
+    if (message.method === "packages.list" || message.method === "packages.upload" ||
+        message.method === "packages.schema" || message.method === "packages.references") {
       const host = state.host
       const run = message.method === "packages.list"
         ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
-        : message.method === "packages.upload"
-          ? Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
-          : Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
+        : message.method === "packages.schema"
+          ? Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => host.storedPackageSchema(input, signal))
+          : message.method === "packages.upload"
+            ? Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+            : Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)
@@ -256,7 +284,8 @@ async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHo
 }
 
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {
-  if (method === "connection.status" || method === "connection.read") return host.api.status()
+  if (method === "connection.status") return host.api.status()
+  if (method === "connection.read") return host.api.read()
   if (method === "connection.acknowledge-pending-notice") {
     const notice = Schema.decodeUnknownOption(Loginom.AcknowledgePendingNotice)(input)
     if (Option.isNone(notice)) throw Error("LOGINOM_INPUT_INVALID")

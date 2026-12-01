@@ -120,6 +120,14 @@ export const Permissions = Event.durable({
 })
 export type Permissions = typeof Permissions.Type
 
+/** A user-facing receipt for a permission reply, without prompt or tool context. */
+export const PermissionReplied = Event.durable({
+  type: "session.permission.replied",
+  ...options,
+  schema: { ...Base, requestID: Permission.ID, description: Schema.String },
+})
+export type PermissionReplied = typeof PermissionReplied.Type
+
 export const Viewed = Event.durable({
   type: "session.viewed",
   ...options,
@@ -231,14 +239,14 @@ export type InboxEnqueued = typeof InboxEnqueued.Type
 export const InboxCancelled = Event.durable({
   type: "session.inbox.cancelled",
   ...options,
-  schema: InboxRef,
+  schema: { ...InboxRef, reason: Schema.String.pipe(optional) },
 })
 export type InboxCancelled = typeof InboxCancelled.Type
 
 export const InboxEdited = Event.durable({
   type: "session.inbox.edited",
   ...options,
-  schema: { ...InboxRef, payload: SessionInbox.UserPayload },
+  schema: { ...InboxRef, payload: SessionInbox.UserPayload, delivery: SessionInbox.Delivery.pipe(optional) },
 })
 export type InboxEdited = typeof InboxEdited.Type
 
@@ -678,6 +686,7 @@ export const Definitions = Event.inventory(
   Renamed,
   MetadataUpdated,
   Permissions,
+  PermissionReplied,
   Viewed,
   Archived,
   Unarchived,

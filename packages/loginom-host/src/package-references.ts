@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
-import { join, posix } from "node:path"
+import { posix } from "node:path"
 import { Schema } from "effect"
 import { packageCopyJournal, replacementCard, replacementFingerprint } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { extractPackageReferences } from "./package-docs/extract"
@@ -32,13 +32,13 @@ const CopyState = Schema.Struct({
 })
 
 export async function readReferenceTarget(
-  root: string,
+  runtimeStateDir: string,
   { sessionID, sourcePath }: Pick<ReadReferences, "sessionID" | "sourcePath">,
   connection: Parameters<typeof packageCopyJournal>[1],
   signal?: AbortSignal,
 ) {
   const chat = createHash("sha256").update(sessionID).digest("hex")
-  const file = packageCopyJournal(join(root, "runtime"), connection, chat)
+  const file = packageCopyJournal(runtimeStateDir, connection, chat)
   const content = await readFile(file, { encoding: "utf8", signal }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
     throw error

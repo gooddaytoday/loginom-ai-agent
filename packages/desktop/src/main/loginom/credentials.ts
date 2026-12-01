@@ -23,6 +23,7 @@ export const layer = Layer.effectDiscard(
 
     if (outcome.state === "failed" && outcome.step === "erase")
       return yield* Effect.logWarning("Loginom password of 0.4 not erased after the move to the service", outcome)
+
     if (outcome.state === "failed")
       return yield* Effect.logWarning("Loginom connection of 0.4 not moved to the service", outcome)
     yield* Effect.logInfo("Loginom connection of 0.4 for the service", outcome)

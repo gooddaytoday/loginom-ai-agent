@@ -67,6 +67,7 @@ const codes = new Set([
   "LOGINOM_PENDING_RESUME_FAILED",
   "LOGINOM_PENDING_NOT_APPLIED",
   "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE",
+  "LOGINOM_CREDENTIAL_KEY_MISSING",
   "LOGINOM_CREDENTIAL_FORMAT_INVALID",
   "LOGINOM_HOST_CLOSED",
   "LOGINOM_HOST_NOT_READY",
@@ -80,6 +81,7 @@ const codes = new Set([
   "LOGINOM_FILE_NOT_REGULAR",
   "LOGINOM_FILE_ACCESS_DENIED",
   "LOGINOM_FILE_CHANGED",
+  "LOGINOM_UPLOAD_GRANT_NOT_FOUND",
   "LOGINOM_UPLOAD_CANCELLED",
   "LOGINOM_UPLOAD_UNCERTAIN",
 ])
@@ -109,6 +111,7 @@ const reasons: Record<string, string> = {
   LOGINOM_FILE_NOT_REGULAR: "Нужен обычный файл, а не каталог или специальный файл.",
   LOGINOM_FILE_ACCESS_DENIED: "Доступ к файлу запрещён. Не повторяйте чтение обходным путём.",
   LOGINOM_FILE_CHANGED: "Файл изменился. Заново выберите и подтвердите актуальный файл.",
+  LOGINOM_UPLOAD_GRANT_NOT_FOUND: "Вызовите dock_action_describe и скопируйте из одной записи input_artifacts точные значения artifact_id и upload.grant_id. Передайте их как artifact_id и upload_grant_id.",
   LOGINOM_UPLOAD_CANCELLED: "Загрузка отменена.",
   LOGINOM_UPLOAD_UNCERTAIN: "Остановка или уборка загрузки не подтверждена. Не отправляйте файл повторно.",
 }

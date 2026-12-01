@@ -26,6 +26,7 @@ export type Launch = {
   packageScan?: boolean
   packageQuery?: string
   packageUpload?: UploadInput
+  packagePath?: string
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -187,10 +188,10 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
     input.packageScan === true
       ? !("packageScan" in ready) || ready.packageScan !== true
       : input.packageFolder !== undefined
-      ? !((input.packageUpload ? "uploaded" : "listings") in ready)
-      : input.validation
-        ? !("checked" in ready) || ready.checked !== true
-        : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
+        ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
+        : input.validation
+          ? !("checked" in ready) || ready.checked !== true
+          : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
   ) {
     const cleanupConfirmed = await runtime.close().then(
       () => true,

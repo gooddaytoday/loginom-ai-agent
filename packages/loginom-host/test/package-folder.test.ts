@@ -11,7 +11,7 @@ import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
 for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
   failure === "none"
-    ? "package reads and uploads share one worker slot, leaving the conversation running"
+    ? "package listing, upload and schema share one worker slot, leaving the conversation running"
     : failure === "scan-logout"
       ? "unconfirmed logout after a cancelled scan blocks another login and fails Host shutdown"
       : failure === "scan"
@@ -42,17 +42,18 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
     await mkdir(join(resources, "bin"))
     await symlink(node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
     await Bun.write(join(resources, "resource-manifest.json"), "{}")
+    const savedFixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
     await Bun.write(
       join(resources, "runtime/src/managed-entry.mjs"),
       `
-      import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+      import { mkdirSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
       import { join } from "node:path";
       const failure = ${JSON.stringify(failure)};
       let started, folder, label, startMessage;
       process.on("message", message => {
         const reply = result => process.send({ id: message.id, result });
         if (message.operation === "start") {
-          const { stateDir, generation, chat, packageFolder, packageScan, packageUpload, headless } = message.input;
+          const { stateDir, generation, chat, packageFolder, packageScan, packageUpload, packagePath, headless } = message.input;
           const profile = join(stateDir, "generations", String(generation), "chats", chat);
           mkdirSync(profile, { recursive: true });
           writeFileSync(join(profile, "browser-profile"), "fixture");
@@ -60,7 +61,7 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
           if ((packageFolder || packageScan) && headless !== true) throw Error("picker opened a browser window");
           if (!packageFolder && !packageScan) return reply({ ...started, ready: true, chat });
           folder = packageScan ? "scan" : packageFolder;
-          label = packageUpload ? "upload " + packageUpload.name : folder;
+          label = packageUpload ? "upload " + packageUpload.name : (packagePath ?? folder);
           appendFileSync(join(stateDir, "reads"), "start " + label + "\\n");
           appendFileSync(join(stateDir, "startup-phases.jsonl"),
             JSON.stringify({ phase: "fixture.read", folder, chat }) + "\\n");
@@ -68,11 +69,15 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
           if (packageUpload) {
             const { name, content } = packageUpload;
             if (name === "Pending.lgp") { startMessage = message; return }
+            if (name === "Uncertain.lgp")
+              return process.send({ id: message.id, error: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" });
             return reply({ ...started, uploaded: {
               kind: "package", name, path: folder + "/" + name,
               sizeBytes: Buffer.from(content, "base64").length, modifiedAt: "2026-02-03T14:30:00.000Z"
             } });
           }
+          if (packagePath === "/common/Archive.lgp")
+            return reply({ ...started, packageBytes: readFileSync(${JSON.stringify(savedFixture)}, "base64") });
           if (folder === "/user" && failure !== "ready") { startMessage = message; return }
           return reply({ ...started, listings: [{ folder, entries: [], slow: false }], skippedFolders: [], truncated: false });
         }
@@ -184,9 +189,15 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
         const input = { generation: 1, name: "Copy.lgp", content: "ZGVtbw==" }
         const read = host.readPackageFolders({ folder: "/common/before", generation: 1 })
         const saved = host.uploadPackage(input)
+        const schema = host.storedPackageSchema({ path: "/common/Archive.lgp", generation: 1 })
         expect(await read).toMatchObject({ listings: [{ folder: "/common/before" }] })
         expect(await saved).toEqual({
           kind: "package", name: "Copy.lgp", path: "/user/Copy.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z",
+        })
+        expect(await schema).toMatchObject({
+          source: "saved",
+          scope: "package",
+          workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
         })
         const stop = new AbortController()
         const copying = host.uploadPackage({ ...input, name: "Pending.lgp" }, stop.signal).catch((error: unknown) => error)
@@ -197,12 +208,15 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
         expect(await host.readPackageFolders({ folder: "/common/after", generation: 1 }))
           .toMatchObject({ listings: [{ folder: "/common/after" }] })
         expect(await copying).toMatchObject({ message: "picker closed" })
-        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-8)).toEqual([
+        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-10)).toEqual([
           "start /common/before", "close /common/before",
           "start upload Copy.lgp", "close upload Copy.lgp",
+          "start /common/Archive.lgp", "close /common/Archive.lgp",
           "start upload Pending.lgp", "close upload Pending.lgp",
           "start /common/after", "close /common/after",
         ])
+        await expect(host.uploadPackage({ ...input, name: "Uncertain.lgp" }))
+          .rejects.toThrow("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
         expect(await readdir(chats)).toEqual([])
         expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
       }

@@ -132,7 +132,8 @@ export async function launchNodeHost(
   const client = transport(port)
   let guardedLoginUsed = false
   function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
-    if (method === "packages.list" || method === "packages.references" || method === "packages.upload" || method === "connection.settings.check") guardedLoginUsed = true
+    if (method === "packages.list" || method === "packages.references" || method === "packages.upload" ||
+        method === "packages.schema" || method === "connection.settings.check") guardedLoginUsed = true
     return client.request(method, input, timeout, undefined, undefined, signal)
   }
   function waitForExit(timeout: number) {

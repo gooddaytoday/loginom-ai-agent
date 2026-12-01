@@ -52,6 +52,8 @@ export type Info = {
   readonly url: string
   /** Operating system process identifier. */
   readonly pid: number
+  /** OS creation identity of the registered process when available. */
+  readonly processStart?: string
   /** Private service password, when authentication is enabled. */
   readonly password?: string
 }

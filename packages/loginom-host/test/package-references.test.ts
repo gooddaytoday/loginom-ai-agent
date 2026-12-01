@@ -240,7 +240,7 @@ test("reads the selected replacement source only from the bound account and sess
   const file = join(root, "runtime", "package-copies", scope, chat, "package-copy.json")
   const signal = new AbortController().signal
   const select = (sourcePath: string, account = connection, session = sessionID) =>
-    readReferenceTarget(root, { sessionID: session, sourcePath }, account, signal)
+    readReferenceTarget(join(root, "runtime"), { sessionID: session, sourcePath }, account, signal)
   await mkdir(dirname(file), { recursive: true })
   const version = "/analyst/Version2.lgp"
   const versionHash = "a".repeat(64)

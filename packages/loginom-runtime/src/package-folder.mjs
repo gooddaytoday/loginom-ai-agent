@@ -1,4 +1,4 @@
-import { packageFolderPath, packageStoragePath } from "./package-folder-path.mjs"
+import { maxPackageBytes, packageFolderPath, packageStoragePath } from "./package-folder-path.mjs"
 
 const unavailable = "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE"
 const denied = "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED"
@@ -165,7 +165,7 @@ async function readPackageFolder(page, input, signal, scanPath) {
 }
 
 async function readPackageFile(page, { path, origin, username }, signal) {
-  const bytes = await bounded(() => page.evaluate(async ({ path, origin, username }) => {
+  const bytes = await bounded(() => page.evaluate(async ({ path, origin, username, limit }) => {
     const current = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection
     const connection = current()
     const session = connection?.Session
@@ -177,7 +177,7 @@ async function readPackageFile(page, { path, origin, username }, signal) {
     if (!info) return null
     let size
     try { size = await info.Size } finally { await ReleaseObject(info, true) }
-    if (!ownsSession() || !Number.isSafeInteger(size) || size <= 0 || size > 16 * 1024 * 1024) return null
+    if (!ownsSession() || !Number.isSafeInteger(size) || size <= 0 || size > limit) return null
     const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead)
     try {
       const buffer = new Uint8Array(size)
@@ -188,7 +188,7 @@ async function readPackageFile(page, { path, origin, username }, signal) {
         binary += String.fromCharCode(...buffer.subarray(offset, offset + 8192))
       return btoa(binary)
     } finally { await ReleaseObject(stream, true) }
-  }, { path, origin, username }), 15_000, signal)
+  }, { path, origin, username, limit: maxPackageBytes }), 15_000, signal)
   if (!bytes) throw Error(unavailable)
   return bytes
 }
@@ -207,6 +207,13 @@ export function packageScanStorage(page, { origin, username, signal }) {
 
 const maxSearchFolders = 40
 const maxSearchMs = 60_000
+
+export async function readStoredPackage(page, { path, origin, username, signal, deadline }) {
+  const timeout = Math.min(60_000, deadline - Date.now())
+  if (!isPackageFolder(path) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
+  const { readSavedBytes } = await import("./saved-copy-readback.mjs")
+  return bounded(() => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes }), timeout, signal)
+}
 
 export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
   const timeout = Math.min(60_000, deadline - Date.now() - 6_000)
@@ -229,7 +236,7 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
     if (!ownsSession() || cancelled) return null
     const path = `/user/${name}`
     const staged = `/user/.loginom-agent-${temporary}.part`
-    let moved = false
+    let cleanupStaged = true
     let createAnswered = false
     const creating = Promise.resolve().then(() => storage.CreateFile(staged)).then(async stream => {
       if (cancelled && stream && ownsSession()) await ReleaseObject(stream, true)
@@ -249,29 +256,15 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
         await ReleaseObject(stream, true)
       }
       if (!ownsSession() || cancelled) return null
-      if (await storage.MoveFile(staged, path, false) !== true) {
-        const existing = await storage.GetFileInfo(path)
-        if (!existing) return null
-        await ReleaseObject(existing, true)
-        return "name_taken"
-      }
-      moved = true
-      const info = await storage.GetFileInfo(path)
-      if (!info) return "uncertain"
-      try {
-        const sizeBytes = await info.Size
-        const time = await info.Time
-        const modifiedAt = time instanceof Date ? time.toISOString() : time
-        return sizeBytes === bytes.length && typeof modifiedAt === "string" && ownsSession()
-          ? { kind: "package", name, path, modifiedAt, sizeBytes }
-          : "uncertain"
-      } finally {
-        await ReleaseObject(info, true)
-      }
+      cleanupStaged = false
+      const result = await Promise.race([finishMove(), stopped])
+      if (cancelled) return "uncertain"
+      cleanupStaged = result === null || result === "name_taken"
+      return result
     } catch {
-      return moved ? "uncertain" : null
+      return cleanupStaged ? null : "uncertain"
     } finally {
-      if (!moved) {
+      if (cleanupStaged) {
         try {
           if (!createAnswered) {
             let deadline
@@ -295,6 +288,49 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
         }
       }
     }
+
+    async function readSize(file) {
+      const info = await storage.GetFileInfo(file)
+      if (!info) return null
+      try {
+        const size = await info.Size
+        if (!Number.isSafeInteger(size) || size < 0) throw Error("Invalid file size")
+        return size
+      } finally {
+        await ReleaseObject(info, true)
+      }
+    }
+
+    async function finishMove() {
+      let moved
+      try {
+        moved = await storage.MoveFile(staged, path, false)
+      } catch {
+        // A missing reply can follow an applied move.
+      }
+      if (cancelled || !ownsSession()) return "uncertain"
+      if (moved !== true) {
+        const storedSize = await readSize(path)
+        if (cancelled || !ownsSession()) return "uncertain"
+        const stagedSize = await readSize(staged)
+        if (!ownsSession() || stagedSize !== bytes.length) return "uncertain"
+        // A same-size destination after a lost reply may contain this upload.
+        if (moved !== false && storedSize === bytes.length) return "uncertain"
+        return storedSize === null ? null : "name_taken"
+      }
+      const info = await storage.GetFileInfo(path)
+      if (!info) return "uncertain"
+      try {
+        const sizeBytes = await info.Size
+        const time = await info.Time
+        const modifiedAt = time instanceof Date ? time.toISOString() : time
+        return sizeBytes === bytes.length && typeof modifiedAt === "string" && ownsSession()
+          ? { kind: "package", name, path, modifiedAt, sizeBytes }
+          : "uncertain"
+      } finally {
+        await ReleaseObject(info, true)
+      }
+    }
   }, { origin, username, name: upload.name, content: upload.content, temporary })
     .catch(() => "cleanup_failed")
     .finally(() => { settled = true })
@@ -302,17 +338,17 @@ export async function uploadPackage(page, { origin, username, signal, upload, te
   try {
     saved = await bounded(() => pending, timeout, signal)
   } catch (error) {
-    const cleaned = settled
-      ? await pending !== "cleanup_failed"
+    saved = settled
+      ? await pending
       : await bounded(async () => {
         await page.evaluate(token => {
           const current = globalThis.loginomPackageUpload
           if (current?.token === token) current.cancel()
         }, temporary)
-        return await pending !== "cleanup_failed"
-      }, 6_000).catch(() => false)
-    if (!cleaned) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
-    throw error
+        return pending
+      }, 6_000).catch(() => "cleanup_failed")
+    // A confirmed move can arrive while cancellation is in flight.
+    if (!saved || saved === "name_taken") throw error
   }
   if (saved === "cleanup_failed") throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
   if (saved === "uncertain") throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
