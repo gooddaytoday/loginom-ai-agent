@@ -13,12 +13,14 @@ const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
 for (const direction of ["ltr", "rtl"] as const) {
   test(`session header groups controls and exposes session details in ${direction}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
-    await mockStressTimeline(page)
-    await seed(page, {
-      tabs: [fixture.sourceID, fixture.targetID],
-      settings: { general: { showStatus: true } },
+    await openSession(page, {
+      name: fixture.project.name,
+      directory: fixture.directory,
+      project: fixture.project,
+      sessions: fixture.sessions,
+      sessionID: fixture.targetID,
+      seed: { tabs: [fixture.sourceID, fixture.targetID], settings: { general: { showStatus: true } } },
     })
-    await page.goto(sessionHref(fixture.targetID))
     const header = page.locator("[data-session-title]")
     const project = header.locator('[data-slot="session-location-trigger"]')
     const review = page.getByRole("button", { name: "Toggle review", exact: true })
@@ -33,8 +35,9 @@ for (const direction of ["ltr", "rtl"] as const) {
     const titleBounds = await header.getByRole("heading").boundingBox()
     expect(titleBounds).not.toBeNull()
 
-    // Every control in the header highlights the same 28px band on hover.
+    // The standard controls in the header highlight the same 28px band on hover.
     const usage = header.getByRole("button", { name: "Toggle session context", exact: true })
+    await expect(usage).toBeVisible()
 
     const heights = await Promise.all(
       [project, header.getByRole("heading"), options, usage, details, review].map(
@@ -235,17 +238,23 @@ test.describe("location", () => {
     const usage = header.getByRole("button", { name: "Toggle session context", exact: true })
     const usageMenu = header.getByRole("button", { name: "View context usage", exact: true })
     await expect(header.getByRole("button", { name: "More options", exact: true })).toBeVisible()
+    await expect(header.getByRole("group", { name: "Timeline detail", exact: true })).toBeVisible()
     await expect(project).toHaveText("Location")
     await expect(worktreeName).toHaveText("quiet-falcon")
+
+    // Allow room for the Loginom timeline detail switch while testing the collapse order.
+    const worktreeHiddenWidth = 780
+    const projectHiddenWidth = 710
+    const titleTruncatedWidth = 575
 
     // Keep the viewport fixed: a pane can narrow a session independently of the window.
     for (const state of [
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
-      { width: 680, project: true, worktree: false, usage: true, truncated: false },
-      { width: 600, project: false, worktree: false, usage: true, truncated: false },
-      { width: 550, project: false, worktree: false, usage: false, truncated: false },
-      { width: 490, project: false, worktree: false, usage: false, truncated: true },
-      { width: 680, project: true, worktree: false, usage: true, truncated: false },
+      { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
+      { width: projectHiddenWidth, project: false, worktree: false, usage: true, truncated: false },
+      { width: 650, project: false, worktree: false, usage: false, truncated: false },
+      { width: titleTruncatedWidth, project: false, worktree: false, usage: false, truncated: true },
+      { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
     ]) {
       await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), state.width)
@@ -294,7 +303,7 @@ test.describe("location", () => {
 
     // Find takes room from the title, so the usage details give way, and come back once Find closes.
     const search = header.locator('[data-component="timeline-search-bar"] input')
-    await row.evaluate((element) => (element.style.inlineSize = "680px"))
+    await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), worktreeHiddenWidth)
     await expect(usage).toBeVisible()
     await page.keyboard.press("ControlOrMeta+f")
     await expect(search).toBeFocused()
@@ -314,7 +323,7 @@ test.describe("location", () => {
     await expect(worktreeName).toBeVisible()
 
     // A title change must refit even when the session container itself never resizes.
-    await row.evaluate((element) => (element.style.inlineSize = "600px"))
+    await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), projectHiddenWidth)
     await expect(project).toBeHidden()
     await header.getByRole("heading").click()
     await header.getByRole("textbox").fill("Short title")
@@ -334,7 +343,7 @@ test.describe("location", () => {
     await expect(page.locator('[data-slot="session-location-card"]')).toBeHidden()
 
     // The compact usage opens its details in a menu, which also opens the context panel.
-    await row.evaluate((element) => (element.style.inlineSize = "490px"))
+    await row.evaluate((element, width) => (element.style.inlineSize = `${width}px`), titleTruncatedWidth)
     await usageMenu.click()
     const details = page.getByRole("menu", { name: "View context usage", exact: true })
     await expect(details).toContainText("Tokens0")
