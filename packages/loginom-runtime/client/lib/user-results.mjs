@@ -5,6 +5,7 @@ import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 import {createRedactor} from './redact.mjs';
 import {confirmedTablePort,deliveredOutputRows,redactOutputRows} from './node-output-view.mjs';
 import {nativeFeedError} from './node-failure.mjs';
+import {findSaveOutcome} from './package-persistence.mjs';
 import {LOGINOM_METADATA_FIELD_MAX_BYTES, LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
@@ -175,9 +176,9 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   // force another observation, or tempt clients to reuse stale references.
   const copy = structuredClone(result);
   delete copy.trace;
-  // Save inspection wraps the original receipt, including its journal diagnostics.
-  const saved = copy.action_key === 'operation.inspect' ? copy.output?.outcome : copy;
-  if (['package.save_as', 'package.save_checkpoint'].includes(saved?.action_key)) {
+  // Inspect and recover can wrap the original Save with its journal evidence.
+  const saved = findSaveOutcome(copy);
+  if (saved) {
     delete saved.trace;
     delete saved.output?.expected_graph;
     delete saved.output?.actual_graph;

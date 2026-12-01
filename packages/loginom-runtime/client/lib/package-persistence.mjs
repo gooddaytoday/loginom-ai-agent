@@ -1,3 +1,10 @@
+export function findSaveOutcome(result) {
+ const key=result?.action_key;
+ const outcome=key==='operation.inspect'?result.output?.outcome
+  :key==='operation.recover'?result.output?.original_outcome:result;
+ return ['package.save_as','package.save_checkpoint'].includes(outcome?.action_key)?outcome:undefined;
+}
+
 // Read-only follow-up to a confirmed save. Never alters the save receipt or
 // discards changes; a reopened package can already be dirty in Loginom.
 export function makeSavedPackageStateCode(options) {
