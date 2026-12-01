@@ -13,6 +13,7 @@ import { DebugArchive } from "./debug-archive"
 // archive then no longer knows to mask. Desktop's debug archive omits every log begun before they were erased and still
 // masks the secrets the service keeps. Secret Service is a stand-in `secret-tool`; the values are fictional.
 const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+
 const roots: string[] = []
 
 afterEach(async () => {
@@ -21,6 +22,7 @@ afterEach(async () => {
 
     if (value !== undefined) process.env[key] = value
   }
+
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })))
 })
 
@@ -38,6 +40,7 @@ test.skipIf(process.platform !== "linux")(
 
     // A service profile of an earlier Desktop: plaintext generations, the first with the previous password.
     const legacy = connectionStore(path.join(loginom, "connection"), cliCredentials("linux"))
+
     for (const [generation, password] of [
       [1, "fixture-desktop-previous"],
       [2, "fixture-desktop-current"],
@@ -45,6 +48,7 @@ test.skipIf(process.platform !== "linux")(
       await legacy.stage({ generation, revision: generation, url: "https://app.loginom.ai", username: "u", apiKey: "", password })
       await legacy.activate(generation)
     }
+
     put(path.join(logs, "run-1", "main.log"), "signed in with fixture-desktop-previous, then fixture-desktop-current\n")
 
     // The service's Host starts: it seals the records and erases the previous password.
@@ -66,6 +70,7 @@ test.skipIf(process.platform !== "linux")(
 
     const files = await unpack(zip)
     const bytes = Buffer.concat([...files].flatMap(([name, value]) => [Buffer.from(name), Buffer.from(value)]))
+
     for (const value of ["fixture-desktop-previous", "fixture-desktop-current"]) expect(bytes.includes(value)).toBe(false)
     expect(manifest).toMatchObject({ knownSecrets: "ok" })
     expect(manifest.files).toContainEqual(
@@ -84,7 +89,9 @@ async function unpack(zip: Uint8Array) {
   const reader = new ZipReader(new Uint8ArrayReader(zip))
   const entries = await reader.getEntries()
   const files = new Map<string, Uint8Array>()
+
   for (const entry of entries) if (!entry.directory) files.set(entry.filename, await entry.getData!(new Uint8ArrayWriter()))
   await reader.close()
+
   return files
 }
