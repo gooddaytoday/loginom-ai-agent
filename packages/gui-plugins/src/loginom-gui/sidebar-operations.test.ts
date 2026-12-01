@@ -228,6 +228,57 @@ test("keeps all conversations and files if a grandchild belongs to another proje
   expect(await readFile(path.join(directory, "report.csv"), "utf8")).toBe("keep")
 })
 
+test.each([
+  { grandchildProject: "other", files: false },
+  { grandchildProject: "other", files: true },
+  { grandchildProject: "loose", files: true },
+])("deleting a conversation with a grandchild in $grandchildProject (delete files: $files)", async (scenario) => {
+  let directory = ""
+  const deletes: string[] = []
+  const records = [
+    { id: "parent", projectID: "loose" },
+    { id: "child", projectID: "loose", parentID: "parent" },
+    { id: "grandchild", projectID: scenario.grandchildProject, parentID: "child", time: { archived: 1 } },
+  ]
+  const { operations, source, deleted } = await fixture(async (url, init) => {
+    const request = new URL(String(url))
+    const id = request.pathname.split("/").at(-1)
+    if (init?.method === "DELETE") {
+      deletes.push(request.pathname)
+      return new Response(null, { status: 204 })
+    }
+    if (id === "active") return Response.json({ data: {} })
+    const sessionInfo = (row: (typeof records)[number]) => ({ time: {}, location: { directory }, ...row })
+    if (id === "session") {
+      const parent = request.searchParams.get("parentID")
+      const archived = request.searchParams.get("archived")
+      const result = records.filter(
+        (row) => row.parentID === parent && (archived === null || (archived === "true") === !!row.time?.archived),
+      )
+      return Response.json({ data: result.map(sessionInfo), cursor: {} })
+    }
+    const record = records.find((row) => row.id === id)
+    if (record) return Response.json({ data: sessionInfo(record) })
+    throw new Error(`Unexpected request: ${request.pathname}`)
+  })
+  directory = source
+  const file = path.join(source, "report.csv")
+  await writeFile(file, "keep")
+
+  const deleting = operations.execute({ type: "deleteConversation", id: "parent", files: scenario.files })
+  if (scenario.grandchildProject !== "loose") {
+    await expect(deleting).rejects.toMatchObject({ issue: "actionCrossProject" })
+    expect(deletes).toEqual([])
+    expect(deleted).toEqual([])
+    expect(await readFile(file, "utf8")).toBe("keep")
+  } else {
+    await deleting
+    expect(deletes).toEqual(["/api/session/parent"])
+    expect(deleted).toEqual(["parent"])
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" })
+  }
+})
+
 test("keeps staged files when a second panel deletes the destination before or after the move reply", async () => {
   const submitted = Promise.withResolvers<void>()
   const accepted = Promise.withResolvers<void>()
@@ -295,7 +346,7 @@ test("keeps staged files when a second panel deletes the destination before or a
   expect(await folders.projectMovePending(destination)).toBeNull()
 })
 
-test("refuses deletion after a lost reply even with a new main-process folder service", async () => {
+test("refuses deletion and retry after a lost reply even with a new main-process folder service", async () => {
   let source = ""
   const {
     operations,
@@ -317,6 +368,7 @@ test("refuses deletion after a lost reply even with a new main-process folder se
   await expect(restarted.execute({ type: "deleteProject", id: "reports" })).rejects.toMatchObject({
     issue: "actionProjectMovePending",
   })
+  await expect(restarted.execute(target)).rejects.toMatchObject({ issue: "actionProjectMovePending" })
   expect(await readFile(path.join(project.directory, "Отчёт", "data.csv"), "utf8")).toBe("keep")
 })
 

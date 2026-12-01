@@ -67,6 +67,8 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
   }
 
   async function removeSession(item: SessionInfo) {
+    await validateCascade([item], item.projectID)
+
     try {
       await session.remove({ sessionID: item.id })
     } catch (cause) {
@@ -140,8 +142,7 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       })
 
       if (!current || current.projectID !== id) continue
-      await validateCascade([current], id)
-      await removeSession(item)
+      await removeSession(current)
     }
 
     const remaining = await session.list({ project: id, limit: 1 })
