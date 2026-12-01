@@ -515,6 +515,29 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: (props) => <LoginomRepeatDock {...props} />,
   })
 
+  const Network = lazy(() => import("./network"))
+
+  ctx.add(SettingsPage, {
+    id: "network",
+    group: "work",
+    order: 60,
+    icon: "globe",
+    get title() {
+      return ctx.t("network.title")
+    },
+    get entries() {
+      return [
+        { id: "network-proxy", title: ctx.t("network.proxy") },
+        { id: "network-port", title: ctx.t("network.port") },
+      ]
+    },
+    render: () => (
+      <Suspense>
+        <Network />
+      </Suspense>
+    ),
+  })
+
   if (!ctx.desktop) return
 
   registerSystemProxy(ctx)
