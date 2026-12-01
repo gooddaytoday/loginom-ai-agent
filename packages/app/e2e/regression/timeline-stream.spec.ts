@@ -3472,6 +3472,10 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
       ]),
     ],
   })
+
+  const summary = page.getByRole("button", { name: /^Работал .* сохранил «ABC-анализ\.lgp» в \/user$/ })
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
+  await summary.click()
   await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
 })
 
