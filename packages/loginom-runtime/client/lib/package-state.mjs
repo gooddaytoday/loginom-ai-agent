@@ -1,6 +1,10 @@
 // Runs in the Loginom page. A verified preparation receipt identifies the
 // conversation's package even when another package is active.
 export async function readPackageState({ origin, build, documentId, operationId, account, sessionId, observedAt }) {
+  const packagePath = node => {
+    const path = node?.PackageFileName;
+    return typeof path === 'string' && path ? '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') : null;
+  };
   const snapshot = () => {
     const app = globalThis.bg?.app;
     const form = app?.Application?.FInstance?.FMainForm;
@@ -34,11 +38,8 @@ export async function readPackageState({ origin, build, documentId, operationId,
         && (entry.stepSession?.nativeSession ?? entry.openServerSession) === connection.Session
         && JSON.parse(entry.request).session === sessionId)
       .map(entry => entry.workflowId))];
-    const path = typeof node?.PackageFileName === 'string' && node.PackageFileName
-      ? '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '')
-      : null;
     return { preparation, receipt, boundNode, bindings, previous, inventory, node, connection,
-      session: connection.Session, proxy: node?.Package, path, workflowIds };
+      session: connection.Session, proxy: node?.Package, path: packagePath(node), workflowIds };
   };
 
   const remember = state => ({ proxy: state.proxy, inventory: state.inventory, path: state.path, observedAt });
@@ -78,7 +79,18 @@ export async function readPackageState({ origin, build, documentId, operationId,
   const after = snapshot();
   if (!after || ['preparation', 'receipt', 'boundNode', 'connection', 'session', 'previous'].some(key => before[key] !== after[key])
     || before.workflowIds.join() !== after.workflowIds.join()) return null;
-  if (!after.node) return closed(after, remember(before));
+  if (!after.node) {
+    const previous = remember(before);
+    // Save As can rename the retained native node and close it during the
+    // dirty check. Only the same native package can attest its new filename.
+    try {
+      const path = packagePath(before.node);
+      if (path === before.path) return closed(after, previous);
+      if (before.proxy && before.node.Package === before.proxy && /^\/[^\r\n]+\.lgp$/i.test(path ?? ''))
+        return closed(after, { ...previous, path });
+    } catch { /* The detached native node may no longer be readable. */ }
+    return closed(after, { ...previous, unresolved: true });
+  }
 
   // The dirty reply describes the pre-await native package. Keep the fresh
   // path even when a rename or reopen makes that reply unusable.

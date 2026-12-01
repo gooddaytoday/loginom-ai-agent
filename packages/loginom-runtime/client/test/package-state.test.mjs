@@ -346,7 +346,8 @@ test('busy polling keeps the aged state but cannot copy a path that may have cha
   assert.equal(closed.copy.lastSave, true);
 });
 
-for (const transition of ['close', 'rename', 'reopen', 'unverified replacement', 'close during read of the new path'])
+for (const transition of ['close', 'rename', 'reopen', 'unverified replacement', 'close during read of the new path',
+  'close after renaming during the read', 'close after renaming without native proof'])
 test('copy after a package transition during native state read: '+transition, async () => {
   const { snapshot, data, owned, packages, metadata } = fixture();
   metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
@@ -362,6 +363,10 @@ test('copy after a package transition during native state read: '+transition, as
     packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: owned.Package };
   const reading = snapshot(undefined, false, options);
   await entered.promise;
+  if (transition.startsWith('close after renaming')) {
+    owned.PackageFileName = 'user/Sales-v2.lgp';
+    if (transition.endsWith('without native proof')) owned.Package = undefined;
+  }
   if (transition.startsWith('close')) packages.shift();
   else if (transition === 'rename') owned.PackageFileName = 'user/Sales-v2.lgp';
   else packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: transition === 'reopen' ? owned.Package : {} };
@@ -371,7 +376,7 @@ test('copy after a package transition during native state read: '+transition, as
   if (!transition.startsWith('close')) packages.shift();
 
   const closed = await snapshot(undefined, false, options);
-  if (transition === 'unverified replacement') {
+  if (transition === 'unverified replacement' || transition.endsWith('without native proof')) {
     assert.equal(changed.copy, undefined);
     assert.equal(closed.open, null);
     assert.equal(closed.copy, undefined);

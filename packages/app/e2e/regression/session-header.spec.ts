@@ -891,6 +891,41 @@ test.describe("revert", () => {
 })
 
 for (const width of [1280, 390]) {
+  test(`Loginom copies the confirmed path from the working package row at ${width}px`, async ({ page, context }, testInfo) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const loginom = await openLoginomWindowFixture(page, 1, { canCopy: true })
+    const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
+    const copy = row.getByRole("button", { name: "Скопировать путь", exact: true })
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+    const newPath = "/demo/Продажи — версия 2.lgp"
+
+    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(copy).toBeVisible()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await copy.click()
+    await expect.poll(clipboard).toBe("/demo/Продажи.lgp")
+
+    loginom.save(newPath)
+    await copy.click()
+    await expect.poll(clipboard).toBe(newPath)
+    await expect(row.getByText(newPath, { exact: true })).toBeVisible()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`working-package-copy-${width}.png`), animations: "disabled" })
+
+    await loginom.closePackage()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await page.evaluate(() => navigator.clipboard.writeText(""))
+    await copy.click()
+    await expect.poll(clipboard).toBe(newPath)
+
+    loginom.setUnavailable(true)
+    await copy.click()
+    await expect(page.getByText("Путь пакета недоступен", { exact: true })).toBeVisible()
+    expect(await clipboard()).toBe(newPath)
+    await expect(copy).toHaveCount(0)
+  })
+
   test(`Loginom package state and window menu at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await page.clock.install()

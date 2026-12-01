@@ -23,9 +23,10 @@ const otherWindow = {
 export async function openLoginomWindowFixture(
   page: Page,
   messageCount = 1,
-  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number } = {},
+  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number; canCopy?: boolean } = {},
 ) {
   let open = true
+  let packagePath = path
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
@@ -99,7 +100,15 @@ export async function openLoginomWindowFixture(
               },
             }
           : {
-              output: { open, path: open ? path : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
+              output: {
+                open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null,
+                ...(options.canCopy && !busy && (open || lastSave) ? { copy: {
+                  document_id: "package-doc",
+                  workflow_id: "package-workflow",
+                  path: packagePath,
+                  lastSave: modified !== false,
+                } } : {}),
+              },
             }
       }
       if (rpcID === "loginom.work" && method === "busy")
@@ -143,10 +152,11 @@ export async function openLoginomWindowFixture(
     peerSnapshotRequests,
     accessRequests,
     showRequest: () => page.getByLabel("Loginom actions").textContent(),
-    save() {
+    save(nextPath = packagePath) {
+      packagePath = nextPath
       modified = false
       modifiedDetectedAt = null
-      lastSave = { path, confirmedAt: T0 + 60_000 }
+      lastSave = { path: packagePath, confirmedAt: T0 + 60_000 }
     },
     setBusy() {
       busy = true

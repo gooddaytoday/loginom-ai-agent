@@ -10,6 +10,7 @@ import { getFilename } from "@opencode/util/path"
 import { Effect, Schema } from "effect"
 import { batch, createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
+import { copyText, reportUnavailableCopy, samePackage } from "./copy"
 import type definition from "./index"
 import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
 import { BusySnapshot, WindowList, Windows, Work, type ListedWindow } from "./package-window-rpc"
@@ -151,6 +152,13 @@ function observe(session: MountedSession) {
     visit: session.visit,
     state,
     busy,
+    async readCopy(signal: AbortSignal) {
+      if (!session.location || !session.server.connected) return
+
+      const options = request(signal)
+      const snapshot = await readSnapshot(session.id, options)
+      if (!options.signal.aborted && snapshot?.staleForSeconds === null) return snapshot.copy
+    },
     readOnly() {
       const current = access.latest
       if (access.loading || access.error || !current || current.packagePath !== freshPath()) return false
@@ -245,6 +253,30 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
         const value = status()
         if (value?.type === "stale") return value
       }
+      const [copying, setCopying] = createSignal(false)
+      const confirmedCopy = () => {
+        const value = status()
+        if (value?.type === "fresh" && !current()?.busy()) return value.snapshot.copy
+      }
+      const path = () => confirmedCopy()?.path ?? (snapshot() ? snapshot()?.path : window()?.package?.path)
+
+      async function copyPath() {
+        const observer = current()
+        const shown = confirmedCopy()
+        if (!observer || !shown || copying()) return
+
+        setCopying(true)
+        try {
+          const fresh = await observer.readCopy(ctx.signal)
+          if (current() !== observer || observer.signal.aborted || ctx.signal.aborted) return
+
+          if (fresh && !observer.busy() && samePackage(fresh, shown)) await copyText(ctx, fresh.path)
+          else reportUnavailableCopy(ctx, fresh)
+        } finally {
+          setCopying(false)
+        }
+      }
+
       const name = () => {
         const value = snapshot()
         const entry = window()?.package
@@ -257,15 +289,25 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
       }
 
       return (
-        <Show when={status() && (snapshot()?.open !== false || window() || saved() || current()?.busy())}>
+        <Show when={status() && (snapshot()?.open !== false || window() || saved() || confirmedCopy() || current()?.busy())}>
           <div
             role="status"
             aria-label={ctx.t("package.working")}
             class="mx-3 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-v2-border-border-base px-2 py-1.5 text-xs text-v2-text-text-base md:mx-6"
           >
             <Show when={name()}>{(label) => <strong class="min-w-0 break-words">{label()}</strong>}</Show>
-            <Show when={snapshot() ? snapshot()?.path : window()?.package?.path}>
-              {(path) => <span class="min-w-0 max-w-full break-all text-v2-text-text-muted">{path()}</span>}
+            <Show when={path()}>
+              {(value) => <span class="min-w-0 max-w-full break-all text-v2-text-text-muted">{value()}</span>}
+            </Show>
+            <Show when={confirmedCopy()}>
+              {(value) => (
+                <>
+                  <Show when={value().lastSave}><span>{ctx.t("copy.lastSave")}</span></Show>
+                  <Button type="button" size="small" variant="ghost" disabled={copying()} onClick={() => void copyPath()}>
+                    {ctx.t("copy.path")}
+                  </Button>
+                </>
+              )}
             </Show>
             <Show when={window()}>{(item) => <span>{ctx.t(`windows.${item().state}`)}</span>}</Show>
             <Show when={snapshot()?.open === false || (window()?.package === null && !snapshot()?.open)}>
