@@ -18,6 +18,7 @@ import {
 } from "../utils/app"
 import { openFileLauncher, reviewTabs } from "../utils/side-panel"
 import { mockServers } from "../utils/mock-server"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
@@ -1918,6 +1919,7 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
   })
   const state = { text: "Original fixture answer" }
   await mockStressTimeline(page, {
+    onRpc: idleLoginomHeaderRpc,
     sessionStatus: { [fixture.childID]: { type: "running" } },
     pageMessages: (id) => ({
       items: [
@@ -2692,7 +2694,7 @@ test("deleting from the inbox closes its dialog at once and a slow delete leaves
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText("Kept inbox session")
 
-  await page.getByRole("button", { name: "Search sessions", exact: true }).click()
+  await page.getByRole("button", { name: "Search", exact: true }).click()
   const search = page.getByRole("dialog")
   await expect(search.getByRole("combobox")).toBeFocused()
 
@@ -2785,7 +2787,7 @@ test("sessions opened from Home and Search get a temporary Current session row w
   await expectPath(page, sessionHref("ses_current_recent"))
   await expect(rows).toHaveCount(10)
   await expect(rows.filter({ hasText: "Recent inbox session" })).toHaveAttribute("data-state", "active")
-  await page.getByRole("button", { name: "Search sessions", exact: true }).click()
+  await page.getByRole("button", { name: "Search", exact: true }).click()
 
   const dialog = page.getByRole("dialog")
 

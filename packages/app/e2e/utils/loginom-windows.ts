@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test"
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { Predicate } from "effect"
 import { pageMessagesFrom, seed, SERVER, sessionHref, T0 } from "./app"
+import type { MockServerConfig } from "./mock-server"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
 const path = "/demo/Продажи.lgp"
@@ -18,6 +19,23 @@ const otherWindow = {
   sessionID: fixture.sourceID,
   package: null,
   state: "minimized",
+}
+
+export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ rpcID, method }) => {
+  if (rpcID === "loginom.package-state" && method === "snapshot")
+    return {
+      output: {
+        open: false,
+        path: null,
+        modified: null,
+        modifiedDetectedAt: null,
+        lastSave: null,
+        staleForSeconds: null,
+      },
+    }
+
+  if (rpcID === "loginom.work" && method === "busy") return { output: { busy: null } }
+  if (rpcID === "loginom.windows" && method === "list") return { output: [] }
 }
 
 export async function openLoginomWindowFixture(
