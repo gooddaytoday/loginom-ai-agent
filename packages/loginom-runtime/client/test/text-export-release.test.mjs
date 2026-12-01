@@ -200,7 +200,7 @@ async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=
   read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
  const job=await runtime.waitNodeApply('apply-export',{timeoutMs:1000});
  assert.equal(job.outcome.output.pending_phase,phase,JSON.stringify(job));
- return {runtime,calls,events,state};
+ return {runtime,calls,events,state,graph};
 }
 
 for(const lostOpening of ['completed','wizard','running','foreign'])test('public export recovery after a lost input-port reply: '+lostOpening,async()=>{
@@ -281,6 +281,22 @@ for(const browserRecovery of [false,true])test('public export review retries the
  if(browserRecovery)await f.runtime.stopBrowserRecovery({operationId:'apply-export',uncertain:false});
  const restored=browserRecovery?await recoverClosedExport(f):await abandonExport(f,'release-third');
  assert.equal(restored.status,browserRecovery?'continuable':'SUCCEEDED',JSON.stringify(restored));
+ assert.equal(f.runtime.hasUnsettledWork(),false);
+ assert.deepEqual(f.calls,['open_input_port','click']);
+});
+
+test('public export review still requires the original input proof when checking an edited draft',async()=>{
+ const f=await stoppedRuntime('input_mapping',{lostOpening:'wizard'});
+ f.state.portChanged=true;
+ assert.equal((await abandonExport(f,'release-first')).error?.code,'NODE_RELEASE_REFUSED');
+ assert.equal(f.state.open,false,'the original wizard was closed');
+ f.runtime.markEditedDraft('apply-export');
+ const check=()=>f.runtime.settleEditedDraft('apply-export',f.graph,new AbortController().signal,async()=>true).catch(()=>false);
+ assert.equal(await check(),false);
+ assert.equal(f.runtime.hasUnsettledWork(),true);
+ assert.throws(()=>f.runtime.assertPreparationAllowed());
+ f.state.portChanged=false;
+ assert.equal(await check(),true);
  assert.equal(f.runtime.hasUnsettledWork(),false);
  assert.deepEqual(f.calls,['open_input_port','click']);
 });

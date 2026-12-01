@@ -3251,9 +3251,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     try{
       const browser=await readReceipt(operation);
       if(browser?.state!=='completed'||browser.receipt.cleanup_complete!==true||!await verifyWindow()||signal.aborted)return false;
+      const releasePending=operation.inputOpeningRelease||isRecoverableInputOpening(operation)
+        ?operation.nodeApplyDrivers?.recoveryReleasePending
+        :()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}});
+      if(!releasePending)return false;
       const result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,editedDraft:true,
         failure:{code:'RETAINED_DRAFT_CHANGED',message:'The original step stopped and the edited Loginom window was resolved by the user.'},
-        drivers:{releasePending:()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}})}});
+        drivers:{releasePending}});
       operation.outcome=nodeApplyOutcome(operation,result);
       operation.cleanupConfirmed=true;
       settlePending(operation);
