@@ -235,6 +235,8 @@ export default {
   modelServerRemoveRetry: "Try again",
   modelServerDenied: "Your organization does not allow connecting a custom server.",
   saveFailed: "The service did not confirm the save. Reload it to check what was saved.",
+  secretServiceUnavailable:
+    "Secure password storage is unavailable. Install secret-tool (Ubuntu/Debian: sudo apt install libsecret-tools; Fedora: sudo dnf install libsecret), unlock your session’s keyring, then restart Loginom AI Agent.",
   permissionsTitle: "Permissions",
   permissionsDescription:
     "Choose what the agent can do on its own, what it must ask about, and what it can never do. Your own actions use your Loginom account permissions.",

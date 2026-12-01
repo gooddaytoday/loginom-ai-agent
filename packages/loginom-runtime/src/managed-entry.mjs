@@ -341,6 +341,7 @@ async function handle(message) {
           root: state.uploadDirectory,
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
         },
+        browserSecrets: knownSecrets,
         protectOperation: state.protectedOperation.begin,
         presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
@@ -570,6 +571,7 @@ async function handle(message) {
         result: {
           activeWork: state.bridge.hasActiveWork(),
           unsettledWork: state.bridge.hasUnsettledWork(),
+          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
           busy: state.protectedOperation.snapshot() ?? null,
         },
@@ -693,6 +695,7 @@ async function handle(message) {
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           ...(state.packageCopyReview && result.isError !== true ? { packageCopyReview: state.packageCopyReview } : {}),
           recoveryPending,
+          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
           ...(graphBefore ? { graphBefore } : {}),
           ...(graphAfter ? { graphAfter } : {}),

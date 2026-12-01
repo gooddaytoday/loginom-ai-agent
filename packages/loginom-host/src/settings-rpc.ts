@@ -50,6 +50,7 @@ export const Issue = Schema.Literals([
   "changed",
   "expired",
   "saveFailed",
+  "secretServiceUnavailable",
   "acknowledgeFailed",
 ])
 export type Issue = typeof Issue.Type
