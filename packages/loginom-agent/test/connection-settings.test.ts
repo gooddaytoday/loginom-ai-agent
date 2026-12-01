@@ -23,9 +23,9 @@ test.each([false, true])("the settings RPC answers while the Host handshake is p
       state: "ready",
     }),
   }
-  await ServiceHost.start({ data, connect: () => handshake.promise, publicStandDisabled })
+  await ServiceHost.start({ data, connect: () => handshake.promise })
   try {
-    const settings = connectionSettings()
+    const settings = connectionSettings(undefined, { publicStandDisabled })
     const status = await Promise.race([settings.status(), Bun.sleep(300).then(() => "waiting for handshake")])
     expect(status).toEqual({ ok: true, state: "starting" })
 

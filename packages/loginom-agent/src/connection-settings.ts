@@ -27,7 +27,10 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
   ["LOGINOM_PENDING_CLEAR_FAILED", "pendingCleanupFailed"],
 ])
 
-export function connectionSettings(request: Request = ServiceHost.connectionSettings.request) {
+export function connectionSettings(
+  request: Request = ServiceHost.connectionSettings.request,
+  { publicStandDisabled = false } = {},
+) {
   const readStatus = (reply: unknown): Status => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
     if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)
@@ -42,7 +45,7 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
-      ...(ServiceHost.connectionSettings.publicStandDisabled() ? { publicStandDisabled: true } : {}),
+      ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),

@@ -1294,7 +1294,84 @@ test("a settings page survives refresh", async ({ page }) => {
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
+test("permissions stay editable while the terminal policy waits for a cold plugin", async ({ page }) => {
+  const permissions: PermissionRule[] = [{ action: "shell", resource: "*", effect: "ask" }]
+  let active = false
+
+  const { push } = await mockWorkspace(page, {
+    name: "Cold permissions",
+    directory,
+    configEntries: [
+      { type: "document", path: "/profile/loginom-ai-agent.jsonc", profile: true, info: { permissions } },
+    ],
+    onConfigUpdate(patch) {
+      permissions.push(...(patch.permissions ?? []))
+    },
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID === "loginom.permission" && method === "terminalPolicy")
+        return active ? { output: { disabled: false } } : { unavailable: "rpc" }
+    },
+  })
+
+  const cold = page.waitForResponse(
+    (response) => response.url().includes("/api/rpc/loginom.permission/terminalPolicy") && response.status() === 400,
+  )
+
+  await page.goto("/settings?tab=permissions")
+  await cold
+
+  const settings = page.getByTestId("settings-screen")
+  const write = settings.getByRole("combobox", { name: "Create and change project files" })
+  const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
+  await expect(write).toBeEnabled()
+  await expect(terminal).toBeDisabled()
+  await expect(terminal).not.toBeChecked()
+  await expect(terminal).toHaveAccessibleDescription("Terminal availability has not been confirmed.")
+  await write.selectOption("deny")
+  await expect(write).toBeEnabled()
+  await expect(write).toHaveValue("deny")
+
+  active = true
+  await push([
+    { id: "evt_permissions_plugin_active", created: 1, type: "plugin.updated", location: { directory }, data: {} },
+  ])
+  await expect(terminal).toBeEnabled()
+  await expect(terminal).toBeChecked()
+  await expect(write).toHaveValue("deny")
+})
+
 for (const width of [1280, 390]) {
+  test(`permissions disable the terminal in a closed network (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await mockWorkspace(page, {
+      name: "Closed network",
+      directory,
+      configEntries: [
+        {
+          type: "document",
+          path: "/profile/loginom-ai-agent.jsonc",
+          profile: true,
+          info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] },
+        },
+      ],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.permission" && method === "terminalPolicy") return { output: { disabled: true } }
+      },
+    })
+    await page.goto("/settings?tab=permissions")
+
+    const settings = page.getByTestId("settings-screen")
+    await expect(settings.getByRole("combobox", { name: "Create and change project files" })).toBeEnabled()
+    const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
+    await expect(terminal).toBeDisabled()
+    await expect(terminal).not.toBeChecked()
+    await expect(terminal).toHaveAccessibleDescription("The terminal is disabled in a closed network.")
+
+    const reason = settings.getByText("The terminal is disabled in a closed network.", { exact: true })
+    await reason.scrollIntoViewIfNeeded()
+    await expect(reason).toBeInViewport()
+  })
+
   test(`permissions show the persisted result when other profile rules win (${width}px)`, async ({ page }) => {
     const exception: PermissionRule = { action: "edit", resource: "docs/*", effect: "allow" }
     const fallback: PermissionRule = { action: "*", resource: "*", effect: "ask" }
@@ -1319,6 +1396,9 @@ for (const width of [1280, 390]) {
       name: "Permissions demo",
       directory,
       configEntries,
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.permission" && method === "terminalPolicy") return { output: { disabled: false } }
+      },
       onConfigUpdate(patch) {
         const edit = patch.permissions?.find((rule) => rule.action === "edit" && rule.resource === "*")
 
@@ -1348,9 +1428,9 @@ for (const width of [1280, 390]) {
     await expect(settings.getByRole("combobox", { name: "Read project files", exact: true })).toHaveAccessibleDescription(
       "You changed this · default: “Allowed”",
     )
-    await expect(
-      settings.getByRole("switch", { name: "Allow the agent to use the terminal", exact: true }),
-    ).toHaveAccessibleDescription("You changed this · default: “Off”")
+    const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal", exact: true })
+    await expect(terminal).toBeEnabled()
+    await expect(terminal).toHaveAccessibleDescription("You changed this · default: “Off”")
     await expect(settings.getByText("In this workspace: Denied", { exact: true })).toBeVisible()
     await write.selectOption("deny")
     await expect(overridden).toBeVisible()

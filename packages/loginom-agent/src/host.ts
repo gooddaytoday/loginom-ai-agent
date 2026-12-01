@@ -20,6 +20,7 @@ import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-hos
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
 
@@ -32,7 +33,7 @@ export type Connection = {
 
 type Started = {
   readonly directory: string
-  readonly publicStandDisabled: boolean
+  readonly network?: NetworkMode.Mode
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
@@ -69,7 +70,7 @@ const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExce
 export async function start(input: {
   data: string
   resources?: string
-  publicStandDisabled?: boolean
+  network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -94,7 +95,7 @@ export async function start(input: {
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
     directory,
-    publicStandDisabled: input.publicStandDisabled ?? false,
+    network: input.network,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
@@ -127,6 +128,11 @@ export async function start(input: {
   )
   state.current = current
   return { recovered, close }
+}
+
+export async function networkMode(config: string) {
+  const current = state.current
+  return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
 
 /** Read the conversation's existing runtime without taking a run lease. */
@@ -202,7 +208,6 @@ export async function checkStepState(input: typeof StepCheckRequest.Type): Promi
 
 export const connectionSettings = {
   request,
-  publicStandDisabled: () => state.current?.publicStandDisabled ?? false,
   startup() {
     const current = state.current
     if (!current?.closing) return current?.startup

@@ -41,6 +41,48 @@ describe("network mode in the global config", () => {
 })
 
 describe("product defaults of the server", () => {
+  test("all working directories use the server's startup terminal policy until restart", async () => {
+    const root = await temporary("cli-terminal-mode-")
+    const first = path.join(root, "first")
+    const second = path.join(root, "second")
+    await Promise.all([fs.mkdir(first), fs.mkdir(second)])
+
+    const config = path.join(root, "config", "loginom-ai-agent.json")
+    const write = (network: NetworkMode.Mode) =>
+      Bun.write(config, JSON.stringify({ network, permissions: [{ action: "shell", resource: "*", effect: "ask" }] }))
+
+    const policy = async (call: Call, directory: string) => {
+      await active(call, directory)
+      const location = `location[directory]=${encodeURIComponent(directory)}`
+      const session = (await call("POST", "/api/session", { location: { directory } })).data.id
+      const permission = await call("POST", `/api/session/${session}/permission?${location}`, {
+        action: "shell",
+        resources: ["echo test"],
+        source: { type: "tool", messageID: "msg_probe", id: "call_probe" },
+      })
+      const status = await call("POST", `/api/rpc/loginom.permission/terminalPolicy?${location}`, { input: {} })
+      return { disabled: status.output.disabled, effect: permission.data.effect }
+    }
+
+    await write("device")
+    const closed = await serve(root, async (call) => {
+      expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
+      await write("online")
+      expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
+      expect(await policy(call, second)).toEqual({ disabled: true, effect: "deny" })
+    })
+    expect(closed.requests).toEqual([])
+
+    await serve(
+      root,
+      async (call) => {
+        expect(await policy(call, first)).toEqual({ disabled: false, effect: "ask" })
+        expect(await policy(call, second)).toEqual({ disabled: false, effect: "ask" })
+      },
+      { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" },
+    )
+  }, 60_000)
+
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {
     const root = await temporary("cli-network-device-")
     const project = path.join(root, "project")
