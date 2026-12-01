@@ -131,13 +131,74 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
   })
 }
 
-test("a failed Loginom download never starts the agent and discards the unused run", async ({ page }) => {
+test("a rejected Loginom download explains how to retry once the unused run is removed", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
   const fixture = await open(page, "loginom")
   await loginomAccess(page)
   await page.getByRole("button", { name: "Разрешить и запустить" }).click()
   await fixture.downloading
-  fixture.failDownload()
-  await expect(page.getByRole("heading", { name: "Не удалось", exact: true })).toBeVisible()
+  fixture.failDownload("denied")
+  await expect(page.getByRole("heading", { name: "Не удалось скачать пакет" })).toBeVisible()
+  await expect(page.getByText("Агент не запущен. Проверьте подключение к Loginom и доступ к пакету перед повтором.")).toBeVisible()
+  await fixture.removed
+  expect(await fixture.copyFinished).toMatchObject({ input: { keep: false } })
+  expect(fixture.requests).toEqual(["download"])
+
+  const again = page.getByRole("button", { name: "Запустить ещё раз" })
+  await expect(again).toBeEnabled()
+  await page.screenshot({ path: info.outputPath("loginom-download-failed-390.png") })
+  await again.click()
+  await expect(page.getByText(`«${loginomFilename}» · Loginom · /user`)).toBeVisible()
+  await expect(page.getByRole("checkbox", { name: "Word" })).toBeChecked()
+  expect(fixture.requests).toEqual(["download"])
+})
+
+test("an interrupted Loginom download can finish cleanup after reconnecting", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fixture = await open(page, "loginom")
+  await loginomAccess(page)
+  await page.getByRole("button", { name: "Разрешить и запустить" }).click()
+  await fixture.downloading
+  fixture.setCleanupOffline("both")
+  fixture.failDownload("offline")
+
+  await expect(page.getByRole("heading", { name: "Очистка не подтверждена" })).toBeVisible()
+  await expect(page.getByText("Агент не запущен.", { exact: false })).toBeVisible()
+  await expect(page.getByText("Запуск мог продолжиться", { exact: false })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Запустить ещё раз" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Открыть полный разговор" })).toHaveCount(0)
+  const retry = page.getByRole("button", { name: "Повторить очистку" })
+  await expect(retry).toBeEnabled()
+  expect(fixture.discards).toHaveLength(1)
+  expect(fixture.deletes).toEqual([`/api/session/${sessionID}`])
+  expect(fixture.requests).toEqual(["download"])
+  await page.screenshot({ path: info.outputPath("loginom-offline-390.png") })
+
+  fixture.setCleanupOffline("session")
+  await retry.click()
+  await expect.poll(() => fixture.deletes.length).toBe(2)
+  await expect(retry).toBeEnabled()
+  expect(fixture.discards).toEqual([fixture.discards[0], fixture.discards[0]])
+
+  fixture.setCleanupOffline()
+  fixture.setSessionAbsent()
+  await retry.click()
+  await expect(page.getByRole("heading", { name: "Не удалось скачать пакет" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Запустить ещё раз" })).toBeEnabled()
+  expect(fixture.discards).toEqual([fixture.discards[0], fixture.discards[0]])
+  expect(fixture.deletes).toEqual(Array(3).fill(`/api/session/${sessionID}`))
+  expect(fixture.requests).toEqual(["download"])
+})
+
+test("stopping while Loginom is downloading keeps the unused run discarded", async ({ page }) => {
+  const fixture = await open(page, "loginom")
+  await loginomAccess(page)
+  await page.getByRole("button", { name: "Разрешить и запустить" }).click()
+  await fixture.downloading
+  await page.getByRole("button", { name: "Остановить", exact: true }).click()
+  fixture.failDownload("offline")
+
+  await expect(page.getByRole("heading", { name: "Запуск остановлен" })).toBeVisible()
   await fixture.removed
   expect(await fixture.copyFinished).toMatchObject({ input: { keep: false } })
   expect(fixture.requests).toEqual(["download"])

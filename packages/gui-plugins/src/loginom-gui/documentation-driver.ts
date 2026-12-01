@@ -1,8 +1,9 @@
+import { isSessionNotFoundError } from "@opencode/client/promise"
 import { documentationPermissions, Runner, waitForRunner } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import type { ServerRef } from "@opencode/plugin/gui"
 import { uuid } from "@opencode/util/uuid"
 import { documentationPrompt, historyResult, type Outcome, type Run } from "./documentation-run"
-import { type State, transition } from "./documentation-machine"
+import { type DownloadCleanup, type State, transition } from "./documentation-machine"
 
 const requestTimeout = 15_000
 
@@ -30,6 +31,36 @@ export function documentationDriver(state: () => State, write: (updater: (state:
     return current.kind === "preparing" && current.attempt === attempt && current.intent === "start"
   }
 
+  const cleanupRequest = () => ({ signal: AbortSignal.timeout(requestTimeout) })
+
+  function finishCopy(target: ServerRef, runID: string, keep: boolean) {
+    return target.client.rpc(Runner).finishDocumentation({ runID, keep }, cleanupRequest())
+  }
+
+  function discardCopy(target: ServerRef, runID: string) {
+    return finishCopy(target, runID, false).then(() => true, () => false)
+  }
+
+  function removeUnusedSession(target: ServerRef, sessionID?: string) {
+    if (!sessionID) return Promise.resolve(true)
+
+    return target.client.session.remove({ sessionID }, cleanupRequest()).then(
+      () => true,
+      (error) => isSessionNotFoundError(error) && error.sessionID === sessionID,
+    )
+  }
+
+  async function cleanupDownload(target: ServerRef, attempt: string, pending: DownloadCleanup) {
+    const copyPending = pending.copyPending && !(await discardCopy(target, attempt))
+    const removed = await removeUnusedSession(target, pending.sessionID)
+
+    dispatch({
+      type: "cleaned",
+      attempt,
+      pending: { server: pending.server, copyPending, sessionID: removed ? undefined : pending.sessionID },
+    })
+  }
+
   async function start(
     target: ServerRef,
     model: { id: string; providerID: string },
@@ -45,9 +76,6 @@ export function documentationDriver(state: () => State, write: (updater: (state:
     const source = form.source
     const client = target.client
     const runner = client.rpc(Runner)
-    const cleanup = () => ({ signal: AbortSignal.timeout(requestTimeout) })
-    const finishCopy = (keep: boolean) => runner.finishDocumentation({ runID: attempt, keep }, cleanup())
-    const discardCopy = () => finishCopy(false).then(() => true, () => false)
     const readiness = request(5_000)
 
     const ready = await waitForRunner(() => runner.ready({}, readiness), readiness.signal).then(
@@ -70,7 +98,7 @@ export function documentationDriver(state: () => State, write: (updater: (state:
       .catch(() => undefined)
 
     if (!prepared) {
-      const removed = await discardCopy()
+      const removed = await discardCopy(target, attempt)
       finish(attempt, removed ? (preparing(attempt) ? "failed" : "stopped") : "unknown")
 
       return
@@ -125,8 +153,16 @@ export function documentationDriver(state: () => State, write: (updater: (state:
         })
     })()
 
+    if (run && !downloaded) {
+      const pending = { server: target.id, copyPending: true, sessionID: run.sessionID }
+      dispatch({ type: "cleanup", attempt, pending })
+      await cleanupDownload(target, attempt, pending)
+
+      return
+    }
+
     const admission =
-      run && downloaded && preparing(attempt)
+      run && preparing(attempt)
         ? await runner
             .start(
               {
@@ -145,14 +181,9 @@ export function documentationDriver(state: () => State, write: (updater: (state:
         : "denied"
 
     if (admission === "denied") {
-      const copyRemoved = await discardCopy()
+      const copyRemoved = await discardCopy(target, attempt)
 
-      const sessionRemoved =
-        !run ||
-        (await client.session.remove({ sessionID: run.sessionID }, cleanup()).then(
-          () => true,
-          () => false,
-        ))
+      const sessionRemoved = await removeUnusedSession(target, run?.sessionID)
 
       const outcome =
         !sessionRemoved || !copyRemoved || session?.kind === "uncertain"
@@ -166,7 +197,7 @@ export function documentationDriver(state: () => State, write: (updater: (state:
       return
     }
 
-    void finishCopy(true).catch(() => undefined)
+    void finishCopy(target, attempt, true).catch(() => undefined)
 
     const current = state()
     const stopRequested = current.kind === "preparing" && current.attempt === attempt && current.intent === "stop"
@@ -247,6 +278,17 @@ export function documentationDriver(state: () => State, write: (updater: (state:
 
   function check(server: (id: string) => ServerRef | undefined) {
     const current = state()
+
+    if (current.kind === "cleanup") {
+      const target = server(current.pending.server)
+
+      if (!target || current.busy) return
+
+      dispatch({ type: "retryCleanup" })
+      void cleanupDownload(target, current.attempt, current.pending)
+
+      return
+    }
 
     if (current.kind !== "result" || current.outcome !== "unknown" || !current.run) return
 

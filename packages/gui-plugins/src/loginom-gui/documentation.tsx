@@ -310,7 +310,9 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
             <Match when={wizard().outcome}>
               {(result) => (
                 <div class="flex flex-col gap-3" role="status">
-                  <h2 class="text-16-medium">{ctx.t(`docs.${result()}`)}</h2>
+                  <h2 class="text-16-medium">
+                    {ctx.t(result() === "cleanupPending" && wizard().checking ? "docs.cleaning" : `docs.${result()}`)}
+                  </h2>
                   <p>
                     {ctx.t(result() === "stopped" && !wizard().run ? "docs.stoppedBeforeRun" : `docs.${result()}Body`)}
                   </p>
@@ -379,18 +381,22 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                 {ctx.t(wizard().outcome === "ready" ? "docs.discuss" : "docs.fullChat")}
               </Button>
             </Show>
-            <Show
-              when={wizard().outcome === "unknown"}
-              fallback={<Button onClick={() => dispatch({ type: "again" })}>{ctx.t("docs.again")}</Button>}
-            >
-              <Button
-                variant="contrast"
-                disabled={wizard().checking || !wizard().run}
-                onClick={() => check((id) => ctx.servers.get(id))}
-              >
-                {ctx.t(wizard().checking ? "docs.checking" : "docs.checkState")}
-              </Button>
-            </Show>
+            <Switch fallback={<Button onClick={() => dispatch({ type: "again" })}>{ctx.t("docs.again")}</Button>}>
+              <Match when={wizard().outcome === "cleanupPending"}>
+                <Button variant="contrast" disabled={wizard().checking} onClick={() => check((id) => ctx.servers.get(id))}>
+                  {ctx.t(wizard().checking ? "docs.cleaning" : "docs.retryCleanup")}
+                </Button>
+              </Match>
+              <Match when={wizard().outcome === "unknown"}>
+                <Button
+                  variant="contrast"
+                  disabled={wizard().checking || !wizard().run}
+                  onClick={() => check((id) => ctx.servers.get(id))}
+                >
+                  {ctx.t(wizard().checking ? "docs.checking" : "docs.checkState")}
+                </Button>
+              </Match>
+            </Switch>
           </Match>
         </Switch>
       </footer>

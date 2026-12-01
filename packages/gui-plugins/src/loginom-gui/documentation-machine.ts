@@ -16,13 +16,16 @@ type Evidence = ReturnType<typeof historyResult>
 
 type Activity = { attempt: string; run: Run; evidence?: Evidence }
 
-type Result = { outcome: Outcome; run?: Run; evidence?: Evidence; openError?: true }
+export type DownloadCleanup = { server: string; copyPending: boolean; sessionID?: string }
+
+type Result = { outcome: Outcome | "downloadFailed"; run?: Run; evidence?: Evidence; openError?: true }
 
 export type State = { form: Form } & (
   | { kind: "parameters"; picker?: "pending" | "failed" }
   | { kind: "access" }
   | { kind: "preparing"; attempt: string; intent: "start" | "stop"; downloading?: boolean }
   | ({ kind: "running" | "stopping" | "checking" } & Activity)
+  | { kind: "cleanup"; attempt: string; pending: DownloadCleanup; after: "downloadFailed" | "stopped"; busy: boolean }
   | ({ kind: "result"; attempt: string } & Result)
   | { kind: "disposed" }
 )
@@ -33,7 +36,8 @@ type Event =
   | { type: "local"; path: string }
   | { type: "pick" }
   | { type: "picked"; path?: string; error?: true }
-  | { type: "next" | "back" | "stop" | "again" | "dispose" }
+  | { type: "next" | "back" | "stop" | "again" | "dispose" | "retryCleanup" }
+  | { type: "cleanup" | "cleaned"; attempt: string; pending: DownloadCleanup }
   | { type: "start" | "check"; attempt: string }
   | { type: "download"; attempt: string; active: boolean }
   | { type: "admitted"; attempt: string; run: Run }
@@ -108,6 +112,17 @@ export function transition(state: State, event: Event): State {
         return { ...state, downloading: event.active }
       }
 
+      if (event.type === "cleanup" && event.attempt === state.attempt) {
+        return {
+          kind: "cleanup",
+          form: state.form,
+          attempt: state.attempt,
+          pending: event.pending,
+          after: state.intent === "stop" ? "stopped" : "downloadFailed",
+          busy: true,
+        }
+      }
+
       if (event.type === "admitted" && event.attempt === state.attempt) {
         return {
           kind: state.intent === "stop" ? "stopping" : "running",
@@ -121,6 +136,16 @@ export function transition(state: State, event: Event): State {
     case "running":
       if (event.type === "stop") return { ...state, kind: "stopping" }
       break
+    case "cleanup":
+      if (event.type === "retryCleanup" && !state.busy) return { ...state, busy: true }
+
+      if (event.type !== "cleaned" || event.attempt !== state.attempt || !state.busy) return state
+
+      if (event.pending.copyPending || event.pending.sessionID) {
+        return { ...state, pending: event.pending, busy: false }
+      }
+
+      return { kind: "result", form: state.form, attempt: state.attempt, outcome: state.after }
     case "result":
       if (event.type === "again" && state.outcome !== "unknown") return { kind: "parameters", form: state.form }
 
@@ -150,11 +175,18 @@ export function transition(state: State, event: Event): State {
   }
 }
 
+function resultOutcome(state: State) {
+  if (state.kind === "cleanup") return "cleanupPending"
+
+  if (state.kind === "checking") return "unknown"
+
+  if (state.kind === "result") return state.outcome
+}
+
 export function view(state: State) {
   const evidence = "evidence" in state ? state.evidence : undefined
   const run = "run" in state ? state.run : undefined
-  const step = { parameters: 0, access: 1, preparing: 2, running: 2, stopping: 2, result: 3, checking: 3, disposed: 2 }
-  const result = state.kind === "result" ? state.outcome : undefined
+  const step = { parameters: 0, access: 1, preparing: 2, running: 2, stopping: 2, result: 3, checking: 3, cleanup: 3, disposed: 2 }
 
   return {
     form: state.form,
@@ -163,9 +195,9 @@ export function view(state: State) {
     pickFailed: state.kind === "parameters" && state.picker === "failed",
     openFailed: state.kind === "result" && state.openError,
     stopping: state.kind === "stopping" || (state.kind === "preparing" && state.intent === "stop"),
-    checking: state.kind === "checking",
+    checking: state.kind === "checking" || (state.kind === "cleanup" && state.busy),
     downloading: state.kind === "preparing" && state.intent === "start" && state.downloading,
-    outcome: state.kind === "checking" ? "unknown" : result,
+    outcome: resultOutcome(state),
     stage: run ? (evidence?.stage ?? 1) : 0,
     files: Array.from(evidence?.files ?? []),
     run,

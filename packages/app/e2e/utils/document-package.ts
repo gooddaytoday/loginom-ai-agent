@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test"
 import type { ServiceUnavailableError, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
+import { RpcInternalError, SessionNotFoundError } from "@opencode/protocol/errors"
 import { session } from "./app"
 import type { MockResponse } from "./mock-api"
 import { currentSession } from "./mock-server"
@@ -62,7 +63,11 @@ export async function mockDocumentPackage(
   const copyFinished = Promise.withResolvers<unknown>()
   const waitRelease = Promise.withResolvers<void>()
   const downloading = Promise.withResolvers<unknown>()
-  const downloadRelease = Promise.withResolvers<void>()
+  const downloadRelease = Promise.withResolvers<"ready" | "denied" | "offline">()
+  const discards: unknown[] = []
+  const deletes: string[] = []
+  let cleanupOffline: "both" | "session" | undefined
+  let sessionAbsent = false
   const requests: string[] = []
   let waitCalls = 0
 
@@ -97,7 +102,17 @@ export async function mockDocumentPackage(
       requests.push("download")
       downloading.resolve(route.request().postDataJSON())
 
-      if (!await downloadRelease.promise.then(() => true, () => false)) return route.abort()
+      const result = await downloadRelease.promise
+
+      if (result === "offline") return route.abort()
+
+      if (result === "denied") {
+        return route.fulfill({
+          status: 500,
+          json: new RpcInternalError({ type: "rpc.internal", message: "RPC call failed" }),
+        })
+      }
+
       history.push(
         { id: "msg_loginom_permission", type: "system", time: { created: 1 }, description: allowed, text: "", metadata: { notice: "permission-replied" } },
         { id: "msg_loginom_download", type: "synthetic", time: { created: 2 }, description: downloadNotice, text: "", metadata: { noticePlacement: "separate" } },
@@ -142,12 +157,28 @@ export async function mockDocumentPackage(
   await page.route(new RegExp(`/api/session/${sessionID}(?:\\?|$)`), (route) => {
     if (route.request().method() !== "DELETE") return route.fallback()
 
+    deletes.push(new URL(route.request().url()).pathname)
+
+    if (cleanupOffline) return route.abort()
+
+    if (sessionAbsent) {
+      return route.fulfill({
+        status: 404,
+        json: new SessionNotFoundError({ sessionID, message: "Session not found" }),
+      })
+    }
+
     removed.resolve()
 
     return route.fulfill({ status: 204 })
   })
   await page.route(/\/api\/rpc\/loginom\.runner\/finishDocumentation(?:\?|$)/, (route) => {
-    copyFinished.resolve(route.request().postDataJSON())
+    const input = route.request().postDataJSON()
+    discards.push(input)
+
+    if (cleanupOffline === "both") return route.abort()
+
+    copyFinished.resolve(input)
 
     return route.fulfill({ json: { output: {} } satisfies MockResponse<"rpcCall"> })
   })
@@ -241,8 +272,12 @@ export async function mockDocumentPackage(
   return {
     requests,
     downloading: downloading.promise,
-    completeDownload: downloadRelease.resolve,
-    failDownload: downloadRelease.reject,
+    completeDownload: () => downloadRelease.resolve("ready"),
+    failDownload: (failure: "denied" | "offline") => downloadRelease.resolve(failure),
+    discards,
+    deletes,
+    setCleanupOffline: (offline?: "both" | "session") => { cleanupOffline = offline },
+    setSessionAbsent: () => { sessionAbsent = true },
     admitted: admitted.promise,
     preparing: preparing.promise,
     stopped: stopped.promise,
