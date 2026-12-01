@@ -863,9 +863,17 @@ test("the title and message stay stable through worktree creation", async ({ pag
   const pending = await submitPending(page, mock)
   await draftFollowUp(page)
   await editor(page).press("ControlOrMeta+Home")
-  const title = page.locator("[data-session-title]").getByRole("heading", { level: 1 })
+  const header = page.locator("[data-session-title]")
+  const title = header.getByRole("heading", { level: 1 })
+  // The created session adds the Loginom package row below the title.
+  const messagePosition = async () => {
+    const [bar, message] = await Promise.all([header.boundingBox(), pending.message.boundingBox()])
+
+    if (bar && message) return { ...message, y: message.y - (bar.y + bar.height) }
+  }
   const before = await title.boundingBox()
-  const messageBefore = await pending.message.boundingBox()
+  const messageBefore = await messagePosition()
+  expect(messageBefore).toBeDefined()
 
   // Observe painted frames during the handoff, without using frame counts to wait for readiness.
   const observation = await page.evaluateHandle(() => {
@@ -927,7 +935,7 @@ test("the title and message stay stable through worktree creation", async ({ pag
   const after = await title.boundingBox()
   expect(after?.y).toBe(before?.y)
   expect(after?.height).toBe(before?.height)
-  expect(await pending.message.boundingBox()).toEqual(messageBefore)
+  await expect.poll(messagePosition).toEqual(messageBefore)
   await editor(page).pressSequentially("Also: ")
   await expect(editor(page)).toHaveText(`Also: ${followUp}`)
   await expect.poll(() => mock.calls).toEqual(["worktree", "session", "prompt"])
