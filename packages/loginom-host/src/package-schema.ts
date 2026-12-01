@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { normalizePackageGuid } from "./package-docs/saved-package-reader.mjs"
+import { normalizePackageGuid } from "../../loginom-runtime/client/lib/saved-package-reader.mjs"
 import type { PackageStructure } from "./package-docs/extract"
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })

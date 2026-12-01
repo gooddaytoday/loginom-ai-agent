@@ -111,6 +111,16 @@ test('an unverified archive cannot be reported as an unchanged graph', async () 
   assert.match(savedGraphMessage({status:'unavailable'}), /Пакет сохранён, но/);
 });
 
+test('a saved workflow match must be unique even when the package index omits a unit', async () => {
+  const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
+  await archive.add('PackageIndex.xml', new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"/></Units></PackageIndex>'));
+  const xml = `<Unit><WorkFlow><Nodes><Item Guid="${join}" DisplayName="Слияние"/></Nodes></WorkFlow></Unit>`;
+  await archive.add('Unit_0/Unit.xml', new TextReader(xml));
+  await archive.add('Unit_1/Unit.xml', new TextReader(xml));
+  const bytes = await archive.close();
+  await assert.rejects(compareSavedPackageGraph({bytes,before}), /Saved workflow identity unavailable/);
+});
+
 test('saved-file read releases the file for the next Save and closes only its own Files tab', async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
   const browser=await chromium.launch({chromiumSandbox:true, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
