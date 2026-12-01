@@ -11,6 +11,89 @@ import {
 import { Schema } from "effect"
 import type { Package } from "./package-model"
 
+const conversationPageSize = 6
+
+type ProjectHistoryRequest = { type: "loading"; limit: number; requested: number }
+
+export type ProjectHistory =
+  | ProjectHistoryRequest
+  | { type: "ready"; limit: number; more: boolean }
+  | { type: "failed"; limit: number; requested: number }
+
+type ProjectHistoryEvent =
+  | { type: "open" | "toggle" | "more" }
+  | { type: "loaded"; request: ProjectHistoryRequest; more: boolean }
+  | { type: "failed"; request: ProjectHistoryRequest }
+
+export function projectHistoryView(state: ProjectHistory | undefined, known: number) {
+  const limit = state?.limit ?? 0
+
+  return {
+    limit,
+    request: state?.type === "loading" ? state : undefined,
+    more:
+      state?.type === "failed" ||
+      (state?.type === "ready" && state.more) ||
+      (state?.type === "loading" && state.requested > limit) ||
+      known > limit,
+  }
+}
+
+export function transitionProjectConversations(
+  state: ReadonlyMap<string, ProjectHistory>,
+  input: { id: string } & ProjectHistoryEvent,
+): ReadonlyMap<string, ProjectHistory> {
+  const previous = state.get(input.id)
+
+  if (input.type === "loaded" || input.type === "failed") {
+    if (previous !== input.request) return state
+    const { limit, requested } = input.request
+
+    return new Map(state).set(
+      input.id,
+      input.type === "loaded" ? { type: "ready", limit: requested, more: input.more } : { type: "failed", limit, requested },
+    )
+  }
+
+  if (input.type === "more") {
+    if (!previous || previous.type === "loading") return state
+    const requested = previous.type === "failed" ? previous.requested : previous.limit + conversationPageSize
+
+    return new Map(state).set(input.id, { type: "loading", limit: previous.limit, requested })
+  }
+
+  if (!previous)
+    return new Map(state).set(input.id, { type: "loading", limit: conversationPageSize, requested: conversationPageSize })
+
+  if (input.type === "open") return state
+
+  const next = new Map(state)
+  next.delete(input.id)
+
+  return next
+}
+
+export type ProjectForm =
+  | { type: "editing"; issue?: "failed" | "timedOut" }
+  | { type: "saving"; name: string }
+
+type ProjectFormEvent =
+  | { type: "failed" | "timedOut" }
+  | { type: "submit"; name: string }
+
+export function transitionProjectForm(state: ProjectForm, event: ProjectFormEvent): ProjectForm {
+  switch (state.type) {
+    case "editing":
+      if (event.type === "submit" && event.name.trim()) return { type: "saving", name: event.name.trim() }
+
+      return state
+    case "saving":
+      if (event.type === "failed" || event.type === "timedOut") return { type: "editing", issue: event.type }
+
+      return state
+  }
+}
+
 export type UploadFailure = "invalidFile" | "fileTooLarge" | "nameTaken" | "sessionLimit" | "uploadFailed" | "uploadUncertain"
 
 export type UploadState =
@@ -210,7 +293,6 @@ export function transition(state: State, event: Event): Transition {
     case "acknowledge": {
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
       const issue = state.issue === "restoreTimedOut" ? undefined : state.issue
-
 
       return {
         state: { ...state, type: "refreshing", attempt, issue, edited: false },
@@ -528,5 +610,27 @@ export function view(state: State) {
           issue === "unavailable" ||
           issue === "changed" ||
           issue === "saveFailed")),
+  }
+}
+
+type PermissionState = {
+  readonly type: "ready" | "pending" | "failed" | "in_progress"
+  readonly locked: boolean
+}
+
+export const initialPermission: PermissionState = { type: "ready", locked: false }
+
+export function permissionTransition(
+  state: PermissionState,
+  event: "submit" | "failed" | "in_progress" | "not_grantable",
+): PermissionState {
+  switch (event) {
+    case "submit":
+      return state.type === "pending" ? state : { ...state, type: "pending" }
+    case "failed":
+    case "in_progress":
+      return { ...state, type: event }
+    case "not_grantable":
+      return { type: "ready", locked: true }
   }
 }
