@@ -3,6 +3,7 @@ export * as PluginProduct from "./product.js"
 // Fork seam U1 (catalog CAT-07): the Loginom AI Agent product plugin is built in, runs last in `post`, and its ID is
 // guarded against config removals and reserved against packages that claim it.
 import createLoginomAgent, {
+  checkNodeDraftDelivery,
   Dashboard,
   instructionsKey,
   isModelServerID,
@@ -18,7 +19,7 @@ import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
@@ -31,6 +32,7 @@ import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
+import type { Rpc } from "../rpc.js"
 import { storageNamespace } from "./storage.js"
 
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
@@ -47,6 +49,14 @@ ModelResolver.registerTransportFetch((model) => {
     return modelServerFetch
 })
 
+export const checkPromptDelivery = (rpc: Rpc.Interface, sessionID: string, metadata: unknown) =>
+  checkNodeDraftDelivery(sessionID, metadata, () =>
+    rpc.call("loginom.package-state", "snapshot", { sessionID }).pipe(
+      Effect.timeoutOption("8 seconds"),
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    ),
+  )
 const profileEntry = InstructionEntry.Key.make("loginom-profile")
 
 export const initialInstructions = Effect.fn("PluginProduct.initialInstructions")(function* (
@@ -78,17 +88,17 @@ export const plugins: readonly InternalPlugin[] = [
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
-        const ownsSession = (id: string) =>
+        const readSession = (id: string) =>
           Effect.runPromise(
             decodeSessionID(id).pipe(
               Effect.flatMap(sessions.get),
-              Effect.map(({ location }) =>
-                location.directory === ctx.location.directory && location.workspaceID === ctx.location.workspaceID,
-              ),
-              Effect.orElseSucceed(() => false),
+              Effect.orElseSucceed(() => undefined),
             ),
           )
-        const product = createLoginomAgent(ownsSession, policy.terminalDisabled)
+        const product = createLoginomAgent(readSession, {
+          terminalDisabled: policy.terminalDisabled,
+          readMessage: (input) => Effect.runPromise(sessions.message(input)),
+        })
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service

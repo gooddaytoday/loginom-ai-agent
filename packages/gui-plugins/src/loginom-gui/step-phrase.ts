@@ -16,7 +16,7 @@ const displayField = <S extends Schema.Constraint>(schema: S) =>
 
 type ReceiptFields = Pick<
   LoginomMetadata,
-  "v" | "operationId" | "state" | "status" | "kind" | "node" | "attempt" | "error" | "ports" | "files"
+  "v" | "operationId" | "state" | "status" | "kind" | "node" | "attempt" | "error" | "ports" | "files" | "upload"
 >
 
 type Evidence = NonNullable<LoginomMetadata["evidence"]>[number]
@@ -27,7 +27,15 @@ const Receipt = Schema.Struct({
   operationId: text,
   state: Schema.Literals(["running", "settled"]),
   status: displayField(Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED", "AMBIGUOUS"])),
-  kind: displayField(Schema.Literals(["add", "configure", "execute", "export", "read", "save"])),
+  kind: displayField(Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"])),
+  upload: displayField(Schema.Struct({
+    operationId: text,
+    runtimeId: displayField(Schema.String.check(Schema.isUUID())),
+    name: text,
+    folder: text,
+    destination: text,
+    issue: displayField(Schema.Literals(["open_unconfirmed", "response_budget"])),
+  })),
   node: displayField(Schema.Struct({ guid: text, label: Schema.String, type: text })),
   attempt: displayField(positive),
   error: displayField(
@@ -109,6 +117,15 @@ function savedPath(facts?: Facts) {
   }
 }
 
+export function completedUpload(facts?: Facts) {
+  // This field is projected only from a confirmed transfer, independently of the companion operation.
+  return facts?.upload
+}
+
+export function uploadPhrase(copy: Copy, upload: NonNullable<Facts["upload"]>) {
+  return copy.t("step.upload", { name: upload.name, directory: upload.folder })
+}
+
 function operation(facts?: Facts) {
   if (facts?.kind !== "read" && facts?.node?.type.startsWith("imports.") && facts.ports?.length) return "import"
 
@@ -160,6 +177,11 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   const kind = operation(facts)
 
   switch (kind) {
+    case "upload": {
+      const upload = completedUpload(facts)
+      if (upload) return uploadPhrase(copy, upload)
+      break
+    }
     case "import":
       return copy.t("step.import")
     case "save": {

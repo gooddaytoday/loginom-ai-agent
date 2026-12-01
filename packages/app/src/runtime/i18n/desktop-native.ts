@@ -285,6 +285,20 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.dialog.saveFile": "Save file",
   "desktop.dialog.files": "Files",
   "desktop.onboarding.defaultProject": "Default Project",
+  "desktop.loginom.quit.title": "Quit the application?",
+  "desktop.loginom.quit.unsaved": "Package “{{package}}” in conversation “{{conversation}}” has unsaved changes.",
+  "desktop.loginom.quit.draft": "Untitled package",
+  "desktop.loginom.quit.untitled": "Untitled conversation",
+  "desktop.loginom.quit.unknown": "Loginom could not check all open packages for unsaved changes. Check the Loginom windows and try again.",
+  "desktop.loginom.quit.save": "Save in Loginom",
+  "desktop.loginom.quit.discard": "Close Without Saving",
+  "desktop.loginom.quit.cancel": "Cancel",
+  "desktop.loginom.quit.changed": "Quit cancelled: Loginom packages changed or could not be checked. Check the Loginom windows and try again.",
+  "desktop.loginom.quit.discardFailed": "Quit cancelled: Loginom could not close all open packages.",
+  "desktop.loginom.quit.saveFailed":
+    "Quit cancelled: Loginom did not confirm all saves. Save the packages in Loginom first. For a new package, use Save As and choose a path.",
+  "desktop.loginom.quit.saveUnknown":
+    "Quit cancelled: the save result could not be verified. Check the package in Loginom before saving it again.",
 
   "desktop.picker.error.notSelected": "File was not selected by the picker",
   "desktop.picker.error.sizeLimit": "Selected attachments exceed the {{limit}} MB limit",

@@ -48,6 +48,8 @@ const Record = Schema.Struct({
   server: digest,
   status: WriteVerdict,
   step: Schema.optional(Step),
+  copyRetryKey: Schema.optional(digest),
+  copyScope: Schema.optional(digest),
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
 })
@@ -60,7 +62,10 @@ export function writeStep(status: typeof WriteVerdict.Type): typeof Step.Type {
   return { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null }
 }
 
-export async function writeOutcomes(directory: string) {
+export async function writeOutcomes(
+  directory: string,
+  historicalCopyScope?: (generation: number) => Promise<string | undefined>,
+) {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const privateFile = (info: Stats) =>
     (!process.getuid || info.uid === process.getuid()) && (process.platform === "win32" || (info.mode & 0o077) === 0)
@@ -76,7 +81,8 @@ export async function writeOutcomes(directory: string) {
       if (!info.isFile() || !privateFile(info)) throw Error("LOGINOM_WRITE_JOURNAL_INVALID")
       const entry = Schema.decodeUnknownSync(Record)(JSON.parse(await handle.readFile("utf8")))
       if (name !== `${entry.id}.json`) throw Error("LOGINOM_WRITE_JOURNAL_INVALID")
-      entries.set(entry.id, entry)
+      const copyScope = entry.copyScope ?? (entry.copyRetryKey ? await historicalCopyScope?.(entry.generation) : undefined)
+      entries.set(entry.id, { ...entry, ...(copyScope && { copyScope }) })
     } finally {
       await handle.close()
     }
@@ -112,13 +118,23 @@ export async function writeOutcomes(directory: string) {
   return {
     async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt">) {
       await prune(Date.now())
-      const paths = input.paths.map((value) => value.normalize("NFC").toLowerCase())
-      const conflict = [...entries.values()].find((entry) => entry.server === input.server &&
+      // Package Copy can explicitly resume its own durable runtime journal.
+      // Every other active or unknown write still participates in admission.
+      const resumable = !input.copyRetryKey || !input.copyScope ? undefined : [...entries.values()].find((entry) =>
+        entry.copyRetryKey === input.copyRetryKey && entry.copyScope === input.copyScope &&
+        entry.server === input.server && entry.chat === input.chat && entry.status === "unknown" && !active.has(entry.id))
+      const targets = [...new Set([...input.paths, ...(resumable?.paths ?? [])])]
+      const paths = targets.map((value) => value.normalize("NFC").toLowerCase())
+      const conflict = [...entries.values()].find((entry) => entry !== resumable && entry.server === input.server &&
         (active.has(entry.id) || entry.status === "unknown") &&
         (entry.paths.some((value) => paths.includes(value.normalize("NFC").toLowerCase())) ||
           (!paths.length && !input.baseline.draft) || (!entry.paths.length && !entry.baseline.draft) ||
           (entry.chat === input.chat && (entry.baseline.draft || input.baseline.draft))))
       if (conflict) throw uncertainCall(conflict.chat === input.chat ? conflict.receipt.operationID ?? undefined : undefined)
+      if (resumable) {
+        active.add(resumable.id)
+        return { ...resumable, paths: targets }
+      }
       const entry = { ...input, id: randomUUID(), status: "not_applied", createdAt: Date.now() } satisfies WriteRecord
       active.add(entry.id)
       entries.set(entry.id, entry)

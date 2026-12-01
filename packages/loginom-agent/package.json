@@ -12,12 +12,13 @@
     "./package-access": "./src/package-access.ts",
     "./package-state-contract": "./src/package-state-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",
-    "./package-list": "./src/package-list-contract.ts"
+    "./package-list": "./src/package-list-contract.ts",
+    "./step-attempts": "./src/step-attempts.ts"
   },
   "scripts": {
     "typecheck": "bun check --no-script",
     "typecheck:tsc": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun run test/run.ts"
   },
   "dependencies": {
     "@loginom-ai-agent/dashboard": "workspace:*",

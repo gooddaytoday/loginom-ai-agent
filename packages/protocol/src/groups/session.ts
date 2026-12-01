@@ -180,7 +180,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           permissions: Permission.Ruleset.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: SessionNotFoundError,
+        error: [SessionNotFoundError, LocationNotFoundError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.create",
@@ -198,7 +198,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           location: Location.PublicRef.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: [ConflictError, SessionNotFoundError],
+        error: [ConflictError, SessionNotFoundError, LocationNotFoundError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "experimental.session.import",
@@ -410,6 +410,9 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           metadata: SessionMessage.Synthetic.fields.metadata,
           delivery: SessionInbox.Delivery.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
+          ifLastInput: SessionMessage.ID.annotate({
+            description: "Admit only while this is the latest delivered input and no other input is pending.",
+          }).pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: SessionInbox.Synthetic }),
         error: [ConflictError, SessionNotFoundError],
@@ -572,14 +575,19 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
     .add(
       HttpApiEndpoint.put("session.inbox.edit", "/api/session/:sessionID/inbox/:inboxID", {
         params: { sessionID: Session.ID, inboxID: SessionMessage.ID },
-        payload: Schema.Struct({ ...PromptInput.Prompt.fields, metadata: SessionInbox.UserPayload.fields.metadata }),
+        payload: Schema.Struct({
+          ...PromptInput.Prompt.fields,
+          metadata: SessionInbox.UserPayload.fields.metadata,
+          delivery: SessionInbox.Delivery.pipe(Schema.optional),
+        }),
         success: HttpApiSchema.NoContent,
         error: [ConflictError, InvalidRequestError, SessionNotFoundError, LocationNotFoundError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.inbox.edit",
           summary: "Edit queued prompt",
-          description: "Replace a still-queued user prompt's contents in its existing FIFO position.",
+          description:
+            "Replace a still-queued user prompt's contents in its existing FIFO position. Pass delivery=steer to promote the edit atomically and wake session execution.",
         }),
       ),
     )

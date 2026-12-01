@@ -1,3 +1,4 @@
+import type { MockResponse } from "../utils/mock-api"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Locator, type Page } from "@playwright/test"
@@ -176,7 +177,7 @@ test("keeps the active nested session visible in a narrow desktop header", async
 })
 
 test("restores the project name after closing review in a nested session", async ({ page }) => {
-  await page.setViewportSize({ width: 890, height: 900 })
+  await page.setViewportSize({ width: 1200, height: 900 })
   await mockWorkspace(page, {
     name: "Project with a moderately long display name",
     directory,
@@ -187,7 +188,7 @@ test("restores the project name after closing review in a nested session", async
     ],
   })
   await page.goto(sessionHref(grandchildID))
-  await expect(page.locator("[data-timeline-virtual-content]")).toBeAttached()
+  await expectSessionTitle(page, "Review repository")
   const header = page.locator("[data-session-title]")
   const row = header.locator(".session-header-layout")
   const project = header.locator('[data-slot="session-location-project"]')
@@ -404,18 +405,18 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
         headers: { "access-control-allow-origin": "*" },
         body: JSON.stringify({
           data: [
-            currentSession({
-              id: parentID,
-              slug: parentID,
-              projectID,
+            currentSession(
+              {
+                id: parentID,
+                projectID,
+                title: parentTitle,
+                time: { created: 1700000000000, updated: 1700000000000 },
+              },
               directory,
-              title: parentTitle,
-              version: "dev",
-              time: { created: 1700000000000, updated: 1700000000000 },
-            }),
+            ),
           ],
           cursor: {},
-        }),
+        } satisfies MockResponse<"sessionList">),
       }),
   )
 }

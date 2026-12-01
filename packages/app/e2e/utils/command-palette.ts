@@ -44,6 +44,23 @@ export async function openPaletteWorkspace(page: Page, home = false, sessions = 
     sessions,
     pageMessages: () => ({ items: [] }),
     findFiles: () => [],
+    onRpc({ rpcID, method }) {
+      if (rpcID === "loginom.windows" && method === "list") return { output: [] }
+
+      if (rpcID === "loginom.work" && method === "busy") return { output: { busy: null } }
+
+      if (rpcID === "loginom.package-state" && method === "snapshot")
+        return {
+          output: {
+            open: false,
+            path: null,
+            modified: null,
+            modifiedDetectedAt: null,
+            lastSave: null,
+            staleForSeconds: null,
+          },
+        }
+    },
   })
 
   await page.goto(home ? "/" : sessionHref(paletteSession.id))

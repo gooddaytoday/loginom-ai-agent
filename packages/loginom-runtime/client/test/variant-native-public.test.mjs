@@ -5,7 +5,7 @@ import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {adaptRead,nativeUserPort,temporalProfile} from '../lib/variant-native-values.mjs';
 import {nativeCellSchema} from '../lib/variant-native-schema.mjs';
 import {nodeApplyResultSchema,nodeJobResultSchema} from '../lib/node-result-schema.mjs';
-import {compactNodeResult,userResultSchema} from '../lib/user-results.mjs';
+import {compactNodeResult,loginomFeedMetadata,userResultSchema} from '../lib/user-results.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {nodeApplyInputSchema} from '../lib/node-api.mjs';
 const provider=new AjvJsonSchemaValidator();
@@ -36,6 +36,27 @@ test('actual strict node schemas, compactor and MCP envelope preserve 15 native 
  for(const userProfile of [true,false]){
   const reply=nodeResultReply(r,{userProfile});assert.deepEqual(JSON.parse(reply.content[0].text),reply.structuredContent);
   assert.equal(JSON.parse(JSON.stringify(reply)).structuredContent.output?.ports?.[0]?.exact_table?.rows?.length??15,15);
+ }
+});
+test('a full Collapse read stores all delivered exact rows in Details and counts them as read',()=>{
+ const tool='dock_node_wait',reply=nodeResultReply(result(),{userProfile:true,tool});
+ const [delivered]=JSON.parse(reply.content[0].text).output.ports;
+ assert.equal(delivered.freshness_basis,undefined);
+ assert.equal(delivered.sample.length,10);assert.equal(delivered.exact_table.rows.length,15);
+ const metadata=loginomFeedMetadata(reply,{tool});
+ const [port]=metadata.ports;
+ assert.equal(port.rowCount,15);
+ assert.deepEqual(port.details.delivered,{kind:'rows',rows:delivered.exact_table.rows});
+ assert.equal(port.details.sampleLimitation,undefined);
+ assert.deepEqual(metadata.evidence.filter(fact=>fact.kind==='tableRead').map(fact=>[fact.rowsRead,fact.rowCount]),[[15,15]]);
+ for(const change of [{execution:{status:'completed',execution_id:'doc:1:2'}},{port_guid:'other'}]){
+  const other=result(),[otherPort]=other.outcome.output.output.ports;
+  otherPort.binding={...otherPort.binding,...change};
+  const unbound=loginomFeedMetadata(nodeResultReply(other,{userProfile:true,tool}),{tool});
+  assert.equal(unbound.ports[0].rowCount,15);
+  assert.equal(unbound.ports[0].details,undefined);
+  // Without a matching binding the exact rows are not proven delivered output.
+  assert.deepEqual(unbound.evidence.filter(fact=>fact.kind==='tableRead').map(fact=>fact.rowsRead),[10]);
  }
 });
 test('native union rejects fabricated subtype, unknown/reserved fields and false time semantics',()=>{

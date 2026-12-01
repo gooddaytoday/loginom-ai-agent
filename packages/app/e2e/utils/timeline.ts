@@ -109,13 +109,13 @@ type TimelineServerInput = Partial<
   Pick<
     MockServerConfig,
     | "provider"
-    | "onRpc"
     | "inbox"
     | "configEntries"
     | "forms"
     | "permissions"
     | "sessionPermissions"
     | "onPrompt"
+    | "onRpc"
     | "onInboxChange"
     | "beforeMessagesResponse"
     | "onMessages"

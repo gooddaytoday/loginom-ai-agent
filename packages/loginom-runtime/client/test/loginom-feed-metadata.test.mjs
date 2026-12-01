@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import {win32} from 'node:path';
 import test from 'node:test';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {nativeErrorKnownValue, nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses,
+  nativeErrorRedactionFailures} from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
@@ -93,9 +96,10 @@ test('feed describes the admitted variable snapshot before the node produces any
   const tool = 'dock_node_read';
   const reply = nodeResultReply(runner.start(read), {userProfile:true, tool});
   const result = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool,
-    facts:{verificationRequest:runner.verificationRequest(operationId)}})});
+    facts:{verificationRequest:runner.verificationRequest(operationId),readSelection:runner.readSelection(operationId)}})});
   assert.equal(result._meta.loginom.operationId, operationId);
   assert.deepEqual(result._meta.loginom.verificationRequest, {kind:'node', execute:false, tableRead:false});
+  assert.deepEqual(result._meta.loginom.readSelection, {ports:[], variablePorts:[4]});
   assert.equal(result._meta.loginom.evidence, undefined);
   await runner.close();
 });
@@ -261,14 +265,99 @@ test('exports use only verified runtime files, never local paths or server desti
 
 test('node errors retain native attribution and mask credentials without changing model text', () => {
   const tool = 'dock_node_wait';
-  const failure = {code:'NODE_EXECUTION_FAILED', message:'Ошибка: credential-example', native:{source:'loginom_error_toast'}};
+  const message = 'Ошибка: credential-example; Password=fixture several words;UID=reader';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
   const reply = nodeResultReply(receipt({status:'FAILED', failure, ports:[port([[cell('irrelevant')]])]}), {userProfile:true, tool});
   const before = reply.content[0].text;
   const metadata = loginomFeedMetadata(reply, {tool, facts, knownSecrets:['credential-example']});
-  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]', source:'loginom', attribution:'verified_node'});
+  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]; Password= [redacted];UID=reader',
+    source:'loginom', attribution:'verified_node',node:ref});
   assert.equal(metadata.ports, undefined);
   assert.ok(before.includes('credential-example'));
   assert.equal(reply.content[0].text, before);
+});
+
+for (const [message, expected] of [
+  ['ODBC: pWd={sample-first;sample-second,sample-third}}sample-last};UID=reader', 'ODBC: [redacted];UID=reader'],
+  ['ODBC: PWD={sample-first}};sample-last', 'ODBC: [redacted]'],
+  ['ODBC: pWd=sample phrase, second part;UID=reader\r\nPWD=sample tail with spaces\nNext line',
+    'ODBC: [redacted];UID=reader\r\n[redacted]\nNext line'],
+  ['Driver: Password=fixture several words;UID=reader\r\nPASSWORD=fixture last words\nNext line',
+    'Driver: Password= [redacted];UID=reader\r\nPASSWORD= [redacted]\nNext line'],
+  ['Driver: Password={fixture part;other part}}tail};UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture part;escaped \\" quote and tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ["Driver: PWD='fixture single'';masked tail';UID=reader", 'Driver: [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail\\\nNext line', 'Driver: Password= [redacted]'],
+  [`Файлы «${win32.join('C:\\', 'Users', 'Example Name', 'input.csv')}» и “${win32.join('D:\\', 'Users', 'Second Name', 'output.csv')}” недоступны`,
+    'Файлы «[путь скрыт]» и “[путь скрыт]” недоступны'],
+]) test(`v1 metadata sanitizes native diagnostics: ${expected}`, () => {
+  const tool = 'dock_node_wait';
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'native_group_error_details', message}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  const metadata = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+  assert.equal(metadata.error.message, expected);
+  assert.equal(metadata.error.attribution, 'after_launch');
+  assert.equal(metadata.error.node, undefined);
+});
+
+for (const [label, message, expected] of nativeErrorRedactionCases) test('v1 redacts native diagnostic: '+label, () => {
+  const tool = 'dock_node_wait';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  const metadata = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:expected, source:'loginom', attribution:'verified_node', node:ref});
+});
+
+const verifiedNativeError = message => {
+  const tool = 'dock_node_wait';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  return withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool, knownSecrets:[nativeErrorKnownValue]})})._meta.loginom;
+};
+
+for (const [name, variants] of Object.entries(nativeErrorRedactionClasses))
+  test(`v1 hides every ${name} variant of a native diagnostic and keeps the text around it`, () => {
+    const failures = nativeErrorRedactionFailures(variants, variant => {
+      const metadata = verifiedNativeError(variant.message);
+      return metadata.error.message + '\n' + JSON.stringify(metadata);
+    });
+    assert.deepEqual(failures.slice(0, 5), [], `${failures.length} of ${variants.length} variants failed`);
+  });
+
+test('v1 keeps ordinary native diagnostics, captions and bare file names unchanged', () => {
+  assert.deepEqual(nativeErrorPlainTexts.map(message => verifiedNativeError(message).error.message), nativeErrorPlainTexts);
+});
+
+for (const [label, message, expected] of [
+  ['quote-heavy field', 'token=«qz7left ' + '«x» '.repeat(17_070) + 'qz7right» — отказ', 'token= [redacted] — отказ'],
+  ['unfinished key blocks', '-----BEGIN PRIVATE KEY-----\n'.repeat(3_658), '-----BEGIN PRIVATE KEY-----'],
+  ['near-miss JWT segments', 'eyJa-'.repeat(20_480), 'eyJa-'],
+  ['near-miss user info', 'user:!'.repeat(17_067), 'user:!'],
+]) test(`native diagnostics scan 100 KiB of ${label} within one second`, () => {
+  const redact = createRedactor().nativeText;
+  assert.ok(Buffer.byteLength(message) >= 100 * 1024);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `100 KiB took ${elapsed.toFixed(1)} ms`);
+  assert.ok(masked.startsWith(expected));
+  if (label === 'quote-heavy field') assert.equal(masked, expected);
+  assert.equal(redact(masked), masked);
+});
+
+test('native diagnostics preserve the baseline mask across repeated address fields', () => {
+  const redact = createRedactor().nativeText;
+  const message = 'Server=https://fixture.example.test;'.repeat(32_000);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `Repeated address fields took ${elapsed.toFixed(1)} ms`);
+  assert.equal(masked, 'Server=[URL скрыт]');
+  assert.equal(redact(masked), masked);
 });
 
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {
@@ -283,8 +372,8 @@ test('projection masks credential columns and recognizable tokens but preserves 
 test('projection masks explicit secret names and keeps analytics keys visible', () => {
   const tool = 'dock_node_wait';
   const secretNames = ['db_pwd', 'dbPass', 'Ключ доступа', 'credential', 'api_key', 'apikey', 'apiKey',
-    'secret', 'access_token', 'password', 'Пароль'];
-  const visibleNames = ['compass', 'Ключ клиента', 'Ключ заказа', 'tokenizer', 'Ключ'];
+    'secret', 'access_token', 'password', 'Пароль', 'API.Key', 'Ключ'];
+  const visibleNames = ['compass', 'Ключ клиента', 'Ключ заказа', 'tokenizer', 'invoiceTokenizer', 'tokenization'];
   const schema = [...secretNames, 'service_auth', ...visibleNames].map((name, index) => ({
     ...column, name, index, label: name === 'service_auth' ? 'Ключ API' : column.label,
   }));
@@ -348,6 +437,16 @@ test('the block budget also applies to results without previews', () => {
   assert.ok(metadata.limitations.length > 0 && metadata.limitations.length < 8);
   assert.equal(metadata.omitted.limitations, warnings.length - metadata.limitations.length);
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
+});
+
+test('Save receipt identifies the action without claiming a successful write after uncertainty', () => {
+  const reply={content:[{type:'text',text:'original Save receipt'}]};
+  const save={action_key:'package.save_checkpoint',operation_id:'save-id',status:'AMBIGUOUS'};
+  const verificationRequest={kind:'save',original:true,runtimeId:'runtime',documentId:'document',startSequence:1};
+  const result=withLoginomMetadata(reply,{receipt:loginomSaveMetadata(save,{verificationRequest})});
+  assert.deepEqual(result._meta.loginom,
+    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save',verificationRequest});
+  assert.deepEqual(result.content,reply.content);
 });
 
 test('the Save projector distinguishes confirmed absence from unknown presence without changing the receipt', () => {
