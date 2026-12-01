@@ -1182,9 +1182,16 @@ test("Recent and Pinned rows show the side tabs' status dots and shortcuts for s
   await expect(row(b.id).locator('[data-mark="unread"]')).toBeHidden()
 
   // The next-unread shortcut steps through Recent rows like side tabs; opening the finished session clears its dot.
+  const viewed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === `/api/session/${c.id}/view`,
+  )
+
   await page.keyboard.press("Shift+Alt+ArrowDown")
   await expect(link(c.id)).toHaveAttribute("aria-current", "page")
   await expect(row(c.id).locator('[data-mark="unread"]')).toBeHidden()
+  // The active row hides its unread dot before the server confirms the view.
+  expect((await viewed).ok()).toBe(true)
   await link(a.id).click()
   await expect(link(a.id)).toHaveAttribute("aria-current", "page")
   await expect(row(c.id).locator('[data-mark="unread"]')).toBeHidden()

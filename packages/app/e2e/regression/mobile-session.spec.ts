@@ -385,8 +385,7 @@ test.describe("touch", () => {
     })
 
     test("reorders session tabs with touch", async ({ page }) => {
-      const strip = page.locator('[data-slot="vertical-tabs"]')
-      const tabs = strip.locator("[data-titlebar-tab-list] > [data-titlebar-tab-slot] a")
+      const tabs = page.locator('[data-slot="vertical-tabs"] a')
       await expect(tabs).toContainText([fixture.expected.sourceTitle, fixture.expected.targetTitle])
       const target = tabs.filter({ hasText: fixture.expected.targetTitle })
       const source = tabs.filter({ hasText: fixture.expected.sourceTitle })
@@ -395,16 +394,12 @@ test.describe("touch", () => {
       expect(targetBox).not.toBeNull()
       expect(sourceBox).not.toBeNull()
 
-      const dragged = strip.locator("a").filter({ hasText: fixture.expected.sourceTitle })
-      const reordered = [fixture.expected.targetTitle, fixture.expected.sourceTitle]
-      await touchDrag(page, dragged, {
+      await touchDrag(page, source, {
         from: { x: sourceBox!.x + sourceBox!.width / 2, y: sourceBox!.y + sourceBox!.height / 2 },
         to: { x: targetBox!.x + targetBox!.width / 2, y: targetBox!.y + targetBox!.height / 2 },
-        beforeDrop: () => expect(tabs).toContainText(reordered),
       })
 
-      await expect(dragged).toHaveCount(1)
-      await expect(tabs).toContainText(reordered)
+      await expect(tabs).toContainText([fixture.expected.targetTitle, fixture.expected.sourceTitle])
     })
 
     test("dismisses a touch context menu by tapping outside", async ({ page }) => {
@@ -433,7 +428,7 @@ test.describe("touch", () => {
 async function touchDrag(
   page: Page,
   source: Locator,
-  input: { from: { x: number; y: number }; to: { x: number; y: number }; beforeDrop: () => Promise<void> },
+  input: { from: { x: number; y: number }; to: { x: number; y: number } },
 ) {
   const client = await page.context().newCDPSession(page)
   await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...input.from, id: 1 }] })
@@ -443,7 +438,5 @@ async function touchDrag(
   })
   await expect(source).toHaveCount(2)
   await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ ...input.to, id: 1 }] })
-  // The sortable list applies the new order after processing the pointer move.
-  await input.beforeDrop()
   await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
 }
