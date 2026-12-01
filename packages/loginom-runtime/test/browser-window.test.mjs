@@ -45,7 +45,11 @@ test("explicit placement checks real CDP readback and Show does not reset a maxi
     async send(method, payload) {
       if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
       if (method === "Browser.getWindowBounds") return { bounds }
-      if (method === "Browser.setWindowBounds" && allowPlacement) bounds = { ...bounds, ...payload.bounds }
+      if (method === "Browser.setWindowBounds" && allowPlacement) {
+        bounds = payload.bounds.windowState === "normal"
+          ? { ...bounds, width: 1200, height: 800, ...payload.bounds }
+          : { ...bounds, ...payload.bounds }
+      }
     },
     async detach() {},
   }
@@ -72,15 +76,21 @@ test("explicit placement checks real CDP readback and Show does not reset a maxi
   assert.deepEqual(await placeBrowserWindow(page, next, { baseline, confirmed }), confirmed)
   bounds = { ...bounds, left: -400 }
   assert.equal(await placeBrowserWindow(page, next, { baseline, confirmed }), "moved")
+  assert.equal(await placeBrowserWindow(page, { ...next, x: -400 }, { baseline, confirmed }), "moved")
   assert.equal(bounds.left, -400)
 })
 
 const split = { x: 800, y: 0, width: 800, height: 900 }
 const splitBounds = { left: 800, top: 0, width: 800, height: 900 }
 const restoreBounds = { windowState: "normal" }
+const restoredRect = { x: 50, y: 100, width: 700, height: 600 }
+const restoredGeometry = { left: 50, top: 100, width: 700, height: 600 }
 
-function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay = 0, restoreAck } = {}) {
-  let bounds = { windowState: "maximized", left: 0, top: 0, width: 1600, height: 900 }
+function restoreFixture({
+  loseReply = false, loseReadback = false, restoreDelay = 0, restoreAck, stateBeforeGeometry = false,
+  initialBounds = { windowState: "maximized", left: 0, top: 0, width: 1600, height: 900 },
+} = {}) {
+  let bounds = initialBounds
   const restored = Promise.withResolvers()
   const normalRead = Promise.withResolvers()
   const pending = new Promise(() => {})
@@ -103,10 +113,13 @@ function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay 
       writes.push(payload.bounds)
       if (payload.bounds.windowState === "normal") {
         const restore = () => {
-          bounds = { windowState: "normal", left: 50, top: 100, width: 700, height: 600 }
+          bounds = { ...restoreBounds, ...restoredGeometry }
           restored.resolve()
         }
-        if (restoreDelay) setTimeout(restore, restoreDelay)
+        if (stateBeforeGeometry) {
+          bounds = { ...bounds, ...restoreBounds }
+          void normalRead.promise.then(restore)
+        } else if (restoreDelay) setTimeout(restore, restoreDelay)
         else restore()
         if (loseReply === "pending") return pending
         if (loseReply) throw Error("restore reply lost")
@@ -125,7 +138,7 @@ function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay 
     prepare: async shutdown => {
       state.baseline = await prepareBrowserWindow(page, split, shutdown, transition => { state.restoring = transition })
     },
-    place: shutdown => placeBrowserWindow(page, split, {
+    place: (shutdown, rect = split) => placeBrowserWindow(page, rect, {
       ...state,
       shutdown,
       onBaseline: observed => { state.baseline = observed },
@@ -138,6 +151,37 @@ function restoreFixture({ loseReply = false, loseReadback = false, restoreDelay 
 test("placement waits for Chromium to unmaximize more than 350 ms after acknowledging", async () => {
   const window = restoreFixture({ restoreDelay: 550 })
   assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+})
+
+test("placement waits for restored geometry when Chromium reports normal at the maximized size", async () => {
+  const ack = Promise.withResolvers()
+  const window = restoreFixture({ stateBeforeGeometry: true, restoreAck: ack.promise })
+  const placing = window.place()
+  await window.restored
+  ack.resolve()
+  assert.deepEqual(await placing, { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(window.writes, [restoreBounds, splitBounds])
+})
+
+test("placement can use unchanged dimensions when Chromium restores a minimized window", async () => {
+  const window = restoreFixture({ initialBounds: { windowState: "minimized", ...restoredGeometry } })
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+})
+
+test("the maximized size alone leaves restore placement unavailable without writing geometry", async () => {
+  const window = restoreFixture({ initialBounds: { windowState: "maximized", ...restoredGeometry } })
+  assert.equal(await window.place(AbortSignal.timeout(100)), "layout-unavailable")
+  assert.equal(await window.place(), "layout-unavailable")
+  assert.deepEqual(window.writes, [restoreBounds])
+})
+
+test("placement accepts the target geometry on retries after a lost restore readback", async () => {
+  const window = restoreFixture({ loseReadback: true })
+  assert.equal(await window.place(undefined, restoredRect), "layout-unavailable")
+  for (let retry = 0; retry < 2; retry++) {
+    assert.deepEqual(await window.place(undefined, restoredRect), { ...restoreBounds, ...restoredGeometry })
+  }
+  assert.deepEqual(window.writes, [restoreBounds])
 })
 
 test("placement can retry when a delayed unmaximize is observed after lost replies", async () => {

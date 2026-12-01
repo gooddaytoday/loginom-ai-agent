@@ -114,13 +114,13 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     const previous = confirmed ?? restoredBounds ?? baseline;
     if (!baseline) onBaseline?.(bounds);
     const recovered = !confirmed && attempted && matches(bounds, attempted);
-    if (!recovered) {
-      // Without restore bounds, a normal window could already have been moved.
-      if (restoring === 'requested' && bounds.windowState === 'normal') return 'layout-unavailable';
-      if (previous && !matches(bounds, previous, 0)) return 'moved';
-    }
+    const atTarget = matches(bounds, expected);
+    if (restoring === 'requested' && bounds.windowState === 'normal') {
+      // An uncertain restore permits confirming the target without a geometry write.
+      if (!atTarget && !recovered) return 'layout-unavailable';
+    } else if (!recovered && previous && !matches(bounds, previous, 0)) return 'moved';
     if (mayPlace && !mayPlace()) return 'unchanged';
-    if (matches(bounds, expected)) return bounds;
+    if (atTarget) return bounds;
     if (confirmed || recovered) return 'unchanged';
     const readBounds = async (pollingSignal = signal) => {
       const reply = await send('Browser.getWindowBounds', {windowId}, deadline(pollingSignal, boundsReadTimeoutMs))
@@ -137,6 +137,7 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     if (bounds.windowState !== 'normal') {
       signal.throwIfAborted();
       onRestore?.('requested');
+      const expanded = bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen';
       let interrupted = false;
       // Read back while the restore reply is outstanding so a lost reply can still leave observed bounds.
       const [reply, readback] = await Promise.allSettled([
@@ -145,7 +146,9 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
           // A normal sample immediately after a gap could already contain a manual move.
           if (!observed) interrupted = true;
           else if (matches(observed, bounds, 0)) interrupted = false;
-          return observed?.windowState === 'normal';
+          // Chromium can report normal before the window manager applies the restored size.
+          return observed?.windowState === 'normal' &&
+            (!expanded || observed.width !== bounds.width || observed.height !== bounds.height);
         }),
       ]);
       if (readback.status === 'fulfilled' && !interrupted) onRestore?.(readback.value);
