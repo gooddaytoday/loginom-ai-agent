@@ -26,6 +26,7 @@ import {stoppedImportOpen} from './stopped-import-open.mjs';
 // The serialized Loginom close body is exercised separately in package-cleanup.test.
 let current;
 const renameFile=fsPromises.rename;
+const openFile=fsPromises.open;
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
 const secondPath='/test-2/packages/other.lgp';
@@ -148,11 +149,12 @@ mock.module(new URL('../../lib/execution-journal.mjs',import.meta.url).href,{nam
   const f=current,record=journal.createExecutionJournal(options);
   if(!f.afterArtifactRecord)return record;
   let pending=Promise.resolve();
-  return event=>{
+  return (event,options)=>{
     const next=pending.then(async()=>{
       f.beforeArtifactRecord?.(event);
-      const saved=await record(event);
-      await f.afterArtifactRecord(event);
+      if(options?.terminal)await f.afterArtifactRecord(event);
+      const saved=await record(event,options);
+      if(!options?.terminal)await f.afterArtifactRecord(event);
       return saved;
     });
     pending=next.catch(()=>{});
@@ -982,7 +984,7 @@ const productCases=['product-success','product-unsettled','product-gate-unsettle
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
   'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
-  'normal-receipt-rename-error','normal-receipt-rename-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1064,6 +1066,52 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       assert.notEqual(receipt?.status,'SUCCEEDED');
       const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
       assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+      return;
+    }
+    if(scenario.startsWith('probe-terminal-sync-')){
+      const stalled=scenario.endsWith('-stalled'), release=Promise.withResolvers();
+      const journalPath=join(directory,'execution-events.jsonl');
+      const original=await readFile(journalPath,'utf8');
+      const source=await openFile(journalPath,'r');
+      const fileHandle=Object.getPrototypeOf(source);
+      await source.close();
+      const writeFileMethod=fileHandle.writeFile, syncMethod=fileHandle.sync;
+      const terminal=new WeakSet();
+      let observed, lateSync;
+      t.mock.method(fileHandle,'writeFile',function(data,...args){
+        if(typeof data==='string'&&data.includes('"event":"managed_saved_package_cleanup"'))terminal.add(this);
+        return writeFileMethod.call(this,data,...args);
+      });
+      t.mock.method(fileHandle,'sync',async function(...args){
+        const sync=()=>syncMethod.apply(this,args);
+        if(!terminal.has(this))return sync();
+        observed=await readFile(journalPath,'utf8');
+        if(!stalled)throw Object.assign(Error('Terminal journal sync failed'),{code:'EIO'});
+        lateSync=release.promise.then(sync);
+        return lateSync;
+      });
+      const started=performance.now();
+      const closing=bridge.close({deadline:Date.now()+1000});
+      let timer;
+      try{
+        const result=await Promise.race([closing,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('Close waits for journal sync after its deadline')),2000);
+        })]);
+        const code=stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED';
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(result.package_cleanup.status,'BLOCKED');
+        assert.equal(result.package_cleanup.audit_error?.code,code);
+        assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),result.package_cleanup);
+        t.diagnostic('Close refused after '+Math.round(performance.now()-started)+' ms');
+        assert.equal(await readFile(journalPath,'utf8'),original,'a refused terminal event changed the journal');
+        assert.equal(observed,original,'terminal success was visible before sync completed');
+      }finally{
+        clearTimeout(timer);
+        release.resolve();
+        await lateSync;
+        await closing;
+      }
+      assert.equal(await readFile(journalPath,'utf8'),original,'a late sync published a refused terminal event');
       return;
     }
     if(scenario.startsWith('normal-receipt-rename-')){

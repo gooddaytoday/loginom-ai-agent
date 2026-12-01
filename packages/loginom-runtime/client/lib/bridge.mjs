@@ -1188,6 +1188,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           } finally {clearTimeout(timer);}
         };
         const writeCloseAudit=event=>writeBeforeDeadline(()=>recordExecution(event),auditDeadline);
+        const writeTerminalAudit=async event=>{
+          const controller=new AbortController();
+          try {
+            await writeBeforeDeadline(()=>recordExecution(event,{terminal:true,signal:controller.signal}),auditDeadline);
+          } finally {controller.abort();}
+        };
         let lifecycleCleanupFailed=false;
         let artifactVerificationExpired=false;
         let auditError=null;
@@ -1398,7 +1404,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
                 if(bindingAudit)await writeCloseAudit(bindingAudit);
                 await publishReceipt(auditDeadline);
-                await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+                await writeTerminalAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
                 return;
               }
             } catch (error) {
