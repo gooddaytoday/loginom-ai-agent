@@ -1,3 +1,4 @@
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import { SERVER, sessionHref } from "../utils/app"
@@ -328,6 +329,7 @@ test("sends one permission reply and closes the dock when it lands, before permi
 })
 
 test("shows an auto-accepted permission in the dock once its replies stop answering", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const permissionID = "permission-hung"
   const attempts = { count: 0 }
   await page.clock.install()
