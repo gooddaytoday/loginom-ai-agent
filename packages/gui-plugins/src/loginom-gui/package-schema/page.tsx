@@ -5,7 +5,8 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor 
 import type { PackageSelection } from "../contract"
 import { loginomLocation } from "../server"
 import { PackageSchema, type Node, type Port } from "./contract"
-import { buildDiagram, cardHeight, cardWidth, componentKey, nativePortKey, type Diagram } from "./graph"
+import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
+import { settings } from "./settings"
 import type definition from "../index"
 import type { Event, State } from "./machine"
 import { createSchemaModel } from "./model"
@@ -23,9 +24,7 @@ function nodeLabel(node: Node, translate: Translate) {
 }
 
 function componentLabel(node: Node, translate: Translate) {
-  const key = componentKey(node)
-
-  return key ? translate(key) : node.type || translate("node")
+  return translate(componentName(node))
 }
 
 function portLabel(node: Node, port: Port, translate: Translate) {
@@ -34,92 +33,6 @@ function portLabel(node: Node, port: Port, translate: Translate) {
   if (port.name && !/^(Input|Output)_Data(Tree)?-\d+$/.test(port.name)) return port.name
 
   return key ? translate(key) : translate("port", { number: port.index + 1 })
-}
-
-const relations = [
-  ["frtEqual", "="],
-  ["frtNotEqual", "≠"],
-  ["frtGreater", ">"],
-  ["frtGreaterOrEqual", "≥"],
-  ["frtLess", "<"],
-  ["frtLessOrEqual", "≤"],
-] as const
-
-const unaryOperations = [
-  ["frtIsTrue", "true"],
-  ["frtIsFalse", "false"],
-  ["frtIsNull", "emptyValue"],
-  ["frtIsNotNull", "nonEmptyValue"],
-] as const
-
-const aggregates = [
-  ["gdSum", "sum"],
-  ["gdAvg", "average"],
-  ["gdCount", "count"],
-  ["gdMin", "minimum"],
-  ["gdMax", "maximum"],
-  ["gdMedian", "median"],
-  ["gdMode", "mode"],
-  ["gdStdDev", "standardDeviation"],
-  ["gdUniqueCount", "uniqueCount"],
-  ["gdNullCount", "nullCount"],
-  ["gdFirst", "firstValue"],
-  ["gdLast", "lastValue"],
-  ["gdOnly", "onlyValue"],
-  ["gdConcat", "valueList"],
-] as const
-
-function settings(node: Node, translate: Translate) {
-  const conditions = node.filter_conditions
-    ?.map((condition, index) => {
-      const operation = unaryOperations.find(([code]) => code === condition.relation)?.[1]
-
-      return [
-        index ? translate(condition.join === "ctOr" ? "or" : "and") : undefined,
-        condition.field,
-        operation
-          ? translate(operation)
-          : (relations.find(([code]) => code === condition.relation)?.[1] ?? condition.relation),
-        condition.value,
-      ]
-        .filter((part) => part != null && part !== "")
-        .join(" ")
-    })
-    .join(" ")
-
-  const groups = node.grouping_fields
-    ?.filter((field) => field.role === "group")
-    .map((field) => field.field)
-    .join(", ")
-
-  const measures = node.grouping_fields
-    ?.filter((field) => field.role === "measure")
-    .map((field) => {
-      const functions = field.functions
-        ?.match(/\w+/g)
-        ?.map((name) => {
-          const key = aggregates.find(([code]) => code === name)?.[1]
-
-          return key ? translate(key) : name
-        })
-        .join(", ")
-
-      return functions ? `${field.field} · ${functions}` : field.field
-    })
-    .join("; ")
-
-  let separator = node.text_import?.column_separator
-
-  if (separator === "\t") separator = translate("tab")
-  else if (separator === " ") separator = translate("space")
-
-  return [
-    { label: translate("condition"), value: conditions || undefined },
-    { label: translate("keys"), value: groups || undefined },
-    { label: translate("measures"), value: measures || undefined },
-    { label: translate("file"), value: node.text_import?.file_or_url },
-    { label: translate("separator"), value: separator },
-  ].filter((setting) => setting.value !== undefined)
 }
 
 function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
@@ -222,7 +135,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   const selectedSubmodel = () => {
     const node = selection()
 
-    return node && componentKey(node) === "submodel"
+    return node && componentKey(node) === "modelgeneric"
   }
 
   const nested = () => {
@@ -391,7 +304,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                         class="loginom-schema-card"
                         classList={{
                           "is-marked": marked(item.node),
-                          "is-submodel": componentKey(item.node) === "submodel",
+                          "is-submodel": componentKey(item.node) === "modelgeneric",
                         }}
                         aria-label={title}
                         aria-pressed={props.state.selected === index}

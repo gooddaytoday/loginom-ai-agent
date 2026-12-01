@@ -144,46 +144,104 @@ export function buildDiagram(graph: Graph, parent?: Node) {
 
 export type Diagram = ReturnType<typeof buildDiagram>
 
+// Components the Loginom runtime knows, by the stem of their names. A saved package names a component by its engine
+// class (`TBGFilterDataEngine`); the window by the runtime's handler id (`transform.filter_data`) or, for a component
+// without a handler, by its icon class (`bg-vendor-icon-filterdata`). The engine class without `TBG` and its `Engine`
+// suffix is that icon name. An engine class shared by several components, such as `TBGCustomModelComponentEngine`,
+// names none of them.
 const components = [
-  ["TBGFilterDataEngine", "filter"],
-  ["transform.filter_data", "filter"],
-  ["TBGGroupDataEngine", "group"],
-  ["transform.group_data", "group"],
-  ["TBGImportTextFile", "textImport"],
-  ["imports.text", "textImport"],
-  ["TBGExportTextFile", "textExport"],
-  ["exports.text", "textExport"],
-  ["TBGJoinEngine", "join"],
-  ["TBGJoinDataEngine", "join"],
-  ["transform.join", "join"],
-  ["TBGExportExcel", "excelExport"],
-  ["TBGExportExcelFile", "excelExport"],
-  ["exports.excel", "excelExport"],
-  ["TBGModelGenericComponentEngine", "submodel"],
-  ["control.supernode", "submodel"],
+  ["loop", "control.loop"],
+  ["modelgeneric", "control.supernode"],
+  ["replacevariables", "variables.replace"],
+  ["unionvariables", "variables.column_union"],
+  ["calcvariables", "variables.calculator"],
+  ["datatovariables", "variables.from_table"],
+  ["variablestodata", "variables.to_table"],
+  ["modelvariables", "variables.user"],
+  ["enrichdata", "transform.enrich_data"],
+  ["quality", "research.quality"],
+  ["dbimport", "imports.database"],
+  ["importnative", "imports.lgd"],
+  ["exportnative", "exports.lgd"],
+  ["coarseclasses", "preprocessing.coarse_classes"],
+  ["factoranalysis", "research.factor_analysis"],
+  ["datatotree", "trees.from_table"],
+  ["treetojson", "trees.to_json"],
+  ["assnrules", "datamining.assn_rules"],
+  ["smoothing", "preprocessing.smoothing"],
+  ["binning", "preprocessing.binning"],
+  ["jsontotree", "trees.from_json"],
+  ["treetodata", "trees.to_table"],
+  ["sampling", "preprocessing.sampling"],
+  ["partition", "preprocessing.data_partition"],
+  ["elimoutlier", "preprocessing.elim_outlier"],
+  ["logregression", "datamining.log_regression"],
+  ["autocorrelation", "research.auto_correlation"],
+  ["corranalysis", "research.corr_analysis"],
+  ["restclient", "integration.rest_request"],
+  ["linregression", "datamining.lin_regression"],
+  ["clusterization", "datamining.clustering"],
+  ["crosstab", "transform.cross_table"],
+  ["duplicates", "research.duplicates"],
+  ["datarecovery", "preprocessing.data_recovery"],
+  ["exportexcelfile", "exports.excel"],
+  ["exporttextfile", "exports.text"],
+  ["importexcelfile", "imports.excel"],
+  ["importtextfile", "imports.text"],
+  ["calcdata", "transform.calculator"],
+  ["reformcolumns", "transform.reform_columns"],
+  ["filterdata", "transform.filter_data"],
+  ["groupdata", "transform.group_data"],
+  ["replacecolumns", "transform.replace_columns"],
+  ["slidingwindow", "transform.sliding_window"],
+  ["datereform", "transform.date_time"],
+  ["columnflipping", "transform.collapse_columns"],
+  ["sorting", "transform.sorting"],
+  ["ungroupdata", "transform.ungroup_data"],
+  ["joindata", "transform.join_data"],
+  ["coluniondata", "transform.col_union_data"],
+  ["uniondata", "transform.union_data"],
+  ["javascript", "programming.javascript"],
+  ["condition", "control.condition"],
+  ["python", "programming.python"],
 ] as const
 
 export function componentKey(node: Node) {
   if (node.boundary_role === "input") return "submodelInput"
 
-  if (node.boundary_role === "output") return "submodelOutput"
+  const stem = node.type
+    .replace(/^bg-vendor-icon-/, "")
+    .replace(/^TBG(.+?)(?:ComponentEngine|Engine|Component)?$/, "$1")
+    .toLowerCase()
 
-  return components.find(([type]) => type === node.type)?.[1]
+  if (node.boundary_role === "output" || stem === "nullvendor" || node.type === "control.supernode_output")
+    return "submodelOutput"
+
+  return components.find(([key, id]) => key === stem || id === node.type)?.[0]
+}
+
+/** The translation key of the Loginom component's name; a component Loginom help does not name is never shown by its code. */
+export function componentName(node: Node) {
+  const key = componentKey(node)
+
+  if (key === "submodelInput" || key === "submodelOutput") return key
+
+  return key ? (`component.${key}` as const) : "componentUnknown"
 }
 
 export function nativePortKey(node: Node, port: Port) {
   const output = port.direction === "output"
 
   switch (componentKey(node)) {
-    case "filter":
+    case "filterdata":
       return output ? (port.index === 0 ? "filterMatch" : "filterMiss") : "filterInput"
-    case "textImport":
+    case "importtextfile":
       return output ? "dataset" : undefined
-    case "excelExport":
+    case "exportexcelfile":
       return output ? undefined : "dataSource"
-    case "join":
+    case "joindata":
       return output ? "dataset" : port.index === 0 ? "leftTable" : "rightTable"
-    case "group":
+    case "groupdata":
       return output ? "dataset" : "filterInput"
   }
 }
