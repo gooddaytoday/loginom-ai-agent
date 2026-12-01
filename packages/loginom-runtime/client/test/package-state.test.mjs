@@ -86,6 +86,22 @@ test('quit inventory does not confuse a closed bound package with an empty Login
   assert.deepEqual(await snapshot(undefined, false, true), { open: false, path: null, modified: null, targetId: null });
 });
 
+test('quit inventory confirms a closed window only when its context has no pages', async () => {
+  const { snapshot, page } = fixture();
+  const lastSave = { path: '/user/result.lgp', confirmedAt: 90 };
+  const pages = [{}];
+  page.isClosed = () => true;
+  page.context = () => ({ pages: () => pages });
+  assert.equal(await snapshot(lastSave, false, true), null);
+  pages.pop();
+  assert.deepEqual(await snapshot(lastSave, false, true), {
+    open: false, path: null, modified: null, targetId: null,
+  });
+  assert.deepEqual(await snapshot(lastSave), {
+    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+  });
+});
+
 test('a confirmed Save separates edits even when polling misses the clean state', async () => {
   const { snapshot, data, owned } = fixture();
   owned.PackageFileName = 'user/result.lgp';

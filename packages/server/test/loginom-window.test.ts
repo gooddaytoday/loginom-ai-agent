@@ -1,5 +1,8 @@
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Plugin } from "@opencode/core/plugin"
+import { Rpc } from "@opencode/core/rpc"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -111,5 +114,68 @@ it.live("shows and places only conversations in the requested Location", () =>
     ])
     yield* Effect.promise(() => ServiceHost.close())
     expect(yield* call("show", own.id, location)).toEqual({ status: 200, body: { output: "no-window" } })
+  }),
+)
+
+it.live("lists only windows for existing conversations in the requested Location", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped("window-list-project-")).path)
+    const foreignDirectory = AbsolutePath.make((yield* tmpdirScoped("window-list-other-")).path)
+    const data = (yield* tmpdirScoped("window-list-host-")).path
+    const routes = yield* serveRoutes({
+      app: { channel: "dev", version: "test" },
+      database: { path: ":memory:" },
+      config: { claude: false },
+      models: { fetch: false, snapshot: false },
+      fs: { filewatcher: false, fff: false },
+    })
+    const sessions = Context.get(routes.context, Session.Service)
+    const workspace = Location.Ref.make({ directory, workspaceID: WorkspaceID.create() })
+    const otherWorkspace = Location.Ref.make({ directory, workspaceID: WorkspaceID.create() })
+    const create = (location: Location.Ref) => sessions.create({ agent: Agent.ID.make("build"), location })
+    const row = (sessionID: string, name: string) => ({
+      sessionID, generation: 1, openedAt: 123, state: "open",
+      package: { name, path: `/user/${name}.lgp` },
+    })
+    const own = row((yield* create({ directory })).id, "own")
+    const foreign = row((yield* create({ directory: foreignDirectory })).id, "other-folder")
+    const scoped = row((yield* create(workspace)).id, "workspace")
+    const otherScoped = row((yield* create(otherWorkspace)).id, "other-workspace")
+    const rows = [own, foreign, scoped, otherScoped, row("ses_missing", "deleted"), row("invalid-id", "invalid")]
+    const host = scriptedHost()
+    yield* Effect.acquireRelease(
+      Effect.promise(() => ServiceHost.start({
+        data,
+        connect: async () => ({
+          ...await host.connect(),
+          async request(method) {
+            if (method === "windows.list") return rows
+            throw Error("Unexpected Host request")
+          },
+        }),
+      })),
+      () => Effect.promise(() => ServiceHost.close()),
+    )
+    yield* routes.pluginsLoaded(directory)
+    const list = (directory: AbsolutePath) => Effect.promise(async () => {
+      const url = new URL("/api/rpc/loginom.windows/list", "http://opencode.local")
+      url.searchParams.set("location[directory]", directory)
+      const response = await routes.fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ input: {} }),
+      })
+      return { status: response.status, body: await response.json() }
+    })
+    expect(yield* list(directory)).toEqual({ status: 200, body: { output: [own] } })
+    yield* routes.pluginsLoaded(foreignDirectory)
+    expect(yield* list(foreignDirectory)).toEqual({ status: 200, body: { output: [foreign] } })
+
+    const locations = Context.get(routes.context, LocationServiceMap.Service)
+    yield* Effect.gen(function* () {
+      yield* Plugin.awaitActivation
+      const rpc = yield* Rpc.Service
+      expect(yield* rpc.call("loginom.windows", "list", {})).toEqual([scoped])
+    }).pipe(Effect.provide(locations.get(workspace)))
   }),
 )
