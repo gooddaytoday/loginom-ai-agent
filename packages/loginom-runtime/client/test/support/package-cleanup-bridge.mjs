@@ -992,7 +992,9 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
   'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
   'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled',
   'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled','terminal-rename-error',
-  'terminal-rename-witness-eio','terminal-rename-witness-stalled','terminal-rename-both-witnesses-stalled','terminal-rename-ack-after-deadline','terminal-rename-commit-after-deadline','terminal-projection-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'terminal-rename-witness-eio','terminal-rename-witness-stalled','terminal-rename-both-witnesses-stalled','terminal-rename-ack-after-deadline','terminal-rename-commit-after-deadline',
+  'terminal-final-journal-eio','terminal-final-receipt-eio','terminal-final-files-stalled',
+  'terminal-final-journal-stalled','terminal-final-journal-ack-stalled','terminal-final-journal-revocation-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1195,41 +1197,62 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       assert.equal(await readFile(journalPath,'utf8'),settledJournal,'late acknowledgement changed the journal after the reply');
       return;
     }
-    if(scenario==='terminal-projection-stalled'){
+    if(scenario.startsWith('terminal-final-')){
       const journalPath=join(directory,'execution-events.jsonl');
       const original=await readFile(journalPath,'utf8');
-      const projectionReached=Promise.withResolvers(), release=Promise.withResolvers();
-      const pending=new Map();
+      const stalled=scenario.endsWith('-stalled');
+      const revocationStalled=scenario.endsWith('-revocation-stalled');
+      const acknowledgementStalled=scenario.endsWith('-ack-stalled')||revocationStalled;
+      const failing=scenario.includes('-journal-')?journalPath:receiptPath;
+      const reached=Promise.withResolvers(), release=Promise.withResolvers();
+      const pending=[], writes=[];
+      if(revocationStalled)f.revokeCleanupDraft=file=>file.startsWith(journalPath+'.')&&file.endsWith('.ready')?
+        new Promise(()=>{}):undefined;
       f.renameCleanupReceipt=(from,to)=>{
         if(!from.endsWith('.ready')||![journalPath,receiptPath].includes(to))return;
-        const projected=release.promise.then(()=>renameFile(from,to));
-        pending.set(to,{from,projected});
-        if(pending.size===2)projectionReached.resolve();
-        return projected;
+        writes.push(to);
+        if(!stalled&&to===failing){
+          reached.resolve();
+          return Promise.reject(Object.assign(Error('Final audit rename failed'),{code:'EIO'}));
+        }
+        if(!stalled||(to!==failing&&scenario!=='terminal-final-files-stalled'))return;
+        const write=(async()=>{
+          if(acknowledgementStalled)await renameFile(from,to);
+          reached.resolve();
+          await release.promise;
+          if(!acknowledgementStalled)await renameFile(from,to);
+        })();
+        pending.push(write);
+        return write;
       };
       t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
       t.mock.method(performance,'now',()=>Date.now());
-      const closing=bridge.close({deadline:Date.now()+1000});
+      const closing=closeManagedResources({bridge,browser:{
+        close:async()=>{f.events.push('outer-browser-close');},
+      }},new Set(),{deadline:Date.now()+1000}).then(()=>'ACK',error=>error.audit_error?.code??error.message);
       try{
-        await Promise.race([projectionReached.promise,closing.then(()=>assert.fail('Close skipped the verified evidence'))]);
-        t.mock.timers.tick(1000);
-        const result=await closing;
-        const cleanup=result.package_cleanup;
-        assert.equal(result.browser_transport_closed,true);
-        assert.equal(cleanup.status,'SUCCEEDED');
-        assert.equal(await readFile(journalPath,'utf8'),original);
-        await assert.rejects(readFile(receiptPath,'utf8'),{code:'ENOENT'});
-        assert.deepEqual(JSON.parse(await readFile(pending.get(receiptPath).from,'utf8')),cleanup);
-        release.resolve();
-        await Promise.all([...pending.values()].map(({projected})=>projected));
-        assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),cleanup);
-        const terminal=(await readFile(journalPath,'utf8')).slice(original.length).trim();
-        assert.deepEqual(JSON.parse(terminal).cleanup,cleanup);
+        await Promise.race([reached.promise,closing.then(()=>assert.fail('Close skipped the affected write'))]);
+        assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
+          ['package-cleanup','browser-close','outer-browser-close']);
+        if(stalled)t.mock.timers.tick(980);
+        const ipc=await closing;
+        const journal=await readFile(journalPath,'utf8');
+        const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});
+        const {package_cleanup:cleanup}=await bridge.close();
+        t.diagnostic(JSON.stringify({ipc,status:cleanup.status,journal:journal===original?'unchanged':'changed',
+          receipt:receipt?.status??'missing'}));
+        assert.equal(ipc,stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED');
+        assert.equal(cleanup.status,'BLOCKED');
+        assert.deepEqual(receipt,cleanup);
+        assert.equal(journal,original);
+        assert.deepEqual(writes,failing===receiptPath?[receiptPath]:[receiptPath,journalPath]);
       }finally{
         release.resolve();
-        await Promise.allSettled([...pending.values()].map(({projected})=>projected));
+        await Promise.allSettled(pending);
         await closing;
       }
+      assert.equal(await readFile(journalPath,'utf8'),original,'late rename changed the journal after the reply');
+      assert.equal(JSON.parse(await readFile(receiptPath,'utf8')).status,'BLOCKED','late rename changed the receipt after the reply');
       return;
     }
     if(scenario.startsWith('probe-terminal-sync-')){

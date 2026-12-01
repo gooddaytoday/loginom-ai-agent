@@ -1,4 +1,4 @@
-import { lstat, open, rename, rm, unlink } from 'node:fs/promises';
+import { copyFile, lstat, open, rename, rm, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
@@ -16,10 +16,11 @@ export function journalCopy(event){
 async function sealJournal(path, line, { signal, publish }) {
   const draft = path + '.' + randomUUID() + '.tmp';
   const candidate = draft + '.ready';
+  const previous = draft + '.previous';
   const discard = file => { void rm(file, { force: true }).catch(() => {}); };
   const discardDraft = () => discard(draft);
   let projecting = false;
-  let identity;
+  let identity, hadJournal = false;
   signal?.addEventListener('abort', discardDraft, { once: true });
   try {
     signal?.throwIfAborted();
@@ -30,6 +31,10 @@ async function sealJournal(path, line, { signal, publish }) {
       if (source) {
         try {
           if (!(await source.stat()).isFile()) throw Error('Execution journal is not a regular file');
+          if (publish) {
+            await copyFile(path, previous, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+            hadJournal = true;
+          }
           for await (const chunk of source.createReadStream({ autoClose: false })) {
             signal?.throwIfAborted();
             await handle.writeFile(chunk);
@@ -48,29 +53,37 @@ async function sealJournal(path, line, { signal, publish }) {
       await rename(draft, path);
       return;
     }
-    // Uncertain I/O can only publish a candidate. The public journal becomes
-    // eligible for replacement once Bridge has fixed the audit verdict.
+    const owns = async file => {
+      const destination = await lstat(file, { bigint: true });
+      if (identity.ino !== 0n && destination.dev === identity.dev && destination.ino === identity.ino) return true;
+      throw Error('Terminal journal publication is unconfirmed');
+    };
+    // Confirm the private candidate before attempting either public audit write.
     await publish(() => rename(draft, candidate), () => {
       return Promise.any([
-        lstat(candidate, { bigint: true }).then(destination => {
-          if (identity.ino !== 0n && destination.dev === identity.dev && destination.ino === identity.ino) return true;
-          throw Error('Terminal journal publication is unconfirmed');
-        }),
+        owns(candidate),
         unlink(draft).then(() => false, error => {
           if (error.code === 'ENOENT') return true; // Only the rename can consume the exclusive draft.
           throw error;
         }),
       ]);
-    }, () => {
+    }, finalize => {
       projecting = true;
-      return rename(candidate, path);
+      return finalize(candidate, path, {
+        observe: () => owns(path),
+        restore: () => hadJournal ? rename(previous, path) : unlink(path),
+        release: () => discard(previous),
+      });
     });
   } catch (error) {
     discardDraft();
     throw error;
   } finally {
     signal?.removeEventListener('abort', discardDraft);
-    if (publish && !projecting) discard(candidate);
+    if (publish && !projecting) {
+      discard(candidate);
+      discard(previous);
+    }
   }
 }
 

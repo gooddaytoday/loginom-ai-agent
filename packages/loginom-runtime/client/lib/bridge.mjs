@@ -8,7 +8,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } fr
 import { catalogStartup, readCatalog, combineCatalogs, connectRemote, selectToolGroups } from './catalog.mjs';
 import { makeClipboardCode, runClipboardTransfer, createSerialGate, clipboardTool } from './clipboard.mjs';
 import { createSkillLoader, prepareTool } from './skill.mjs';
-import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {randomUUID} from 'node:crypto';
 import { openArchive } from './archive.mjs';
@@ -1178,6 +1178,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         const closeDeadline=performance.now()+Math.min(closeBudget,Number.isSafeInteger(deadline)?deadline-Date.now():Infinity);
         // Keep time to write the final verdict when the journal misses its cutoff.
         let auditDeadline=closeDeadline-100;
+        // Leave time to revoke an unconfirmed public write before close replies.
+        const publicationDeadline=closeDeadline-25;
         const writeBeforeDeadline=async (write, expiresAt)=>{
           const deadlineError=Error('CLEANUP_AUDIT_DEADLINE');
           const remaining=expiresAt-performance.now();
@@ -1193,7 +1195,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const prepareTerminalAudit=async event=>{
           const controller=new AbortController();
           const staged=Promise.withResolvers(), decision=Promise.withResolvers();
-          let publication,renameAcknowledged=false,accepted=false;
+          let publication,renameAcknowledged=false,prepared=false;
           const publish=(commit,confirm,project)=>{
             let renamed;
             publication=writeBeforeDeadline(()=>renamed=commit().then(()=>{
@@ -1205,8 +1207,11 @@ export async function createBridge(config, session, { browserTransport: managedB
               if(!committed)throw error;
             });
             staged.resolve(publication);
-            // Keep the execution journal queue held until the selected projection settles.
-            return publication.then(async()=>{if(await decision.promise)await project();});
+            // Keep the journal queue held while Bridge publishes the receipt and journal.
+            return publication.then(async()=>{
+              const finalize=await decision.promise;
+              if(finalize)await project(finalize);
+            });
           };
           let writing;
           try {
@@ -1222,10 +1227,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if(!renameAcknowledged)throw error;
               }
             });
-            accepted=true;
-            return {writing};
+            prepared=true;
+            return {writing,finalize:decision.resolve};
           } finally {
-            decision.resolve(accepted);
+            if(!prepared)decision.resolve(null);
             controller.abort();
           }
         };
@@ -1430,7 +1435,32 @@ export async function createBridge(config, session, { browserTransport: managedB
               finally {discardDraft(draft);}
             };
             const receiptCandidate=receiptPath+'.'+randomUUID()+'.ready';
+            const moves=[];
+            const projectFile=async (source,destination,{observe,restore=()=>unlink(destination),release=()=>{}}={})=>{
+              let writing;
+              try {
+                await writeBeforeDeadline(()=>{
+                  writing=rename(source,destination);
+                  moves.push({source,writing,observe,restore,release});
+                  return writing;
+                },publicationDeadline);
+              } finally {
+                if(!writing){discardDraft(source);release();}
+              }
+            };
+            const retract=async ({source,writing,observe,restore,release})=>{
+              // Acknowledgement or inode identity can prove the move even if
+              // unlink is stalled. ENOENT also proves the source was consumed.
+              const witnesses=[writing.then(()=>true),unlink(source).then(()=>false,error=>{
+                if(error.code==='ENOENT')return true;
+                throw error;
+              })];
+              if(observe)witnesses.push(observe());
+              if(await Promise.any(witnesses))await restore();
+              release();
+            };
             let prepared;
+            const writeFailureReceipt=()=>publishReceipt(receiptPath,closeDeadline);
             try {
               await writeTimelineAudit();
               // Expired verification or terminal audit can still occupy the queue.
@@ -1439,19 +1469,32 @@ export async function createBridge(config, session, { browserTransport: managedB
                 await publishReceipt(receiptCandidate,auditDeadline);
                 prepared=await prepareTerminalAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
               }
+              if(prepared){
+                // A failed receipt must leave the published journal untouched.
+                await projectFile(receiptCandidate,receiptPath);
+                prepared.finalize(projectFile);
+                await writeBeforeDeadline(()=>prepared.writing,publicationDeadline);
+                for(const move of moves)move.release();
+                return;
+              }
             } catch (error) {
-              discardDraft(receiptCandidate);
-              failAudit(error);
-            }
-            if(prepared){
-              // Confirmed audit evidence fixes the reply before any final name
-              // is exposed. Late projections can only publish that verdict.
-              const receipt=Promise.resolve().then(()=>rename(receiptCandidate,receiptPath));
-              const projections=Promise.allSettled([prepared.writing,receipt]);
-              await writeBeforeDeadline(()=>projections,closeDeadline).catch(()=>{});
+              prepared?.finalize(null);
+              const [receiptMove,journalMove]=moves;
+              if(!receiptMove)discardDraft(receiptCandidate);
+              const receiptRetracted=receiptMove&&retract(receiptMove);
+              const journalRetracted=journalMove&&retract(journalMove);
+              const repaired=Promise.allSettled([
+                config.acceptanceCleanupPackage?receiptRetracted:Promise.resolve(receiptRetracted).then(writeFailureReceipt),
+                journalRetracted,
+              ]);
+              try { failAudit(error); }
+              finally {
+                // Even if repair is unavailable, the original error is final.
+                await writeBeforeDeadline(()=>repaired,closeDeadline).catch(()=>{});
+              }
               return;
             }
-            try { await publishReceipt(receiptPath,closeDeadline); }
+            try { await writeFailureReceipt(); }
             catch (error) { failAudit(error); }
           };
           if (!normalCleanup) await persistCleanup();
