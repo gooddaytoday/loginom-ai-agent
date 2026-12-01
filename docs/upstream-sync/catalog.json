@@ -61,7 +61,7 @@
       "paths": ["packages/gui-plugins/README.md", "packages/gui-plugins/src/wsl/**",
         "packages/gui-plugins/src/loginom-gui/wsl-*.ts", "packages/gui-plugins/src/wsl-*.ts",
         "packages/gui-plugins/src/update-feed.ts", "packages/gui-plugins/src/update-proxy.ts", "packages/gui-plugins/src/update-request.ts", "packages/gui-plugins/src/shell-escape.ts",
-        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*", "packages/app/e2e/assets.d.ts"]
+        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"]
     },
     {
       "id": "CAT-03",
@@ -557,6 +557,7 @@
         "packages/session-ui/src/components/message-part.css": "LAB-2653: reserve the placeholder height when a file group first renders an accordion header.",
         "packages/app/src/new-session/route.tsx": "LAB-2648: read the draft ID from the shell route during lazy navigation so a stale query lookup cannot redirect a valid draft to Home.",
         "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds. LAB-2653: match the lazy file viewer by source when intercepting hashed file chunks.",
+        "packages/app/e2e/tsconfig.json": "LAB-2656: check Playwright configs and load the app and Vite declarations for browser code reached by e2e fixtures. Vite also supplies the inline asset declaration previously kept in e2e/assets.d.ts.",
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
