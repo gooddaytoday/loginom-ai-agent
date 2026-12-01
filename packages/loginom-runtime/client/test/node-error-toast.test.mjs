@@ -10,7 +10,7 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {nativeDriverAddressCases,nativeJsonKeyRegressionNames,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
+import {nativeDriverAddressCases,nativeFieldBoundaryCases,nativeJsonKeyRegressionNames,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 // l667lin-diag:661–737: successful native Train, then a toast outside
 // the toolbar root for every sample. DOM template: manual train-toast.json.
@@ -322,11 +322,13 @@ for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...na
  assert.equal(released.result.error.native.message,expected);
 });
 
-for(const key of ['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames])test('a JSON post-launch failure survives the release journal: '+key,async context=>{
+const jsonValue='qz7private';
+const jsonToastCases=['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames].map(key=>
+ ['JSON key '+key,JSON.stringify({[key]:jsonValue,status:403}),[jsonValue],{[key]:'[redacted]',status:403}]);
+for(const [label,message,secrets,expectedJson] of [...jsonToastCases,...nativeFieldBoundaryCases])test('a post-launch field survives the release journal: '+label,async context=>{
  const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
  context.after(()=>rm(directory,{recursive:true,force:true}));
  const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
- const secret='qz7private', message=JSON.stringify({[key]:secret,status:403});
  const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
  const result=await applyToast(fixture,record);
  assert.equal(result.status,'FAILED');
@@ -336,8 +338,8 @@ for(const key of ['masterKey','api_key','password','secretkey',...nativeJsonKeyR
  assert.equal(metadata.attribution,'after_launch');
  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
  const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
- assert.deepEqual({v1:metadata.message.includes(secret),jsonl:journal.includes(secret)},{v1:false,jsonl:false});
- assert.deepEqual(JSON.parse(metadata.message),{[key]:'[redacted]',status:403});
+ for(const secret of secrets) assert.deepEqual({v1:metadata.message.includes(secret),jsonl:journal.includes(secret)},{v1:false,jsonl:false});
+ if(expectedJson) assert.deepEqual(JSON.parse(metadata.message),expectedJson);
  assert.equal(released.result.error.message,'Loginom сообщил после запуска: '+metadata.message);
  assert.equal(released.result.error.native.message,metadata.message);
 });

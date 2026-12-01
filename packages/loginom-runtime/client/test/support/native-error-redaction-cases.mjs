@@ -24,6 +24,13 @@ export const nativeRedactionRegressionCases = [
 
 export const nativeJsonKeyRegressionNames = ['clientKey','sshKey','storageKey','licenseKey'];
 
+const boundaryValue = 'qz7boundary';
+export const nativeFieldBoundaryCases = [
+  ['non-ASCII JSON key prefix', JSON.stringify({'clé-clientKey':boundaryValue,status:403}), [boundaryValue]],
+  ['long command-line option', '--password='+boundaryValue, [boundaryValue]],
+  ['CRLF before the separator', 'ClientKey\r\n: '+boundaryValue, [boundaryValue]],
+];
+
 // Exact expectations from earlier review rounds; each row names the round
 // whose leak or over-masking it reproduces.
 export const nativeErrorRedactionCases = [
@@ -133,6 +140,10 @@ const variants = (name, shapes, {allowed = () => true, keepsAfter = () => true})
     }))));
 
 const sides = ['qz7left', 'qz7right'];
+const privateKeyWithField = [
+  '-----BEGIN ' + 'PRIVATE KEY-----', sides[0], 'pass="' + sides[1],
+  '-----END ' + 'PRIVATE KEY-----', '" — отказ',
+].join('\n');
 const urlShapes = [
   ['query token', character => `https://qz7host.example.test/qz7path?mode=full&token=qz7left${character}qz7right&page=2`,
     ['qz7host', 'qz7path', ...sides]],
@@ -183,6 +194,7 @@ export const nativeErrorRedactionClasses = {
     ['driver password suffix', 'ProxyPWD:=qz7left qz7right;UID=reader — отказ'],
     ['localized driver password', 'Пароль\t=>\tqz7left qz7right;UID=reader — отказ'],
     ['multiline quoted field', 'token="qz7left\nqz7right" — отказ'],
+    ['private-key mask survives an overlapping multiline field', privateKeyWithField],
     ['escaped closer on the first line', 'token="qz7left\\\"\nqz7right" — отказ'],
     ['escaped closer on the second line', 'token="qz7left\n\\\" qz7right" — отказ'],
     ['multiline typographic field', 'secret-key=«qz7left\nqz7right» — отказ'],
