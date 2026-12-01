@@ -12,6 +12,7 @@ import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
@@ -21,6 +22,7 @@ import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
 
@@ -34,6 +36,7 @@ export type Connection = {
 type Started = {
   readonly directory: string
   readonly network?: NetworkMode.Mode
+  readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
@@ -69,6 +72,7 @@ const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExce
  */
 export async function start(input: {
   data: string
+  networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
@@ -96,6 +100,7 @@ export async function start(input: {
   const current: Started = {
     directory,
     network: input.network,
+    networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
@@ -205,6 +210,8 @@ export async function checkStepState(input: typeof StepCheckRequest.Type): Promi
     .then(Schema.decodeUnknownSync(StepCheckResult))
     .catch(() => ({ state: "unavailable", retryAvailable: false }))
 }
+
+export const networkSettings = () => state.current?.networkSettings
 
 export const connectionSettings = {
   request,

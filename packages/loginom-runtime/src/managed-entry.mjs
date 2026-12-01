@@ -356,12 +356,22 @@ async function handle(message) {
           let result = reply
           try {
             const receipt = project({ outputFiles, knownSecrets })
-            result = withLoginomMetadata(reply, { receipt, evidence: receipt?.evidence, receiptWindow: receipt?.receiptWindow })
+            const nativeError = receipt?.error?.source === "loginom" ? receipt.error : undefined
+            result = withLoginomMetadata(reply, {
+              receipt: nativeError ? { ...receipt, error: undefined } : receipt,
+              evidence: receipt?.evidence,
+              receiptWindow: receipt?.receiptWindow,
+            })
             const busy = state.protectedOperation.snapshot()
-            if (busy && busy.operationId === receipt?.operationId) {
+            const ownBusy = busy && busy.operationId === receipt?.operationId ? busy : undefined
+            const base = result._meta?.loginom
+            const error = nativeError && base?.v === 1 && base.operationId === receipt.operationId && base.state === "settled"
+              ? nativeError
+              : undefined
+            if (error || ownBusy) {
               result = { ...result, _meta: {
                 ...result._meta,
-                loginomFields: { ...result._meta?.loginomFields, busy },
+                loginomFields: { ...result._meta?.loginomFields, ...(error && { error }), ...(ownBusy && { busy: ownBusy }) },
               } }
             }
           } catch (error) {
