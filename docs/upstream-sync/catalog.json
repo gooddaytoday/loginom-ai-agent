@@ -132,6 +132,7 @@
         "packages/server/test/loginom-package-variables-scope.test.ts",
         "packages/server/test/loginom-host-lease.test.ts",
         "packages/cli/src/network-mode.ts", "packages/cli/test/network-mode.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/fixture/loginom-dock-host.ts",
         "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
@@ -152,7 +153,9 @@
         "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
-        "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin."
+        "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures.",
+        "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
     { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": [], "pending": "B2.7" },
