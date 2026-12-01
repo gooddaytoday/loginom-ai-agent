@@ -31,7 +31,9 @@ it.live("integration policy filters /connect and blocks denied integrations and 
             policies: [
               { action: "integration.connect", resource: "*", effect: "deny" },
               { action: "integration.connect", resource: "opencode", effect: "allow" },
+              { action: "integration.connect", resource: "openai", effect: "allow" },
               { action: "integration.use", resource: "*", effect: "deny" },
+              { action: "integration.use", resource: "openai", effect: "allow" },
               { action: "integration.use", resource: "opencode#org_01M3CAP8H43Z49CER6NT0Y3ZF1", effect: "allow" },
             ],
           }),
@@ -63,9 +65,11 @@ it.live("integration policy filters /connect and blocks denied integrations and 
     const integrations = yield* request("GET", "/api/integration")
     expect(integrations.status).toBe(200)
     // MCP sign-ins are outside integration policy; `mcp.use` governs MCP servers.
-    const listed: { id: string; metadata?: { source?: string } }[] = integrations.body.data
-    expect(listed.filter((integration) => integration.metadata?.source !== "mcp").map((item) => item.id)).toEqual([
-      "opencode",
+    const listed: { id: string; metadata?: { source?: string; modelUseDenied?: boolean } }[] = integrations.body.data
+    const regular = listed.filter((integration) => integration.metadata?.source !== "mcp")
+    expect(regular.map((integration) => integration.id).sort()).toEqual(["openai", "opencode"])
+    expect(regular.filter((integration) => integration.metadata?.modelUseDenied !== true).map((item) => item.id)).toEqual([
+      "openai",
     ])
     const mcp = listed.find((integration) => integration.metadata?.source === "mcp")
     expect(mcp?.id).toStartWith("mcp_")

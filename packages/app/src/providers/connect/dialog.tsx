@@ -342,7 +342,7 @@ function ProviderPicker(props: {
     const query = store.filter.trim().toLowerCase()
 
     return integrations
-      .list()
+      .modelProviders()
       .filter((row) => row.metadata?.source !== "mcp")
       .filter((row) => !query || `${row.id} ${row.name}`.toLowerCase().includes(query))
   })
@@ -423,8 +423,10 @@ function ProviderPicker(props: {
 
     if (event.key === "ArrowUp") return move(event, -1)
 
-    if (event.key !== "Enter" || event.target !== search || !store.active) return
-    connect(store.active)
+    if (event.key !== "Enter" || event.target !== search) return
+    const active = rows().find((row) => row.id === store.active)
+    if (!active) return
+    connect(active.id)
     event.preventDefault()
   }
 

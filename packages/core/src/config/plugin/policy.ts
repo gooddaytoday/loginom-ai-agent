@@ -20,9 +20,10 @@ export const Plugin = define({
     const websearch = yield* WebSearch.Service
     const bus = yield* Bus.Service
     const reload = State.batch(
-      Effect.all([ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()], {
-        discard: true,
-      }),
+      Effect.all(
+        [ctx.integration.reload(), ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()],
+        { discard: true },
+      ),
     )
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, reload)
     // Documents reverse so earlier-loaded policy wins: managed policy, then a Console config document, then user
@@ -41,7 +42,9 @@ export const Plugin = define({
           )
             return
           current.accounts = next
-          yield* State.batch(Effect.all([ctx.provider.reload(), websearch.reload()], { discard: true }))
+          yield* State.batch(
+            Effect.all([ctx.integration.reload(), ctx.provider.reload(), websearch.reload()], { discard: true }),
+          )
         }),
       ),
       Effect.forkScoped({ startImmediately: true }),
@@ -52,6 +55,18 @@ export const Plugin = define({
         "integration.use",
         ManagedPolicy.integrationResource(integrationID, current.accounts.get(integrationID)),
       ) === "deny"
+    const providerDenied = (statements: ReturnType<typeof policies>, providerID: string, integrationID: string) =>
+      ManagedPolicy.decision(statements, "provider.use", providerID) === "deny" ||
+      integrationDenied(statements, integrationID)
+
+    yield* ctx.integration.transform((editor) => {
+      const statements = policies()
+      for (const integration of editor.list()) {
+        if (integration.metadata?.source === "mcp") continue
+        if (!providerDenied(statements, integration.id, integration.id)) continue
+        integration.metadata = { ...integration.metadata, modelUseDenied: true }
+      }
+    })
     const runSync = Effect.runSyncWith(yield* Effect.context())
     yield* ctx.provider.transform((providers) => {
       const statements = policies()
@@ -59,13 +74,14 @@ export const Plugin = define({
       const suppliers = ConfigIntegration.suppliers(loaded.entries)
       const denied: string[] = []
       for (const record of providers.list()) {
-        const provider =
-          ManagedPolicy.decision(statements, "provider.use", record.provider.id) === "deny" ||
-          integrationDenied(
+        if (
+          !providerDenied(
             statements,
+            record.provider.id,
             suppliers.get(record.provider.id) ?? record.provider.integrationID ?? record.provider.id,
           )
-        if (!provider) continue
+        )
+          continue
         providers.remove(record.provider.id)
         // Skip unconfigured catalog entries; deny-all policies would otherwise log the whole catalog.
         if (record.provider.activation === "enabled") denied.push(record.provider.id)
