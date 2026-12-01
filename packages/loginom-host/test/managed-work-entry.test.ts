@@ -1196,7 +1196,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     })
     expect(exported.metadata?.loginom).toMatchObject({
       operationId: "export-operation",
-      step: { outcome: "completed", retryAvailable: false, persistence: "step_unsaved" },
+      step: { outcome: "completed", retryAvailable: false, persistence: "unknown" },
       files: [{ name: "[redacted].csv", bytes: 4 }],
       export: { name: "[redacted].csv", destination: "/user/[redacted]/[redacted].csv", bytes: 4 },
     })
