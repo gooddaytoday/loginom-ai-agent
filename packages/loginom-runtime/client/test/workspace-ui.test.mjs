@@ -2259,7 +2259,7 @@ test('calculator Preview accepts only its native modal and closes with an observ
  }
 });
 
-test('Journal C Preview parse-error with nested quotes is read and dismissed before a typed refusal',async()=>{
+test('LAB-2775 calculator Preview preserves the live parse error and omits the modal text from the journal',async t=>{
  for(const tid of ['msgbox','msgbox-1','msgbox-12']) for(const fault of ['none','foreign_message','other_field','changed_owner']) {
   const page=new Page(),c=wizardStepFixture(page);c.marker.attrs['data-tid']=c.base+';CalcDataWizard;btnAddExpr';
   page.add('button',c.base+';CalcDataWizard;btnPreview','Предпросмотр',{x:20,y:20,width:90,height:24},c.form);
@@ -2290,6 +2290,20 @@ test('Journal C Preview parse-error with nested quotes is read and dismissed bef
    assert.equal(result.output.wizard.calculator_validation.field_name,'id');
    assert.equal(result.output.wizard.calculator_validation.message,message);
    assert.equal(result.output.ui.dialogs.length,0);
+   if(tid==='msgbox') {
+    assert.equal(result.error.message,message);
+    assert.equal(result.trace.filter(entry=>entry.message===message).length,2);
+    const directory=await mkdtemp(join(tmpdir(),'calculator-refusal-journal-'));
+    t.after(()=>rm(directory,{recursive:true,force:true}));
+    await createExecutionJournal({directory,metadata:{}})({phase:'node_step_completed',outcome:result});
+    const json=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+    const saved=JSON.parse(json).outcome;
+    assert.equal(saved.status,'AMBIGUOUS');
+    assert.equal(saved.error.code,'WIZARD_CALCULATOR_VALIDATION_FAILED');
+    assert.equal(saved.output.wizard.calculator_validation.field_name,'id');
+    assert.ok(saved.trace.some(entry=>entry.event==='wizard_calculator_preview_error_dismissed'));
+    assert.doesNotMatch(json,/Ошибка разбора выражения|Технические подробности/);
+   }
   }
  }
 });
@@ -6930,8 +6944,9 @@ test('saved Join Next preserves links only for its exact owned question, with no
   assert.equal(result.trace.filter(e=>e.event==='saved_join_mapping_preserved').length,['none','delayed','repeat'].includes(fault)?1:0,fault);
  }
 });
-test('union input-change Next deletes only the exact owned lost-links question once',async()=>{
- for(const fault of ['none','delayed','no-policy','other-question','foreign-node','foreign-owner','port','busy','lost-reply','repeat','epoch']){
+test('LAB-2775 union Next answers only the exact owned lost-links question, with a new budget for Yes',async()=>{
+ for(const fault of ['none','delayed','no-policy','other-question','foreign-node','foreign-owner','port','busy','lost-reply','repeat','epoch','own-budget','operation-deadline','yes-deadline']){
+  const timed=['own-budget','operation-deadline','yes-deadline'].includes(fault);
   const clock=fixtureClock(),page=new Page({clock:clock.Date}),c=wizardStepFixture(page);
   c.form.box={x:48,y:71,width:1232,height:729};c.button.box={x:1208,y:380,width:64,height:64};
   page.app.Version='7.4.2';page.context.innerWidth=1280;page.context.innerHeight=800;page.viewportSize=()=>({width:1280,height:800});
@@ -6949,17 +6964,28 @@ test('union input-change Next deletes only the exact owned lost-links question o
    if(fault==='foreign-owner')panel.children.at(-2).ownText='Other';if(fault==='busy')page.add('div',null,'Loading').attrs.class='x-mask-msg';};
   const click=page.mouse.click;page.mouse.click=async(...args)=>{
    await click(...args);clicks++;
-   if(clicks===1){if(fault==='delayed')pendingPrompt=true;else showPrompt();}
+   if(clicks===1){
+    if(timed)clock.advance(19000);
+    if(fault==='delayed')pendingPrompt=true;else showPrompt();
+   }
    else{const yes=page.document.querySelectorAll('[data-tid="msgbox;tlb;yes"]')[0];assert.ok(args[0]>=yes.box.x&&args[0]<=yes.box.x+yes.box.width,'authorized answer must be Yes');
     if(fault==='lost-reply')throw Error('Lost Yes reply');if(fault==='repeat')return;
+    if(timed)clock.advance(fault==='yes-deadline'?21000:2000);
     prompt.remove();c.form.attrs.class='';c.marker.remove();page.add('div',c.base+';DoneWizard;edtDisplayName','',undefined,c.form);}
   };
   page.waitForTimeout=async ms=>{clock.advance(ms);if(pendingPrompt){pendingPrompt=false;showPrompt();}};
   if(fault==='epoch'){const evaluate=page.evaluate.bind(page);page.evaluate=(fn,arg)=>{if(prompt&&fn.toString().includes('state.captureMutations(state.observer.takeRecords());')&&fn.toString().includes('return {document:state.epoch'))page.mutationObserver.pending.push({type:'attributes',target:prompt,attributeName:'class'});return evaluate(fn,arg);};}
-  const result=await execute({mode:'act',operation_id:'union-next',snapshot,action:{verb:'wizard_step',ref:next.ref,expected_stage:'done'},...(fault==='no-policy'?{}:{variables_union_input_change:true})});
-  assert.equal(result.status,['none','delayed'].includes(fault)?'SUCCEEDED':'AMBIGUOUS',fault+JSON.stringify(result.error));
-  assert.equal(clicks,['none','delayed','lost-reply','repeat'].includes(fault)?2:1,fault);
-  assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_deleted').length,['none','delayed','repeat'].includes(fault)?1:0,fault);
+  const result=await execute({mode:'act',operation_id:'union-next',snapshot,action:{verb:'wizard_step',ref:next.ref,expected_stage:'done'},
+   ...(timed?{opening_timeout_ms:fault==='operation-deadline'?20000:fault==='yes-deadline'?45000:30000}:{}),
+   ...(fault==='no-policy'?{}:{variables_union_input_change:true})});
+  const success=['none','delayed','own-budget'].includes(fault);
+  assert.equal(result.status,success?'SUCCEEDED':'AMBIGUOUS',fault+JSON.stringify(result.error));
+  if(success)assert.equal(result.output.wizard.stage,'done',fault);
+  if(timed)assert.ok(clock.Date.now()>=21000,fault);
+  if(fault==='operation-deadline')assert.equal(result.error.code,'UI_DEADLINE_EXCEEDED');
+  if(fault==='yes-deadline')assert.equal(result.error.code,'WIZARD_STEP_NOT_CONFIRMED');
+  assert.equal(clicks,timed||['none','delayed','lost-reply','repeat'].includes(fault)?2:1,fault);
+  assert.equal(result.trace.filter(e=>e.event==='wizard_lost_links_deleted').length,timed||['none','delayed','repeat'].includes(fault)?1:0,fault);
  }
 });
 test('union continues the observed unmapped-variable warning with one fresh Next after its only Yes',async()=>{

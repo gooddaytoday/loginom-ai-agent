@@ -231,6 +231,21 @@ function omitWorkspaceUiText(ui) {
   return clean;
 }
 
+const calculatorValidationCode='WIZARD_CALCULATOR_VALIDATION_FAILED';
+const calculatorDialogDismissed='wizard_calculator_preview_error_dismissed';
+function omitWorkspaceUiField(record,key,value) {
+  if(key==='ui')return omitWorkspaceUiText(value);
+  if(key==='message' && typeof value==='string'
+    && (record.source==='loginom_calculator_preview_error_dialog' || record.event===calculatorDialogDismissed
+      || record.code===calculatorValidationCode || record.cause?.code===calculatorValidationCode))return marker;
+  // The compact calculator rollback proof retains event names and refs but
+  // omits the validation event's source. The dismissal still binds its text.
+  if(key==='trace' && Array.isArray(value) && value.some(entry=>entry?.event===calculatorDialogDismissed))
+    return value.map(entry=>entry?.event==='wizard_calculator_validation_failed' && typeof entry.message==='string'
+      ? {...entry,message:marker} : entry);
+  return value;
+}
+
 export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false} = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
@@ -322,8 +337,9 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       if ((/password|secret|token|api.key|пароль/i.test(String(scalar(value.element) || scalar(value.name) || '')))
           && ('text' in value || 'value' in value)) return { redacted: 'credential input' };
       const result = Object.create(null);
-      for (const [key, item] of Object.entries(value)) {
+      for (const [key, raw] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
+        const item=options.omitWorkspaceUiText?omitWorkspaceUiField(value,key,raw):raw;
         if (usageCounters.has(key)) {
           const count = scalar(item);
           result[key] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
@@ -336,7 +352,7 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
           result[key] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
-        else result[key] = clean(key==='ui'&&options.omitWorkspaceUiText?omitWorkspaceUiText(item):item, seen, depth + 1, options);
+        else result[key] = clean(item, seen, depth + 1, options);
       }
       return result;
     } finally { seen.delete(value); }

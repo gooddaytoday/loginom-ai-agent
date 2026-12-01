@@ -46,6 +46,28 @@ test('LAB-2760 journal strips UI blocker text from every receipt while keeping r
   assert.equal(output.ui.dialogs[0].title,'popup-title-canary');
 });
 
+test('calculator dialog text is omitted from the rollback proof and propagated error',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'calculator-proof-journal-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=createExecutionJournal({directory,metadata:{},redactor:createRedactor([],{sanitizeNativeErrors:true})});
+  const message='calculator-dialog-canary',code='WIZARD_CALCULATOR_VALIDATION_FAILED';
+  const validation_receipt={
+    error:{code,message},
+    output:{wizard:{calculator_validation:{source:'loginom_calculator_preview_error_dialog',field_name:'Expr1',message}}},
+    trace:['wizard_calculator_preview_error_dismissed','wizard_calculator_validation_failed'].map(event=>({event,root_ref:'owner',message})),
+  };
+  const refusal={phase:'node_phase_refused',receipt:{proof:{validation_receipt}}};
+  const saved=await record(refusal);
+  assert.deepEqual(saved.receipt,journalCopy(refusal).receipt);
+  assert.equal(saved.receipt.proof.validation_receipt.error.code,code);
+  assert.equal(saved.receipt.proof.validation_receipt.output.wizard.calculator_validation.field_name,'Expr1');
+  assert.equal(saved.receipt.proof.validation_receipt.trace[1].root_ref,'owner');
+  const outcome={error:{code:'NODE_APPLY_STOPPED',message:'Node procedure refused: '+message,cause:{code,message}}};
+  await record({phase:'completed',outcome});
+  assert.doesNotMatch(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/calculator-dialog-canary/);
+  assert.equal(validation_receipt.trace[1].message,message);
+});
+
 for(const value of ['{ "password": "first-private", "password": "safe-value" }',
  '{ "text": "first-private", "text": "safe-value" }',
  '{ "nested": { "api_key": "first-private" } }',

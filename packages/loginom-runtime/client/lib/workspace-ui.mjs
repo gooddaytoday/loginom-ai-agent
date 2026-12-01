@@ -5239,9 +5239,7 @@ function readRenderedInputMapping(observation) {
               return {document:state.epoch,revision:state.revision};
             });
             if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
-            lostLinksDeleted=true;timeout();mouseHeld=true;
-            await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});
-            mouseHeld=false;
+            lostLinksDeleted=true;await clickAt(target,1);
             record('wizard_lost_links_deleted',{dialog_ref:dialog.ref,button:'msgbox;tlb;yes'});
             return true;
           }finally{postActionRoot=wizardRoot;}
