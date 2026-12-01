@@ -20,6 +20,7 @@ import {createArtifactStore} from '../../lib/artifacts.mjs';
 import {closeManagedResources} from '../../../src/managed-resources-close.mjs';
 import {createServer} from 'node:http';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './chromium-fixture.mjs';
 import {stoppedImportOpen} from './stopped-import-open.mjs';
 
 // Bridge lifecycle test: external services and the action executor are fixtures.
@@ -200,12 +201,12 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   }
   return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
     saveNodeLabels:()=>new Map(),
-    stepReceipt:id=>f.receipts.get(id),stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
+    stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepContinuationWindow:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
     savedGraphBefore:()=>f.savedFixture ? {
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
     } : undefined,
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
-    describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
+    describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasActiveWork:()=>false,hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
       f.failureMessages??=[];f.failureMessages.push(error.message);
       return {status:'NOT_APPLIED',operation_id:'refused-save',effect_possible:false,cleanup_complete:true,output:{}};
@@ -339,14 +340,18 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   });
   await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
   const url=`http://127.0.0.1:${http.address().port}/app`;
-  const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
-    headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
-  let client,bridge;
+  let browser,client,bridge;
   t.after(async()=>{
-    await client?.close();await browser.close();clearTimeout(timer);
-    http.closeAllConnections();await new Promise(resolve=>http.close(resolve));
-    await rm(directory,{recursive:true,force:true});
+    try{await client?.close();}finally{
+      try{await browser?.close();}finally{
+        clearTimeout(timer);
+        http.closeAllConnections();await new Promise(resolve=>http.close(resolve));
+        await rm(directory,{recursive:true,force:true});
+      }
+    }
   });
+  browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
+    headless:true,chromiumSandbox,args:['--no-proxy-server']});
   const page=await browser.newPage();await page.goto(url);
   const f=current={scenario:'opened-clean',events:[],saves:0,path,catalog,page};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
@@ -793,6 +798,39 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
+// The Desktop quit Save goes through the same executor and projection as a
+// model Save, so its receipt carries the same saved-file facts.
+test('quit Save from the package state RPC reads file evidence like a model Save',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'quit-save-evidence-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
+  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+   metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+   artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+   mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session,{
+   presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})}),
+  });
+  const client=new AgentClient({name:'quit-save-evidence',version:'1'});
+  const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),evaluate:async()=>observed,bringToFront:async()=>{}};
+  try{
+   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+   await client.callTool({name:'dock_prepare',arguments:{}});
+   const targetId=(await bridge.packageState(page,false,true)).targetId;
+   const saved=await bridge.packageAction(page,{decision:'save',path,close:false,targetId});
+   assert.equal(saved.status,'saved',JSON.stringify(saved));
+   assert.deepEqual(saved._meta.loginom.evidence,[{kind:'saved',path},{kind:'savedFilePresence',fileExists:true},
+     {kind:'savedFileRead',scope:'package',nodeCount:4,workflowGuidMatch:false,
+       file:{mtime:'2026-11-27T15:00:00.000Z',size:10157,hash:'ad9e8e3b8e63597d724a26fc88f1fa17dc0c9b396ada0624a2756d13238b3790'}}]);
+   assert.equal(saved._meta.loginom.verificationRequest.original,true);
+   assert.equal(f.events.filter(event=>event==='saved-file').length,1);
+   assert.equal(bridge.hasReadCleanupPending(),false);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
 for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_key:'package.save_checkpoint'},{action_key:'package.save_as'},
   {action_key:'package.save_checkpoint',fileMissing:true},{action_key:'package.save_checkpoint',unknownPresence:true},
   {action_key:'package.save_checkpoint',refuseSavedRead:true}])
@@ -803,8 +841,8 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
   const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,fileMissing,unknownPresence,refuseSavedRead};
-  const password='loginom-fixture-password';
-  if(action_key==='package.save_as') f.previousLabel='Я'.repeat(94)+password;
+  const password='~z!';
+  if(action_key==='package.save_as') f.previousLabel='Я'.repeat(98)+password;
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
    artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -828,8 +866,10 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
    const response=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'}}});
    const saved=JSON.parse(response.content[0].text);
    assert.equal(saved.status,'SUCCEEDED');assert.match(saved.operation_id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-   const {v,operationId,evidence,receiptWindow}=response._meta.loginom;
+   const {v,operationId,evidence,receiptWindow,verificationRequest}=response._meta.loginom;
    assert.equal(v,1);
+   assert.equal(Number.isSafeInteger(receiptWindow.confirmedSequence),true);
+   assert.equal(verificationRequest.original,true);
    const {savedPackageGraph:report}=response._meta.loginomFields;
    assert.equal(response._meta.loginom.savedPackageGraph,undefined);
    const readUnavailable=fileMissing||unknownPresence||refuseSavedRead;
@@ -859,7 +899,7 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
      assert.ok(message.text.includes('» → «По убыванию выручки»'));
      if(f.previousLabel){
        assert.ok(!JSON.stringify(response).includes(password));
-       assert.ok(!message.text.includes(password.slice(0,6)));
+       assert.ok(!message.text.includes(password.slice(0,2)));
        assert.ok(report.changes.some(change=>change.before?.endsWith('[redacted]')));
      }
    }
@@ -938,18 +978,23 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
     return bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}));
    };
    f.savedReadLost=true;
-   assert.equal((await save('first-save'))._meta.loginomStep.step.outcome,'completed');
+   assert.equal((await save('first-save'))._meta.loginomFields.step.outcome,'completed');
    f.savedReadLost=false;
+   // Only a recovery binding published for the operation itself can replace its window.
+   const prepared=session.metadata.workspacePreparation;
+   session.metadata.workspacePreparation={...prepared,state:{...prepared.state,document_id:'replaced-document'}};
+   assert.deepEqual(await bridge.checkStepState('first-save',AbortSignal.timeout(5000)),{state:'unavailable',retryAvailable:false});
+   session.metadata.workspacePreparation=prepared;
    const refused=await save('refused-save');
    assert.equal(JSON.parse(refused.content[0].text).error.code,'SAVED_PACKAGE_READ_CLEANUP_PENDING');
-   assert.equal(refused._meta.loginomStep.step.outcome,'not_applied');
-   assert.equal(refused._meta.loginomStep.step.retryAvailable,true);
-   assert.equal(refused._meta.loginomStep.step.persistence,'step_unsaved');
+   assert.equal(refused._meta.loginomFields.step.outcome,'not_applied');
+   assert.equal(refused._meta.loginomFields.step.retryAvailable,true);
+   assert.equal(refused._meta.loginomFields.step.persistence,'step_unsaved');
    f.savedReadReleased=true;
    f.savedReadRejected=true;
    const settled=await save('refused-read');
    assert.equal(JSON.parse(settled.content[0].text).status,'SUCCEEDED');
-   assert.equal(settled._meta.loginomStep.step.outcome,'completed');
+   assert.equal(settled._meta.loginomFields.step.outcome,'completed');
    assert.equal(settled._meta.loginomFields.savedPackageGraph.status,'unavailable');
    assert.equal(bridge.hasReadCleanupPending(),false);
    assert.equal(bridge.hasUnsettledWork(),false);
@@ -957,11 +1002,11 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
    f.savedReadRejected=false;
    f.savedReadReleased=false;
    f.savedReadLost=true;
-   assert.equal((await save('released-save'))._meta.loginomStep.step.outcome,'completed');
+   assert.equal((await save('released-save'))._meta.loginomFields.step.outcome,'completed');
    f.savedReadDocumentLost=true;
    const restart=await save('restart-save');
    assert.equal(JSON.parse(restart.content[0].text).error.code,'SAVED_PACKAGE_READ_RESTART_REQUIRED');
-   assert.equal(restart._meta.loginomStep.step.outcome,'not_applied');
+   assert.equal(restart._meta.loginomFields.step.outcome,'not_applied');
    assert.equal(bridge.hasReadCleanupPending(),true);
    assert.equal(bridge.hasUnsettledWork(),false);
    assert.equal(f.saves,3);
@@ -1155,8 +1200,9 @@ test('verified reopened Save keeps its successful receipt when workspace binding
   const savedPackage = {PackageFileName:path,Package:{}};
   const nativeSession = {IsPackageModified:async proxy=>proxy===originalPackage.Package};
   const connection = {Connected:true,UserName:'test-2',Session:nativeSession};
-  const snapshot = busy => bridge.packageState({pages:()=>[{
+  const snapshot = busy => bridge.packageState({
     url:()=> 'http://loginom.invalid/app',
+    isClosed:()=>false,
     evaluate:(read,input)=>{
       // The old receipt can still find the original package in the inventory.
       const packageNode = input.operationId===originalOperation ? originalPackage : savedPackage;
@@ -1169,7 +1215,7 @@ test('verified reopened Save keeps its successful receipt when workspace binding
         __loginomDockPreparationV1:{document,id:'own-doc',receipts:new Map([[input.operationId,receipt]])},
       });
     },
-  }]},busy);
+  },busy);
   if(action==='package.save_as'){
     const before = await snapshot(false);
     assert.equal(before.path,secondPath);

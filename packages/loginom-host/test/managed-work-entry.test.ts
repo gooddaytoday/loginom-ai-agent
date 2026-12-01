@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises"
 import { MessageChannel } from "node:worker_threads"
 import { Schema } from "effect"
 import { Agent } from "@opencode/schema/agent"
@@ -93,20 +93,33 @@ async function managedFixture() {
       export const loginomAddress = value => value;
       export const loginBrowser = async ({ onContextCreated, onWindowPage }) => {
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
-        const page = Object.assign(new EventEmitter(), {
-          isClosed: () => false, context: () => context,
-          evaluate: async (_fn, { mode, packagePath }) =>
-            mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] }),
-          waitForFunction: async () => ({ async dispose() {} }),
-        });
+        const pages = [];
         onContextCreated?.(context);
         let bounds = { left: 0, top: 0, width: 1600, height: 900, windowState: 'maximized' };
         let startupRead = true;
         let stall = true;
         let refusal = true;
         let loseReply = true;
+        let holdQuitRelease = true;
         const cdp = {
           async send(method, input) {
+            if (method === 'Input.setIgnoreInputEvents') {
+              const { newPageOnQuit, failQuitRelease, holdFirstQuitRelease } = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+              if (!input.ignore && failQuitRelease) throw Error('Input release not acknowledged');
+              if (!input.ignore && holdFirstQuitRelease && holdQuitRelease) {
+                holdQuitRelease = false;
+                await new Promise(() => {});
+              }
+              context.inputLocked = input.ignore;
+              if (input.ignore && newPageOnQuit) {
+                const popup = Object.assign(new EventEmitter(), {
+                  close: async () => { pages.splice(pages.indexOf(popup), 1); },
+                });
+                pages.push(popup);
+                context.emit('page', popup);
+              }
+              return;
+            }
             if (method === 'Browser.getWindowForTarget') {
               if (startupRead) {
                 startupRead = false;
@@ -139,6 +152,18 @@ async function managedFixture() {
           async detach() {},
         };
         context.newCDPSession = async () => cdp;
+        const page = Object.assign(new EventEmitter(), {
+          isClosed: () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).closedWindow === true,
+          context: () => context,
+          evaluate: async (_fn, { mode, packagePath }) =>
+            mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] }),
+          waitForFunction: async () => ({ async dispose() {} }),
+        });
+        pages.push(page);
+        context.pages = () => {
+          if (!page.isClosed()) return [...pages];
+          return JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).otherWindow ? [{}] : [];
+        };
         await onWindowPage?.(page);
         context.emit('response', { url: () => 'http://example.test/app/', fromServiceWorker: () => false });
         return { context, page };
@@ -205,11 +230,12 @@ async function managedFixture() {
       export const admitStartupArtifacts = artifacts.admitStartupArtifacts;
       export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
-      import { existsSync, readFileSync } from 'node:fs';
+      import { existsSync, readFileSync, writeFileSync } from 'node:fs';
       import { mkdir, readFile, writeFile } from 'node:fs/promises';
       import { dirname } from 'node:path';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
       import { loginomFeedMetadata, loginomSaveMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
+      import { createPackageStateReader } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/package-state.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
       export let saveReply;
@@ -217,6 +243,7 @@ async function managedFixture() {
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
        protect = protectOperation;
        markPrepared = () => { session.metadata.fixturePrepared = true; };
+       const readPackage = createPackageStateReader(session.metadata, 'http://example.test');
        saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
         const end = await protectOperation(operation_id);
         end();
@@ -225,8 +252,12 @@ async function managedFixture() {
           : {operationId:operation_id,state:'settled',status});
        };
        return {
-        server: { connect: async () => {} }, close: async () => ({
+        server: { connect: async () => {} }, close: async ({ inputLocked }) => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
+          ...(work().logoutAfterSave && {
+            package_cleanup: { policy: 'last_confirmed_own_save', status: 'SUCCEEDED',
+              package_closed: true, logged_out: inputLocked === true },
+          }),
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
         async packageCopy(action, input, signal) {
@@ -251,7 +282,9 @@ async function managedFixture() {
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
           return work().schema;
         },
-        async packageState(_context, busy) {
+        async packageState(page, busy, inventory) {
+          if (page.isClosed()) return readPackage(page, null, busy, inventory);
+          if (inventory) return page.context().inputLocked ? { open: true, modified: work().dirty === true } : null;
           if (!existsSync(${JSON.stringify(snapshotHold)})) return { open: true, path: '/user/Sales.lgp' };
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
           return { staleForSeconds: busy ? 2 : null };
@@ -268,10 +301,22 @@ async function managedFixture() {
         },
         trackedStep: (_name, _args, dispatch) => dispatch(),
         knowsWriteOperation: id => id === work().checkId,
-        checkStepState: async id => id!==work().checkId ? { state: 'unavailable', retryAvailable: false } : {
-          state: 'observed', retryAvailable: true, window: { path: null, modified: true, nodeCount: 1, linkCount: 0 },
-          lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
-          step: { outcome: 'not_applied', retryAvailable: true, persistence: 'step_unsaved', save: null },
+        checkStepState: async (id, signal) => {
+          if (id !== work().checkId) return { state: 'unavailable', retryAvailable: false };
+          if (work().holdCheck) {
+            writeFileSync(${JSON.stringify(work)} + '.' + id, '');
+            while (work().holdCheck) {
+              signal.throwIfAborted();
+              await new Promise(resolve => setTimeout(resolve, 20));
+            }
+          }
+          const continuation = id === 'checking';
+          return { state: 'observed', retryAvailable: !continuation, ...(continuation ? { resumeAvailable: true } : {}),
+            window: { path: null, modified: true, nodeCount: 1, linkCount: 0 },
+            lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
+            step: { outcome: continuation ? 'check_required' : 'not_applied', retryAvailable: !continuation,
+              persistence: continuation ? 'unknown' : 'step_unsaved', save: null },
+          };
         },
         prepareLocalPackage: async (args, pair, { signal, onUploadVerified }) => {
           signal.throwIfAborted();
@@ -836,6 +881,20 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
     expect(await runtime.request("placeWindow", windowBounds)).toBe("moved")
     expect(await runtime.request("showWindow")).toBe(platform)
+    await Bun.write(work, JSON.stringify({ dirty: true }))
+    expect(await runtime.request("preparePackageQuit", "dirty")).toBe(false)
+    expect(await runtime.request("releasePackageQuit", "dirty")).toBe(true)
+    await Bun.write(work, JSON.stringify({ dirty: false, newPageOnQuit: true }))
+    expect(await runtime.request("preparePackageQuit", "clean")).toBe(true)
+    await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    await Bun.write(work, JSON.stringify({ failQuitRelease: true }))
+    expect(await runtime.request("releasePackageQuit", "clean")).toBe(false)
+    await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    await Bun.write(work, JSON.stringify({ holdFirstQuitRelease: true }))
+    expect(await runtime.request("releasePackageQuit", "clean", 4000)).toBe(false)
+    await expect(runtime.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    expect(await runtime.request("releasePackageQuit", "clean", 4000)).toBe(true)
+    expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
@@ -847,6 +906,30 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     } finally {
       await updated.close()
     }
+  }
+  await Bun.write(work, JSON.stringify({ logoutAfterSave: true }))
+  const saved = await startRuntime("saved-package", { desktopWindow: true })
+  try {
+    expect(await saved.request("preparePackageQuit", "saved-package")).toBe(true)
+  } finally {
+    await saved.close()
+    expect(await saved.exited).toEqual({ code: 0, signal: null })
+  }
+  await Bun.write(work, JSON.stringify({}))
+  const closed = await startRuntime("closed-window", { desktopWindow: true })
+  try {
+    await Bun.write(work, JSON.stringify({ closedWindow: true, otherWindow: true }))
+    expect(await closed.request("packageState", { inventory: true })).toBeNull()
+    expect(await closed.request("preparePackageQuit", "other-window")).toBe(false)
+    await Bun.write(work, JSON.stringify({ closedWindow: true }))
+    expect(await closed.request("packageState", { inventory: true })).toEqual({
+      open: false, path: null, modified: null, targetId: null,
+    })
+    expect(await closed.request("preparePackageQuit", "empty-window")).toBe(true)
+    await expect(closed.request("call", { name: "fixture", arguments: {} })).rejects.toThrow()
+    expect(await closed.request("releasePackageQuit", "empty-window")).toBe(true)
+  } finally {
+    await closed.close()
   }
   // All error-producing admission, managed entry, supervision, HostPort,
   // transport and adapter code is production code. Only browser/Help are fixtures.
@@ -1003,6 +1086,47 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
     await run.call("fixture", { settleFixture: true }, "msg_original")
     expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
+    const state = { activeWork: false, unsettledWork: false, prepared: true, checkId: "checking" }
+    const chat = chatId(sessionID)
+    const runtime = await host.runtime(1, chat)
+    const request = runtime.request
+    const begin = host.journal.begin
+    let journalAdmissions = 0
+    host.journal.begin = (...args) => {
+      journalAdmissions++
+      return begin(...args)
+    }
+    for (const expired of [false, true]) {
+      const checkId = expired ? "expired-check" : state.checkId
+      runtime.request = (operation, value, timeout, progress) =>
+        request(operation, value, expired && operation === "checkStepState" ? 1_000 : timeout, progress)
+      await Bun.write(work, JSON.stringify({ ...state, checkId, holdCheck: true }))
+      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId }, 5000)
+      try {
+        const deadline = Date.now() + 3_000
+        while (Date.now() < deadline && !(await stat(work + "." + checkId).catch(() => false))) await Bun.sleep(20)
+        expect(await stat(work + "." + checkId)).toBeDefined()
+        if (expired) await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
+          "LOGINOM_CALL_BUSY",
+        )
+        expect(journalAdmissions).toBe(0)
+        expect(host.journal.pending()).toEqual([])
+      } finally {
+        await Bun.write(work, JSON.stringify(state))
+        runtime.request = request
+        if (!expired)
+          expect(await checking).toMatchObject({ state: "observed", resumeAvailable: true, retryAvailable: false })
+        else {
+          const deadline = Date.now() + 3_000
+          while (Date.now() < deadline && (await host.workState(1, chat)).dispatching) await Bun.sleep(20)
+        }
+      }
+    }
+    await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).resolves.toEqual({
+      content: [],
+    })
+    expect(journalAdmissions).toBe(1)
     const lostArgs = { operation_id: "lost-write", failAfterDispatch: true }
     const blocked = { message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "lost-write" } }
     expect(await run.call("dock_node_apply", lostArgs, "msg_original").catch((error: unknown) => error)).toMatchObject(blocked)
@@ -1031,6 +1155,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(uncertain).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     await run.release()
     expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
+    const next = await LoginomHost.acquire(sessionID)
+    if (!next) throw Error("Adapter did not retire the stale runtime")
+    expect(host.hasRuntime(1, chatId(sessionID))).toBe(false)
+    await next.release()
 
     const observe = tools.get("loginom_dock_workspace_observe")
     if (!observe) throw Error("Workspace observation tool not registered")

@@ -96,9 +96,10 @@ test('feed describes the admitted variable snapshot before the node produces any
   const tool = 'dock_node_read';
   const reply = nodeResultReply(runner.start(read), {userProfile:true, tool});
   const result = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool,
-    facts:{verificationRequest:runner.verificationRequest(operationId)}})});
+    facts:{verificationRequest:runner.verificationRequest(operationId),readSelection:runner.readSelection(operationId)}})});
   assert.equal(result._meta.loginom.operationId, operationId);
   assert.deepEqual(result._meta.loginom.verificationRequest, {kind:'node', execute:false, tableRead:false});
+  assert.deepEqual(result._meta.loginom.readSelection, {ports:[], variablePorts:[4]});
   assert.equal(result._meta.loginom.evidence, undefined);
   await runner.close();
 });
@@ -436,6 +437,16 @@ test('the block budget also applies to results without previews', () => {
   assert.ok(metadata.limitations.length > 0 && metadata.limitations.length < 8);
   assert.equal(metadata.omitted.limitations, warnings.length - metadata.limitations.length);
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
+});
+
+test('Save receipt identifies the action without claiming a successful write after uncertainty', () => {
+  const reply={content:[{type:'text',text:'original Save receipt'}]};
+  const save={action_key:'package.save_checkpoint',operation_id:'save-id',status:'AMBIGUOUS'};
+  const verificationRequest={kind:'save',original:true,runtimeId:'runtime',documentId:'document',startSequence:1};
+  const result=withLoginomMetadata(reply,{receipt:loginomSaveMetadata(save,{verificationRequest})});
+  assert.deepEqual(result._meta.loginom,
+    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save',verificationRequest});
+  assert.deepEqual(result.content,reply.content);
 });
 
 test('the Save projector distinguishes confirmed absence from unknown presence without changing the receipt', () => {

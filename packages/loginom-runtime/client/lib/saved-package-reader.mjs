@@ -47,11 +47,13 @@ export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKA
       return new DOMParser({errorHandler:{warning:fail,error:fail,fatalError:fail}})
         .parseFromString(text,'application/xml').documentElement;
     };
-    const units=async()=>{
-      const index=await xml('PackageIndex.xml');
-      const indexed=items(child(index,'Units')).map(unit=>
-        (unit.getAttribute('BasePath')??'').replaceAll('\\','/').replace(/^\/+|\/+$/g,'')).filter(Boolean);
-      if(indexed.length)return indexed;
+    const units=async({usePackageIndex=true}={})=>{
+      if(usePackageIndex){
+        const index=await xml('PackageIndex.xml');
+        const indexed=items(child(index,'Units')).map(unit=>
+          (unit.getAttribute('BasePath')??'').replaceAll('\\','/').replace(/^\/+|\/+$/g,'')).filter(Boolean);
+        if(indexed.length)return indexed;
+      }
       return [...new Set(entries.flatMap(entry=>{
         const match=/^(Unit_\d+)\/Unit\.xml$/i.exec(entry.filename.replaceAll('\\','/'));
         return match?[match[1]]:[];

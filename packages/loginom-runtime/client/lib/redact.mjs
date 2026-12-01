@@ -638,8 +638,9 @@ function omitWorkspaceUiField(record,key,value) {
   return value;
 }
 
-export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false} = {}) {
-  const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
+export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false, includeShortKnownValues = false} = {}) {
+  const minKnownLength = includeShortKnownValues ? 1 : 4;
+  const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= minKnownLength));
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   // Exact known values go first, before any pattern can split one of them.

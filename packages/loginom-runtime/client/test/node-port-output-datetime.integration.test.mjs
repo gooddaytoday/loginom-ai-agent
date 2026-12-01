@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {decodePortCell} from '../lib/node-port-output.mjs';
 
 // Independent fixed observations: the 44-case FromOADate/AddBias investigation.
@@ -66,9 +67,10 @@ const matrix={
  ]
 };
 
-test('civil_dates_use_bounded_transition_scan',async()=>{
- assert.ok(process.env.LOGINOM_DOCK_TEST_BROWSER,'LOGINOM_DOCK_TEST_BROWSER must name the pinned Chromium executable');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+test('civil_dates_use_bounded_transition_scan',{
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',
+},async()=>{
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  try{
   let count=0;
   for(const [timezoneId,cases] of Object.entries(matrix)){
