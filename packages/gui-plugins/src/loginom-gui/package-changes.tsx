@@ -22,7 +22,6 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   const card = () => props.changes
   const [state, setState] = createSignal(initial)
   const send = (event: Parameters<typeof transition>[1]) => setState((value) => transition(value, event))
-  const [loading, setLoading] = createSignal(true)
   const session = () => {
     const current = ctx.sessions.current()
     if (current?.key === props.session.key && !current.pending) return current
@@ -41,12 +40,11 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       const known = decodeStatus(reply)
       const loaded: Outcome = known.kind !== "pending" ? known
         : known.action === "discard" ? { kind: "pendingDiscard", recorded: true }
+        : known.action === "undo-save" ? { kind: "pendingUndo", path: known.path }
         : { kind: known.action === "save-version" ? "pendingSave" : "unavailable" }
       send({ kind: "loaded", outcome: loaded })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
-    } finally {
-      if (!controller.signal.aborted) setLoading(false)
     }
   })
   const rows = createMemo(() => nodeRows(card().edits))
@@ -61,28 +59,25 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     const value = state()
     if (value.kind === "ready") return value.failure
   }
-  const discardWarning = () => outcome().kind === "pendingDiscard" && failure() === "unconfirmed"
-  const [opening, setOpening] = createSignal(false)
-  const [openFailed, setOpenFailed] = createSignal(false)
+  const recoveryWarning = () =>
+    (outcome().kind === "pendingDiscard" || outcome().kind === "pendingUndo") && failure() === "unconfirmed"
+  const ready = () => state().kind === "ready"
   const disabled = (action?: Action) =>
-    !session() || loading() || opening() || state().kind === "working" || failure() === "stale" ||
+    !session() || !ready() || failure() === "stale" ||
     (failure() === "unconfirmed" && !canRecover(outcome(), action))
 
   async function openPackage(path: string) {
     const current = session()
 
-    if (!current || opening() || state().kind === "working") return
-    setOpenFailed(false)
-    setOpening(true)
+    if (!current || !ready()) return
+    send({ kind: "open" })
     try {
       const reply = await current.server.client
         .rpc(packageCopy)
         .open({ sessionID: current.id, path }, { location: { directory: current.directory } })
-      setOpenFailed(decodeRestored(reply).path !== path)
+      send({ kind: "opened", ok: decodeRestored(reply).path === path })
     } catch {
-      setOpenFailed(true)
-    } finally {
-      setOpening(false)
+      send({ kind: "opened", ok: false })
     }
   }
 
@@ -149,7 +144,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           case "checkSave":
             return decodeSaveCheck(await rpc["check-save"]({ sessionID, revision, copyPath: card().copyPath }, options))
           case "undo":
-            if (working.outcome.kind !== "saved") return working.outcome
+            if (working.outcome.kind !== "saved" && working.outcome.kind !== "pendingUndo") return working.outcome
             decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
             return { kind: "draft" }
           case "replace": {
@@ -198,11 +193,13 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       case "stale":
         return ctx.t("changes.error.stale")
       case "unavailable":
-        return ctx.t(loading() ? "changes.loading" : "changes.unavailable")
+        return ctx.t(state().kind === "loading" ? "changes.loading" : "changes.unavailable")
       case "pendingDiscard":
         return ctx.t("changes.pendingDiscard")
       case "pendingSave":
         return ctx.t("changes.pendingSave")
+      case "pendingUndo":
+        return ctx.t("changes.pendingUndo")
     }
   }
   const viewedPackage = () => {
@@ -214,7 +211,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   return (
     <section
       aria-label={ctx.t("changes.title")}
-      aria-busy={loading() || state().kind === "working"}
+      aria-busy={!ready()}
       class="grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular"
     >
       <header class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -243,17 +240,17 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           </ul>
         </Show>
       </header>
-      <p role={discardWarning() ? "alert" : "status"} class="break-words text-text-weak">
+      <p role={recoveryWarning() ? "alert" : "status"} class="break-words text-text-weak">
         {status()}
       </p>
-      <Show when={discardWarning() ? undefined : failure()}>
+      <Show when={recoveryWarning() ? undefined : failure()}>
         {(issue) => (
           <p role="alert" class="text-text-danger-base">
             {ctx.t(`changes.error.${issue()}`)}
           </p>
         )}
       </Show>
-      <Show when={openFailed()}>
+      <Show when={state().openFailed}>
         <p role="alert" class="text-text-danger-base">
           {ctx.t("changes.openFailed")}
         </p>
@@ -274,7 +271,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             <Match when={outcome().kind === "saved"}>
               <Button
                 size="small"
-                disabled={!session() || opening() || state().kind === "working"}
+                disabled={!session() || !ready()}
                 onClick={() => void openPackage(viewedPackage())}
               >
                 {ctx.t("changes.open")}
@@ -288,10 +285,10 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
               </Button>
             )}
           </Show>
-          <Show when={outcome().kind !== "saved" && outcome().kind !== "pendingDiscard" && outcome().kind !== "pendingSave"}>
+          <Show when={["draft", "replaced", "restored"].includes(outcome().kind)}>
             <Button
               size="small"
-              disabled={!session() || opening() || state().kind === "working"}
+              disabled={!session() || !ready()}
               onClick={() => void openPackage(viewedPackage())}
             >
               {ctx.t("changes.loginom")}
@@ -303,6 +300,11 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             </Button>
           </Show>
           <Switch>
+            <Match when={outcome().kind === "pendingUndo"}>
+              <Button size="small" variant="ghost" disabled={disabled("undo")} onClick={() => void act("undo")}>
+                {ctx.t("changes.resumeUndo")}
+              </Button>
+            </Match>
             <Match when={outcome().kind === "pendingDiscard"}>
               <Button size="small" variant="ghost" disabled={disabled("discard")} onClick={() => void act("discard")}>
                 {ctx.t("changes.resumeDiscard")}

@@ -236,6 +236,32 @@ for (const reload of [false, true]) {
   })
 }
 
+for (const reload of [false, true]) {
+  test(`finishes an interrupted undo ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
+    const { card, calls, revision, sessionID, statusReads, version } = await setupPackageChanges(page, {
+      interruptedUndo: true,
+      width: reload ? 1280 : 390,
+    })
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    await save.click()
+    await card.getByRole("button", { name: "Отменить сохранение", exact: true }).click()
+    await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены сохранения прервалось.")
+    if (reload) await page.reload()
+    await expect(save).toHaveCount(0)
+    const resume = card.getByRole("button", { name: "Завершить отмену сохранения" })
+    await expect(resume).toBeEnabled()
+    if (!reload) await page.screenshot({ path: testInfo.outputPath("package-changes-undo-390.png"), animations: "disabled" })
+    await resume.click()
+    await expect(save).toBeEnabled()
+    expect(calls).toEqual([
+      { method: "save-version", input: { sessionID, revision } },
+      { method: "undo-save", input: { sessionID, path: version } },
+      { method: "undo-save", input: { sessionID, path: version } },
+    ])
+    expect(statusReads()).toBe(reload ? 2 : 1)
+  })
+}
+
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
