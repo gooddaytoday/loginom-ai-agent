@@ -47,6 +47,7 @@
       "paths": [
         ".github/**", ".husky/**", "script/**", "nix/**", "patches/**", "turbo.json", ".gitignore", ".gitleaksignore",
         ".gitattributes", ".dockerignore", ".oxlintrc.json", "install", "packages/*/script/**", "packages/*/scripts/**", "packages/desktop/electron*.ts",
+        "packages/desktop/electron-builder.config.ts", "packages/desktop/electron-builder.config.test.ts",
         "packages/cli/bin/**", "strobe.json"
       ],
       "note": "Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT."
@@ -109,7 +110,9 @@
       "paths": [
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
-        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-host-lease.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-schema.test.ts",
+        "packages/server/test/loginom-package-variables-scope.test.ts",
+        "packages/server/test/loginom-host-lease.test.ts",
         "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/fixture/loginom-dock-host.ts",
         "packages/cli/src/server-process.ts", "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
@@ -125,6 +128,7 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
+        "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
         "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
@@ -340,6 +344,27 @@
         "packages/desktop/src/renderer/platform/notifications.test.ts",
         "packages/desktop/src/renderer/platform/notifications.ts"
       ]
+    },
+    {
+      "id": "CAT-18",
+      "title": "Settings groups and page visibility (C1.2)",
+      "paths": [
+        "packages/app/src/settings/pages.ts", "packages/app/src/settings/route*.ts",
+        "packages/app/src/settings/surface.tsx", "packages/app/src/settings/shell.tsx",
+        "packages/app/src/settings/navigation.tsx", "packages/app/src/settings/general/general.tsx",
+        "packages/app/src/settings/search-index.ts", "packages/app/src/settings/search-results.test.ts",
+        "packages/app/src/settings/search-machine.test.ts",
+        "packages/app/src/settings/model.tsx", "packages/app/src/settings/workspaces/project.tsx",
+        "packages/app/src/session/commands/use-session-commands.tsx",
+        "packages/app/src/runtime/plugin/settings-pages.ts", "packages/plugin/src/gui/registries.ts"
+      ],
+      "notes": {
+        "packages/app/e2e/regression/settings.spec.ts": "Checks settings visibility, grouped navigation, and manual permission replies after the old shortcut or with saved auto-approval.",
+        "packages/app/e2e/regression/settings-search.spec.ts": "Checks navigation to every visible browser client control in the catalog and return from project settings opened through the command palette.",
+        "packages/app/e2e/regression/multi-server.spec.ts": "Auto-approval scenarios require the product flag.",
+        "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag.",
+        "packages/app/e2e/regression/tabs.spec.ts": "Attention scenarios that exercise automatic retries require the product flag."
+      }
     },
     {
       "id": "CAT-10",
