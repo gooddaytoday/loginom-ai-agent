@@ -1,22 +1,30 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
-import { NODE_TYPES } from "../../../loginom-runtime/client/lib/node-contracts.mjs"
 import ru from "./i18n/ru"
 import { componentName } from "./package-schema/graph"
 import { settings } from "./package-schema/settings"
 
 const help = new URL("../../../product/help/loginom-help/data/", import.meta.url)
 
+// The runtime's handler catalog, read as data: its declaration file does not describe icons and help pages.
+const runtime: unknown = await import(
+  new URL("../../../loginom-runtime/client/lib/node-contracts.mjs", import.meta.url).href
+)
+
 const handlers = Schema.decodeUnknownSync(
-  Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      type: Schema.String,
-      icon_class: Schema.String,
-      sources: Schema.Struct({ help_path: Schema.String }),
-    }),
-  ),
-)(NODE_TYPES)
+  Schema.Struct({
+    NODE_TYPES: Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        type: Schema.String,
+        icon_class: Schema.String,
+        sources: Schema.Struct({ help_path: Schema.String }),
+      }),
+    ),
+  }),
+)(runtime).NODE_TYPES
+
+const dictionary = new Map(Object.entries(ru))
 
 const label = (type: string) => ru[componentName({ guid: null, label: "", type, position: null, ports: [] })]
 
@@ -100,7 +108,7 @@ test("a filter shows the cohort package's interval and prefix conditions in word
     ],
   }
 
-  expect(settings(node, (key) => ru[key])).toEqual([
+  expect(settings(node, (key) => dictionary.get(key) ?? key)).toEqual([
     {
       label: "Условие",
       value: "invoice_id не начинается с C И age_month в интервале И qty > 0 ИЛИ note условие Loginom x",
