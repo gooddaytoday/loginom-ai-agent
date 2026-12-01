@@ -82,7 +82,27 @@
         "packages/cli/test/updater-install.test.ts"
       ]
     },
-    { "id": "CAT-05", "title": "Session, tools, attachments, permissions, server", "paths": ["packages/server/test/loginom-package-docs.test.ts"], "pending": "B2.5, B2.6, B2.9" },
+    {
+      "id": "CAT-05",
+      "title": "Session, tools, attachments, permissions, server",
+      "paths": [
+        "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
+        "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
+        "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
+        "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
+        "packages/server/src/handlers/permission.ts", "packages/server/test/loginom-permissions.test.ts",
+        "packages/server/test/loginom-package-docs.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/client/src/solid/data.ts",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/plugin/src/effect/permission.ts", "packages/plugin/src/promise/permission.ts", "packages/plugin/src/permission.ts",
+        "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
+      ],
+      "notes": {
+        "packages/core/src/permission.ts": "C3.2. A competing reply returns ReplyInProgressError while the request remains pending.",
+        "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
+      }
+    },
     {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
@@ -118,7 +138,6 @@
       "title": "Skills and commands",
       "paths": [
         "packages/core/src/session/skill.ts", "packages/protocol/src/groups/session.ts", "packages/server/src/handlers/session.ts",
-        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
         "packages/core/test/session-skill.test.ts", "packages/core/test/session-owned.test.ts"
       ]
     },
@@ -237,6 +256,15 @@
         "packages/session-ui/src/timeline-next/tools/assistant-content.tsx",
         "packages/session-ui/src/message/current-message.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx",
+        "packages/app/e2e/regression/session-request-docks.spec.ts",
+        "packages/app/src/session/composer/session-composer-region.tsx",
+        "packages/app/src/session/requests/session-permission-dock.tsx",
+        "packages/app/src/session/requests/auto-approve.ts",
+        "packages/app/src/session/requests/auto-approve-machine.ts",
+        "packages/app/src/session/requests/model.ts",
+        "packages/app/e2e/regression/multi-server.spec.ts",
+        "packages/app/e2e/regression/tabs.spec.ts",
+        "packages/stories/mocks/app/context/server-current.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
         "packages/app/src/runtime/plugin/render.tsx",
         "packages/app/src/session/route.tsx",
@@ -272,6 +300,8 @@
         "packages/app/e2e/regression/timeline-stream.spec.ts"
       ],
       "notes": {
+        "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31). Terminal requests always require an explicit one-time user decision, including under project auto-accept.",
+        "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",
         "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
         "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",
         "packages/session-ui/src/context/data.tsx": "LAB-2394: carry the stopped flag through renderer lookup and separation.",

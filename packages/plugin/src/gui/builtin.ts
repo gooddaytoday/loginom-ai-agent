@@ -3,7 +3,7 @@
 
 import type { FormAnswer, FormInfo } from "@opencode/client/promise"
 import type { Schema } from "effect"
-import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
+import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
 import {
   Contract,
@@ -1172,3 +1172,29 @@ export function builtinCatalog(catalog: BuiltinCatalog): Catalog {
   // SAFETY: both hosts read a catalog as `BuiltinCatalog` and call a locale's loader; only built-ins pass one.
   return catalog as Catalog
 }
+
+/** The pending request and its owning server, with a callback to close the prompt. */
+export interface PermissionDockInput {
+  /** The pending permission request, including the session that owns it. */
+  readonly request: PermissionRequest
+  /** The client connected to the server that owns the request. */
+  readonly client: OpenCodeClient
+  /** The workspace directory to use for location-scoped RPCs. */
+  readonly directory: string
+  /** Localized description, when the application recognizes the tool. */
+  readonly description?: string
+  /** Close the prompt after the server accepts the response or confirms the request has closed. */
+  readonly confirm: () => void
+}
+
+/** Built-in plugins can replace the permission prompt in the composer. The first matching contribution is used. */
+export const PermissionDock = Registry.define<{
+  /** Local contribution id. */
+  id: string
+  /** Whether the plugin provides the prompt for this request. */
+  matches: (request: PermissionRequest) => boolean
+  /** Localized status announced in the timeline while the prompt is pending. */
+  waiting: string
+  /** Render the prompt with the supplied server and response callback. */
+  render: (input: PermissionDockInput) => JSX.Element
+}>("permission-dock")

@@ -3048,7 +3048,7 @@ async function mockGaveUpPermission(page: Page, tabLayout: "horizontal" | "inbox
     sessions: [a, b],
     sessionPermissions: {
       [b.id]: [
-        { id: permissionID, sessionID: b.id, action: "shell", resources: ["git status"], metadata: {}, save: [] },
+        { id: permissionID, sessionID: b.id, action: "read", resources: ["notes.md"], metadata: {}, save: [] },
       ],
     },
     seed: {

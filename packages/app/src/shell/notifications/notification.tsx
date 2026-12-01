@@ -19,6 +19,7 @@ import { findSessionTab, sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { useServer } from "@/runtime/server/current"
 import { queueRecoveryRequests } from "@/session/composer/queue-recovery"
 import type { ComposerState } from "@/composer/persistence"
+import { canAutoApprove } from "@/session/requests/auto-approve-machine"
 import {
   INITIAL_LEGACY_MIGRATION_STATE,
   INITIAL_VIEW_REPORT_STATE,
@@ -436,9 +437,17 @@ export function createServerNotificationState(input: {
 
       if (kind !== "permission") return input.data.session.form.list(sessionID)?.find((form) => form.id === requestID)
 
-      if (settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))) return
+      const request = input.data.session.permission.list(sessionID)?.find((request) => request.id === requestID)
 
-      return input.data.session.permission.list(sessionID)?.find((request) => request.id === requestID)
+      if (!request) return
+
+      if (
+        canAutoApprove(request.action) &&
+        settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))
+      )
+        return
+
+      return request
     }
 
     if (!pending()) return

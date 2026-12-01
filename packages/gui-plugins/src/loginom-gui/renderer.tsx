@@ -5,6 +5,7 @@ import {
   builtinContext,
   BuiltinProviderSetup,
   Page,
+  PermissionDock,
   QuestionRenderer,
   ShellNavigation,
   subscribeBuiltinDeepLinks,
@@ -32,6 +33,8 @@ import type definition from "./index"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
+import PermissionPrompt from "./permission-dock"
+import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
@@ -398,6 +401,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Catalog />
       </Suspense>
     ),
+  })
+
+  ctx.add(PermissionDock, {
+    id: "loginom",
+    matches: (request) => permissionDescription(request) !== undefined,
+    get waiting() {
+      return ctx.t("permissionWaiting")
+    },
+    render: (input) => <PermissionPrompt {...input} />,
   })
 
   const Instructions = lazy(() => import("./instructions"))
