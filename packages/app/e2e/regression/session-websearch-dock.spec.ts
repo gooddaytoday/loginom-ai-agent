@@ -1,7 +1,10 @@
+import type { MockResponse } from "../utils/mock-api"
 import { expect, test, type Page } from "@playwright/test"
 import { sessionHref } from "../utils/app"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace, type WorkspaceInput } from "../utils/workspace"
+
+type FormInfo = MockResponse<"formRequests">["data"][number]
 
 const directory = "C:/OpenCode/WebSearchDock"
 
@@ -32,7 +35,7 @@ const consent = {
       ],
     },
   ],
-}
+} satisfies FormInfo
 
 const provider = {
   id: "frm_websearch_provider",
@@ -48,12 +51,12 @@ const provider = {
       options: providers.map((item) => ({ value: item.id, label: item.name })),
     },
   ],
-}
+} satisfies FormInfo
 
 type Reply = { sessionID: string; formID: string; body: unknown }
 
 // The forms the mock server lists now.
-type Listed = { forms: unknown[] }
+type Listed = { forms: FormInfo[] }
 
 test("sends one consent reply for a double-click and keeps the answered form closed", async ({ page }) => {
   const replies: Reply[] = []
