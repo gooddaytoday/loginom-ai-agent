@@ -1,15 +1,47 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
-import type { FormAnswer, FormInfo } from "@opencode/client/promise"
+import type { FormAnswer, FormInfo, JsonValue, SessionMessageAssistantTool } from "@opencode/client/promise"
 import type { Schema } from "effect"
-import type { OpenCodeClient, OpenCodeEvent, RpcCallOptions } from "@opencode/client/promise"
+import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
-import { Registry, type Catalog, type Messages, type Persisted, type StoreDeclaration, type StoreFrom } from "./core.js"
-import type { Desktop, Layout, Locale, StorageScope, StoreOptions } from "./host-apis.js"
+import {
+  Contract,
+  Registry,
+  type Catalog,
+  type Messages,
+  type Persisted,
+  type StoreDeclaration,
+  type StoreFrom,
+} from "./core.js"
+import type {
+  ComposerNote,
+  Desktop,
+  Layout,
+  Locale,
+  MountedSession,
+  Screen,
+  StorageScope,
+  StoreOptions,
+  Tabs,
+} from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
 import { type JSX } from "solid-js"
+
+/** Contracts shared only by the app's built-in plugins. */
+export const BuiltinContract = {
+  /**
+   * Reserves a contract ID for built-in providers and consumers.
+   * @param id - An ID in the owning plugin's `<plugin>.builtin.<name>` namespace.
+   */
+  define: <T, const Id extends `${string}.builtin.${string}`>(id: Id) => Contract.define<T, Id>(id),
+  /**
+   * Detects reserved IDs regardless of how the token was created.
+   * @param id - The requested contract ID.
+   */
+  isReserved: (id: string) => id.includes(".builtin."),
+}
 
 /** Host capabilities for a built-in form in the provider dialog. */
 export interface ProviderSetupProps {
@@ -142,6 +174,8 @@ export interface ToolRendererProps {
   /** Tool-specific data attached to this call. */
   // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- A renderer decodes the metadata for its own tool.
   readonly metadata: Readonly<Record<string, unknown>>
+  /** True for the newest call of this tool in the current user turn; false for history or unknown identity. */
+  readonly latest: boolean
   /** Identifies this call in the transcript. Omitted for displays outside a turn. */
   readonly call?: {
     /** The user message that anchors this turn. */
@@ -165,6 +199,14 @@ export interface ToolRendererProps {
   readonly onOpenChange?: (open: boolean) => void
 }
 
+/** A settled call and its display address in the conversation. */
+export interface ToolProjectionCall {
+  /** Opaque display key for this call in its containing message. */
+  readonly key: string
+  /** Original tool entry from the transcript. */
+  readonly call: SessionMessageAssistantTool
+}
+
 /** A built-in plugin's renderer for one tool it owns. */
 export interface ToolRenderer {
   /**
@@ -174,6 +216,13 @@ export interface ToolRenderer {
   readonly tool: string
   /** A display title. Use a getter for a localized title. */
   readonly title: string
+  /**
+   * Changes the timeline presentation of calls selected by this renderer. Unlisted calls keep their original rows.
+   * A null entry omits the row, while an object adds display-only metadata. The transcript stays intact.
+   * Return edits keyed by the supplied projection keys. Tool call IDs can repeat in different messages.
+   * @param calls - The renderer's settled calls in transcript order, within the current session.
+   */
+  project?(calls: readonly ToolProjectionCall[]): ReadonlyMap<string, Record<string, JsonValue> | null>
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
   /**
@@ -203,6 +252,38 @@ export interface ToolRenderer {
  * ```
  */
 export const ToolRenderer = Registry.define<ToolRenderer>("tool.renderer")
+
+/**
+ * Presentation and send check for a built-in plugin's structured composer notes, matched by the note's origin.
+ * @example
+ * ```ts
+ * ctx.add(ComposerNoteHandler, { render: renderNote, check: verifyNote })
+ * ```
+ */
+export const ComposerNoteHandler = Registry.define<{
+  /**
+   * Renders the draft chip. The fallback is the standard note card.
+   * @param input - The note data and its removal action.
+   */
+  render(input: {
+    /** The data stored with the note. */
+    readonly data: string
+    /** Removes the note from its draft. */
+    readonly remove: () => void
+  }): JSX.Element
+  /**
+   * Returns a message to block sending, or undefined to accept the note.
+   * @param data - The data stored with the note.
+   * @param session - The receiving conversation, if it already exists and is mounted.
+   * @param signal - Aborts the check when its composer closes.
+   */
+  check(data: string, session: MountedSession | undefined, signal: AbortSignal): Promise<string | undefined>
+  /**
+   * Translates a server delivery rejection this plugin recognizes.
+   * @param reason - The cancellation reason code returned by the server.
+   */
+  deliveryWarning?(reason: string): string | undefined
+}>("composer.note")
 
 /** Live question data and the host's draft and reply controls. */
 export interface QuestionRendererProps {
@@ -303,6 +384,215 @@ export interface BuiltinPanel extends Panel {
  */
 export const BuiltinPanel = Registry.define<BuiltinPanel>("panel")
 
+/** Whether a conversation is idle, running, or waiting for input. */
+export type NavigationActivity = "idle" | "running" | "input"
+
+/** A visible project in the navigation. */
+export type NavigationProject = {
+  /** Stable project ID on the connected server. */
+  id: string
+  /** Canonical path on the server. */
+  directory: string
+  /** The project's display name. */
+  title: string
+  /** Active unsent draft in this project, if any. */
+  activeDraftID?: string
+}
+
+/** A conversation in the navigation, including those whose projects are hidden. */
+export type NavigationSession = {
+  /** Session ID on this server. */
+  id: string
+  /** The displayed session title. */
+  title: string
+  /** Canonical project path, or its own location when the project is not listed. */
+  directory: string
+  /** Whether the owning project is hidden from project lists. */
+  hiddenProject: boolean
+  /** Creation time in epoch milliseconds. */
+  created: number
+  /** Whether this session is active in the shell. */
+  active: boolean
+  /** The current progress or input state. */
+  activity: NavigationActivity
+}
+
+type RegisterWorkspace = (input: { directory: string; hidden: boolean }) => Promise<void>
+
+type ForgetWorkspace = (directory: string) => Promise<boolean>
+
+/** Live inventory and actions offered to the active navigation contribution. */
+export interface ShellNavigationInput {
+  /** Visible projects used in this window's profile. */
+  readonly projects: readonly NavigationProject[]
+  /** Top-level conversations on this server. */
+  readonly sessions: readonly NavigationSession[]
+  /**
+   * Load the newest conversations for one project independently of the shared inventory.
+   *
+   * @param projectID - The project's ID.
+   * @param limit - Maximum number of conversations to add to the inventory.
+   * @param signal - Cancels the request when this view no longer needs it.
+   * @returns Whether more conversations are available on the server.
+   */
+  loadProjectSessions(projectID: string, limit: number, signal: AbortSignal): Promise<boolean>
+  /**
+   * Display names of all visible projects on the server, even if not used on this client.
+   *
+   * @param signal - Cancels the lookup when the user leaves or it times out.
+   */
+  projectNames(signal: AbortSignal): Promise<readonly string[]>
+  /**
+   * Register a named project and open its page.
+   *
+   * @param input - The directory and its display name.
+   */
+  createProject(input: {
+    /** An existing directory the server can resolve. */
+    directory: string
+    /** The name to display, independently of the path. */
+    name: string
+    /** Cancels the action before opening the project. */
+    signal: AbortSignal
+  }): Promise<void>
+  /**
+   * Roll back a newly created project and its empty directory together.
+   *
+   * @param directory - The directory pending removal.
+   */
+  forgetProject(directory: string): Promise<boolean>
+  /**
+   * Open an existing project's page.
+   *
+   * @param directory - The project's canonical directory.
+   */
+  openProject(directory: string): void
+  /**
+   * Open a session tab.
+   *
+   * @param id - Session ID from the inventory.
+   */
+  openSession(id: string): void
+  /**
+   * Set the status shown when the sidebar is closed.
+   *
+   * @param status - The aggregate activity.
+   * @param label - Its accessible description.
+   */
+  announce(status: NavigationActivity, label: string): void
+}
+
+/** A project page can place the normal, unsent composer inside its own layout. */
+export interface NavigationProjectPageInput {
+  /** The project selected by the navigation. */
+  readonly project: NavigationProject
+  /**
+   * Renders the project draft's composer.
+   *
+   * @param placeholder - The prompt shown before the user types.
+   */
+  composer(placeholder: string): JSX.Element
+  /**
+   * Lists this project's top-level sessions by creation time.
+   *
+   * @param limit - Number of sessions to return.
+   * @param signal - Cancels the request when the page closes.
+   */
+  sessions(limit: number, signal: AbortSignal): Promise<readonly Pick<NavigationSession, "id" | "title">[]>
+  /**
+   * Opens a conversation displayed on the page.
+   *
+   * @param id - Conversation ID.
+   */
+  openSession(id: string): void
+}
+
+/** A built-in replacement for the local server's navigation and new-session workspace policy. */
+export interface ShellNavigation {
+  /** Label for the shell's new-session action. */
+  readonly newSessionTitle: string
+  /** The default shortcut for toggling the sidebar, if overridden. */
+  readonly sidebarShortcut?: string
+  /**
+   * Render the navigation inside this contribution's boundary.
+   *
+   * @param input - Reactive inventory and shell actions.
+   */
+  render(input: ShellNavigationInput): JSX.Element
+  /**
+   * Optionally replace the draft layout when the user explicitly opens a project page.
+   *
+   * @param input - The selected project, its composer and history.
+   */
+  projectPage?(input: NavigationProjectPageInput): JSX.Element
+  /**
+   * Choose the directory the new draft opens in.
+   *
+   * @param input - Destination context and the ability to register a workspace.
+   */
+  draft(input: {
+    /** The draft's stable identifier. */
+    draftID: string
+    /** Cancels opening this draft when its workspace times out. */
+    signal: AbortSignal
+    /** The selected directory, if the current route has one. */
+    directory?: string
+    /** Whether the selected project is hidden from inventories. */
+    hidden: boolean
+    /** Registers a workspace before the window opens it. */
+    register: RegisterWorkspace
+    /** Rolls back the failed hidden workspace and its empty directory together. */
+    forget: ForgetWorkspace
+  }): Promise<string>
+  /**
+   * Remove an unused private draft workspace; leave explicit project directories intact.
+   *
+   * @param input - The draft location and its server cleanup.
+   */
+  discardDraft(input: {
+    /** Directory used by the draft that was closed or promoted. */
+    directory: string
+    /** Rolls back the draft workspace and its empty directory together. */
+    forget(): Promise<boolean>
+  }): Promise<void>
+  /**
+   * Provide optional workspace preparation instead of the normal worktree creation flow.
+   *
+   * @param input - The draft context and first prompt.
+   */
+  prepare(input: {
+    /** Whether the draft project is hidden from inventories. */
+    hidden: boolean
+    /** The first prompt's plain text. */
+    prompt: string
+    /** Registers a workspace before a session starts there. */
+    register: RegisterWorkspace
+    /** Rolls back the failed hidden workspace and its empty directory together. */
+    forget: ForgetWorkspace
+  }):
+    | (() => Promise<{
+        /** The actual workspace for the new session. */
+        directory: string
+        /**
+         * Release the prepared workspace when the attempt settles.
+         *
+         * @param keep - Whether a session was created and promoted there.
+         */
+        finish(keep: boolean): Promise<void>
+      }>)
+    | undefined
+}
+
+/**
+ * The built-in registry for replacing the shell's local navigation.
+ *
+ * @example
+ * ```ts
+ * ctx.add(ShellNavigation, navigation)
+ * ```
+ */
+export const ShellNavigation = Registry.define<ShellNavigation>("shell-navigation")
+
 /** A top-level page at `/page/<plugin>/<id>`. */
 export interface Page {
   /** Nonempty page id within this plugin, used as a route segment. */
@@ -328,10 +618,71 @@ export interface Page {
  */
 export const Page = Registry.define<Page>("page")
 
-/** The current composer and navigation available to an attachment menu entry. */
-export interface ComposerAddInput {
+/** A file a built-in plugin presents separately from the composer's standard attachments. */
+export interface ComposerFileType {
+  /** The MIME type stored with the draft's file reference. */
+  readonly mime: string
+  /**
+   * Recognizes the file without opening it. The composer passes a matching file by path, not as inline media.
+   * @param filename - The basename from the picker, file drop or clipboard.
+   */
+  matches(filename: string): boolean
+}
+
+/** The registry of file types claimed by built-in plugins in the composer. */
+export const ComposerFileType = Registry.define<ComposerFileType>("composer-file-type")
+
+/** The current draft and its file actions. Read draft and files reactively. */
+export interface ComposerSlotInput {
   /** Opaque identity of this composer draft, stable across editor remounts and suitable as a WeakMap key. */
   readonly draft: object
+  /** Whether the composer is starting a new session rather than continuing an existing one. */
+  readonly isNewSession: boolean
+  /** The id of the server that runs the draft (`ServerRef.id`); the `files` paths are on it, also for a new session. */
+  readonly server: string
+  /** Path attachments already available to this draft; excludes pending uploads and inline media. */
+  readonly files: readonly {
+    /** The attachment's identity in the draft. */
+    readonly id: string
+    /** The display name already stored with the attachment. */
+    readonly filename: string
+    /** The MIME type stored with the attachment. */
+    readonly mime: string
+    /** The attachment path on the server that runs the draft. */
+    readonly path: string
+  }[]
+  /**
+   * Opens the composer's standard attachment picker or attaches a file already selected by the user.
+   * @param file - A local file selected in another picker, if any.
+   */
+  attach(file?: File): void
+  /**
+   * Removes a file from the current draft without touching the file itself.
+   * @param id - The attachment's identity in the draft.
+   */
+  removeFile(id: string): void
+  /**
+   * Checks the current location's loaded skill list.
+   * @param id - The skill's stable id.
+   */
+  hasSkill(id: string): boolean
+  /**
+   * Adds a request with a skill mention to the current draft without submitting it.
+   * @param skill - The skill's stable id.
+   * @param text - The request to add after the mention.
+   */
+  appendSkillPrompt(skill: string, text: string): void
+  /**
+   * Opens a built-in plugin page without submitting the draft.
+   * @param plugin - The id of the built-in plugin that owns the page.
+   * @param page - The id of that plugin's registered page.
+   * @param query - Optional parameters understood by the destination page.
+   */
+  openPage(plugin: string, page: string, query?: URLSearchParams): void
+}
+
+/** The current composer and navigation available to an attachment menu entry. */
+export interface ComposerAddInput extends Pick<ComposerSlotInput, "draft" | "isNewSession" | "attach"> {
   /**
    * Opens a registered page of the same plugin.
    *
@@ -346,18 +697,21 @@ export interface ComposerAddItem {
   readonly title: string
   /** Optional icon shown beside the label. */
   readonly icon?: IconName
+  /** Optional displayed keyboard shortcut. */
+  readonly keys?: readonly string[]
+  /** This item uses the host's attachment picker in place of the default attachment row. */
+  readonly replacesAttachment?: boolean
+  /**
+   * Limits the item to composers where it is applicable. Items are shown by default.
+   * @param input - The current draft and its actions.
+   */
+  when?(input: ComposerAddInput): boolean
   /**
    * Runs when the user picks the entry.
    *
    * @param input - The draft and its page navigation.
    */
   run(input: ComposerAddInput): void
-  /**
-   * Renders draft-specific content above the composer.
-   *
-   * @param input - The same draft and navigation passed to the menu action.
-   */
-  renderSelection?(input: ComposerAddInput): JSX.Element
 }
 
 /**
@@ -372,8 +726,14 @@ export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-it
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** Controls immediately before the model selector in the conversation and draft composer. */
+  readonly "composer.model.before": Record<string, never>
+  /** Controls at the end of the window's content header. Empty contributions leave no header row. */
+  readonly "window.header.end": Record<string, never>
   /** Content immediately below the conversation title bar. */
   readonly "session.header.below": Omit<SlotMap["session.header"], "compact">
+  /** Content immediately above the editable prompt in normal mode. */
+  readonly "composer.above": ComposerSlotInput
   /** Actions beside the session location on narrow screens, while the conversation is visible. */
   readonly "session.header.mobile": Pick<SlotMap["session.header"], "session" | "screen">
   /** Items after Copy branch name in the branch submenu. Only rendered for a named branch with an owning screen. */
@@ -399,8 +759,6 @@ export interface BuiltinSlotMap extends SlotMap {
     /** Display name of the selected project. */
     readonly project: string
   }
-  /** Items at the end of the draft composer's Add menu. Render rows with `Ui.MenuItem`. */
-  readonly "session.new.composer.add.menu": Record<string, never>
   /** Content below the draft composer and its location controls. */
   readonly "session.new.below": {
     /**
@@ -592,6 +950,33 @@ export interface BuiltinLocale extends Locale {
   setDirection(direction: "ltr" | "rtl"): void
 }
 
+/** A note with durable data that its built-in handler checks before sending. */
+export type BuiltinComposerNote = ComposerNote & {
+  /** The serialized data for the note's renderer and send check. */
+  data: string
+}
+
+/** Tabs with navigation to an existing message in the session timeline. */
+export interface BuiltinTabs extends Tabs {
+  /**
+   * Opens a session tab and can reveal a message in its timeline.
+   *
+   * @param session - The session's server and id.
+   * @param options - How to open the tab.
+   */
+  open(
+    session: Parameters<Tabs["open"]>[0],
+    options?: {
+      /** Also shows the tab and the session in it. */
+      readonly focus?: boolean
+      /** With focus, reveals this message in the session timeline. */
+      readonly messageID?: string
+      /** With focus, reports that the requested session could not be opened. */
+      readonly onUnavailable?: () => void
+    },
+  ): void
+}
+
 /** Shortcuts to the app's persisted timeline detail presets. */
 export interface BuiltinTimeline {
   /**
@@ -620,9 +1005,21 @@ export interface BuiltinContext extends Context {
      * Opens a top-level page contributed by the calling plugin. Waits for the app interface to mount.
      *
      * @param id - The page's id within the plugin, as registered with `Page`.
+     * @param query - Optional search parameters for this visit.
      */
-    openPage(id: string): void
+    openPage(id: string, query?: URLSearchParams): void
   }
+  /** The routed session's screen, with structured note attachment for built-ins. */
+  readonly screen: Screen & {
+    /**
+     * Attaches a structured note to the current composer, when a session screen is mounted.
+     *
+     * @param note - The note to attach. The host assigns its origin to the caller's plugin id.
+     */
+    attachNote(note: BuiltinComposerNote): void
+  }
+  /** The app's tabs, with navigation to an existing message. */
+  readonly tabs: BuiltinTabs
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage
   /**
@@ -793,3 +1190,29 @@ export function builtinCatalog(catalog: BuiltinCatalog): Catalog {
   // SAFETY: both hosts read a catalog as `BuiltinCatalog` and call a locale's loader; only built-ins pass one.
   return catalog as Catalog
 }
+
+/** The pending request and its owning server, with a callback to close the prompt. */
+export interface PermissionDockInput {
+  /** The pending permission request, including the session that owns it. */
+  readonly request: PermissionRequest
+  /** The client connected to the server that owns the request. */
+  readonly client: OpenCodeClient
+  /** The workspace directory to use for location-scoped RPCs. */
+  readonly directory: string
+  /** Localized description, when the application recognizes the tool. */
+  readonly description?: string
+  /** Close the prompt after the server accepts the response or confirms the request has closed. */
+  readonly confirm: () => void
+}
+
+/** Built-in plugins can replace the permission prompt in the composer. The first matching contribution is used. */
+export const PermissionDock = Registry.define<{
+  /** Local contribution id. */
+  id: string
+  /** Whether the plugin provides the prompt for this request. */
+  matches: (request: PermissionRequest) => boolean
+  /** Localized status announced in the timeline while the prompt is pending. */
+  waiting: string
+  /** Render the prompt with the supplied server and response callback. */
+  render: (input: PermissionDockInput) => JSX.Element
+}>("permission-dock")

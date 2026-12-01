@@ -16,8 +16,12 @@
 //   config (`/etc/loginom-ai-agent`, `%ProgramData%\loginom-ai-agent`, MDM), which OpenCode's guarded policy plugin
 //   applies in its `permission.evaluate` hook after every rule and before the product's. The product never lifts it
 //   (`settle`), refuses the conversation grant for a kind it touches, and tells the model who denied (`refusal`).
+import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
-import { permissionEffect, permissionTable, settingRules, type Kind } from "@loginom-ai-agent/product/permissions"
+import {
+  permissionEffect, permissionTable,
+  settingRules, withPackageCopyRules, type Kind,
+} from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import type { Permission } from "@opencode/schema/permission"
@@ -45,16 +49,17 @@ type Entry = (typeof permissionTable)[number]
 export const table = permissionTable
 
 /** The product's defaults as rules. */
-export const rules: Permission.Ruleset = table.map((entry) => ({
-  action: entry.action,
-  resource: entry.resource,
-  effect: entry.effect,
-}))
+export const rules: Permission.Ruleset = [
+  ...table.map(({ action, resource, effect }) => ({ action, resource, effect })),
+  // File delivery has its own ordinary permission outside the package-save grant.
+  { action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" },
+]
 
 /** An agent's rules with the defaults right after OpenCode's catch-all allow, or first when it has none. */
 export function withDefaults(permissions: readonly Permission.Rule[]) {
-  const at = permissions.findIndex((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow")
-  return [...permissions.slice(0, at + 1), ...rules, ...permissions.slice(at + 1)]
+  const configured = withPackageCopyRules(permissions)
+  const at = configured.findIndex((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow")
+  return [...configured.slice(0, at + 1), ...rules, ...configured.slice(at + 1)]
 }
 
 /** The table entry of a request: the same action, and every resource within the entry's resource. */
@@ -65,20 +70,21 @@ export function classify(action: string, resources: readonly string[]) {
 }
 
 /**
- * Whether a request can share a conversation grant. External-directory access isn't part of the project read grant.
+ * Whether a request can share a conversation grant. Local-package uploads need their own explicit scope.
  */
-export function grantable(entry: Entry | undefined, effect = entry?.effect) {
+export function grantable(entry: Entry | undefined, effect = entry?.effect, scopedPackage = false) {
   return (
     entry !== undefined &&
     entry.kind !== "terminal" &&
     entry.action !== "dashboard_delete" &&
+    (entry.action !== "loginom_dock_prepare" || scopedPackage) &&
     entry.action !== "external_directory" &&
     effect === "ask"
   )
 }
 
-export function conversationGrantable(entry: Entry | undefined, rules: readonly Permission.Rule[]) {
-  return entry !== undefined && grantable(entry, permissionEffect(entry, rules, Wildcard.match) ?? entry.effect)
+export function conversationGrantable(entry: Entry | undefined, rules: readonly Permission.Rule[], scopedPackage = false) {
+  return entry !== undefined && grantable(entry, permissionEffect(entry, rules, Wildcard.match) ?? entry.effect, scopedPackage)
 }
 
 type Request = {
@@ -123,6 +129,20 @@ export function settle(
   return { effect }
 }
 
+// В-75: the question before an agent copy names the package and the folder the copy goes to. `permission.assert` takes
+// no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
+const question = "loginomQuestion"
+
+export const copyQuestion = (packagePath: string) => ({
+  [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
+  input: { Пакет: packagePath, Папка: "Копии агента" },
+})
+
+export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
+  const text = metadata?.[question]
+  return typeof text === "string" ? text : undefined
+}
+
 /**
  * What the model reads instead of a refused call's error (B2.6b, В-75), so that it explains and the turn goes on: the
  * user's «Отклонить» (`Permission.DeclinedError`, which would end the step) and a rule that denies a kind
@@ -138,6 +158,7 @@ export function refusal(cause: unknown) {
   if (!entry) return
   if (blocked.reason === undefined) return deniedText(entry)
   if (policy(blocked.reason)) return policyDeniedText(entry)
+  if (blocked.reason === terminalClosedText) return blocked.reason
 }
 
 /** Whether a check failed on the administrator's policy (B2.6c): a `Permission.BlockedError` with its reason. */
@@ -159,6 +180,8 @@ export const declinedText =
   "LOGINOM_PERMISSION_DECLINED: пользователь отклонил это действие, оно не выполнено. Не повторяйте его и не обходите " +
   "другим инструментом. Скажите пользователю, что не сделали, и продолжайте задачу без этого действия или спросите, " +
   "как поступить."
+
+export const terminalClosedText = "Терминал недоступен в закрытом контуре."
 
 export const deniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_PERMISSION_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено правилами разрешений, действие не ` +

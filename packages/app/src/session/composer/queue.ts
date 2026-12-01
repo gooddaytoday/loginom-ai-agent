@@ -1,11 +1,14 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptAttachment } from "@opencode/client/promise"
 import { SessionMessage } from "@opencode/schema/session-message"
-import type { ComposerDelivery, ComposerSession } from "@/composer/adapter"
+import { uuid } from "@opencode/util/uuid"
+import type { ComposerDelivery, ComposerQueue, ComposerSession } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
-import type { ImageAttachmentPart, Prompt } from "@/composer/state"
+import { contextItemKey, type NoteContextItem, type TimelineQuoteSource } from "@/composer/schema"
+import type { ContextItem, ImageAttachmentPart, Prompt } from "@/composer/state"
 import { clonePrompt, promptLength } from "@/composer/prompt-parts"
 import { buildPromptRequest } from "@/composer/request"
+import { commentContextItem, formatPromptComment, readPromptPresentation } from "@/composer/comment-note"
 import { type BlobReference, blobDataUrl } from "@/runtime/persistence/drafts"
 import { pinPromptMedia } from "@/composer/media"
 import { extractPromptContext, extractPromptFromMessage } from "@/composer/prompt"
@@ -16,11 +19,13 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { showToast } from "@/shell/notifications/toast"
 import {
   createQueueState,
+  editingAttempt,
   editingID,
   isComposerAttachment,
   isPristine,
   mergePrompt,
   QUEUE_MUTATION_TIMEOUT_MS,
+  queuedPromptNotes,
   queuedPromptText,
   transitionQueue,
   viewQueue,
@@ -30,6 +35,7 @@ import {
   type QueueEvent,
   type QueueMutationStage,
   type QueuedPrompt,
+  type RejectedPromptContext,
 } from "./queue-machine"
 
 export function createSessionQueue(input: {
@@ -45,6 +51,26 @@ export function createSessionQueue(input: {
   const server = useServerSDK()
   const location = useWorkspaceLocation()
   const language = useLanguage()
+  const recoveryLifetime = new AbortController()
+  const [recovering, setRecovering] = createSignal(false)
+  const [composer, setComposer] = input.draft.store
+  const savedEdits = () => composer().queueEdits ?? []
+
+  type SavedEdit = ReturnType<typeof savedEdits>[number]
+
+  const putSavedEdit = (edit: SavedEdit) =>
+    setComposer("queueEdits", [edit, ...savedEdits().filter((saved) => saved.id !== edit.id)])
+
+  const restoring = new Set<string>()
+
+  const discardSavedEdit = (id: string) => {
+    const edits = savedEdits()
+    const remaining = edits.filter((edit) => edit.id !== id)
+
+    restoring.delete(id)
+
+    if (remaining.length !== edits.length) setComposer("queueEdits", remaining.length ? remaining : undefined)
+  }
 
   const queued = createMemo(() =>
     data.session.pending
@@ -70,9 +96,48 @@ export function createSessionQueue(input: {
       next.effects.forEach(perform)
     })
 
+  const draftNotes = () =>
+    input.draft.context.items().filter(
+      (item): item is NoteContextItem & { key: string } => item.type === "note" && item.data !== undefined,
+    )
+
+  const setDraftNotes = (notes: readonly NoteContextItem[]) => {
+    const context = input.draft.context.items()
+    const ambient = context.filter((item) => item.type !== "note" || item.data === undefined)
+
+    if (!notes.length && ambient.length === context.length) return
+    input.draft.context.replace([...ambient, ...notes])
+  }
+
+  const restoreRejectedContext = (recovery: RejectedPromptContext) => {
+    const context: ContextItem[] = [...input.draft.context.items()]
+    const sources = new Map<string, TimelineQuoteSource>()
+
+    for (const item of recovery.context) {
+      const key = contextItemKey(item)
+
+      const occupied = context.some(
+        (current) =>
+          contextItemKey(current) === key || (item.commentID !== undefined && current.commentID === item.commentID),
+      )
+
+      const restored = occupied ? { ...item, commentID: uuid() } : item
+      const source = recovery.sources?.find((entry) => entry.key === key)?.source
+
+      context.push(restored)
+
+      if (source) sources.set(contextItemKey(restored), source)
+    }
+
+    input.draft.context.replace(context)
+    sources.forEach((source, key) => input.draft.quoteSource.add(key, source))
+    discardSavedEdit(recovery.id)
+  }
+
   const perform = (effect: QueueEffect) => {
     if (effect.type === "draft.load") {
       input.draft.mode.set("normal")
+      setDraftNotes(queuedPromptNotes(effect.item).map((note) => commentContextItem(note)))
       input.draft.set(effect.prompt, effect.cursor)
       input.restoreFocus(effect.cursor)
 
@@ -82,15 +147,17 @@ export function createSessionQueue(input: {
     if (effect.type === "draft.restore") {
       const current = input.draft.current()
 
-      const prompt =
-        effect.keep && !isPristine(effect.keep, current)
-          ? mergePrompt(effect.stash.prompt, current)
-          : effect.stash.prompt
+      const notes = draftNotes()
+      const keep = effect.keep && !isPristine(effect.keep, current, notes)
+      const prompt = keep ? mergePrompt(effect.stash.prompt, current) : effect.stash.prompt
+      const restoredNotes = effect.stash.notes ?? []
 
       const cursor = prompt === effect.stash.prompt ? effect.stash.cursor : promptLength(prompt)
       // The stashed retry fingerprints its own payload, so a merged prompt sends under a new ID.
       input.draft.mode.set(effect.stash.mode)
+      setDraftNotes(keep ? [...restoredNotes, ...notes] : restoredNotes)
       input.draft.set(prompt, cursor)
+      effect.stash.recovered?.forEach(restoreRejectedContext)
 
       if (effect.stash.retry) input.draft.retry.set(effect.stash.retry)
 
@@ -113,9 +180,12 @@ export function createSessionQueue(input: {
       return
     }
 
-    if (effect.type === "draft.merge") {
+    if (effect.type === "draft.merge" || effect.type === "draft.recover") {
       const prompt = mergePrompt(input.draft.current(), effect.prompt)
       input.draft.set(prompt, promptLength(prompt))
+
+      if (effect.type === "draft.recover") return restoreRejectedContext(effect.recovery)
+
       effect.context.forEach((item) => input.draft.context.add(item))
 
       if (effect.focus !== false) input.restoreFocus(promptLength(prompt))
@@ -334,13 +404,64 @@ export function createSessionQueue(input: {
 
   const sendEdit = async (operation: EditOperation & { attempt: number }, progress: MutationProgress) => {
     const signal = progress.controller.signal
+    const directory = location().directory
 
-    const replacement = await editedPromptInput(location().directory, operation.item, operation.prompt, operation.raw)
+    const replacement = await editedPromptInput(
+      directory,
+      operation.item,
+      operation.prompt,
+      operation.raw,
+      operation.notes,
+    )
+
+    const context = operation.notes.length
+      ? extractPromptContext(
+          {
+            metadata: replacement.metadata,
+            files: replacement.files.map(({ uri, ...file }) => ({ ...file, source: { type: "uri", uri } })),
+          },
+          { directory },
+        )
+      : undefined
+
+    const saved = context
+      ? {
+          id: operation.original,
+          prompt: await pinPromptMedia(operation.prompt),
+          context: [
+            ...operation.notes,
+            ...context.comments.filter((comment) => comment.type !== "note" || comment.data === undefined),
+            ...context.files,
+          ],
+        }
+      : undefined
 
     signal.throwIfAborted()
     const target = { sessionID: input.sessionID, inboxID: operation.original }
-    await server.api.session.inbox.edit({ ...replacement, ...target }, { signal })
+    const previous = savedEdits().find((edit) => edit.id === operation.original)
+
+    if (saved) putSavedEdit(saved)
+
+    try {
+      await server.api.session.inbox.edit({ ...replacement, ...target, delivery: operation.delivery }, { signal })
+    } catch (error) {
+      if (
+        saved &&
+        savedEdits().some((edit) => edit.id === saved.id) &&
+        error instanceof Error &&
+        error.name === "ConflictError"
+      ) {
+        if (previous) putSavedEdit(previous)
+        else discardSavedEdit(saved.id)
+      }
+
+      throw error
+    }
+
+    if (!saved) discardSavedEdit(operation.original)
     dispatch({ type: "mutation.admitted", attempt: operation.attempt })
+
+    if (operation.delivery === "steer") void input.background()?.move()
   }
 
   const rewrite = async (attempt: number, progress: MutationProgress, inboxIDs: string[]) => {
@@ -369,7 +490,10 @@ export function createSessionQueue(input: {
       Promise.all(
         replacements.map((inboxID) =>
           server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID }).then(
-            () => void progress.hidden.push(inboxID),
+            () => {
+              discardSavedEdit(inboxID)
+              progress.hidden.push(inboxID)
+            },
             () => undefined,
           ),
         ),
@@ -407,6 +531,10 @@ export function createSessionQueue(input: {
       const id = admission.id ?? SessionMessage.ID.create()
 
       await stopped()
+      const saved = savedEdits().find((edit) => edit.id === item.id)
+
+      if (saved) putSavedEdit({ ...saved, id })
+
       replacements.push(id)
       await data.session.prompt({ ...admission, id }).catch(async (error) => {
         await withdraw()
@@ -420,6 +548,7 @@ export function createSessionQueue(input: {
 
     for (const item of current.slice(changed)) {
       await server.api.session.inbox.cancel({ sessionID: input.sessionID, inboxID: item.id })
+      discardSavedEdit(item.id)
       progress.hidden.push(item.id)
     }
   }
@@ -429,7 +558,83 @@ export function createSessionQueue(input: {
     dispatch({ type: "inbox.synced", items })
   })
 
-  onCleanup(() => dispatch({ type: "dispose" }))
+  const findRecoverableEdit = async (signal: AbortSignal) => {
+    const { sessionID } = input
+    const pending = await server.api.session.inbox.list({ sessionID }, { signal })
+
+    for (const edit of savedEdits()) {
+      if (restoring.has(edit.id) || pending.some((item) => item.id === edit.id)) continue
+
+      try {
+        await server.api.session.message.get({ sessionID, messageID: edit.id }, { signal })
+        discardSavedEdit(edit.id)
+      } catch (error) {
+        if (!(error instanceof Error && error.name === "MessageNotFoundError")) throw error
+
+        if (data.session.input.has(sessionID, edit.id)) continue
+
+        return savedEdits().find((item) => item.id === edit.id)
+      }
+    }
+  }
+
+  const recover = async (inboxID?: string) => {
+    if (recovering() || (inboxID && restoring.has(inboxID))) return
+
+    if (input.draft.mode.current() === "shell") {
+      showToast({ title: language.t("session.queue.undoShell") })
+
+      return
+    }
+
+    const signal = recoveryLifetime.signal
+    setRecovering(true)
+
+    try {
+      const source = inboxID ? savedEdits().find((edit) => edit.id === inboxID) : await findRecoverableEdit(signal)
+
+      if (signal.aborted) return
+
+      if (!source) {
+        showToast({ title: language.t("session.queue.noRejectedPrompt") })
+
+        return
+      }
+
+      if (input.draft.mode.current() === "shell") {
+        showToast({ title: language.t("session.queue.undoShell") })
+
+        return
+      }
+
+      restoring.add(source.id)
+      dispatch({
+        type: "draft.recover",
+        prompt: source.prompt,
+        recovery: { id: source.id, context: source.context ?? source.notes ?? [], sources: source.sources },
+      })
+    } catch {
+      if (!signal.aborted) showToast({ title: language.t("common.requestFailed") })
+    } finally {
+      setRecovering(false)
+    }
+  }
+
+  const stopRecoveryEvents = server.event.listen((event) => {
+    if (event.type !== "session.inbox.delivered" && event.type !== "session.inbox.cancelled") return
+
+    if (event.data.sessionID !== input.sessionID) return
+
+    if (event.type === "session.inbox.cancelled" && event.data.reason) return
+
+    discardSavedEdit(event.data.inboxID)
+  })
+
+  onCleanup(() => {
+    stopRecoveryEvents()
+    recoveryLifetime.abort()
+    dispatch({ type: "dispose" })
+  })
 
   const reverted = () => !!data.session.get(input.sessionID)?.revert
 
@@ -445,23 +650,43 @@ export function createSessionQueue(input: {
         cursor: input.draft.cursor() ?? promptLength(draft),
         mode: input.draft.mode.current(),
         retry: input.draft.retry.current(),
+        notes: draftNotes(),
       },
     })
 
     return editingID(state()) === id
   }
 
-  return {
-    count: () => view().rows.length,
-    delivery: () => view().delivery,
-    alternate: () => view().alternate,
-    editing: () => view().editing,
-    confirmEdit: () =>
+  const confirmEdit: ComposerQueue["confirmEdit"] = (delivery, check) => {
+    const attempt = editingAttempt(state())
+
+    if (attempt === undefined) return
+    const notes = draftNotes()
+    const isCurrent = () => editingAttempt(state()) === attempt
+
+    const confirm = () =>
       dispatch({
         type: "edit.confirm",
+        delivery,
         reverted: reverted(),
         prompt: clonePrompt(input.draft.current()),
-      }),
+        notes,
+      })
+
+    if (notes.length) return check({ notes, isCurrent, confirm })
+    confirm()
+  }
+
+  return {
+    hasSavedEdits: () => savedEdits().length > 0,
+    recovery: { save: putSavedEdit, discard: discardSavedEdit },
+    recovering,
+    recover,
+    count: () => view().rows.length,
+    delivery: () => view().delivery,
+    alternate: () => (view().editing && draftNotes().length ? "steer" : view().alternate),
+    editing: () => view().editing,
+    confirmEdit,
     cancelEdit: () => dispatch({ type: "edit.cancel" }),
     editFirst: () => {
       const first = view().rows[0]
@@ -523,21 +748,43 @@ function storedFileUri(file: PromptAttachment) {
 // Confirming an edit submits the current composer content as the replacement:
 // mentions and attachments are parsed like a normal submission, so removed
 // attachments drop and added ones join. Stored file mentions and context files
-// the composer cannot show are preserved, and the review-comment notes appended
-// to the original's model-visible text survive. Ambient composer context (open
-// review comments) stays out: it belongs to the next fresh prompt, not to a
-// queued edit.
-async function editedPromptInput(directory: string, item: QueuedPrompt | undefined, prompt: Prompt, text: string) {
+// the composer cannot show are preserved. Structured notes are edited as chips
+// and serialized from the edit's note context. Ambient review comments belong
+// to the next fresh prompt.
+async function editedPromptInput(
+  directory: string,
+  item: QueuedPrompt | undefined,
+  prompt: Prompt,
+  text: string,
+  editedNotes: readonly NoteContextItem[],
+) {
   const images = await Promise.all(
     prompt
       .filter((part): part is ImageAttachmentPart => part.type === "image")
       .map(async (part) => ({ ...part, dataUrl: await blobDataUrl(part.blob, part.mime) })),
   )
 
-  const request = buildPromptRequest({ prompt, context: [], images, text, sessionDirectory: directory })
+  const request = buildPromptRequest({
+    prompt,
+    context: editedNotes.map((note) => ({ ...note, key: contextItemKey(note) })),
+    images,
+    text,
+    sessionDirectory: directory,
+  })
+
   const payload = item?.payload
-  const display = item ? queuedPromptText(item) : ""
-  const notes = payload && display && payload.text.startsWith(display) ? payload.text.slice(display.length) : ""
+  const rebuildContext = queuedPromptNotes(item).length > 0
+  // Copy the other comments' text and metadata while keeping their server-stored file references.
+
+  const otherComments = rebuildContext
+    ? (readPromptPresentation(payload?.metadata)?.comments ?? []).filter(
+        (comment) => comment.type !== "note" || comment.data === undefined,
+      )
+    : []
+
+  const display = item && !rebuildContext ? queuedPromptText(item) : ""
+  const suffix = payload && display && payload.text.startsWith(display) ? payload.text.slice(display.length) : ""
+  const legacyComments = suffix ? payload?.metadata?.["comments"] : undefined
 
   const mention = (value: { start: number; end: number; text: string } | undefined) => {
     if (!value) return undefined
@@ -569,7 +816,9 @@ async function editedPromptInput(directory: string, item: QueuedPrompt | undefin
   ]
 
   return {
-    text: request.text + notes,
+    text: rebuildContext
+      ? [request.text, ...otherComments.map(formatPromptComment)].filter(Boolean).join("\n")
+      : request.text + suffix,
     files: [
       // A stored file whose mention the edit deleted is dropped; unmentioned context stays.
       ...(payload?.files
@@ -594,12 +843,12 @@ async function editedPromptInput(directory: string, item: QueuedPrompt | undefin
     ],
     agents: agents.map((agent) => ({ name: agent.name, mention: mention(agent.mention) })),
     skills: skills.map((skill) => ({ id: skill.id, mention: mention(skill.mention) })),
-    // Presentation metadata reads only with a comments list, which prompts from other clients lack.
-    // Comments survive while their notes stay out of the edited text; when the editor showed the
-    // notes as text (a prompt with no display text), the edit owns them and the comments go.
+    // Record exactly the comments that still contribute model-visible context.
     metadata: {
       ...payload?.metadata,
-      comments: notes ? (payload?.metadata?.["comments"] ?? []) : [],
+      comments: request.comments.length
+        ? [...request.comments, ...otherComments, ...(Array.isArray(legacyComments) ? legacyComments : [])]
+        : (legacyComments ?? otherComments),
       displayText: request.displayText,
       attachments: request.attachments,
     },

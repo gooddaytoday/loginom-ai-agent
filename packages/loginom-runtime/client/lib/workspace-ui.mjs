@@ -132,7 +132,16 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
   const started = Date.now(), deadline = Math.min(task.deadline??Infinity,task.deadline_at??Infinity,
     started + (task.output_settlement_read?.timeout_ms??task.settlement_timeout_ms??task.opening_timeout_ms??15000));
   const trace = [], handles = [];
+  const wizardMessageObservations = new WeakSet();
   let postActionRoot;
+  let wizardReadback;
+  const wizardReadbackErrors={
+    select_wizard_option:'WIZARD_OPTION_NOT_CONFIRMED',set_wizard_field:'WIZARD_FIELD_NOT_CONFIRMED',
+    set_wizard_fields:'WIZARD_CONTEXT_CHANGED',wizard_step:'WIZARD_STEP_NOT_CONFIRMED',
+    apply_output_column:'OUTPUT_COLUMN_NOT_CONFIRMED',cancel_output_column:'OUTPUT_COLUMN_NOT_CONFIRMED',
+    apply_reform_column:'OUTPUT_COLUMN_NOT_CONFIRMED',cancel_reform_column:'OUTPUT_COLUMN_NOT_CONFIRMED',
+    apply_expression_parameters:'EXPRESSION_PARAMETERS_NOT_CONFIRMED',cancel_expression_parameters:'EXPRESSION_CANCEL_NOT_CONFIRMED',
+  };
   let calculatorDialogFailure;
   let cancellationSurfaceReads=0;
   let finishSurfaceReads=0;
@@ -145,7 +154,14 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
   const result = (status, output = {}, error = null) => ({ status, action_key: task.mode === 'observe' ? 'workspace.observe' : 'ui.act',
     action_revision: '1', operation_id: task.operation_id ?? null, phase, effect_possible: effectPossible, output, error, trace });
   const fail = (code, message) => { const error = new Error(message); error.code = code; throw error; };
-  const timeout = () => { const left = deadline - Date.now(); if (left <= 0) fail('UI_DEADLINE_EXCEEDED', 'Observed UI action deadline exceeded'); return left; };
+  const timeout = () => {
+    const now=Date.now(), gestureDeadline=wizardReadback?.deadline??Infinity;
+    const remaining=Math.min(deadline,gestureDeadline)-now;
+    if(remaining>0)return remaining;
+    if(gestureDeadline<deadline || wizardReadback?.waitingForDialog)
+      fail(wizardReadbackErrors[task.action.verb],'The wizard gesture readback deadline elapsed; inspect before retry');
+    fail('UI_DEADLINE_EXCEEDED','Observed UI action deadline exceeded');
+  };
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const ownedLoadingMask = fresh => {
     const before=task.snapshot,node=before?.prepared_node_context,after=fresh.prepared_node_context;
@@ -223,7 +239,8 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
       &&['document_id','workflow_id','node_id'].every(k=>typeof previousNode[k]==='string'&&previousNode[k]===nodeContext[k])
       &&typeof previousPort?.port_guid==='string'&&previousPort.port_guid.length>0
       &&typeof previousPort?.opening_operation_id==='string'&&previousPort.opening_operation_id.length>0;
-    const observed = await page.evaluate(({rootRef,discoverRoots,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
+    if(wizardReadback)wizardReadback.reads++;
+    const observed = await page.evaluate(({rootRef,discoverRoots,classifyWizardDialog,downloadToastObservation,nodeErrorToastObservation,quietGraphObservation,storageName,columnPage,mappingPage,tableFormatPage,cacheReadPredicates,definitionPrefix,preparedWorkflowPath,preparedNodeId,preparedNativeNodeId,preparedGraphTid,preparedPendingWizardNode,preparedNavigationNode,preparedOutputPort,preparedInputPort,preparedNodeWizard,preparedPortReturn,inventoryTypes}) => {
     try {
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
@@ -850,12 +867,13 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
         error_list:items.length===1&&items[0].parentElement?.classList.contains('bg-error-list')===true,
         close_icon:closes.length===1&&!!closes[0].querySelector('.x-tool-close')});
       if(Object.values(checks).some(ok=>!ok))return finish();
-      const caption=captions[0].textContent.trim(),message=items[0].textContent.trim();
-      Object.assign(checks,{caption_nonempty:!!caption,caption_bounded:caption.length<=241,message_nonempty:!!message,message_bounded:message.length<=1000});
+      const caption=captions[0].textContent.trim(),message=items[0].textContent;
+      Object.assign(checks,{caption_nonempty:!!caption,caption_bounded:caption.length<=241,message_nonempty:!!message.trim(),message_bounded:message.length<=4096});
       return finish(Object.values(checks).every(Boolean)?{kind:'error',caption,message}:null);
     };
     const dialogs = dialogElements.map(element => ({ ref: refOf(element), title: short(element.getAttribute('aria-label') ?? select('[role="heading"],.x-title-text').find(item => element.contains(item))?.textContent),
-        text: textOf(element, downloadToastObservation&&getTid(element)==='toast'),
+        text: getTid(element)==='toast'&&element.classList.contains('bg-notify-msg-color-error')?''
+          :textOf(element, downloadToastObservation&&getTid(element)==='toast'),
         ...(downloadToastObservation&&getTid(element)==='toast'?{class_name:short(element.getAttribute('class'),512)}:{}),
         ...(errorToast(element)?{error_toast:errorToast(element)}:{}),
         ...(nodeErrorToastObservation&&getTid(element)==='toast'?{error_toast_diagnostic:errorToastDiagnostics.get(element)}:{}),
@@ -3973,7 +3991,6 @@ function readRenderedInputMapping(observation) {
         }
       }
     } catch { /* A dialog or non-workflow tab may have no cached package node. */ }
-    const readTexts = selector => select(selector).filter(visible).map(element => ({ ref: refOf(element), text: textOf(element), bounding_box: boxOf(element) }));
     const foregroundDialog = dialogs.reduce((top, dialog) => !top || dialog.z_index >= top.z_index ? dialog : top, null);
     const foregroundElement = foregroundDialog ? dialogElements.find(element => refOf(element) === foregroundDialog.ref) : null;
     const masks = select('.bg-mask-message,.x-mask-msg').filter(visible).map(element => {
@@ -4030,7 +4047,10 @@ function readRenderedInputMapping(observation) {
         ...(containedLoading?{wizard_loading_owner_ref:wizard.root_ref}:{}),
         ...(graphLoading?{graph_loading_owner_ref:refOf(graphs.find(g=>visible(g)&&element.contains(g)))}:{}) };
     });
-    const messages = readTexts('[role="alert"],[role="status"],.bg-message,.x-message-box,.x-form-invalid-under');
+    const messageElements = select('[role="alert"],[role="status"],.bg-message,.x-message-box,.x-form-invalid-under').filter(visible);
+    const messages = messageElements.map(element => ({ ref: refOf(element), text: textOf(element), bounding_box: boxOf(element) }));
+    const wizardMessageDialog = classifyWizardDialog && dialogElements.length===1
+      && messageElements.some(element=>element===dialogElements[0] || dialogElements[0].contains(element));
     const definitionOnly=!!definitionPrefix && wizard.status==='observed';
     if(definitionOnly)omittedRegions.add('generic_table_cells');
     const allCells = definitionOnly?[]:select('td,th,[role="gridcell"],[role="columnheader"],.x-column-header[data-tid],.x-grid-cell-inner');
@@ -4410,6 +4430,7 @@ function readRenderedInputMapping(observation) {
       workflow_ref: workflow, graph_identity:graphIdentity, active_tab_ref:active?refOf(active):null, active_identity: active ? textOf(active) : null, package_identity: packageIdentity,
       geometry,file_storage:fileStorage,wizard,wizard_pending_owner:pendingWizardOwner,workflow_navigation:workflowNavigation,navigation_context:navigationContext,node_context:nodeContext,table_settings:tableSettings,table_coverage:tableCoverage,process_console:processConsole,
       dom_epoch: {document:state.epoch,revision:state.revision},
+      ...(wizardMessageDialog?{wizard_message_dialog:true}:{}),
       ...(selectedRoot ? {observation_root:{ref:rootRef,identity:identityOf(selectedRoot),detail_scope:'elements_and_cells',global_scan:false,global_guards:'fixed_native_queries'}} : {}),
       scan: { complete: true, mutation_counts:{...state.mutations}, visited_elements: dom.length, detail_elements:detailElements, max_elements: maxElements, max_work: maxWork, max_ms: maxMs,
         ...(definitionPrefix?{scope:omittedRegions.has('table_data_cells')?'node_output_controls':'node_definition_controls',omitted_regions:[...omittedRegions]}:{}) },
@@ -4425,7 +4446,7 @@ function readRenderedInputMapping(observation) {
       return {ui_read_failure:{code,...(code==='UI_SCAN_LIMIT' && ['work','time','elements','traversal'].includes(error?.limit_kind)?{limit_kind:error.limit_kind}:{})
         ,...(['collect','metadata','output_definitions','import_definitions','controls','data_views'].includes(error?.scan_stage)?{scan_stage:error.scan_stage}:{})}};
     }
-  },{downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
+  },{classifyWizardDialog:!!wizardReadback,downloadToastObservation:task.download_toast_observation===true,nodeErrorToastObservation:task.node_error_toast_observation===true,
     inventoryTypes:!task.prepared_node_context?task.node_types_by_icon:null,
     quietGraphObservation:task.quiet_graph_observation===true,
     rootRef:rediscover ? null : postActionRoot ?? task.root_ref ?? task.snapshot?.observation_root?.ref ?? null,discoverRoots:rediscover || task.discover_roots===true,storageName:task.storage_name ?? null,
@@ -4482,7 +4503,7 @@ function readRenderedInputMapping(observation) {
           &&['finish_wizard','execute_wizard'].includes(task.action?.verb)||storageScroll||consoleMenu)&&!scanRetried) {
         timeout();record('ui_scan_read_retried',{attempt:1});
         let fresh;
-        try {fresh=await readUi(rediscover,true);}
+        try {fresh=await readUi(rediscover,true,settleMasks);}
         catch(error){
           // A lost Console root cannot use the generic popup-close discovery
           // path: this retry still owes proof of the original grid owner.
@@ -4531,14 +4552,14 @@ function readRenderedInputMapping(observation) {
           && (task.action?.verb!=='confirm_wizard_close'||nodeContext.locked===true&&after.locked===false)
           && graphLockReads<2) {
           record('node_graph_lock_rediscovery',{attempt:++graphLockReads,node_id:after.node_id});
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
         if(task.action?.verb==='click'&&task.snapshot?.node_navigation_read===true&&effectPossible
           &&nodeContext.surface==='views'&&after.surface==='graph'
           &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])&&navigationSurfaceReads<2) {
           record('node_navigation_surface_rediscovery',{attempt:++navigationSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
 
         if(['begin_wizard','confirm_wizard_deactivation'].includes(task.action?.verb) && effectPossible
@@ -4546,14 +4567,14 @@ function readRenderedInputMapping(observation) {
           &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])&&openingSurfaceReads<2) {
           record('wizard_open_surface_rediscovery',{attempt:++openingSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
         if(['finish_wizard','execute_wizard'].includes(task.action?.verb)&&effectPossible
           &&nodeContext.surface==='wizard'&&after.surface==='graph'
           &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])&&finishSurfaceReads<2) {
           record('wizard_finish_surface_rediscovery',{attempt:++finishSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
         // Finish can paint the old graph caption before Loginom applies the
         // automatic caption already observed on Done. Its input strips native
@@ -4579,19 +4600,27 @@ function readRenderedInputMapping(observation) {
           &&after.tid?.startsWith(graphPrefix)&&after.tid!==nodeContext.tid
           &&same({...nodeContext,tid:after.tid},after)&&finishSurfaceReads<2) {
           record('wizard_finish_label_rediscovery',{attempt:++finishSurfaceReads,node_id:after.node_id,before_tid:nodeContext.tid,after_tid:after.tid});
-          timeout();return readUi(rediscover);
+          timeout();return readUi(rediscover,false,settleMasks);
         }
         if(task.action?.verb==='confirm_wizard_close' && effectPossible && nodeContext.surface==='wizard'
           && after.surface==='graph' && ['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===after[k])
           && cancellationSurfaceReads<2) {
           record('wizard_cancel_surface_rediscovery',{attempt:++cancellationSurfaceReads,node_id:after.node_id});
           await page.waitForTimeout(Math.min(50,timeout()));
-          return readUi(rediscover);
+          return readUi(rediscover,false,settleMasks);
         }
         record('prepared_node_surface_mismatch',{before:nodeContext,after});
         fail('PREPARED_NODE_CONTEXT_CHANGED','The node surface changed during observation');
       }
       observed.prepared_node_context=after;
+    }
+    if(wizardReadback && !rediscover) {
+      wizardReadback.mask_present=observed.ui.masks.length>0;
+      wizardReadback.dialog_present=observed.ui.dialogs.length>0;
+    }
+    if(observed.wizard_message_dialog) {
+      wizardMessageObservations.add(observed);
+      delete observed.wizard_message_dialog;
     }
     // Private Table reads change only the time allowance. Root discovery
     // intentionally omits blockers; the procedure checks the same owner,
@@ -4600,6 +4629,48 @@ function readRenderedInputMapping(observation) {
       &&(task.snapshot?.wizard?.status==='observed'||['open_wizard','begin_wizard','confirm_wizard_deactivation'].includes(task.action?.verb)))
       return waitForMasks(observed,()=>readUi(false,false,false),ownedLoadingMask);
     return observed;
+  };
+
+  const sameWizardOwner=(before,fresh)=>fresh.authenticated && fresh.origin===before.origin && fresh.loginom_build===before.loginom_build
+    && same(fresh.workflow_ref,before.workflow_ref) && same(fresh.package_identity,before.package_identity)
+    && same(fresh.active_identity,before.active_identity) && fresh.active_tab_ref===before.active_tab_ref
+    && fresh.dom_epoch.document===before.dom_epoch.document && fresh.wizard.status==='observed'
+    && fresh.wizard.root_ref===before.wizard.root_ref && same(fresh.wizard.owner_context,before.wizard.owner_context)
+    && same(fresh.prepared_node_context,before.prepared_node_context);
+
+  const settleWizardDialog=async(before,fresh,effectObserved)=>{
+    const dialog=fresh.ui.dialogs[0],root=before.wizard;
+    const ownerMask=mask=>mask.ref===root.root_ref && mask.target_tid===root.root_tid && !mask.dialog_ref;
+    if(!wizardReadback || !dialog || (wizardReadback.dialogRef && wizardReadback.dialogRef!==dialog.ref)
+      || fresh.ui.dialogs.length!==1 || before.ui.dialogs.some(d=>d.ref===dialog.ref)
+      || !wizardMessageObservations.has(fresh) || fresh.ui.masks.length!==1
+      || fresh.ui.masks[0].kind!=='modal_background' || !ownerMask(fresh.ui.masks[0]))return fresh;
+    const waiting=sample=>{
+      const {dialogs,masks}=sample.ui;
+      return (dialogs.length>0 || masks.length>0) && dialogs.length<=1 && masks.length<=1
+        && dialogs.every(d=>d.ref===dialog.ref)
+        && masks.every(m=>ownerMask(m) && m.kind===(dialogs.length?'modal_background':'busy'))
+        && sameWizardOwner(before,sample) && effectObserved(sample);
+    };
+    if(!waiting(fresh))return fresh;
+    // Observe the proved effect under the same owner. The overlay grants no gesture.
+    wizardReadback.dialogRef=dialog.ref;
+    wizardReadback.waitingForDialog=true;
+    while(waiting(fresh)) {
+      await page.waitForTimeout(Math.min(250,timeout()));
+      timeout();
+      fresh=await readUi(false,false,false);
+      timeout();
+      if(!sameWizardOwner(before,fresh))fail('WIZARD_CONTEXT_CHANGED','Wizard owner changed during post-gesture readback');
+    }
+    wizardReadback.waitingForDialog=false;
+    return fresh;
+  };
+
+  const wizardFieldMatches=(fresh,before,text)=>{
+    const field=fresh.ui.elements.find(e=>e.ref===before.ref);
+    return field && same(field.identity,before.identity) && same(field.wizard_field,before.wizard_field)
+      && !field.value_truncated && field.value===text;
   };
 
   const locatorFor = (identity, graph) => {
@@ -4727,6 +4798,10 @@ function readRenderedInputMapping(observation) {
 
   const clickAt=async (target,clickCount,button='left')=>{
     timeout();mouseHeld=true;mouseButton=button;
+    if(Object.hasOwn(wizardReadbackErrors,task.action.verb)) {
+      const started=Date.now();
+      wizardReadback={started,deadline:started+20000,reads:0,mask_present:null,dialog_present:null};
+    }
     await page.mouse.click(target.point.x,target.point.y,{clickCount,button});
     mouseHeld=false;
     if(task.action.verb==='show_process_node')processShowCompleted=true;
@@ -4799,7 +4874,9 @@ function readRenderedInputMapping(observation) {
       }
       if(!same(expected,page))fail('WIZARD_CONTEXT_CHANGED','Wizard page or unrelated settings changed during field apply');
     };
-    const settlePreview=async()=>{
+    const settleDraft=(fresh,completed)=>settleWizardDialog(initial,fresh,s=>s.wizard.stage===initial.wizard.stage
+      && edits.slice(0,completed).every(({input,text})=>wizardFieldMatches(s,input,text)));
+    const settlePreview=async completed=>{
       // A repaint or late loading mask restarts the same quiet window.
       let epoch=await readEpoch(),stable=0;
       for(;;){
@@ -4810,7 +4887,7 @@ function readRenderedInputMapping(observation) {
         stable=same(epoch,next)?stable+1:0;
         epoch=next;
         if(stable<2)continue;
-        const observed=await readUi();
+        const observed=await settleDraft(await readUi(),completed);
         if(!sameFieldContext(initial,observed)||same(epoch,observed.dom_epoch))return observed;
         epoch=observed.dom_epoch;stable=0;
       }
@@ -4819,7 +4896,7 @@ function readRenderedInputMapping(observation) {
     const delimiterChanged=importFormat&&first.input.wizard_field.name==='delimiter'&&first.input.value!==first.text;
     const prepareNext=async(input,text,name,index)=>{
       for(let attempt=0;;attempt++){
-        const fresh=await (index===1&&attempt===0&&delimiterChanged?settlePreview():readUi());
+        const fresh=index===1&&attempt===0&&delimiterChanged?await settlePreview(index):await settleDraft(await readUi(),index);
         requireDraft(fresh,index,attempt>0);
         const before=fresh.ui.elements.find(e=>e.ref===input.ref);
         if(!before||!same(before.identity,input.identity)||!same(before.wizard_field,input.wizard_field))
@@ -4856,9 +4933,9 @@ function readRenderedInputMapping(observation) {
     phase='observing';
     let observed;
     if(importFormat&&effectPossible){
-      observed=await settlePreview();
+      observed=await settlePreview(edits.length);
       if(sameFieldContext(initial,observed))record('import_format_input_settled',{settings_applied:false});
-    }else observed=await readUi();
+    }else observed=await settleDraft(await readUi(),edits.length);
     requireDraft(observed,edits.length,true);
     record('wizard_fields_verified',{fields:edits.map(e=>e.input.wizard_field.name),settings_applied:false});
     timeout();phase='completed';
@@ -4866,7 +4943,7 @@ function readRenderedInputMapping(observation) {
   };
 
   return (async () => {
-    let outcome, cleanupComplete = true, refreshedAfterCleanup = false;
+    let outcome, cleanupComplete = true, refreshedAfterCleanup = false, wizardReadbackRefused = false;
     record('ui_observation_started');
     try {
       const current = await readUi();
@@ -5162,9 +5239,7 @@ function readRenderedInputMapping(observation) {
               return {document:state.epoch,revision:state.revision};
             });
             if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The lost-links question changed before confirmation');
-            lostLinksDeleted=true;timeout();mouseHeld=true;
-            await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});
-            mouseHeld=false;
+            lostLinksDeleted=true;await clickAt(target,1);
             record('wizard_lost_links_deleted',{dialog_ref:dialog.ref,button:'msgbox;tlb;yes'});
             return true;
           }finally{postActionRoot=wizardRoot;}
@@ -5557,13 +5632,13 @@ function readRenderedInputMapping(observation) {
           const params=current.wizard[paramsKey],fields=params.fields;
           const types={'Целый':'integer','Вещественный':'real','Строковый':'string','Логический':'boolean','Дата/Время':'datetime','Переменный':'variant'};
           const wanted=cancel?params.selected_column:{name:fields.name.value,label:fields.label.value,type:types[fields.type_label.value],data_kind:fields.data_kind.value,usage:fields.usage.value,...(reform?{caching:fields.caching.value,excluded:fields.excluded.value}:{})};
-          const sameContext=fresh=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
+          const sameOwner=fresh=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
             && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
             && fresh.active_tab_ref===current.active_tab_ref && fresh.wizard.root_ref===current.wizard.root_ref && fresh.wizard.stage===(reform?'field_parameters':current.wizard.stage)
             && same(fresh.wizard.owner_context,current.wizard.owner_context)
             && same(fresh.wizard.port_context,current.wizard.port_context)
-            && same(fresh.wizard.input_port_context,current.wizard.input_port_context)
-            && fresh.ui.dialogs.every(dialog=>dialog.ref===params.root_ref);
+            && same(fresh.wizard.input_port_context,current.wizard.input_port_context);
+          const sameContext=fresh=>sameOwner(fresh) && fresh.ui.dialogs.every(dialog=>dialog.ref===params.root_ref);
           const matches=fresh=>(fresh.wizard[rowsKey]?.fields??[]).filter(row=>row.status==='observed' && row.selected
             && ['name','label','type','data_kind','usage'].every(k=>wanted[k] && row[k]===wanted[k])
             && (!reform || row.caching===wanted.caching && row.excluded===wanted.excluded)
@@ -5571,9 +5646,11 @@ function readRenderedInputMapping(observation) {
           const closed=fresh=>!fresh.wizard[paramsKey] && !fresh.ui.dialogs.some(d=>d.ref===params.root_ref);
           // A busy owner may take much longer than the row repaint itself.
           // Wait without another gesture, bounded by the parent operation.
-          observed=await waitForMasks(observed,readUi,sameContext);
+          const settleRow=fresh=>settleWizardDialog(current,fresh,s=>sameOwner(s) && closed(s) && matches(s).length===1);
+          observed=await waitForMasks(await settleRow(observed),readUi,sameContext);
           for(let attempt=0;attempt<12 && sameContext(observed) && (!closed(observed) || observed.ui.masks.length || matches(observed).length!==1);attempt++) {
-            timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await waitForMasks(await readUi(),readUi,sameContext);
+            timeout();await page.waitForTimeout(Math.min(100,timeout()));
+            observed=await waitForMasks(await settleRow(await readUi()),readUi,sameContext);
           }
           if(!sameContext(observed) || !closed(observed) || observed.ui.masks.length || observed.ui.dialogs.length || matches(observed).length!==1)
             fail('OUTPUT_COLUMN_NOT_CONFIRMED','The selected output row was not confirmed after closing its editor; inspect before retry');
@@ -5588,8 +5665,10 @@ function readRenderedInputMapping(observation) {
           const sameContext=fresh=>Object.values(contextChecks(fresh)).every(Boolean);
           const closed=fresh=>!fresh.wizard.expression_parameters && !fresh.ui.dialogs.some(d=>d.ref===current.wizard.expression_parameters.root_ref);
           const rowMatches=fresh=>{const row=fresh.wizard.expression_selection;return row?.status==='observed' && row.name===desired.name.value && row.label===desired.label.value && row.type_label===desired.type_label.value && (!cancelling || row.row_ref===current.wizard.expression_selection.row_ref);};
+          const settleRow=fresh=>settleWizardDialog(current,fresh,s=>sameContext(s) && closed(s) && rowMatches(s));
+          observed=await settleRow(observed);
           for(let attempt=0;attempt<12 && sameContext(observed) && (!closed(observed) || !rowMatches(observed) || observed.ui.masks.length);attempt++) {
-            await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+            await page.waitForTimeout(Math.min(100,timeout()));observed=await settleRow(await readUi());
           }
           const row=observed.wizard.expression_selection;
           record('expression_apply_checks',{mode:cancelling?'cancel':'apply',...contextChecks(observed),dialog_closed:closed(observed),no_masks:observed.ui.masks.length===0,no_dialogs:observed.ui.dialogs.length===0,row_matches:rowMatches(observed)});
@@ -5617,19 +5696,27 @@ function readRenderedInputMapping(observation) {
               && fresh.wizard.root_ref===current.wizard.root_ref && fresh.wizard.stage===current.wizard.stage
               && same(fresh.wizard.owner_context,current.wizard.owner_context) && same(fresh.ui.dialogs,current.ui.dialogs)
               && same(formatSnapshot(fresh),current.wizard.settings);
+            const selectedColumn=fresh=>{
+              const candidate=fresh.wizard.import_columns?.fields?.find(e=>e.index===editor.index);
+              return !fresh.wizard.import_column_editor
+                && candidate?.status==='observed' && candidate.name===editor.name && candidate.label===editor.label
+                && candidate.used===editor.used && candidate.header_ref===editor.header_ref && same(candidate.cell_refs,editor.cell_refs)
+                && candidate[editor.property]===desired
+                && ['Неопределенное','Непрерывный','Дискретный'].includes(candidate.data_kind)
+                && (editor.property==='type' || candidate.type===editor.other_value)?candidate:null;
+            };
+            const settleSelection=fresh=>settleWizardDialog(current,fresh,s=>s.wizard.stage===current.wizard.stage
+              && same(formatSnapshot(s),current.wizard.settings) && !!selectedColumn(s));
+            observed=await settleSelection(observed);
             let stable=0,previous=null,column;
             for(let attempt=0;attempt<40 && sameContext(observed);attempt++) {
-              column=observed.wizard.import_columns?.fields?.find(e=>e.index===editor.index);
-              const ready=!observed.wizard.import_column_editor && !observed.ui.masks.length
-                && column?.status==='observed' && column.name===editor.name && column.label===editor.label
-                && column.used===editor.used && column.header_ref===editor.header_ref && same(column.cell_refs,editor.cell_refs) && column[editor.property]===desired
-                && ['Неопределенное','Непрерывный','Дискретный'].includes(column.data_kind)
-                && (editor.property==='type' || column.type===editor.other_value);
+              column=selectedColumn(observed);
+              const ready=!!column && !observed.ui.masks.length;
               const stamp={epoch:observed.dom_epoch,wizard:observed.wizard};
               stable=ready && previous && same(stamp,previous)?stable+1:0;
               if(stable>=5)break;
               previous=ready?stamp:null;
-              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await settleSelection(await readUi());
             }
             if(stable<5)fail('WIZARD_OPTION_NOT_CONFIRMED','Import column did not settle after the editor closed; inspect before retry');
             record('import_column_option_verified',{index:column.index,name:column.name,property:editor.property,
@@ -5640,6 +5727,13 @@ function readRenderedInputMapping(observation) {
           const expressionParameter=parameterKey!==null;
           const sourceOption=choice.field.scope==='import_source';
           const exportOption=!expressionParameter&&['text_export_params','text_export_format','excel_export','lgd_export'].includes(current.wizard.stage);
+          const optionField=fresh=>fresh.wizard[sourceOption?'import_source':choice.field.scope==='node_title'?'completion':parameterKey??'settings']?.fields?.[choice.field.name];
+          const optionMatches=field=>field?.status==='observed' && !field.truncated
+            && (field.value===choice.label || sortingAuto&&field.value==='0')
+            && field.input_ref===choice.field.input_ref && field.owner_ref===choice.field.owner_ref;
+          const settleSelection=fresh=>settleWizardDialog(current,fresh,s=>s.wizard.stage===current.wizard.stage
+            && optionMatches(optionField(s)));
+          if(!expressionParameter)observed=await settleSelection(observed);
           if(sourceOption||exportOption)for(let attempt=0;attempt<24;attempt++) {
             const f=observed.wizard[sourceOption?'import_source':'settings']?.fields?.[choice.field.name];
             if(f?.value===choice.label&&!observed.ui.masks.length)break;
@@ -5650,9 +5744,9 @@ function readRenderedInputMapping(observation) {
               ||!same(observed.package_identity,current.package_identity)||!same(observed.active_identity,current.active_identity)
               ||observed.wizard.root_ref!==current.wizard.root_ref||observed.wizard.stage!==current.wizard.stage
               ||!same(observed.ui.dialogs,current.ui.dialogs)||f?.input_ref!==choice.field.input_ref||f?.owner_ref!==choice.field.owner_ref)break;
-            timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+            timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await settleSelection(await readUi());
           }
-          const field=observed.wizard[sourceOption?'import_source':choice.field.scope==='node_title'?'completion':parameterKey??'settings']?.fields?.[choice.field.name];
+          const field=optionField(observed);
           const expected=JSON.parse(JSON.stringify(current.wizard));
           if(expressionParameter)expected[parameterKey].fields[choice.field.name].value=choice.label;
           if(expressionParameter)expected[parameterKey].fields[choice.field.name].value_length_utf16=choice.label.length;
@@ -5671,8 +5765,7 @@ function readRenderedInputMapping(observation) {
             || observed.wizard.stage!==current.wizard.stage || !same(observed.ui.dialogs,current.ui.dialogs)
             || (expressionParameter?!same(observed.ui.masks,current.ui.masks):observed.ui.masks.length>0)
             || expressionParameter && !same(observed.wizard,expected)
-            || field?.status!=='observed' || field.truncated || field.value!==choice.label&&!(sortingAuto&&field.value==='0')
-            || field.input_ref!==choice.field.input_ref || field.owner_ref!==choice.field.owner_ref)
+            || !optionMatches(field))
             fail('WIZARD_OPTION_NOT_CONFIRMED','The selected option label was not read back in its original wizard field; inspect before retry');
           record('wizard_option_verified',{field:choice.field.name,label:choice.label,settings_applied:false});
           }
@@ -5711,7 +5804,7 @@ function readRenderedInputMapping(observation) {
                   const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
                     if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
                   if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The saved Join question changed before continuing');
-                  savedJoinQuestionAnswered=true;timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
+                  savedJoinQuestionAnswered=true;await clickAt(target,1);
                   record('saved_join_mapping_preserved',{dialog_ref:dialog.ref,button:'msgbox;tlb;no',settings_applied:false});
                 }
               }finally{postActionRoot=wizardRoot;}
@@ -5753,12 +5846,13 @@ function readRenderedInputMapping(observation) {
             const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
               if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
             if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','Union warning changed before its post-question Next');
-            unionNextRepeated=true;timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
+            unionNextRepeated=true;await clickAt(target,1);
             record('variables_union_next_repeated_after_lost_links',{button:buttons[0].tid,warning:warning.text,settings_applied:false});
             return readUi();
           };
           const readStepUi=async fresh=>{if(await deleteLostLinks(fresh))fresh=await readUi();return continueSavedJoin(await continueUnionAfterLostLinks(fresh));};
-          observed=await readStepUi(observed);
+          const settleDestination=fresh=>settleWizardDialog(current,fresh,s=>destination(s.wizard.stage));
+          observed=await settleDestination(await readStepUi(observed));
           const unchangedContext=fresh=>fresh.authenticated && fresh.origin===current.origin && fresh.loginom_build===current.loginom_build
             && same(fresh.workflow_ref,current.workflow_ref) && same(fresh.package_identity,current.package_identity)
             && same(fresh.active_identity,current.active_identity) && fresh.wizard.status==='observed'
@@ -5774,14 +5868,14 @@ function readRenderedInputMapping(observation) {
               && validation?.status==='observed' && validation.root_ref===current.wizard.root_ref
               &&(kind!=='python'||!same(current.wizard.python_validation,validation))) {
               // Confirm the owned error once more without issuing another gesture.
-              timeout();await page.waitForTimeout(Math.min(200,timeout()));const fresh=await readStepUi(await readUi());
+              timeout();await page.waitForTimeout(Math.min(200,timeout()));const fresh=await settleDestination(await readStepUi(await readUi()));
               if(unchangedContext(fresh) && !fresh.ui.masks.length && fresh.wizard.stage===current.wizard.stage
                 && same(fresh.wizard[validationKey],validation)) {
                 observed=fresh;record('wizard_'+kind+'_validation_failed',validation);
                 fail('WIZARD_'+kind.toUpperCase()+'_VALIDATION_FAILED',validation.message);
               }
               observed=fresh;
-            } else { timeout();await page.waitForTimeout(Math.min(200,timeout()));observed=await readStepUi(await readUi()); }
+            } else { timeout();await page.waitForTimeout(Math.min(200,timeout()));observed=await settleDestination(await readStepUi(await readUi())); }
           }
           if(!unchangedContext(observed) || observed.ui.masks.length || !destination(observed.wizard.stage))
             fail('WIZARD_STEP_NOT_CONFIRMED','The requested destination stage was not confirmed after one click; inspect before retry');
@@ -5791,7 +5885,7 @@ function readRenderedInputMapping(observation) {
           let quietSamples=0;
           for(let attempt=0;attempt<12 && quietSamples<3;attempt++) {
             timeout();await page.waitForTimeout(Math.min(200,timeout()));
-            const fresh=await readUi();
+            const fresh=await settleDestination(await readUi());
             if(!unchangedContext(fresh) || fresh.ui.masks.length || !destination(fresh.wizard.stage))
               fail('WIZARD_STEP_NOT_CONFIRMED','The destination changed while settling after one click; inspect before retry');
             quietSamples=same(fresh.dom_epoch,observed.dom_epoch)?quietSamples+1:0;
@@ -5804,6 +5898,9 @@ function readRenderedInputMapping(observation) {
         }
         if(task.action.verb==='set_wizard_field') {
           const before=current.ui.elements.find(item=>item.ref===task.action.ref);
+          const settleField=fresh=>settleWizardDialog(current,fresh,s=>s.wizard.stage===current.wizard.stage
+            && wizardFieldMatches(s,before,task.action.text));
+          observed=await settleField(observed);
           if(before.wizard_field.scope==='import_format' && before.value!==task.action.text) {
             // Blur applies import format and can asynchronously rebuild preview.
             // Observe only: never type again while that refresh is pending.
@@ -5824,7 +5921,7 @@ function readRenderedInputMapping(observation) {
               stable=ready && previous && same(stamp,previous)?stable+1:0;
               if(stable>=2)break;
               previous=ready?stamp:null;
-              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await readUi();
+              timeout();await page.waitForTimeout(Math.min(100,timeout()));observed=await settleField(await readUi());
             }
             if(stable<2)fail('WIZARD_FIELD_NOT_CONFIRMED','Import preview did not settle in the original wizard after input completion');
             record('import_format_input_settled',{ref:before.ref,settings_applied:false});
@@ -5876,9 +5973,16 @@ function readRenderedInputMapping(observation) {
       }
     } catch (error) {
       record('ui_action_failed', { code: error?.code ?? 'UI_BROWSER_CALL_FAILED' });
+      if(wizardReadback) {
+        record('wizard_readback_refused',{elapsed_ms:Date.now()-wizardReadback.started,
+          reads:wizardReadback.reads,mask_present:wizardReadback.mask_present,dialog_present:wizardReadback.dialog_present});
+        // The gesture is finished. Diagnostics can read under the operation deadline without waiting on masks.
+        wizardReadbackRefused=true;
+        wizardReadback=undefined;
+      }
       let observed = {};
       if (error?.code === 'UI_SCAN_LIMIT') observed = { observation_required: true, scan: { complete: false, limit_exceeded: true } };
-      else try { observed = await readUi(); } catch { /* Never replace uncertainty with a fabricated observation. */ }
+      else try { observed = await readUi(false,false,!wizardReadbackRefused); } catch { /* Never replace uncertainty with a fabricated observation. */ }
       if(error?.code==='WIZARD_CALCULATOR_VALIDATION_FAILED'&&calculatorDialogFailure
         &&observed.prepared_node_context?.verified===true&&observed.wizard?.stage==='calculator'
         &&observed.wizard.root_ref===calculatorDialogFailure.root_ref&&!observed.ui.dialogs.length&&!observed.ui.masks.length)
@@ -5893,7 +5997,7 @@ function readRenderedInputMapping(observation) {
       for (const handle of handles) { try { await handle.dispose(); } catch { /* Disposal does not mutate Loginom. */ } }
     }
     if (refreshedAfterCleanup) {
-      try { outcome.output = { ...await readUi(), verification_required: true }; }
+      try { outcome.output = { ...await readUi(false,false,!wizardReadbackRefused), verification_required: true }; }
       catch { outcome.output = { observation_required: true, verification_required: true }; }
     }
     return { ...outcome, cleanup_complete: cleanupComplete };

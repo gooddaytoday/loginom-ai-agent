@@ -3,18 +3,22 @@ import { expect, test, type Page } from "@playwright/test"
 import { Schema } from "effect"
 import type {
   ConfigEntry,
+  ConnectionInfo,
+  IntegrationInfo,
+  McpServer,
   OpenCodeEvent,
   PermissionRequest,
   PermissionRule,
   SessionMessageInfo,
   WorktreeDirectory,
 } from "@opencode/client/promise"
-import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, provider, seed, session, sessionHref } from "../utils/app"
+import { NO_PROVIDER, REMOTE_SERVER, SERVER, expectPath, holdRoute, project, provider, seed, session, sessionHref } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
-import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
+import { mockRemoteServer, mockWorkspace, openDraft, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
 import { recordNotifications } from "../utils/notifications"
 import { installSseTransport } from "../utils/sse-transport"
+import { inboxDelivered, inboxEnqueued } from "../utils/timeline"
 import { APP_READY_TIMEOUT } from "../utils/waits"
 import {
   loginomAddress,
@@ -22,6 +26,7 @@ import {
   loginomProductPlugin,
   loginomSettingsFixture,
   openLoginomSettings,
+  openNetworkSettings,
 } from "../utils/loginom-settings"
 
 const directory = "C:/Projects/settings-demo"
@@ -191,6 +196,875 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await page.setViewportSize({ width: 390, height: 844 })
   await reason.scrollIntoViewIfNeeded()
   await page.screenshot({ path: testInfo.outputPath("diagnostics-session-narrow.png") })
+})
+
+for (const { width, height, mode, scenario } of [
+  { width: 1440, height: 900, mode: "resume", scenario: "resumes the original session (1440)" },
+  { width: 390, height: 844, mode: "resume", scenario: "resumes the original session (390)" },
+  { width: 1440, height: 900, mode: "cancel", scenario: "can cancel task continuation" },
+  { width: 1440, height: 900, mode: "settings-cancel", scenario: "returns from settings after cancelling task continuation" },
+  { width: 1440, height: 900, mode: "superseded", scenario: "does not interrupt a new prompt in the original tab" },
+  { width: 1440, height: 900, mode: "background", scenario: "does not interrupt a new prompt in the background tab" },
+  { width: 1440, height: 900, mode: "failed", scenario: "can retry or change the server after failed activation" },
+  { width: 1440, height: 900, mode: "failed-then-independent", scenario: "does not resume a failed attempt from independent settings" },
+  { width: 1440, height: 900, mode: "chip", scenario: "resumes the visible card when connecting from the status chip" },
+  { width: 1440, height: 900, mode: "recover-ready", scenario: "resumes the original turn after recovery reports ready" },
+  { width: 1440, height: 900, mode: "recover-starting", scenario: "resumes the original turn after recovery reports starting" },
+  { width: 1440, height: 900, mode: "recover-cancel", scenario: "can cancel continuation during recovery" },
+]) {
+
+  test(`Loginom setup ${scenario}`, async ({ page }, testInfo) => {
+    test.setTimeout(90_000)
+    await page.setViewportSize({ width, height })
+    const id = "ses_loginom_setup"
+    const other = "ses_loginom_other"
+    const request = "Открой пакет из Loginom"
+    const cancelInSettings = mode === "settings-cancel"
+    const own = width === 390 || cancelInSettings
+    const superseded = mode === "superseded" || mode === "background"
+    const cancel = mode === "cancel"
+    const independent = mode === "failed-then-independent"
+    const next = { id: "msg_loginom_new_task", type: "user", text: "Новая задача", time: { created: 6 } } satisfies SessionMessageInfo
+    const recovering = mode.startsWith("recover-")
+    const address = own || independent || recovering ? "https://loginom.example.test/" : "https://app.loginom.ai/"
+    const username = own || independent || recovering ? "analyst" : "user"
+    const captures: { sessionID: string; body: Schema.Json }[] = []
+    const checks: unknown[] = []
+    const saves: unknown[] = []
+    const recoveries: unknown[] = []
+    let prompted = false
+    let newTask = false
+    let saved = false
+    let ready = false
+    let allowLateReady = false
+    let activationFailed = false
+    let disconnected = false
+    let recoveryPending = recovering
+    let recoveryStarting = false
+    let reads = 0
+    let readsAtSave = 0
+
+    const task: SessionMessageInfo[] = [
+      { id: "msg_loginom_user", type: "user", text: request, time: { created: 3 } },
+      {
+        id: "msg_loginom_assistant",
+        type: "assistant",
+        agent: "build",
+        model: { id: "test", providerID: "opencode" },
+        content: [
+          {
+            type: "tool",
+            id: "call_loginom_connect",
+            name: "loginom_connection_required",
+            state: {
+              status: "completed",
+              input: {},
+              content: [{ type: "text", text: "Loginom is not connected." }],
+              metadata: { connectionRequired: true },
+            },
+            time: { created: 4, completed: 5 },
+          },
+        ],
+        time: { created: 4 },
+      },
+    ]
+
+    const previous: SessionMessageInfo[] = task.map((message) =>
+      message.type === "assistant"
+        ? {
+            ...message,
+            id: "msg_loginom_previous_assistant",
+            time: { created: 2 },
+            content: message.content.map((part) =>
+              part.type === "tool"
+                ? { ...part, id: "call_loginom_previous", time: { created: 2, completed: 3 } }
+                : part,
+            ),
+          }
+        : { ...message, id: "msg_loginom_previous_user", time: { created: 1 } },
+    )
+
+    const view = () => {
+      const status = {
+        revision: recovering ? 1 : saves.length,
+        generation: ready || recovering ? 1 : 0,
+        url: ready || recovering ? address : "https://app.loginom.ai/",
+        username: ready || recovering ? username : "user",
+        folder: ready || recovering ? `/${username}` : "/user",
+        hasPassword: false,
+        failed: disconnected || activationFailed,
+        recoveryPending,
+        state: recoveryPending || activationFailed ? "recoverable-error"
+          : ready ? "ready" : recoveryStarting ? "starting" : saved ? "pending" : "unconfigured",
+      }
+
+      const value = disconnected ? { ...status, browserFailed: true } : status
+
+      return { ok: true, value: recoveryPending ? { ...value, recoveryToken: "confirmed-fixture" } : value }
+    }
+
+    const { editor, push, directory: location } = await openSession(page, {
+      name: "Loginom setup",
+      sessions: [{ id, title: "Loginom setup" }, ...(own ? [] : [{ id: other, title: "Other conversation" }])],
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+      plugins: [loginomProductPlugin],
+      pageMessages: (sessionID) => ({
+        items: prompted && sessionID === id ? [...previous, ...task, ...(newTask ? [next] : [])] : [],
+      }),
+      onPrompt: ({ sessionID, body }) => {
+        prompted = sessionID === id && body.text === request
+      },
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID !== "loginom.connection") return
+
+        if (method === "status") {
+          if (++reads === 1) return { unavailable: true }
+
+          if (saved && (allowLateReady || (own && !cancelInSettings && reads > readsAtSave + 1))) ready = true
+
+          return { output: view() }
+        }
+
+        if (method === "check") {
+          checks.push(body)
+
+          return { output: { ok: true, value: { validationId: "fixture-check", expiresAt: Date.now() + 60_000 } } }
+        }
+
+        if (method === "save") {
+          saves.push(body)
+          saved = true
+          readsAtSave = reads
+
+          if (independent && saves.length === 2) {
+            activationFailed = false
+            ready = true
+          }
+
+          return own ? { unavailable: true } : { output: view() }
+        }
+
+        if (method === "recover") {
+          recoveries.push(body)
+          recoveryPending = false
+
+          if (recovering) {
+            ready = mode === "recover-ready"
+            recoveryStarting = !ready
+          }
+
+          return { output: view() }
+        }
+      },
+      onSynthetic: (input) => {
+        captures.push(input)
+
+        return {
+          id: "inb_loginom_resume",
+          sessionID: id,
+          type: "synthetic",
+          delivery: "steer",
+          time: { created: 4 },
+          payload: { text: "Loginom подключён. Продолжи предыдущую задачу пользователя." },
+        }
+      },
+    })
+
+    const pill = page.getByRole("button", { name: "Подключение Loginom", exact: true })
+    const toolbar = page.locator('[data-slot="composer-controls"]').filter({ has: pill })
+    const card = page.getByRole("region", { name: "Подключиться к Loginom" })
+    await expect(card).toHaveCount(0)
+    await expect(toolbar.locator('[data-action="composer-model"]')).toBeVisible()
+    await expect(pill.getByText("Не подключён", { exact: true })).toBeInViewport({ ratio: 1 })
+    await pill.click()
+    const connection = page.getByRole("dialog", { name: "Loginom", exact: true })
+    await expect(connection.getByText(recovering ? address : "https://app.loginom.ai/", { exact: true })).toBeVisible()
+    await expect(connection.getByText(recovering ? username : "user", { exact: true })).toBeVisible()
+    await expect(connection.getByText(recovering ? `/${username}` : "/user", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await editor.fill(request)
+    await editor.press("Enter")
+    await expect.poll(() => prompted).toBe(true)
+    await page.reload()
+    await expect(card).toHaveCount(1)
+    await expect(card).toBeVisible()
+    await expect(pill).toBeVisible()
+    const tab = (sessionID: string) => page.locator(`[data-titlebar-tab-link][href="${sessionHref(sessionID)}"]`)
+
+    const continuation = [{
+      sessionID: id,
+      body: {
+        resume: true,
+        text: "Loginom подключён. Продолжи предыдущую задачу пользователя.",
+        ifLastInput: "msg_loginom_user",
+      },
+    }]
+
+    if (recovering) {
+      await card.getByRole("button", { name: "Завершить восстановление" }).click()
+      expect(recoveries).toEqual([])
+      await page.getByRole("dialog", { name: "Завершить восстановление" })
+        .getByRole("button", { name: "Завершить восстановление" }).click()
+      await expect.poll(() => recoveries).toEqual([{ input: { revision: 1, token: "confirmed-fixture" } }])
+
+      if (mode !== "recover-ready") {
+        await expect(card.getByRole("status")).toHaveText("Применяем подключение…")
+        expect(captures).toEqual([])
+
+        if (mode === "recover-cancel") {
+          await card.getByRole("button", { name: "Отменить продолжение задачи" }).click()
+          await expect(card.getByRole("button", { name: "Отменить продолжение задачи" })).toHaveCount(0)
+        }
+
+        await tab(other).click()
+        await expectPath(page, sessionHref(other))
+        ready = true
+        await push([{
+          id: "evt_loginom_recovery_ready", created: 7, type: "rpc.loginom.connection.ready",
+          location: { directory: location }, data: { revision: 1, generation: 1 },
+        }])
+        await expect(page.getByText(`Подключено к ${address}`, { exact: true })).toBeVisible()
+        await tab(id).click()
+      }
+
+      await expect(page.getByText("Подключено", { exact: true })).toHaveCount(2)
+      await expect.poll(() => captures).toEqual(mode === "recover-cancel" ? [] : continuation)
+      expect(checks).toEqual([])
+      expect(saves).toEqual([])
+
+      return
+    }
+
+    await expect(
+      card.getByText(
+        "app.loginom.ai — публичный стенд Loginom: вход под user без пароля. Для рабочих данных подключите свой сервер.",
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(card.getByText("https://app.loginom.ai/", { exact: true })).toBeVisible()
+    await expect(card.getByText("user", { exact: true })).toBeVisible()
+
+    if (mode === "resume") await page.screenshot({ path: testInfo.outputPath(`loginom-card-${width}.png`) })
+
+    if (own) {
+      await card.getByRole("button", { name: "Свой сервер Loginom" }).click()
+      await expect(page).toHaveURL(/\/settings/)
+      const url = page.getByRole("textbox", { name: "Адрес", exact: true })
+      const user = page.getByRole("textbox", { name: "Пользователь", exact: true })
+      await expect(url).toHaveValue("")
+      await expect(user).toHaveValue("")
+
+      if (!cancelInSettings) {
+        await page.getByRole("button", { name: "Сохранить", exact: true }).click()
+        await expect(url).toHaveAttribute("aria-invalid", "true")
+      }
+
+      await url.fill(address)
+      await user.fill(username)
+      const noPassword = page.getByRole("checkbox", { name: "Пароль не нужен" })
+      await page.getByText("Пароль не нужен", { exact: true }).click()
+      await expect(noPassword).toBeChecked()
+      await page.getByRole("button", { name: "Сохранить", exact: true }).click()
+
+      if (cancelInSettings) {
+        await expect.poll(() => saves.length).toBe(1)
+        const cancelContinue = page.getByRole("button", { name: "Отменить продолжение задачи" })
+        await cancelContinue.click()
+        await expect(cancelContinue).toHaveCount(0)
+        await expect(page).toHaveURL(/\/settings\?tab=loginom/)
+        allowLateReady = true
+        await expect.poll(() => ready).toBe(true)
+      }
+
+      await expect(page).toHaveURL(new RegExp(id))
+    } else {
+      const connect = card.getByRole("button", { name: "Подключить публичный стенд" })
+
+      if (mode === "chip") {
+        await pill.click()
+        await connection.getByRole("button", { name: "Подключить", exact: true }).click()
+        await expect.poll(() => saves.length).toBe(1)
+      } else {
+        await connect.click()
+      }
+
+      if (mode === "failed" || independent) {
+        const changeServer = card.getByRole("button", { name: "Свой сервер Loginom" })
+        await expect(changeServer).toBeDisabled()
+        await expect.poll(() => saves.length).toBe(1)
+        activationFailed = true
+        await expect(connect).toBeEnabled()
+        await expect(changeServer).toBeEnabled()
+        expect(captures).toEqual([])
+
+        if (independent) {
+          await tab(other).click()
+          await expect(page).toHaveURL(sessionHref(other))
+          await page.keyboard.press("Control+,")
+          const settings = page.getByTestId("settings-screen")
+          await settings.getByRole("tab", { name: "Loginom", exact: true }).click()
+          const form = settings.getByRole("tabpanel", { name: "Loginom", exact: true })
+          await form.getByRole("textbox", { name: "Адрес", exact: true }).fill(address)
+          await form.getByRole("textbox", { name: "Пользователь", exact: true }).fill(username)
+          await form.getByRole("button", { name: "Сохранить", exact: true }).click()
+          await expect(form.getByRole("status")).toContainText(username)
+          await expect(form.getByRole("textbox", { name: "Адрес", exact: true })).toHaveValue(address)
+          expect(saves).toHaveLength(2)
+          expect(captures).toEqual([])
+        } else {
+          await changeServer.click()
+          await expect(page).toHaveURL(/\/settings/)
+        }
+
+        return
+      }
+
+      if (cancel) await card.getByRole("button", { name: "Отменить продолжение задачи" }).click()
+      else if (superseded || mode === "chip") await expect.poll(() => saved).toBe(true)
+      else await expect(card.getByRole("status")).toHaveText(/Подключение ещё не применено/, { timeout: 22_000 })
+      expect(captures).toEqual([])
+
+      if (mode !== "superseded") {
+        await tab(other).click()
+        await expect(page).toHaveURL(sessionHref(other))
+      }
+
+      if (superseded) {
+        newTask = true
+        await push([
+          inboxEnqueued({
+            sessionID: id, inboxID: next.id, item: { type: "user", payload: { text: next.text }, delivery: "steer" },
+          }),
+          inboxDelivered({ sessionID: id, inboxID: next.id }),
+        ])
+
+        if (mode === "superseded") {
+          await expect(page.getByText(next.text, { exact: true })).toBeVisible()
+          await expect(card).toHaveCount(0)
+        }
+      }
+
+      const history = superseded ? page.waitForResponse((response) => {
+        const url = new URL(response.url())
+
+        return url.pathname.endsWith(`/${id}/message`) && url.searchParams.get("order") === "desc"
+      }) : undefined
+
+      allowLateReady = true
+      await expect.poll(() => ready).toBe(true)
+
+      if (superseded) {
+        expect((await history)?.ok()).toBe(true)
+        await expect(page.getByText(`Подключено к ${address}`, { exact: true })).toBeVisible()
+
+        if (mode === "background") await tab(id).click()
+        await expect(page.getByText(next.text, { exact: true })).toBeVisible()
+        expect(captures).toEqual([])
+
+        return
+      }
+
+      if (!cancel) {
+        await expect.poll(() => captures.map(({ sessionID }) => sessionID)).toEqual([id])
+        await expect(page).toHaveURL(sessionHref(other))
+      }
+
+      await push((["applied", "ready"] as const).map((outcome) => ({
+        id: `evt_loginom_${outcome}`, created: 7, type: `rpc.loginom.connection.${outcome}` as const,
+        location: { directory: location }, data: { revision: 1, generation: 1 },
+      })))
+      await tab(id).click()
+      await expect(page).toHaveURL(sessionHref(id))
+    }
+
+    if (cancel || cancelInSettings) {
+      await expect(page.getByText(`Подключено к ${address}`, { exact: true })).toBeVisible()
+      await expect(page.getByText("Подключено", { exact: true })).toHaveCount(2)
+      await expect(card).toHaveCount(0)
+      expect(captures).toEqual([])
+
+      return
+    }
+
+    await expect(page.getByText(`Подключено к ${address}`, { exact: true })).toBeVisible()
+    await expect(card).toHaveCount(0)
+    await expect(page.getByText("Подключено", { exact: true })).toHaveCount(2)
+    await expect(pill).toBeVisible()
+    await expect(pill.getByText("Не подключён", { exact: true })).toHaveCount(0)
+    await expect.poll(() => captures).toEqual(continuation)
+    expect(checks).toEqual([
+      {
+        input: {
+          url: address,
+          username,
+          revision: 0,
+          password: { operation: "empty" },
+        },
+      },
+    ])
+    expect(saves).toEqual([{ input: { revision: 0, validationId: "fixture-check" } }])
+    disconnected = true
+    recoveryPending = own
+    await expect(card).toBeVisible({ timeout: 8_000 })
+
+    if (own) {
+      const checkStatus = card.getByRole("button", { name: "Проверить состояние" })
+      await expect(checkStatus).toBeVisible()
+      await expect(card.getByRole("button", { name: "Подключить", exact: true })).toHaveCount(0)
+      await expect(card.getByRole("button", { name: "Изменить", exact: true })).toHaveCount(0)
+
+      const statusResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname.endsWith("/loginom.connection/status"),
+      )
+
+      await checkStatus.click()
+      await statusResponse
+      await expect(checkStatus).toBeVisible()
+      expect(checks).toHaveLength(1)
+      expect(saves).toHaveLength(1)
+
+      await page.reload()
+      const finishRecovery = card.getByRole("button", { name: "Завершить восстановление" })
+      await finishRecovery.click()
+      const dialog = page.getByRole("dialog", { name: "Завершить восстановление" })
+      await expect(dialog).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(dialog).toHaveCount(0)
+      expect(recoveries).toEqual([])
+      await finishRecovery.click()
+      await dialog.getByRole("button", { name: "Завершить восстановление" }).click()
+      await expect.poll(() => recoveries).toEqual([{ input: { revision: 1, token: "confirmed-fixture" } }])
+      await expect(card.getByText(address, { exact: true })).toBeVisible({ timeout: 8_000 })
+      await expect(card.getByText(username, { exact: true })).toBeVisible()
+      await expect(card.getByRole("button", { name: "Подключить", exact: true })).toBeEnabled()
+      await card.getByRole("button", { name: "Изменить", exact: true }).click()
+      await expect(page.getByRole("textbox", { name: "Адрес", exact: true })).toHaveValue(address)
+      await expect(page.getByRole("textbox", { name: "Пользователь", exact: true })).toHaveValue(username)
+    } else {
+      await expect(pill.getByText("Не подключён", { exact: true })).toBeVisible()
+    }
+  })
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`Loginom status follows the composer and general settings at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+
+    const { editor } = await openDraft(page, {
+      name: "Loginom connection status",
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+      plugins: [loginomProductPlugin],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.connection" && method === "status")
+          return { output: { ok: true, value: {
+            revision: 0, generation: 0, url: "https://app.loginom.ai/", username: "user", folder: "/user",
+            hasPassword: false, failed: false, state: "unconfigured",
+          } } }
+      },
+    })
+
+    const chip = page.getByRole("button", { name: "Подключение Loginom", exact: true })
+    const controls = page.locator('[data-slot="composer-controls"]')
+    const model = controls.locator('[data-action="composer-model"]')
+    await expect(chip).toHaveCount(1)
+    await expect(controls.getByRole("button", { name: "Подключение Loginom", exact: true })).toBeVisible()
+    await expect.poll(async () => {
+      const [loginom, selector] = await Promise.all([chip.boundingBox(), model.boundingBox()])
+
+      return !!loginom && !!selector && loginom.x + loginom.width <= selector.x
+    }).toBe(true)
+
+    await model.press("Shift+Tab")
+    await expect(chip).toBeFocused()
+
+    await page.goto("/settings")
+    const settings = page.getByTestId("settings-screen")
+    await expect(settings).toBeVisible()
+    await expect(editor).toHaveCount(0)
+    await expect(chip).toHaveCount(1)
+    await expect(chip.getByText("Не подключён", { exact: true })).toBeInViewport({ ratio: 1 })
+    await expect.poll(async () => {
+      const [loginom, screen] = await Promise.all([chip.boundingBox(), settings.boundingBox()])
+
+      return !!loginom && !!screen && loginom.y < screen.y && loginom.x >= screen.x + screen.width / 2
+    }).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-settings-${viewport.width}.png`) })
+    await chip.click()
+    const connection = page.getByRole("dialog", { name: "Loginom", exact: true })
+    await expect(connection.getByText("https://app.loginom.ai/", { exact: true })).toBeVisible()
+    await expect(connection.getByText("/user", { exact: true })).toBeVisible()
+    await page.goBack()
+    await expect(controls.getByRole("button", { name: "Подключение Loginom", exact: true })).toBeVisible()
+    await expect(chip).toHaveCount(1)
+  })
+}
+
+for (const [width, height, pending] of [
+  [1440, 900, "Host"],
+  [390, 844, "Host"],
+  [1440, 900, "RPC"],
+  [390, 844, "RPC"],
+] as const) {
+  const stage = pending === "RPC" ? "RPC registration" : "a cold Host starts"
+
+  test(`Loginom package picker shows the connection card after ${stage} at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height })
+    let pendingReads = 0
+    let settled = false
+    const packageRequests: string[] = []
+
+    await openDraft(page, {
+      name: "Loginom cold Host",
+      seed: { locale: "ru" },
+      plugins: [loginomProductPlugin],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.packages") packageRequests.push(method)
+
+        if (rpcID !== "loginom.connection" || method !== "status") return
+
+        if (!settled) {
+          pendingReads++
+
+          return pending === "RPC" ? { unavailable: "rpc" } : { output: { ok: true, state: "starting" } }
+        }
+
+        return { output: { ok: true, value: {
+          revision: 0, generation: 0, url: "https://app.loginom.ai/", username: "user",
+          folder: "/user", hasPassword: false, failed: false, state: "unconfigured",
+        } } }
+      },
+    })
+
+    await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
+    const before = pendingReads
+    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
+    await expect(picker).toBeVisible()
+    await expect.poll(() => pendingReads).toBeGreaterThan(before)
+    await expect(card).toHaveCount(0)
+    settled = true
+
+    await expect(card).toBeVisible()
+    await expect(card.getByRole("button", { name: "Подключить публичный стенд" })).toBeEnabled()
+    await expect(picker.getByRole("alert")).toHaveCount(0)
+    expect(packageRequests).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath(`loginom-picker-${pending.toLowerCase()}-${width}.png`), animations: "disabled" })
+  })
+}
+
+test("Loginom package picker offers only server settings on a fresh device profile", async ({ page }, testInfo) => {
+  const { status } = loginomSettingsFixture()
+  const calls: string[] = []
+  await openDraft(page, {
+    name: "Loginom device profile",
+    seed: { locale: "ru" },
+    plugins: [loginomProductPlugin],
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID === "loginom.packages" && method === "list") calls.push(method)
+
+      if (rpcID !== "loginom.connection") return
+
+      if (method === "check") calls.push(method)
+
+      if (method !== "status") return
+
+      return { output: { ok: true, value: {
+        ...status,
+        revision: 0,
+        generation: 0,
+        url: "https://app.loginom.ai/",
+        username: "user",
+        folder: "/user",
+        hasPassword: false,
+        state: "unconfigured",
+        publicStandDisabled: true,
+      } } }
+    },
+  })
+
+  await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
+  await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+  const picker = page.getByRole("dialog", { name: "Из Loginom" })
+  const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
+  const ownServer = card.getByRole("button", { name: "Свой сервер Loginom" })
+  await expect(ownServer).toBeEnabled()
+  await expect(card.getByRole("button", { name: "Подключить публичный стенд" })).toHaveCount(0)
+  await expect(card.getByText("https://app.loginom.ai/", { exact: true })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("loginom-device-picker.png"), animations: "disabled" })
+  await ownServer.click()
+  await expect(page.getByRole("textbox", { name: "Адрес", exact: true })).toHaveValue("")
+  expect(calls).toEqual([])
+})
+
+test("Loginom package picker connects before listing packages and keeps the selection in the draft", async ({ page }) => {
+  let ready = false
+  const calls: string[] = []
+
+  const { editor } = await openDraft(page, {
+    name: "Loginom picker setup",
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+    plugins: [loginomProductPlugin],
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID === "loginom.connection") {
+        calls.push(method)
+
+        if (method === "check")
+          return { output: { ok: true, value: { validationId: "picker-check", expiresAt: Date.now() + 60_000 } } }
+
+        if (method === "save") ready = true
+
+        return { output: { ok: true, value: {
+          revision: ready ? 1 : 0, generation: ready ? 1 : 0, url: "https://app.loginom.ai/", username: "user",
+          folder: "/user", hasPassword: false, failed: false, state: ready ? "ready" : "unconfigured",
+        } } }
+      }
+
+      if (rpcID === "loginom.packages" && method === "list") {
+        calls.push(method)
+
+        return { output: { folder: "/user", slow: false, entries: [
+          { kind: "package", name: "Выручка.lgp", path: "/user/Выручка.lgp", modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 64 },
+        ] } }
+      }
+    },
+  })
+
+  const chip = page.getByRole("button", { name: "Подключение Loginom", exact: true })
+  await expect(chip.getByText("Не подключён", { exact: true })).toBeVisible()
+  await editor.fill("Проверь пакет")
+  await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
+  await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+  const picker = page.getByRole("dialog", { name: "Из Loginom" })
+  const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
+  await expect(card.getByRole("button", { name: "Свой сервер Loginom" })).toBeEnabled()
+  expect(calls).not.toContain("list")
+  await card.getByRole("button", { name: "Подключить публичный стенд" }).click()
+  await picker.getByRole("button", { name: /Выручка\.lgp/ }).click()
+  await expect(picker).toHaveCount(0)
+  await expect(page.getByText("Выручка.lgp", { exact: true })).toBeVisible()
+  await expect(editor).toHaveText("Проверь пакет")
+  expect(calls.filter((method) => method !== "status")).toEqual(["check", "save", "list"])
+})
+
+for (const response of ["ready", "starting"] as const) {
+  test(`Loginom package picker lists packages after recovery reports ${response}`, async ({ page }) => {
+    const { status } = loginomSettingsFixture()
+    const calls: string[] = []
+    let acknowledged = false
+    let ready = false
+
+    const { editor, push, directory: location } = await openDraft(page, {
+      name: "Loginom picker recovery",
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+      plugins: [loginomProductPlugin],
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID === "loginom.connection") {
+          if (method === "recover") {
+            expect(body).toEqual({ input: { revision: status.revision, token: "picker-recovery" } })
+            calls.push(method)
+            acknowledged = true
+            ready = response === "ready"
+          } else if (method !== "status") return
+
+          return { output: { ok: true, value: {
+            ...status,
+            state: !acknowledged ? "recoverable-error" : ready ? "ready" : "starting",
+            failed: !acknowledged,
+            recoveryPending: !acknowledged,
+            ...(!acknowledged && { recoveryToken: "picker-recovery" }),
+          } } }
+        }
+
+        if (rpcID === "loginom.packages" && method === "list") {
+          calls.push(method)
+          expect(body).toMatchObject({ input: { generation: status.generation } })
+
+          return { output: { folder: status.folder, slow: false, entries: [
+            { kind: "package", name: "Выручка.lgp", path: `${status.folder}/Выручка.lgp`, modifiedAt: "2026-11-25T12:00:00Z", sizeBytes: 64 },
+          ] } }
+        }
+      },
+    })
+
+    await editor.fill("Продолжи с пакетом")
+    await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
+    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
+    await card.getByRole("button", { name: "Завершить восстановление" }).click()
+    expect(calls).toEqual([])
+    await page.getByRole("dialog", { name: "Завершить восстановление" })
+      .getByRole("button", { name: "Завершить восстановление" }).click()
+
+    if (response === "starting") {
+      await expect(card.getByRole("status")).toHaveText("Применяем подключение…")
+      expect(calls).toEqual(["recover"])
+      ready = true
+      await push([{
+        id: "evt_loginom_picker_ready", created: 1, type: "rpc.loginom.connection.ready",
+        location: { directory: location }, data: { revision: status.revision, generation: status.generation },
+      }])
+    }
+
+    await expect.poll(() => calls).toEqual(["recover", "list"])
+    await expect(card).toHaveCount(0)
+    await picker.getByRole("button", { name: /Выручка\.lgp/ }).click()
+    await expect(picker).toHaveCount(0)
+    await expect(page.getByText("Выручка.lgp", { exact: true })).toBeVisible()
+    await expect(editor).toHaveText("Продолжи с пакетом")
+  })
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`Loginom status follows a conversation on the second server at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const local = { id: "ses_loginom_local", title: "Local Loginom conversation" }
+    const remote = session({ id: "ses_loginom_remote", title: "Remote conversation", directory: "/remote/loginom" })
+    const { status, onRpc } = loginomSettingsFixture()
+    await mockRemoteServer(page, {
+      directory: "/remote/loginom",
+      sessions: [remote],
+      provider: provider({ id: "remote-test", name: "Remote test model" }),
+    })
+
+    const { editor } = await openSession(page, {
+      name: "Loginom local server",
+      sessions: [local],
+      plugins: [loginomProductPlugin],
+      seed: {
+        tabs: [local.id, { session: remote.id, server: REMOTE_SERVER }],
+        storage: { "opencode.e2e.loginom-composer": "1" },
+      },
+      onRpc,
+    })
+
+    const chip = page.getByRole("button", { name: "Loginom connection", exact: true })
+    const controls = page.locator('[data-slot="composer-controls"]')
+    const composerChip = controls.getByRole("button", { name: "Loginom connection", exact: true })
+
+    const tab = async (href: string) => {
+      if (viewport.width === 390) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+
+      await page.locator(`[data-titlebar-tab-link][href="${href}"]`).filter({ visible: true }).click()
+      await expectPath(page, href)
+      await expect(page.locator('[data-slot="mobile-tabs-drawer"]')).toBeHidden()
+    }
+
+    await expect(composerChip).toBeVisible()
+    await tab(sessionHref(remote.id, REMOTE_SERVER))
+    await expect(editor).toBeEditable()
+    await expect(controls.locator('[data-action="composer-model"]')).toContainText("Remote test model")
+    await expect(chip).toHaveCount(1)
+    await expect(chip).toBeVisible()
+    await expect(composerChip).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-second-server-${viewport.width}.png`), animations: "disabled" })
+    await chip.click()
+    const details = page.getByRole("dialog", { name: "Loginom", exact: true })
+    await expect(details.getByText(status.url, { exact: true })).toBeVisible()
+    await expect(details.getByText(status.username, { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await tab(sessionHref(local.id))
+    await expect(composerChip).toBeVisible()
+    await expect(chip).toHaveCount(1)
+  })
+}
+
+test("network settings show sanitized proxy details and save only an available port", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 1040 })
+  const screen = await openNetworkSettings(page, { proxy: "explicit" })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByRole("radio")).toHaveCount(0)
+  await expect(panel.getByText(/^(Обновления|Каталог)$/)).toHaveCount(0)
+  await expect(panel.getByText("Задан явно · переменные окружения")).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
+
+  const port = panel.getByRole("textbox", { name: "Новый порт" })
+  const save = panel.getByRole("button", { name: "Сохранить", exact: true })
+  await port.fill("32768")
+  await save.click()
+  await expect(panel.getByRole("alert")).toHaveText("Введите целое число от 1 до 32767.")
+  await port.fill("28289")
+  await save.click()
+  await expect(panel.getByRole("alert")).toHaveText("Этот порт уже занят. Выберите другой порт.")
+  await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
+  await port.fill("28291")
+  await save.click()
+  await expect(panel.getByText("Порт 28291 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible()
+  await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
+
+  await screen.getByRole("tab", { name: /^(Предпочтения|Общие)$/ }).press("Enter")
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await expect(port).toHaveValue("28291")
+  await page.screenshot({ path: info.outputPath("network-1280.png"), animations: "disabled" })
+})
+
+test("network settings fit a 390 px window and show the default port fallback", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 1000 })
+  const screen = await openNetworkSettings(page, { proxy: "system", fallback: true })
+  await screen.getByRole("button", { name: /^(Предпочтения|Общие)$/ }).click()
+  await page
+    .getByRole("group", { name: "Работа", exact: true })
+    .getByRole("menuitemradio", { name: "Сеть", exact: true })
+    .click()
+  await expect(screen.getByText("Системный · настройки Windows")).toBeVisible()
+  await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
+  await expect(
+    screen.getByText("Сохранённый порт 28289 недоступен. Служба использует порт по умолчанию 28288."),
+  ).toBeVisible()
+  const panel = screen.getByRole("tabpanel")
+  await expect
+    .poll(() =>
+      panel.evaluate((element) =>
+        Math.max(element.scrollWidth - element.clientWidth, document.documentElement.scrollWidth - window.innerWidth),
+      ),
+    )
+    .toBe(0)
+  await expect(screen.getByRole("textbox", { name: "Новый порт" })).toBeInViewport()
+  await page.screenshot({ path: info.outputPath("network-390.png"), animations: "disabled" })
+})
+
+test("network settings use the canonical service connection in the web app", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "direct", web: true })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await expect(screen.getByText("Без прокси · прямое подключение")).toBeVisible()
+  await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
+})
+
+test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "bypassed" })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByText("Прямое подключение · заданный прокси обходится (NO_PROXY=*)")).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
+})
+
+test("network settings confirm a saved port using status after the save request times out", async ({ page }) => {
+  const stall = Promise.withResolvers<void>()
+
+  try {
+    const screen = await openNetworkSettings(page, { proxy: "direct", stallSave: stall.promise })
+    await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+    const port = screen.getByRole("textbox", { name: "Новый порт" })
+    const save = screen.getByRole("button", { name: "Сохранить", exact: true })
+    await port.fill("28290")
+    await save.click()
+    await expect(save).toBeDisabled()
+    await expect(screen.getByText("Порт 28290 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible({
+      timeout: 18_000,
+    })
+    await expect(screen.getByRole("alert")).toHaveCount(0)
+    await expect(port).toBeEnabled()
+    await expect(port).toHaveValue("28290")
+    await expect(save).toBeDisabled()
+  } finally {
+    stall.resolve()
+  }
 })
 
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
@@ -485,6 +1359,7 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
                 folder: `/${username}`,
                 hasPassword: false,
                 failed: false,
+                recoveryPending: false,
                 state: revision ? "ready" : "unconfigured",
               },
             },
@@ -629,6 +1504,62 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
 }
 
 for (const width of [1280, 390]) {
+  test(`Loginom replaces a lost Secret Service key after Retry at width ${width}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 })
+    let unlocked = false
+    const replacement = "replacement-password"
+    const identity = { url: loginomAddress, username: "analyst", folder: "/analyst" }
+
+    const form = await openLoginomSettings(page, ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.connection") return
+
+      if (method === "status") {
+        if (!unlocked || JSON.stringify(body) !== '{"input":{"retryProfile":true}}')
+          return { output: { ok: false, issue: "secretServiceUnavailable" } }
+
+        return { output: { ok: true, value: {
+          ...identity, revision: 7, generation: 0, hasPassword: false, state: "recoverable-error",
+          failed: true, secretServiceKeyMissing: true,
+        } } }
+      }
+
+      if (method === "check") {
+        expect(body).toEqual({
+          input: { revision: 7, url: loginomAddress, username: "analyst", password: { operation: "replace", value: replacement } },
+        })
+
+        return { output: { ok: true, value: { validationId: "replacement-verified", expiresAt: Date.now() + 60_000 } } }
+      }
+
+      if (method === "save") {
+        expect(body).toEqual({ input: { revision: 7, validationId: "replacement-verified" } })
+
+        return { output: { ok: true, value: {
+          ...identity, revision: 8, generation: 5, hasPassword: true, state: "ready", failed: false,
+        } } }
+      }
+    })
+
+    const password = form.getByLabel("Password", { exact: true })
+    const save = form.getByRole("button", { name: "Save", exact: true })
+    await expect(form.getByRole("alert")).toContainText("unlock your session’s keyring, then click Reload connection.")
+    await expect(form.getByText("Loginom service unavailable", { exact: true })).toHaveCount(0)
+    await expect(save).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath("keyring-locked.png"), animations: "disabled" })
+
+    unlocked = true
+    await form.getByRole("button", { name: "Reload connection", exact: true }).click()
+    await expect(form.getByRole("status")).toContainText("Enter your password again and save the connection.")
+    await expect(form.getByRole("textbox", { name: "Address" })).toHaveValue(loginomAddress)
+    await expect(password).toBeEditable()
+    await expect(password).toHaveValue("")
+    await page.screenshot({ path: testInfo.outputPath("keyring-key-missing.png"), animations: "disabled" })
+    await password.fill(replacement)
+    await save.click()
+    await expect(form.getByRole("status")).toContainText("Connected as analyst")
+    await expect(password).toHaveValue("")
+  })
+
   test(`Loginom keeps polling with a saved warning and acknowledges it at width ${width}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 })
     const directory = "/test/loginom"
@@ -737,7 +1668,84 @@ test("a settings page survives refresh", async ({ page }) => {
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
+test("permissions stay editable while the terminal policy waits for a cold plugin", async ({ page }) => {
+  const permissions: PermissionRule[] = [{ action: "shell", resource: "*", effect: "ask" }]
+  let active = false
+
+  const { push } = await mockWorkspace(page, {
+    name: "Cold permissions",
+    directory,
+    configEntries: [
+      { type: "document", path: "/profile/loginom-ai-agent.jsonc", profile: true, info: { permissions } },
+    ],
+    onConfigUpdate(patch) {
+      permissions.push(...(patch.permissions ?? []))
+    },
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID === "loginom.permission" && method === "terminalPolicy")
+        return active ? { output: { disabled: false } } : { unavailable: "rpc" }
+    },
+  })
+
+  const cold = page.waitForResponse(
+    (response) => response.url().includes("/api/rpc/loginom.permission/terminalPolicy") && response.status() === 400,
+  )
+
+  await page.goto("/settings?tab=permissions")
+  await cold
+
+  const settings = page.getByTestId("settings-screen")
+  const write = settings.getByRole("combobox", { name: "Create and change project files" })
+  const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
+  await expect(write).toBeEnabled()
+  await expect(terminal).toBeDisabled()
+  await expect(terminal).not.toBeChecked()
+  await expect(terminal).toHaveAccessibleDescription("Terminal availability has not been confirmed.")
+  await write.selectOption("deny")
+  await expect(write).toBeEnabled()
+  await expect(write).toHaveValue("deny")
+
+  active = true
+  await push([
+    { id: "evt_permissions_plugin_active", created: 1, type: "plugin.updated", location: { directory }, data: {} },
+  ])
+  await expect(terminal).toBeEnabled()
+  await expect(terminal).toBeChecked()
+  await expect(write).toHaveValue("deny")
+})
+
 for (const width of [1280, 390]) {
+  test(`permissions disable the terminal in a closed network (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await mockWorkspace(page, {
+      name: "Closed network",
+      directory,
+      configEntries: [
+        {
+          type: "document",
+          path: "/profile/loginom-ai-agent.jsonc",
+          profile: true,
+          info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] },
+        },
+      ],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.permission" && method === "terminalPolicy") return { output: { disabled: true } }
+      },
+    })
+    await page.goto("/settings?tab=permissions")
+
+    const settings = page.getByTestId("settings-screen")
+    await expect(settings.getByRole("combobox", { name: "Create and change project files" })).toBeEnabled()
+    const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
+    await expect(terminal).toBeDisabled()
+    await expect(terminal).not.toBeChecked()
+    await expect(terminal).toHaveAccessibleDescription("The terminal is disabled in a closed network.")
+
+    const reason = settings.getByText("The terminal is disabled in a closed network.", { exact: true })
+    await reason.scrollIntoViewIfNeeded()
+    await expect(reason).toBeInViewport()
+  })
+
   test(`permissions show the persisted result when other profile rules win (${width}px)`, async ({ page }) => {
     const exception: PermissionRule = { action: "edit", resource: "docs/*", effect: "allow" }
     const fallback: PermissionRule = { action: "*", resource: "*", effect: "ask" }
@@ -762,6 +1770,9 @@ for (const width of [1280, 390]) {
       name: "Permissions demo",
       directory,
       configEntries,
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.permission" && method === "terminalPolicy") return { output: { disabled: false } }
+      },
       onConfigUpdate(patch) {
         const edit = patch.permissions?.find((rule) => rule.action === "edit" && rule.resource === "*")
 
@@ -791,9 +1802,9 @@ for (const width of [1280, 390]) {
     await expect(settings.getByRole("combobox", { name: "Read project files", exact: true })).toHaveAccessibleDescription(
       "You changed this · default: “Allowed”",
     )
-    await expect(
-      settings.getByRole("switch", { name: "Allow the agent to use the terminal", exact: true }),
-    ).toHaveAccessibleDescription("You changed this · default: “Off”")
+    const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal", exact: true })
+    await expect(terminal).toBeEnabled()
+    await expect(terminal).toHaveAccessibleDescription("You changed this · default: “Off”")
     await expect(settings.getByText("In this workspace: Denied", { exact: true })).toBeVisible()
     await write.selectOption("deny")
     await expect(overridden).toBeVisible()
@@ -819,7 +1830,7 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
   await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "stopped", "grouped-settings": "1" })}`)
   const settings = page.getByTestId("settings-screen")
   const tabs = settings.getByRole("tab")
-  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения"]
+  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения", "Сеть"]
   const application = ["Общие", "Горячие клавиши", "Справка", "Диагностика", "Внешний вид", "Уведомления", "Серверы"]
 
   await expect(settings.getByText("Работа", { exact: true })).toBeVisible()
@@ -916,7 +1927,7 @@ for (const previouslyEnabled of [false, true]) {
     await expect(allow).toBeVisible()
     expect(replies).toEqual([])
     await allow.click()
-    await expect.poll(() => replies).toEqual([{ decision: "once" }])
+    await expect.poll(() => replies).toEqual([{ decision: "once", notice: "You allowed once: Run shell commands" }])
   })
 }
 
@@ -1225,7 +2236,7 @@ for (const outcome of ["a system error", "a silent transport times out"]) {
     await expect
       .poll(() =>
         second.evaluate(
-          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name.endsWith(id)),
+          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name?.endsWith(id)),
           idle.id,
         ),
       )
@@ -1261,7 +2272,7 @@ for (const locale of ["en", "ar"]) {
       ],
       sessionStatus: { [id]: { type: "busy" }, [childID]: { type: "busy" } },
       seed: { locale },
-      pageMessages: () => ({
+      pageMessages: (): ReturnType<NonNullable<WorkspaceInput["pageMessages"]>> => ({
         items: [
           { id: "msg_activity_user", type: "user", text: "Inspect the activity capsule", time: { created: 1 } },
           {
@@ -1756,7 +2767,10 @@ test("project extensions link Console MCPs and skills and offer sign-in as the s
       },
     ],
     mcp: [
-      ...["figma", "github", "slack"].map((name) => ({ name, status: { status: "connected" } })),
+      ...["figma", "github", "slack"].map((name) => ({
+        name,
+        status: { status: "connected" } satisfies McpServer["status"],
+      })),
       { name: "stripe", integrationID: "stripe-oauth", status: { status: "needs_auth", error: "Sign in required" } },
     ],
     integrations: [
@@ -1764,7 +2778,7 @@ test("project extensions link Console MCPs and skills and offer sign-in as the s
       {
         id: "stripe-oauth",
         name: "Stripe",
-        methods: [{ id: "oauth", type: "oauth" }],
+        methods: [{ id: "oauth", type: "oauth", label: "Sign in" }],
         connections: [],
         metadata: { source: "mcp" },
       },
@@ -2041,8 +3055,23 @@ test("single extension rows stay aligned when switching tabs", async ({ page }) 
 
   const { settings } = await open(page, {
     mcp: [{ name: "demo-mcp", status: { status: "connected" } }],
-    plugins: [{ id: "demo-plugin", source: { type: "package", target: "demo-plugin" } }],
-    skills: [{ name: "demo-skill", description: "Demo skill", path: "/skills/demo/SKILL.md" }],
+    plugins: [
+      {
+        id: "demo-plugin",
+        source: { type: "package", target: "demo-plugin" },
+        features: {},
+        state: { status: "active" },
+      },
+    ],
+    skills: [
+      {
+        id: "demo-skill",
+        name: "demo-skill",
+        description: "Demo skill",
+        path: "/skills/demo/SKILL.md",
+        content: "Demo skill",
+      },
+    ],
   })
 
   await settings.getByRole("tab", { name: "Extensions", exact: true }).click()
@@ -2140,7 +3169,7 @@ test.describe("pages open before slow data", () => {
         {
           id: "stripe-oauth",
           name: "Stripe",
-          methods: [{ id: "oauth", type: "oauth" }],
+          methods: [{ id: "oauth", type: "oauth", label: "Sign in" }],
           connections: [],
           metadata: { source: "mcp" },
         },
@@ -2206,7 +3235,10 @@ test.describe("pages open before slow data", () => {
         },
       ],
       integrations: [consoleSignIn],
-      mcp: ["figma", "linear", "github", "clickhouse"].map((name) => ({ name, status: { status: "connected" } })),
+      mcp: ["figma", "linear", "github", "clickhouse"].map((name) => ({
+        name,
+        status: { status: "connected" } satisfies McpServer["status"],
+      })),
       skills: [
         {
           id: "review",
@@ -2690,7 +3722,7 @@ for (const row of [
     connections: [{ type: "credential", id: "cred_account", label: "Clara Team", method: "oauth" }],
     console: false,
   },
-]) {
+] satisfies { name: string; paid: boolean; connections: ConnectionInfo[]; console: boolean }[]) {
   test(`providers: ${row.name}`, async ({ page }) => {
     const { settings } = await open(page, {
       provider: {
@@ -2749,7 +3781,7 @@ const consoleIntegrations = [
     connections: [],
   },
   { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] },
-]
+] satisfies IntegrationInfo[]
 
 test("providers: OpenCode Console signs in from its method list", async ({ page, context }) => {
   const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
@@ -3119,7 +4151,7 @@ test("providers: the connect dialog lists connected providers and manages their 
   const accounts = [
     { type: "credential", id: "cred_work", label: "Work", method: "key" },
     { type: "credential", id: "cred_personal", label: "Personal", method: "key" },
-  ]
+  ] satisfies ConnectionInfo[]
 
   const state = { active: "cred_work" }
   const activated: string[] = []
@@ -3373,8 +4405,8 @@ test("providers: Back from a Console connection without models returns to its si
 })
 
 test("providers: the account options rename and remove the active account", async ({ page }) => {
-  const account = { type: "credential", id: "cred_work", label: "Work", method: "key" }
-  const other = { type: "credential", id: "cred_personal", label: "Personal", method: "key" }
+  const account = { type: "credential", id: "cred_work", label: "Work", method: "key" } satisfies ConnectionInfo
+  const other = { type: "credential", id: "cred_personal", label: "Personal", method: "key" } satisfies ConnectionInfo
   const removed: string[] = []
 
   const { settings } = await open(page, {
@@ -3460,7 +4492,7 @@ test("providers: switching to a Zen API key does not wait for a Console workspac
   const accounts = [
     { type: "credential", id: "cred_console", label: "Anomaly", method: "oauth" },
     { type: "credential", id: "cred_zen", label: "Zen key", method: "key" },
-  ]
+  ] satisfies ConnectionInfo[]
 
   const state = { active: "cred_console" }
 
@@ -3550,7 +4582,9 @@ test("providers: adding a Console account keeps the Console row in place", async
         methods: [{ id: "device", type: "oauth", label: "OpenCode Console account" }],
         connections: [
           { type: "credential", id: "cred_console", label: "Anomaly", method: "oauth" },
-          ...(state.authorized ? [{ type: "credential", id: "cred_clara", label: "Clara", method: "oauth" }] : []),
+          ...(state.authorized
+            ? [{ type: "credential", id: "cred_clara", label: "Clara", method: "oauth" } satisfies ConnectionInfo]
+            : []),
         ],
       },
       { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] },
@@ -3591,7 +4625,7 @@ test("providers: switching Console accounts keeps the list until the new workspa
   const accounts = [
     { type: "credential", id: "cred_clara", label: "Clara", method: "oauth" },
     { type: "credential", id: "cred_anomaly", label: "Anomaly", method: "oauth" },
-  ]
+  ] satisfies ConnectionInfo[]
 
   // The server loads the new workspace's providers a few catalog reads after the switch.
   const state = { active: "cred_clara", pendingReads: 0 }
@@ -3885,15 +4919,38 @@ for (const viewport of [
     await expect(main).toHaveJSProperty("scrollTop", 0)
 
     if (viewport.name === "desktop") {
-      // Wheel over the settings gutter or the page list scrolls the page beside it.
+      // Leave room for the list to overflow even when the visible settings tabs change.
+      await page.setViewportSize({ width: viewport.width, height: 640 })
+      const list = settings.getByRole("tablist")
+      const general = list.getByRole("tab", { name: "General", exact: true })
+      await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)
+
+      // The gutter scrolls the page even when the sidebar list overflows.
       await settings.hover({ position: { x: 16, y: 200 } })
       await page.mouse.wheel(0, 200)
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
       const top = await scroller.evaluate((element) => element.scrollTop)
-      await settings.getByRole("tab", { name: "General", exact: true }).hover()
+
+      // Even at the top of the list, wheeling up over a tab leaves the page in place.
+      await general.hover()
+      await expect(list).toHaveJSProperty("scrollTop", 0)
+      await page.mouse.wheel(0, -200)
+      await page.mouse.wheel(0, 10000)
+      await expect
+        .poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
+        .toBeLessThanOrEqual(1)
+      await expect(scroller).toHaveJSProperty("scrollTop", top)
+
+      // Once the list fits, the wheel over it scrolls the page again.
+      await page.setViewportSize({ width: viewport.width, height: 840 })
+      await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0)
+      const resizedTop = await scroller.evaluate((element) => element.scrollTop)
+
+      await general.hover()
       await page.mouse.wheel(0, 200)
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(top)
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(resizedTop)
       await expect(settings.getByRole("button", { name: "Back to app" })).toBeInViewport()
+      await page.setViewportSize(viewport)
     }
 
     const pages = ["General", "Appearance", "Notifications", "Shortcuts", "Providers", "Models", "Server", "Help"]

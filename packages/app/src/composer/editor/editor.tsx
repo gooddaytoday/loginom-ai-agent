@@ -22,6 +22,9 @@ import { Key } from "@solid-primitives/keyed"
 import { FileIcon } from "@opencode/ui/file-icon"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
+import { ComposerNoteHandler } from "@opencode/plugin/gui/builtin"
+import { usePluginHost } from "@/runtime/plugin/host"
+import { Contribution } from "@/runtime/plugin/render"
 import { Loader } from "@opencode/ui/loader"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { useI18n } from "@opencode/ui/context/i18n"
@@ -94,13 +97,13 @@ export type ComposerEditorProps = {
   borderUnderlay?: boolean
   class?: string
   modelControl?: JSX.Element
-  addMenu?: { render: () => JSX.Element }
+  customFile?: (file: ComposerAttachment) => boolean
+  addItems?: ComposerAddItems
   placeholder?: { render: () => JSX.Element }
   toolbar?: JSX.Element
   modelControlsVisible?: boolean
   attachKeybind?: string[]
   attachShortcut?: string
-  addItems?: () => JSX.Element
   alternateKeybind?: string[]
   queueFirstKeybind?: string[]
   queueFirstLabel?: string
@@ -188,6 +191,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   }
 
   const mode = createMemo(() => props.controller.mode())
+  const historyMode = () => (state.popover.type === "history" ? mode() : undefined)
 
   const placeholder = () => (mode() === "normal" && !props.controller.value() ? props.placeholder : undefined)
 
@@ -249,7 +253,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           viewport={props.suggestionViewport}
           activeID={composerPopoverActiveID(state)}
           search={search()}
-          history={state.popover.type === "history" ? mode() : undefined}
+          history={historyMode()}
           // Clicking into the draft keeps the previewed entry to edit; anywhere else cancels back to the draft.
           onClose={(target) =>
             props.controller.dispatch({ type: editor?.contains(target) ? "popover.close" : "popover.dismiss" })
@@ -288,7 +292,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
         >
           <Show when={mode() === "normal"}>
             <ComposerAttachments
-              attachments={props.controller.attachments()}
+              attachments={props.controller
+                .attachments()
+                .filter((part) => part.type !== "path" || !props.customFile?.(part))}
               uploads={props.controller.uploads()}
               comments={props.controller.comments()}
               files={props.controller.files()}
@@ -404,7 +410,10 @@ export function ComposerEditor(props: ComposerEditorProps) {
                   if (event.repeat) return
 
                   if (view.submit.queue?.editing()) {
-                    props.controller.submit()
+                    // Plain queued drafts save even on Mod+Enter. A structured note also supports steering its saved edit.
+                    props.controller.submit(mod && !touch() && view.submit.queue.alternate() === "steer"
+                      ? { alternate: true }
+                      : undefined)
 
                     return
                   }
@@ -474,7 +483,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
         </div>
 
         <div class="flex h-11 shrink-0 items-center px-2" classList={{ hidden: touch() && mode() === "shell" }}>
-          <Show when={!touch() || props.addMenu}>
+          <Show when={!touch()}>
             <div
               class="flex shrink-0 items-center"
               aria-hidden={mode() === "shell"}
@@ -487,7 +496,6 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 keybind={props.attachKeybind ?? ["Mod", "U"]}
                 attachLabel={i18n.t("ui.promptInput.attachments")}
                 attachShortcut={props.attachShortcut ?? "Mod+U"}
-                addItems={props.addItems}
                 commandsLabel={i18n.t("ui.promptInput.commands")}
                 contextLabel={i18n.t("ui.promptInput.context")}
                 shellLabel={i18n.t("ui.promptInput.shell")}
@@ -495,7 +503,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 onCommands={props.controller.openCommands}
                 onContext={props.controller.openContext}
                 onShell={props.controller.openShell}
-                extra={props.addMenu?.render}
+                addItems={props.addItems}
               />
             </div>
           </Show>
@@ -771,6 +779,21 @@ function parseComposerEditor(editor: HTMLDivElement) {
   return [{ type: "text" as const, content: "", start: 0, end: 0 }]
 }
 
+function PluginNoteChip(props: { origin: string; data: string; remove: () => void; fallback: () => JSX.Element }) {
+  const host = usePluginHost()
+  const handler = () => host.items(ComposerNoteHandler).find((item) => item.plugin === props.origin)
+
+  return (
+    <Show when={handler()} keyed fallback={props.fallback()}>
+      {(item) => (
+        <Contribution plugin={item.plugin} fallback={props.fallback}>
+          {() => item.value.render(props)}
+        </Contribution>
+      )}
+    </Show>
+  )
+}
+
 function ComposerAttachments(props: {
   attachments: ComposerAttachment[]
   uploads?: Upload[]
@@ -826,43 +849,56 @@ function ComposerAttachments(props: {
           class="flex flex-nowrap gap-2 overflow-x-auto no-scrollbar px-2 pt-2 pb-1"
         >
           <For each={props.comments ?? []}>
-            {(comment) => (
-              <div
-                ref={(element) => {
-                  setAnchors(comment.key, element)
-                  onCleanup(() => setAnchors(comment.key, undefined))
-                }}
-                class="relative group shrink-0"
-              >
-                <Tooltip
-                  value={comment.comment}
-                  placement="top"
-                  openDelay={800}
-                  disabled={comment.type === "quote" || (comment.type === "note" && !comment.comment.trim())}
-                  contentClass="max-w-[300px] break-words"
+            {(comment) => {
+              const card = () => (
+                <div
+                  ref={(element) => {
+                    setAnchors(comment.key, element)
+                    onCleanup(() => setAnchors(comment.key, undefined))
+                  }}
+                  class="relative group shrink-0"
                 >
-                  <CommentCard
-                    comment={comment.comment ?? ""}
-                    target={commentCardTarget(comment)}
-                    title={quoteTitle(comment)}
-                    tooltip={quoteHint(comment) || (comment.type === "note" && !comment.comment.trim())}
-                    active={commentActive(comment)}
-                    onClick={() => {
-                      if (comment.type !== "quote") return props.onCommentClick?.(comment)
-                      props.quoteComment.set(props.quoteComment.key() === comment.key ? undefined : comment.key)
-                    }}
-                  />
-                </Tooltip>
-                <button
-                  type="button"
-                  onClick={() => props.onCommentRemove?.(comment)}
-                  class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
-                  aria-label={props.removeLabel}
-                >
-                  <Icon name="outline-xmark" class="text-v2-icon-icon-contrast" />
-                </button>
-              </div>
-            )}
+                  <Tooltip
+                    value={comment.comment}
+                    placement="top"
+                    openDelay={800}
+                    disabled={comment.type === "quote" || (comment.type === "note" && !comment.comment.trim())}
+                    contentClass="max-w-[300px] break-words"
+                  >
+                    <CommentCard
+                      comment={comment.comment ?? ""}
+                      target={commentCardTarget(comment)}
+                      title={quoteTitle(comment)}
+                      tooltip={quoteHint(comment) || (comment.type === "note" && !comment.comment.trim())}
+                      active={commentActive(comment)}
+                      onClick={() => {
+                        if (comment.type !== "quote") return props.onCommentClick?.(comment)
+                        props.quoteComment.set(props.quoteComment.key() === comment.key ? undefined : comment.key)
+                      }}
+                    />
+                  </Tooltip>
+                  <button
+                    type="button"
+                    onClick={() => props.onCommentRemove?.(comment)}
+                    class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
+                    aria-label={props.removeLabel}
+                  >
+                    <Icon name="outline-xmark" class="text-v2-icon-icon-contrast" />
+                  </button>
+                </div>
+              )
+
+              if (comment.type !== "note" || comment.data === undefined) return card()
+
+              return (
+                <PluginNoteChip
+                  origin={comment.origin}
+                  data={comment.data}
+                  remove={() => props.onCommentRemove?.(comment)}
+                  fallback={card}
+                />
+              )
+            }}
           </For>
           <For each={props.files ?? []}>
             {(file) => (
@@ -1012,14 +1048,14 @@ function ComposerAttachments(props: {
   )
 }
 
+type ComposerAddItems = { render(): JSX.Element; replacesAttachment: boolean }
+
 function ComposerEditorAddMenu(props: {
   disabled?: boolean
-  extra?: () => JSX.Element
   title: string
   keybind?: string[]
   attachLabel: string
   attachShortcut?: string
-  addItems?: () => JSX.Element
   commandsLabel: string
   contextLabel: string
   shellLabel: string
@@ -1027,6 +1063,7 @@ function ComposerEditorAddMenu(props: {
   onCommands: () => void
   onContext: () => void
   onShell: () => void
+  addItems?: ComposerAddItems
 }) {
   const focus = pointerFocusReturn()
 
@@ -1058,10 +1095,12 @@ function ComposerEditorAddMenu(props: {
             class="[&_[data-slot=menu-v2-item-shortcut]]:w-5 [&_[data-slot=menu-v2-item-shortcut]]:justify-center"
             style={{ "min-width": "180px" }}
           >
-            <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
-              {props.attachLabel}
-            </Menu.Item>
-            {props.addItems?.()}
+            <Show when={!props.addItems?.replacesAttachment}>
+              <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
+                {props.attachLabel}
+              </Menu.Item>
+            </Show>
+            {props.addItems?.render()}
             <Menu.Separator />
             <Menu.Item onSelect={props.onCommands} shortcut="/">
               {props.commandsLabel}
@@ -1072,7 +1111,6 @@ function ComposerEditorAddMenu(props: {
             <Menu.Item onSelect={props.onShell} shortcut="!">
               {props.shellLabel}
             </Menu.Item>
-            {props.extra?.()}
           </Menu.Content>
         </Menu.Portal>
       </Menu>
@@ -1681,7 +1719,7 @@ function composerSendLabel(
 function ComposerEditorTouchBar(props: {
   controller: ComposerEditorModel
   docked?: boolean
-  addItems?: () => JSX.Element
+  addItems?: ComposerAddItems
 }) {
   const i18n = useI18n()
   const view = props.controller.view
@@ -1751,24 +1789,29 @@ function ComposerEditorTouchBar(props: {
             />
           }
         >
-          <Menu gutter={6} modal={false} placement="top-start">
-            <Menu.Trigger
-              as={IconButton}
-              data-action="composer-attach-file"
-              variant="ghost-muted"
-              class="size-11 shrink-0 rounded-lg"
-              icon={<Icon name="plus" />}
-              aria-label={i18n.t("ui.promptInput.add")}
-              disabled={view.draftOnly}
-              onMouseDown={keep}
-            />
-            <Menu.Portal>
-              <Menu.Content>
-                <Menu.Item onSelect={props.controller.attach}>{i18n.t("ui.promptInput.attachments")}</Menu.Item>
-                {props.addItems?.()}
-              </Menu.Content>
-            </Menu.Portal>
-          </Menu>
+          {(items) => (
+            <Menu gutter={6} modal={false} placement="top-start">
+              <Menu.Trigger
+                as={IconButton}
+                data-action="composer-attach-file"
+                type="button"
+                variant="ghost-muted"
+                class="size-11 shrink-0 rounded-lg"
+                icon={<Icon name="plus" />}
+                aria-label={i18n.t("ui.promptInput.add")}
+                disabled={view.draftOnly}
+                onMouseDown={keep}
+              />
+              <Menu.Portal>
+                <Menu.Content>
+                  <Show when={!items().replacesAttachment}>
+                    <Menu.Item onSelect={props.controller.attach}>{i18n.t("ui.promptInput.attachments")}</Menu.Item>
+                  </Show>
+                  {items().render()}
+                </Menu.Content>
+              </Menu.Portal>
+            </Menu>
+          )}
         </Show>
         <For
           each={

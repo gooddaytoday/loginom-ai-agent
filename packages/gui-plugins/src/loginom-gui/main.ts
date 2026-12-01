@@ -9,6 +9,9 @@ import type { Embed, Plugin } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
 import { app, dialog, screen, session, WebContentsView, type BrowserWindow, type Rectangle } from "electron"
 import { DashboardPreview, Focus, LoginomWindow, ReportSave, reportName, type WindowFeedback } from "./contract"
+import { ManagedFolders } from "./folders"
+import { managedFolders } from "./folders-main"
+import { addProjectSource, projectSources, readProjectInstructions, saveProjectInstructions } from "./project-content"
 import { chromiumBounds, equal } from "./layout"
 import { windowFeedback, windowPlacement } from "./window-placement"
 import { Placement, requestWindow } from "./window-request"
@@ -231,6 +234,23 @@ const setup: Plugin.MainSetup = (ctx) => {
       await writeFile(result.filePath, content, { mode: 0o600 })
 
       return result.filePath
+    },
+  })
+  ctx.provide(ManagedFolders, {
+    ...managedFolders(app.getPath("documents"), app.getPath("userData")),
+    projectSources,
+    readProjectInstructions,
+    saveProjectInstructions,
+    async addProjectSource(directory, caller) {
+      const window = ctx.windows.get(caller.window)
+
+      if (!window) return
+
+      const result = await dialog.showOpenDialog(window, { properties: ["openFile"] })
+      caller.signal.throwIfAborted()
+      const file = result.filePaths[0]
+
+      if (file) await addProjectSource(directory, file)
     },
   })
 

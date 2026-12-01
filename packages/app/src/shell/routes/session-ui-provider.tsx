@@ -1,6 +1,6 @@
 import { DataProvider, type TurnDiffInput, type ToolRenderers } from "@opencode/session-ui/context"
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
-import { useNavigate, useParams, useSearchParams } from "@solidjs/router"
+import { useNavigate, useParams } from "@solidjs/router"
 import { useSessionConfig } from "@/session/config"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, useContext, type ParentProps } from "solid-js"
 import { useProviders } from "@/providers/catalog/providers"
@@ -37,6 +37,7 @@ export function SessionUIProvider(
   props: ParentProps<{
     directory: string
     server: ServerConnection.Key
+    draftID?: string
     toolRenderers?: ToolRenderers
   }>,
 ) {
@@ -259,7 +260,7 @@ export function SessionUIProvider(
 
   return (
     <LocalProvider>
-      <ComposerSettingsSource server={props.server} directory={props.directory} />
+      <ComposerSettingsSource server={props.server} directory={props.directory} draftID={props.draftID} />
       <DataProvider
         data={sessionUIData()}
         directory={directory()}
@@ -296,17 +297,16 @@ export function SessionUIProvider(
   )
 }
 
-function ComposerSettingsSource(props: { server: ServerConnection.Key; directory: string }) {
+function ComposerSettingsSource(props: { server: ServerConnection.Key; directory: string; draftID?: string }) {
   const settings = useContext(SettingsSurfaceContext)
   const local = useLocal()
   const params = useParams()
-  const [search] = useSearchParams<{ draftId?: string }>()
 
   if (!settings) return null
   onCleanup(settings.registerSourceModel((route) => {
     const matches = route.type === "session"
       ? route.server === props.server && route.sessionId === params.id
-      : route.type === "draft" && route.draftID === search.draftId
+      : route.type === "draft" && route.draftID === props.draftID
 
     if (!matches) return
     const model = local.model.key()

@@ -1,3 +1,5 @@
+import type { PermissionRequest } from "@opencode/client/promise"
+
 export const AUTO_APPROVE_RETRY_LIMIT = 2
 
 export const AUTO_APPROVE_RETRY_DELAY_MS = 1000
@@ -114,6 +116,15 @@ export function transitionAutoApprove(state: AutoApproveState, event: AutoApprov
   if (state.status !== "waiting-retry" || !current(state, event)) return unchanged(state)
 
   return changed({ ...state, status: "replying" }, [reply(state.sessionID, state.runId, state.attempt)])
+}
+
+// В-31 requires an explicit decision for every terminal command.
+export function canAutoApprove(action: string) {
+  return action !== "shell"
+}
+
+export function canAutoApproveRequest(request: Pick<PermissionRequest, "action" | "metadata">) {
+  return canAutoApprove(request.action) && request.metadata?.requireUserDecision !== true
 }
 
 // Whether a pending request waits on the user, so the permission dock shows it and every badge counts it.
