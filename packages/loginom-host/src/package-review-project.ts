@@ -6,8 +6,10 @@ import { Option, Schema } from "effect"
 
 type Graph = Awaited<ReturnType<typeof import("./package-docs/extract").reviewGraph>>
 type ReviewNode = NonNullable<ReturnType<Graph["nodes"]["get"]>>
+type SavedLink = NonNullable<ReturnType<Graph["links"]["get"]>>
 
 const filterOperands = ["value", "lower_bound", "upper_bound"] as const
+const inputKey = (link: SavedLink) => JSON.stringify([link.target_node_guid, link.target_port_guid])
 
 const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil((2 * 1024 * 1024) / 3) * 4))
 const review = Schema.decodeUnknownOption(
@@ -58,6 +60,12 @@ export async function projectPackageReview(value: unknown) {
     ["link_removed", before, after],
     ["link_added", after, before],
   ] satisfies ["link_removed" | "link_added", Graph, Graph][]) {
+    const inputCounts = new Map<string, number>()
+    for (const link of left.links.values()) {
+      const input = inputKey(link)
+      inputCounts.set(input, (inputCounts.get(input) ?? 0) + 1)
+    }
+
     for (const [key, link] of left.links) {
       if (right.links.has(key)) continue
       const {
@@ -66,11 +74,18 @@ export async function projectPackageReview(value: unknown) {
         target_node_guid: target,
         target_port_guid: input,
       } = link
+      const from = left.nodes.get(source)
+      const to = left.nodes.get(target)
+      const sourcePortName = portName(from, output, "output")
+      const targetPortName = portName(to, input, "input")
       edits.push({
         kind,
         link: { source, output, target, input },
-        sourceLabel: left.nodes.get(source)?.label ?? "",
-        targetLabel: left.nodes.get(target)?.label ?? "",
+        sourceLabel: from?.label ?? "",
+        targetLabel: to?.label ?? "",
+        ...(sourcePortName && { sourcePortName }),
+        ...(targetPortName && { targetPortName }),
+        ...(sourcePortName && inputCounts.get(inputKey(link)) === 1 && { soleInputLink: true }),
       })
     }
   }
@@ -95,6 +110,11 @@ export async function projectPackageReview(value: unknown) {
     ...(Buffer.byteLength(JSON.stringify(schemas), "utf8") <= 64 * 1024 ? { schemas } : {}),
     ...(data.comparison ? { comparison: data.comparison } : {}),
   }
+}
+
+function portName(node: ReviewNode | undefined, guid: string, direction: "input" | "output") {
+  return node?.facts.ports
+    .find((port) => port.direction === direction && port.guid.toLowerCase() === guid.toLowerCase())?.name.slice(0, 160)
 }
 
 function historySchema(graph: Graph, affected: ReadonlySet<string>, baseline?: Graph): PackageReviewSchemas["before"] {

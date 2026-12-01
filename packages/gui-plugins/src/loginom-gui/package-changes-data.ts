@@ -1,4 +1,4 @@
-import { compareFacts, snapshotFacts, type Direction, type TranslateFacts } from "./package-changes-facts"
+import { compareFacts, peerLabel, portLabel, snapshotFacts, type Direction, type FactRow, type TranslateFacts } from "./package-changes-facts"
 
 import { Schema } from "effect"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
@@ -20,7 +20,15 @@ type Position = { x: number; y: number }
 
 type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "configured" }
 
-type LinkChange = { kind: "link_added" | "link_removed"; direction: Direction; peer: string }
+type LinkChange = {
+  kind: "link_added" | "link_removed"
+  direction: Direction
+  port: string
+  portName?: string
+  peer: string
+  peerPortName?: string
+  soleInputLink?: boolean
+}
 
 type NodeRow = {
   label: string
@@ -68,11 +76,17 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
 
   for (const entry of changes.edits) {
     if (entry.kind !== "link_added" && entry.kind !== "link_removed") continue
-    const { source, target } = entry.link
+    const { source, target, output, input } = entry.link
     const from = row(source, entry.sourceLabel)
     const to = row(target, entry.targetLabel)
-    from.links.push({ kind: entry.kind, direction: "output", peer: entry.targetLabel })
-    to.links.push({ kind: entry.kind, direction: "input", peer: entry.sourceLabel })
+    from.links.push({
+      kind: entry.kind, direction: "output", port: output, portName: entry.sourcePortName,
+      peer: entry.targetLabel, peerPortName: entry.targetPortName,
+    })
+    to.links.push({
+      kind: entry.kind, direction: "input", port: input, portName: entry.targetPortName,
+      peer: entry.sourceLabel, peerPortName: entry.sourcePortName, soleInputLink: entry.soleInputLink,
+    })
 
     for (const endpoint of [from, to]) {
       if (endpoint.kind === "changed" && !endpoint.reasons.some((reason) => reason.kind === "links"))
@@ -88,17 +102,11 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const before = snapshots?.before.get(guid)
     const after = snapshots?.after.get(guid)
     const hasSnapshots = !!snapshots && (row.kind === "added" || !!before) && (row.kind === "removed" || !!after)
+    const fallback = hasSnapshots ? undefined : linkFallback(row.links, t)
     const facts = hasSnapshots
       ? [...compareFacts(before?.settings, after?.settings), ...compareFacts(before?.ports, after?.ports)]
-      : []
-    const linkChanges = hasSnapshots ? [] : row.links.map(({ kind, direction, peer }) =>
-      t(kind === "link_added" ? "facts.linkAdded" : "facts.linkRemoved", {
-        port: t(direction === "input" ? "facts.input" : "facts.output"),
-        peer: t(direction === "input" ? "facts.from" : "facts.to", {
-          nodes: t("facts.quoted", { name: peer || t("facts.node") }),
-        }),
-      }),
-    )
+      : (fallback?.facts ?? [])
+    const linkChanges = fallback?.events ?? []
 
     if (row.move) {
       facts.unshift({
@@ -124,6 +132,45 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
       linkChanges,
     }
   })
+}
+
+function linkFallback(links: LinkChange[], t: TranslateFacts) {
+  const inputs = new Map<string, LinkChange[]>()
+  for (const link of links) {
+    if (link.direction !== "input" || !link.soleInputLink || !link.peerPortName) continue
+    const matches = inputs.get(link.port)
+    if (matches) matches.push(link)
+    else inputs.set(link.port, [link])
+  }
+
+  const paired = new Set<LinkChange>()
+  const facts: FactRow[] = []
+  const peer = (link: LinkChange) => t(link.direction === "input" ? "facts.from" : "facts.to", {
+    nodes: peerLabel(link.peer || t("facts.node"), t, link.peerPortName),
+  })
+
+  for (const links of inputs.values()) {
+    if (links.length !== 2) continue
+    const before = links.find((link) => link.kind === "link_removed")
+    const after = links.find((link) => link.kind === "link_added")
+    if (!before || !after) continue
+    facts.push({
+      label: portLabel("input", t, after.portName || before.portName),
+      before: peer(before),
+      after: peer(after),
+      same: false,
+    })
+    paired.add(before)
+    paired.add(after)
+  }
+
+  const events = links.filter((link) => !paired.has(link)).map((link) =>
+    t(link.kind === "link_added" ? "facts.linkAdded" : "facts.linkRemoved", {
+      port: portLabel(link.direction, t, link.portName),
+      peer: peer(link),
+    }),
+  )
+  return { facts, events }
 }
 
 export function comparisonRows(comparison: PackageChanges["comparison"]) {

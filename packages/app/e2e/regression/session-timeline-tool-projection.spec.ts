@@ -330,16 +330,28 @@ test("shows a change to the hidden part of the import URL without displaying it"
   await expect(card).not.toContainText(/stub(?:Query|Changed|Fragment)/)
 })
 
-test("names the old and new output when the input still connects to the same node", async ({ page }) => {
-  const { card } = await setupPackageChanges(page, { review: "ports" })
-  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
-  const revenue = card.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
-  await revenue.getByText("Настройки и связи", { exact: true }).click()
-  await expect(revenue.getByRole("row", { name: /^Вход «Входной источник данных» / }).getByRole("cell")).toHaveText(
-    ["← «Фильтр по дате» · «Соответствуют условию»", "← «Фильтр по дате» · «Не соответствуют условию»"],
-    { useInnerText: true },
-  )
-})
+for (const { review, width } of [
+  { review: "ports", width: 1280 },
+  { review: "large-ports", width: 1280 },
+  { review: "large-ports", width: 390 },
+] as const) {
+  test(`names both outputs in the input comparison (${review}, ${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review, width })
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    const revenue = card.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+    await revenue.getByText("Настройки и связи", { exact: true }).click()
+    const compared = revenue.getByRole("row", { name: /^Вход «Входной источник данных» / })
+    const before = "← «Фильтр по дате» · «Соответствуют условию»"
+    const after = "← «Фильтр по дате» · «Не соответствуют условию»"
+    await expect(compared.getByRole("cell")).toHaveText(
+      width === 390 ? [`Было: ${before}`, `Стало: ${after}`] : [before, after], { useInnerText: true },
+    )
+    if (review === "large-ports") {
+      await compared.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath(`large-rewire-${width}.png`), animations: "disabled" })
+    }
+  })
+}
 
 test("shows both filter bounds when the upper bound changes in a saved LGP", async ({ page }) => {
   const { card } = await setupPackageChanges(page, { review: "range" })
@@ -368,7 +380,7 @@ test("shows that redacted filter values changed", async ({ page }) => {
   await expect(condition.getByRole("cell")).toHaveCount(2)
   await expect(condition.getByRole("cell").nth(0)).toContainText("Authorization равно [redacted]")
   await expect(condition.getByRole("cell").nth(1)).toContainText("скрытая часть изменена")
-  await expect(condition).not.toContainText(/sample(?:Authorization|Password|Access|Lower|Upper)/)
+  await expect(condition).not.toContainText(/sample(?:Authorization|Password|Access|Russian|Lower|Upper)/)
 })
 
 test("shows an added link as an event when both snapshots exceed the budget", async ({ page }) => {
@@ -377,7 +389,7 @@ test("shows an added link as an event when both snapshots exceed the budget", as
   const source = card.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
   await source.getByText("Настройки и связи", { exact: true }).click()
   await expect(source.getByRole("list", { name: "Изменения связей" }).getByRole("listitem"))
-    .toHaveText(["Выход · добавлена связь → «Проверка пустых значений»"])
+    .toHaveText(["Выход «Выходной набор данных» · добавлена связь → «Проверка пустых значений» · «Входной источник данных»"])
   await expect(source.getByRole("table")).toHaveCount(0)
 })
 

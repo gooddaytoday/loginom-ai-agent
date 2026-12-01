@@ -112,26 +112,27 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
 
 type Peer = { node: string; port: string; label: string; portName?: string }
 
-function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
-  const ordered = peers.toSorted((a, b) => a.node.localeCompare(b.node) || a.port.localeCompare(b.port))
-
-  const label = name
+export function portLabel(direction: Direction, t: TranslateFacts, name?: string) {
+  return name
     ? t(direction === "input" ? "facts.namedInput" : "facts.namedOutput", { name })
     : t(direction === "input" ? "facts.input" : "facts.output")
+}
 
+export function peerLabel(label: string, t: TranslateFacts, portName?: string) {
+  return portName ? t("facts.connectedPort", { name: label, port: portName }) : t("facts.quoted", { name: label })
+}
+
+function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
+  const ordered = peers.toSorted((a, b) => a.node.localeCompare(b.node) || a.port.localeCompare(b.port))
   const peersText = (includePorts: boolean) =>
     t(direction === "input" ? "facts.from" : "facts.to", {
       nodes: ordered
-        .map(({ label, portName }) =>
-          includePorts && portName
-            ? t("facts.connectedPort", { name: label, port: portName })
-            : t("facts.quoted", { name: label }),
-        )
+        .map(({ label, portName }) => peerLabel(label, t, includePorts ? portName : undefined))
         .join(", "),
     })
 
   return {
-    label,
+    label: portLabel(direction, t, name),
     value: ordered.length ? peersText(false) : t("facts.disconnected"),
     withPorts: ordered.some(({ portName }) => portName) ? peersText(true) : undefined,
     identity: JSON.stringify(ordered.map(({ node, port }) => [node, port])),

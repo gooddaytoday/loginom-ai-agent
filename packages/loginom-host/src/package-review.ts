@@ -31,6 +31,9 @@ const edit = Schema.Union([
     link,
     sourceLabel: node.fields.label,
     targetLabel: node.fields.label,
+    sourcePortName: Schema.optionalKey(Schema.String),
+    targetPortName: Schema.optionalKey(Schema.String),
+    soleInputLink: Schema.optionalKey(Schema.Boolean),
   }),
 ])
 

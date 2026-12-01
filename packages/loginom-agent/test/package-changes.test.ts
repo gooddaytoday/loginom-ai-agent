@@ -212,13 +212,38 @@ test("publishes only the fact that hidden filter values changed", async () => {
   expect(before?.filter_conditions).toMatchObject([
     { field: "Authorization", value: "[redacted]" },
     { field: "Пароль", value: "[redacted]" },
+    { field: "Ключ доступа", value: "[redacted]" },
+    { field: "Ключ API", value: "[redacted]" },
     { field: "Access Token", value: "[redacted]" },
     { field: "Access Token", value: null, lower_bound: "[redacted]", upper_bound: "[redacted]" },
   ])
   expect(after?.filter_conditions).toEqual(before?.filter_conditions)
   expect(before?.hidden_filter_changed).toBeUndefined()
   expect(after?.hidden_filter_changed).toBe(true)
-  expect(JSON.stringify(reply)).not.toMatch(/sample(?:Authorization|Password|Access|Lower|Upper)/)
+  expect(JSON.stringify(reply)).not.toMatch(/sample(?:Authorization|Password|Access|Russian|Lower|Upper)/)
+})
+
+test("publishes the two output names for a rewire with 320 other changes and no snapshots", async () => {
+  const reply = await publishReviewFixture("large-ports", "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.schemas).toBeUndefined()
+  expect(review?.edits).toHaveLength(322)
+  expect(review?.edits.slice(-2)).toMatchObject([
+    {
+      kind: "link_removed",
+      link: { output: "filter-out", input: "revenue-in" },
+      sourcePortName: "Соответствуют условию",
+      targetPortName: "Входной источник данных",
+      soleInputLink: true,
+    },
+    {
+      kind: "link_added",
+      link: { output: "filter-else", input: "revenue-in" },
+      sourcePortName: "Не соответствуют условию",
+      targetPortName: "Входной источник данных",
+      soleInputLink: true,
+    },
+  ])
 })
 
 test("retains link additions after the snapshot pair exceeds the history budget", async () => {
@@ -230,6 +255,9 @@ test("retains link additions after the snapshot pair exceeds the history budget"
     link: { source: "import", output: "import-out", target: "missing", input: "missing-in" },
     sourceLabel: "Импорт продаж",
     targetLabel: "Проверка пустых значений",
+    sourcePortName: "Выходной набор данных",
+    targetPortName: "Входной источник данных",
+    soleInputLink: true,
   }])
 })
 
@@ -291,6 +319,9 @@ test("reports the label and port when a real service node link is removed", asyn
     },
     sourceLabel: "Переменные сценария",
     targetLabel: "Порог бюджета",
+    sourcePortName: "Переменные пользователя",
+    targetPortName: "Управляющие переменные",
+    soleInputLink: true,
   }])
 })
 
