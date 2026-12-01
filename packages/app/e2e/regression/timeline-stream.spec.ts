@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
+import { Schema } from "effect"
 import { readFile } from "node:fs/promises"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
@@ -1525,7 +1526,7 @@ test.describe("compaction", () => {
       sessionStatus: { [sessionID]: { type: "busy" } },
     })
 
-    await timeline.send(compactionStarted({ sessionID, reason: "manual", recent: "" }))
+    await timeline.send(compactionStarted({ sessionID, reason: "manual" }))
     const compaction = page.locator('[data-component="session-compaction-message"]')
     await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
     await expect(compaction.getByRole("status").getByLabel("Compacting", { exact: true })).toBeVisible()
@@ -1556,7 +1557,6 @@ test.describe("compaction", () => {
         sessionID,
         reason: "manual",
         text: "## Checkpoint\n\nFinal implementation details.",
-        recent: "",
       }),
     )
     await expect(compaction).toContainText("Final implementation details.")
@@ -1646,7 +1646,7 @@ test.describe("compaction", () => {
 
       for (const [index, name] of names.entries()) {
         const outcome = outcomes[name]
-        await timeline.send(compactionStarted({ sessionID, reason: outcome.reason, recent: "" }))
+        await timeline.send(compactionStarted({ sessionID, reason: outcome.reason }))
         await timeline.send(compactionDelta({ sessionID, text: outcome.partial }))
         await expect(compactions).toHaveCount(index + 1)
         const compaction = compactions.nth(index)
@@ -3335,8 +3335,8 @@ function pauseExitAnimations(locator: Locator) {
   return locator.evaluateHandle((element) => {
     const animations: Animation[] = []
 
-    const pause = (event: AnimationEvent) => {
-      if (event.target !== element || event.animationName !== "exit") return
+    const pause = (event: Event) => {
+      if (!(event instanceof AnimationEvent) || event.target !== element || event.animationName !== "exit") return
 
       animations.push(...element.getAnimations())
       animations.forEach((animation) => animation.pause())
@@ -3413,6 +3413,8 @@ function summaryDiff(index: number) {
   }
 }
 
+const decodeToolMetadata = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.MutableJson))
+
 test("delivers the persisted Save comparison and host fields to the Loginom timeline", async ({ page }) => {
   const packagePath = "/user/ABC-анализ.lgp"
   const operationId = "save"
@@ -3422,6 +3424,7 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   )
   const graph = await compareSavedPackageGraph({
     bytes,
+    graphs: undefined,
     before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
   })
   const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
@@ -3470,7 +3473,9 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     messages: [
       userMessage(),
       assistantMessage([
-        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, { metadata: { loginom } }),
+        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, {
+          metadata: decodeToolMetadata({ loginom }),
+        }),
       ]),
     ],
   })
@@ -3511,7 +3516,7 @@ for (const width of [1280, 390]) {
               "completed",
               {},
               {
-                metadata: { loginom: receipts.save },
+                metadata: decodeToolMetadata({ loginom: receipts.save }),
               },
             ),
             toolPart(
