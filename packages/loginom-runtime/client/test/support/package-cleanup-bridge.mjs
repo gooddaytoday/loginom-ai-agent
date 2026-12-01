@@ -1267,6 +1267,38 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
   }finally{try{await client?.close();await bridge?.close();}finally{await rm(directory,{recursive:true,force:true});}}
 });
 
+test('user-v1 Save inspection keeps its pending receipt through both delivery routes',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'save-inspect-delivery-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+ const operation_id='pending-save',nodes=Array.from({length:117},(_,i)=>'Узел_'+i+'_'+ 'Данные'.repeat(60));
+ const outcome={operation_id,status:'AMBIGUOUS',action_key:'package.save_as',effect_possible:true,cleanup_complete:true,output:{},
+  trace:[{event:'saved_graph_mismatch',expected_graph:{nodes,ports:[],links:[]},actual_graph:{nodes,ports:[],links:[]}}]};
+ const f=current={scenario:'success',events:[],saves:0,path,receipts:new Map(),catalog,
+  inspection:{operation_id,status:'SUCCEEDED',action_key:'operation.inspect',output:{state:'pending',outcome}}};
+ const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+  metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
+ const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+  mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+  loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session);
+ const client=new AgentClient({name:'save-inspect-delivery',version:'1'});
+ try{
+  const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+  await client.callTool({name:'dock_prepare',arguments:{}});
+  const args={operation_id};
+  for(const reply of [await client.callTool({name:'dock_operation_inspect',arguments:args}),
+   await bridge.inspectWithoutRecovery(args,{signal:AbortSignal.timeout(10000)})]){
+   assert.ok(!reply.isError,reply.content[0].text);
+   assert.ok(Buffer.byteLength(JSON.stringify(reply),'utf8')<=46000);
+   const value=JSON.parse(reply.content[0].text);
+   assert.equal(value.output.state,'pending');
+   const {trace,...receipt}=outcome;
+   assert.deepEqual(value.output.outcome,receipt);
+  }
+  assert.equal(f.saves,0);
+ }finally{try{await client.close();}finally{await bridge.close();}}
+});
+
 for(const profile of ['executor','user-v1'])for(const action of ['package.save_checkpoint','package.save_as'])for(const fault of ['none','transport','identity'])for(const normalized of [true,false])
 test('verified reopened Save keeps its successful receipt when workspace binding fails: '+profile+' '+action+' '+fault+' '+normalized,async t=>{
  const directory=await mkdtemp(join(tmpdir(),'normalized-save-bind-'));
