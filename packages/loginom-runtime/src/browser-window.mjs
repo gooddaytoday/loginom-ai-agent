@@ -178,10 +178,12 @@ async function awaitRestore(readBounds, observation, reply, onRestore, signal) {
       gap ??= 'read';
       continue;
     }
+    // A later window state cannot replace the geometry already attributed to the restore.
+    if (committed && !sameGeometry(observed, committed)) return 'moved';
     // The pre-restore geometry cannot contain a manual move, so seeing it again closes a gap.
     if (sameGeometry(observed, before)) gap = undefined;
     if (observed.windowState !== 'normal') {
-      observation.candidate = undefined;
+      if (!committed) observation.candidate = undefined;
       continue;
     }
     let candidate = observation.candidate;
@@ -189,7 +191,7 @@ async function awaitRestore(readBounds, observation, reply, onRestore, signal) {
     else if (candidate) {
       // Only the request that sent the restore can see the window manager apply the restored size.
       const step = reply && candidate.oldSize && candidate.samples <= restoreStepSamples && !sameDimensions(observed, before);
-      if (!step) return committed ? 'moved' : 'layout-unavailable';
+      if (!step) return 'layout-unavailable';
       candidate = undefined;
     }
     if (!candidate) {

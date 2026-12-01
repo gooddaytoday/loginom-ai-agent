@@ -247,6 +247,36 @@ test("placement preserves a manual move between normal readback and the restore 
   assert.deepEqual(window.writes, [restoreBounds])
 })
 
+test("placement preserves a manual resize after a second maximize while the restore reply is pending", async () => {
+  const ack = Promise.withResolvers()
+  const resized = { windowState: "normal", left: 200, top: 120, width: 680, height: 600 }
+  const readbacks = [
+    { ...restoreBounds, ...restoredGeometry },
+    { ...restoredGeometry, windowState: "maximized" },
+    resized,
+  ]
+  let bounds = { windowState: "maximized", left: 0, top: 0, width: 1600, height: 900 }
+  const writes = []
+  const cdp = {
+    async send(method, payload) {
+      if (method === "Browser.getWindowForTarget") return { windowId: 25, bounds }
+      if (method === "Browser.getWindowBounds") {
+        bounds = readbacks.shift() ?? bounds
+        if (!readbacks.length) ack.resolve()
+        return { bounds }
+      }
+      writes.push(payload.bounds)
+      if (payload.bounds.windowState === "normal") return ack.promise
+      bounds = { ...bounds, ...payload.bounds }
+    },
+    async detach() {},
+  }
+  const page = { isClosed: () => false, context: () => ({ async newCDPSession() { return cdp } }) }
+  assert.equal(await placeBrowserWindow(page, split), "moved")
+  assert.deepEqual(writes, [restoreBounds])
+  assert.deepEqual(bounds, resized)
+})
+
 test("startup preserves restore bounds for detecting a manual move on the next placement", async () => {
   const ack = Promise.withResolvers()
   const window = restoreFixture({ restoreAck: ack.promise })
