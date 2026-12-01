@@ -21,7 +21,6 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
-import { Rpc } from "@opencode/schema/rpc"
 import { table } from "../../loginom-agent/src/permissions"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
@@ -361,15 +360,7 @@ it.live(
   "package access and package schema answer under separate public RPC IDs",
   () =>
     Effect.gen(function* () {
-      const schemaRpc = Rpc.define({
-        id: "loginom.package",
-        methods: { schema: { input: Schema.Struct({}), output: Schema.String } },
-        events: {},
-      })
-      const test = yield* boot(
-        (ctx) => ctx.rpc.register(schemaRpc, { schema: () => Effect.succeed("schema response") }).pipe(Effect.orDie),
-        { catalog: "missing" },
-      )
+      const test = yield* boot(undefined, { catalog: "missing" })
       const sessionID = yield* test.create("package access")
       yield* test.skills
       const packagePath = "/user/shared/plan.lgp"
@@ -392,9 +383,9 @@ it.live(
         input: { sessionID: foreign, packagePath },
       })
       expect(denied.status).not.toBe(200)
-      const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: {} })
+      const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: { sessionID } })
       expect(schema.status).toBe(200)
-      expect(yield* Effect.promise(() => schema.json())).toEqual({ output: "schema response" })
+      expect(yield* Effect.promise(() => schema.json())).toEqual({ output: { snapshot: null } })
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )
