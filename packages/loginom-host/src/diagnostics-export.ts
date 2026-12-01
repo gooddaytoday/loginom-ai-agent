@@ -163,12 +163,19 @@ function latestRuns(dir: string, count: number) {
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex")
 
 function runtimeSources(runtime: string, chat: string | undefined, recent: number): DiagnosticsEntry[][] {
+  const startup = collectDiagnosticFiles(
+    runtime,
+    "runtime",
+    chat
+      ? /^(?:(?:startup-\d+\/)?startup-(?:phases|failures)\.jsonl|runtime-close-[^/]+\.json)$/
+      : /^(?:startup-\d+\/)?startup-(?:phases|failures)\.jsonl$/,
+  ).slice(0, recent)
   if (!chat) {
     return [
       collectDiagnosticFiles(runtime, "runtime", /^generations\/[^/]+\/chats\/[^/]+\/attempts\/[^/]+\/execution-events\.jsonl$/).slice(0, recent),
       [],
       collectDiagnosticFiles(runtime, "runtime", /^diagnostics\/[^/]+\/events\.jsonl$/).slice(0, recent),
-      [],
+      startup,
     ]
   }
   const attempts = collectDiagnosticFiles(
@@ -193,7 +200,7 @@ function runtimeSources(runtime: string, chat: string | undefined, recent: numbe
     collectDiagnosticFiles(runtime, "runtime", /^diagnostics\/[a-f0-9]{64}\/events\.jsonl$/).filter((item) =>
       dock.has(item.name.split("/")[2]),
     ),
-    collectDiagnosticFiles(runtime, "runtime", /^(?:startup-failures\.jsonl|runtime-close-[^/]+\.json)$/).slice(0, recent),
+    startup,
   ]
 }
 

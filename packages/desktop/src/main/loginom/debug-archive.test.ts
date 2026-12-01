@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -6,6 +7,7 @@ import path from "node:path"
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
 import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
+import { chatId } from "../../../../loginom-host/src/host-port"
 import { secretTool } from "../../../../loginom-host/test/fixtures/secret-tool"
 import { DebugArchive } from "./debug-archive"
 
@@ -27,7 +29,7 @@ afterEach(async () => {
 })
 
 test.skipIf(process.platform !== "linux")(
-  "Desktop exports validation stages and operation IDs with the same secret protection as its logs",
+  "Desktop exports startup failures and correlates operations by chat with the same secret protection as its logs",
   async () => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-archive-")))
     roots.push(root)
@@ -40,12 +42,15 @@ test.skipIf(process.platform !== "linux")(
 
     // A service profile of an earlier Desktop: plaintext generations, the first with the previous password.
     const legacy = connectionStore(path.join(loginom, "connection"), cliCredentials("linux"))
+    const apiKey = "fixture-desktop-api-key"
+    const cookie = "fixture-desktop-cookie"
+    const authorization = "fixture-desktop-auth-token"
 
     for (const [generation, password] of [
       [1, "fixture-desktop-previous"],
       [2, "fixture-desktop-current"],
     ] as const) {
-      await legacy.stage({ generation, revision: generation, url: "https://app.loginom.ai", username: "u", apiKey: "", password })
+      await legacy.stage({ generation, revision: generation, url: "https://app.loginom.ai", username: "u", apiKey, password })
       await legacy.activate(generation)
     }
 
@@ -53,17 +58,29 @@ test.skipIf(process.platform !== "linux")(
 
     // The service's Host starts: it seals the records and erases the previous password.
     const host = cliCredentials("linux", { root: loginom, resources, desktop: true })
-    await connectionStore(path.join(loginom, "connection"), host).protectDesktopCredentials()
+    const store = connectionStore(path.join(loginom, "connection"), host)
+    await store.protectDesktopCredentials()
+    const { at } = await store.retired()
+    if (at === undefined) throw Error("Expected the previous password to be retired")
     await Bun.sleep(20)
     appendFileSync(path.join(logs, "run-1", "main.log"), "still running after the erase\n")
     put(path.join(logs, "run-2", "main.log"), "signed in with fixture-desktop-current\n")
-    const validationLog = "validation/startup-phases.jsonl"
-    const failureLog = "validation/startup-failures.jsonl"
-    const operationLog = "runtime/generations/2/chats/fixture-chat/attempts/fixture-attempt/execution-events.jsonl"
+    const validationLog = `validation/startup-${at}/startup-phases.jsonl`
+    const failureLog = `validation/startup-${at}/startup-failures.jsonl`
+    const operationChat = "ses_fixture-operation"
+    const failedChat = "ses_fixture-failed-start"
+    const operationPath = (chat: string) => `runtime/generations/2/chats/${chat}/attempts/fixture-attempt/execution-events.jsonl`
+    const runtimePhases = "runtime/startup-phases.jsonl"
+    const runtimeFailures = `runtime/startup-${at}/startup-failures.jsonl`
     const privateFile = "validation/profile/cookies.jsonl"
     put(path.join(loginom, validationLog), '{"phase":"login.navigation","note":"fixture-desktop-current"}\n')
     put(path.join(loginom, failureLog), '{"phase":"login.navigation","error":{"code":"LOGINOM_LOGIN_FAILED"}}\n')
-    put(path.join(loginom, operationLog), '{"session_id":"fixture-dock-session","operation_id":"fixture-operation"}\n')
+    put(path.join(loginom, operationPath(chatId(operationChat))), '{"session_id":"fixture-dock-session","operation_id":"fixture-operation"}\n')
+    put(path.join(loginom, runtimePhases), JSON.stringify({ chat: chatId(failedChat), phase: "login.navigation", status: "failed" }) + "\n")
+    put(path.join(loginom, runtimeFailures), JSON.stringify({
+      chat: chatId(failedChat), phase: "login.navigation", error: { code: "LOGINOM_URL_UNREACHABLE" },
+      note: apiKey, headers: { Cookie: `session=${cookie}`, Authorization: `Bearer ${authorization}` },
+    }) + "\n")
     put(path.join(loginom, privateFile), '{"example":"private browser data"}\n')
 
     const { zip, manifest } = await DebugArchive.build({
@@ -79,7 +96,8 @@ test.skipIf(process.platform !== "linux")(
     const files = await unpack(zip)
     const bytes = Buffer.concat([...files].flatMap(([name, value]) => [Buffer.from(name), Buffer.from(value)]))
 
-    for (const value of ["fixture-desktop-previous", "fixture-desktop-current"]) expect(bytes.includes(value)).toBe(false)
+    for (const value of ["fixture-desktop-previous", "fixture-desktop-current", apiKey, cookie, authorization])
+      expect(bytes.includes(value)).toBe(false)
     expect(manifest).toMatchObject({ knownSecrets: "ok" })
     expect(manifest.files).toContainEqual(
       expect.objectContaining({ name: "desktop/run-1/main.log", status: "omitted", reason: "retired-secret" }),
@@ -87,8 +105,15 @@ test.skipIf(process.platform !== "linux")(
     expect(new TextDecoder().decode(files.get("desktop/run-2/main.log"))).toBe("signed in with [redacted]\n")
     expect(new TextDecoder().decode(files.get(validationLog))).toContain('"phase":"login.navigation"')
     expect(new TextDecoder().decode(files.get(failureLog))).toContain('"code":"LOGINOM_LOGIN_FAILED"')
-    expect(new TextDecoder().decode(files.get(operationLog))).toContain('"operation_id":"fixture-operation"')
-    expect(new TextDecoder().decode(files.get(operationLog))).toContain('"session_id":"fixture-dock-session"')
+    const operationHash = createHash("sha256").update(operationChat).digest("hex")
+    const failedHash = createHash("sha256").update(failedChat).digest("hex")
+    const operation = JSON.parse(new TextDecoder().decode(files.get(operationPath(operationHash))))
+    const failure = new TextDecoder().decode(files.get(runtimeFailures))
+    expect(new TextDecoder().decode(files.get(runtimePhases))).toContain('"status":"failed"')
+    expect(failure).toContain('"code":"LOGINOM_URL_UNREACHABLE"')
+    expect(failure).toContain(`"chat":"${failedHash}"`)
+    expect(operation).toMatchObject({ operation_id: "fixture-operation", session_id: "fixture-dock-session" })
+    expect(files.has(operationPath(failedHash))).toBe(false)
     expect([...files.keys()]).not.toContain(privateFile)
   },
 )

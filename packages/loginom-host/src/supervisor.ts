@@ -16,6 +16,7 @@ export type Launch = {
   entry: string
   resources: string
   stateDir: string
+  startupLogDir?: string
   generation: number
   chat: string
   connection: { apiKey: string; password: string; url: string; username: string }
@@ -46,7 +47,7 @@ export type Launch = {
   resourceCacheVersion?: string
 }
 
-type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
+type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
 
 export class RuntimeStartupError extends Error {
@@ -234,6 +235,7 @@ async function superviseProcess(
   signal?.throwIfAborted()
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   await mkdir(input.stateDir, { recursive: true, mode: 0o700 })
+  const startupFailures = join(input.startupLogDir ?? input.stateDir, "startup-failures.jsonl")
   signal?.throwIfAborted()
   const child = fork(input.entry, [], {
     execPath: input.node,
@@ -292,7 +294,7 @@ async function superviseProcess(
           error: startupDiagnostic(item.error, input.diagnosticSecrets) }]
       })
       if (events.length) await Promise.allSettled([
-        appendFile(join(input.stateDir, "startup-failures.jsonl"), events.map((event) =>
+        appendFile(startupFailures, events.map((event) =>
           JSON.stringify({ version: 1, recorded_at: new Date().toISOString(), ...event }) + "\n").join(""), { mode: 0o600 }),
         recordLocalDiagnostics(input.stateDir, "startup", events),
       ])
@@ -392,7 +394,7 @@ async function superviseProcess(
     }
     return { ready, request, close, exited }
   } catch (cause) {
-    await appendFile(join(input.stateDir, "startup-failures.jsonl"), JSON.stringify({ version: 1,
+    await appendFile(startupFailures, JSON.stringify({ version: 1,
       recorded_at: new Date().toISOString(), phase: "runtime.start", generation: input.generation, pid: child.pid,
       elapsed_ms: Math.round(performance.now() - started), error: startupDiagnostic(cause, input.diagnosticSecrets),
     }) + "\n", { mode: 0o600 }).catch(() => undefined)

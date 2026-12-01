@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path"
+import { basename, dirname, isAbsolute } from "node:path"
 import { validWindowBounds } from "./browser-window.mjs"
 
 // Mirrors the acceptanceCleanupPackage check in ../client/lib/config.mjs. The
@@ -19,6 +19,9 @@ export function validateStartInput(input) {
   )
     throw Error("LOGINOM_START_INVALID")
   if (input.startupDeadline !== undefined && (!Number.isSafeInteger(input.startupDeadline) || input.startupDeadline <= 0))
+    throw Error("LOGINOM_START_INVALID")
+  if (input.startupLogDir !== undefined && (typeof input.startupLogDir !== "string" ||
+      dirname(input.startupLogDir) !== input.stateDir || !/^startup-\d+$/.test(basename(input.startupLogDir))))
     throw Error("LOGINOM_START_INVALID")
   if (input.desktopWindow !== undefined && (typeof input.desktopWindow !== "boolean" ||
       (input.desktopWindow && input.validation === true)))

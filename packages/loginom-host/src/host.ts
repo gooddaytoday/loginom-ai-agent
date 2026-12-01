@@ -440,13 +440,20 @@ export async function createLoginomHost(options: {
     const waitStarted = performance.now()
     const stateDir = validation ? join(root, "validation")
       : packageFolder !== undefined ? join(root, "package-list") : runtimeStateDir
-    const phaseLog = join(packageFolder === undefined ? root : stateDir, "startup-phases.jsonl")
+    // Keep an admitted start on one journal across a later credential erasure.
+    const retiredAt = options.codec.retireDesktopSecrets && packageFolder === undefined
+      ? (await connections.retired()).at
+      : undefined
+    const startupLogDir = retiredAt === undefined ? undefined : join(stateDir, `startup-${Math.ceil(retiredAt)}`)
+    const failureDir = startupLogDir ?? stateDir
+    const phaseLog = join(startupLogDir ?? (packageFolder === undefined ? root : stateDir), "startup-phases.jsonl")
     if (packageFolder !== undefined) await mkdir(stateDir, { recursive: true, mode: 0o700 })
+    if (startupLogDir) await mkdir(startupLogDir, { recursive: true, mode: 0o700 }).catch(() => undefined)
     const waitFailure = async (error: unknown): Promise<never> => {
-      await mkdir(stateDir, { recursive: true, mode: 0o700 })
+      await mkdir(failureDir, { recursive: true, mode: 0o700 })
         .then(() =>
           appendFile(
-            join(stateDir, "startup-failures.jsonl"),
+            join(failureDir, "startup-failures.jsonl"),
             JSON.stringify({
               version: 1,
               recorded_at: new Date().toISOString(),
@@ -517,6 +524,7 @@ export async function createLoginomHost(options: {
         entry: join(resources, "runtime/src/managed-entry.mjs"),
         resources,
         stateDir,
+        startupLogDir,
         generation: connection.generation,
         chat,
         connection,

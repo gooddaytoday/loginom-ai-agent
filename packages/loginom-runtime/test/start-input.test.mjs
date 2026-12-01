@@ -9,6 +9,12 @@ test("managed start without cleanup input stays a product launch", () => {
   assert.deepEqual(validateStartInput({ ...base, acceptanceCleanupPackage: undefined }), { acceptanceCleanupPackage: null, closeSavedPackageOnShutdown: false, browserRecovery: false, validationHttpCache: false, validationLogout: false })
 })
 
+test("managed startup journals stay under the owned runtime directory", () => {
+  assert.doesNotThrow(() => validateStartInput({ ...base, startupLogDir: "/tmp/state/startup-123" }))
+  for (const startupLogDir of [null, "/tmp/startup-123", "/tmp/state/other", "/tmp/state/../startup-123"])
+    assert.throws(() => validateStartInput({ ...base, startupLogDir }), /^Error: LOGINOM_START_INVALID$/)
+})
+
 test("managed start accepts an exact saved package path for acceptance cleanup", () => {
   const path = "/user/loginom-ai-agent-acceptance-run-A.lgp"
   assert.deepEqual(validateStartInput({ ...base, acceptanceCleanupPackage: path }), { acceptanceCleanupPackage: path, closeSavedPackageOnShutdown: false, browserRecovery: false, validationHttpCache: false, validationLogout: false })

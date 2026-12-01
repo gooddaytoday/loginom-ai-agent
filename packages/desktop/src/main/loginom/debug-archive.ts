@@ -37,7 +37,7 @@ export async function build(input: {
       {
         dir: path.join(loginom, "validation"),
         prefix: "validation",
-        match: /^validation\/startup-(?:phases|failures)\.jsonl$/,
+        match: /^validation\/(?:startup-\d+\/)?startup-(?:phases|failures)\.jsonl$/,
       },
     ],
     attachDumps: input.attachDumps,
