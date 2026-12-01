@@ -1,13 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
-import type {
-  ConfigEntry,
-  OpenCodeEvent,
-  PermissionRequest,
-  PermissionRule,
-  SessionMessageInfo,
-  WorktreeDirectory,
-} from "@opencode/client/promise"
+import type { ConfigEntry, OpenCodeEvent, PermissionRequest, PermissionRule, WorktreeDirectory } from "@opencode/client/promise"
 import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session, sessionHref } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
@@ -1289,7 +1282,7 @@ for (const outcome of ["a system error", "a silent transport times out"]) {
     await expect
       .poll(() =>
         second.evaluate(
-          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name.endsWith(id)),
+          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name?.endsWith(id)),
           idle.id,
         ),
       )
@@ -1325,7 +1318,7 @@ for (const locale of ["en", "ar"]) {
       ],
       sessionStatus: { [id]: { type: "busy" }, [childID]: { type: "busy" } },
       seed: { locale },
-      pageMessages: () => ({
+      pageMessages: (): ReturnType<NonNullable<WorkspaceInput["pageMessages"]>> => ({
         items: [
           { id: "msg_activity_user", type: "user", text: "Inspect the activity capsule", time: { created: 1 } },
           {
@@ -3944,22 +3937,30 @@ for (const viewport of [
     await expect(main).toHaveJSProperty("scrollTop", 0)
 
     if (viewport.name === "desktop") {
+      // Leave room for the list to overflow even when the visible settings tabs change.
+      await page.setViewportSize({ width: viewport.width, height: 640 })
+      const list = settings.getByRole("tablist")
+      const general = list.getByRole("tab", { name: "General", exact: true })
+      await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)
+
       // The gutter scrolls the page even when the sidebar list overflows.
       await settings.hover({ position: { x: 16, y: 200 } })
       await page.mouse.wheel(0, 200)
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
       const top = await scroller.evaluate((element) => element.scrollTop)
-      const list = settings.getByRole("tablist")
-      const general = list.getByRole("tab", { name: "General", exact: true })
 
-      await expect(list.getByRole("tab", { name: "Network", exact: true })).toBeVisible()
+      // Even at the top of the list, wheeling up over a tab leaves the page in place.
       await general.hover()
-      await page.mouse.wheel(0, 200)
-      await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+      await expect(list).toHaveJSProperty("scrollTop", 0)
+      await page.mouse.wheel(0, -200)
+      await page.mouse.wheel(0, 10000)
+      await expect
+        .poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
+        .toBeLessThanOrEqual(1)
       await expect(scroller).toHaveJSProperty("scrollTop", top)
 
       // Once the list fits, the wheel over it scrolls the page again.
-      await page.setViewportSize({ width: viewport.width, height: 768 })
+      await page.setViewportSize({ width: viewport.width, height: 840 })
       await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0)
       const resizedTop = await scroller.evaluate((element) => element.scrollTop)
 
