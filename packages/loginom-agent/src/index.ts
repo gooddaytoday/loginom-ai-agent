@@ -349,7 +349,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
     // bound to the session that received it, even after a restart.
     const subagents = new Set<string>()
     const conversationPrefix = (sessionID: string) => `permission/conversation/${sessionID}/`
-    const conversationKey = (sessionID: string, kind: Kind) => conversationPrefix(sessionID) + kind
+    const conversationKey = (sessionID: string, kind: Kind | "agent-copy") => conversationPrefix(sessionID) + kind
     // Conversations whose copy question was answered «always», and the open copy questions by request (В-75).
     const copyGrants = new Set<string>()
     const copyQuestions = new Map<string, string>()
@@ -433,11 +433,13 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
+      const copying = isCopyQuestion(event.metadata)
       const granted =
         event.effect !== "deny" &&
         entry &&
         eligible(entry) &&
-        (await ctx.storage.get(conversationKey(event.sessionID, entry.kind))) === true
+        ((await ctx.storage.get(conversationKey(event.sessionID, entry.kind))) === true ||
+          (copying && (await ctx.storage.get(conversationKey(event.sessionID, "agent-copy"))) === true))
       const settled = settle(
         event,
         event.agent !== undefined && subagents.has(event.agent),
@@ -445,7 +447,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         ownRead(tool, event, own),
         eligible,
       )
-      const copyAllowed = settled.effect === "ask" && isCopyQuestion(event.metadata) && copyGrants.has(event.sessionID)
+      const copyAllowed = settled.effect === "ask" && copying && copyGrants.has(event.sessionID)
       event.effect = copyAllowed ? "allow" : settled.effect
       // A deny keeps its own reason; only a question gets the request's text (В-75).
       const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
@@ -540,7 +542,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.deleted") {
           const prefix = conversationPrefix(event.data.sessionID)
-          await Promise.allSettled(Object.keys(kinds).map((kind) => ctx.storage.remove(prefix + kind)))
+          await Promise.allSettled([...Object.keys(kinds), "agent-copy"].map((kind) => ctx.storage.remove(prefix + kind)))
         } else if (event.type === "session.execution.started") void hold(event.data.sessionID)
         else {
           repeats.reset(event.data.sessionID)
@@ -892,7 +894,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           return call.error("not_grantable", `the administrator's policy sets «${kinds[entry.kind]}»`, {
             action: request.action,
           })
-        const key = conversationKey(input.sessionID, entry.kind)
+        const key = conversationKey(input.sessionID, isCopyQuestion(request.metadata) ? "agent-copy" : entry.kind)
         let saved = false
         // Only the client whose reply was accepted can grant this kind for the conversation.
         try {

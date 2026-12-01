@@ -100,6 +100,7 @@
       ],
       "notes": {
         "packages/core/src/permission.ts": "C3.2. A competing reply returns ReplyInProgressError while the request remains pending.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2697: preserve the copy-only conversation grant when the permission dock answers the existing copy question.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
       }
     },
@@ -302,6 +303,7 @@
       ],
       "notes": {
         "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31). Terminal requests always require an explicit one-time user decision, including under project auto-accept.",
+        "packages/app/src/runtime/plugin/host.tsx": "LAB-2697: preserve built-in-only registration for both permission docks and turn result renderers after merging C3.2.",
         "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",
         "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
         "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",

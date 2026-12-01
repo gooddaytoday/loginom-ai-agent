@@ -1149,8 +1149,8 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
     timeout,
   )
 
-  it.live(
-    "«always» on the copy question covers the next copies of this conversation and asks again in another (В-75)",
+  for (const reply of ["always", "dock"] as const) it.live(
+    `a copy approval via ${reply} covers only copies in the same conversation (В-75)`,
     () =>
       Effect.gen(function* () {
         const host = saving()
@@ -1160,11 +1160,22 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           input: { intent: "open_package", package_path: path, copy_for_edit: true },
         })
         const first = yield* test.create("copies allowed", true)
-        yield* test.wizard(first, script(copy("/user/Демо.lgp"), copy("/user/Отчёт.lgp"), { text: "end" }), false)
+        yield* test.wizard(first, script(copy("/user/Демо.lgp"), copy("/user/Отчёт.lgp"), save, { text: "end" }), false)
         const asked = yield* test.question(first)
-        expect(
-          (yield* test.call(`/api/session/${first}/permission/${asked.id}/reply`, { decision: "always" })).status,
-        ).toBe(204)
+        if (reply === "dock") {
+          expect((yield* test.call("/api/rpc/loginom.permission/conversation", {
+            input: { sessionID: first, requestID: asked.id },
+          })).status).toBe(200)
+        } else {
+          expect(
+            (yield* test.call(`/api/session/${first}/permission/${asked.id}/reply`, { decision: "always" })).status,
+          ).toBe(204)
+        }
+        const savingQuestion = yield* test.question(first)
+        expect(savingQuestion.action).toBe(save.tool)
+        expect((yield* test.call(`/api/session/${first}/permission/${savingQuestion.id}/reply`, {
+          decision: "reject",
+        })).status).toBe(204)
         yield* test.sessions.wait(first)
         expect(host.requests("call")).toHaveLength(2)
         const second = yield* test.create("another conversation", true)

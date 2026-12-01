@@ -284,7 +284,7 @@ export async function dockTools(input: {
         resources: [resource],
         // «Allow always» on a copy covers this conversation only (В-75).
         save: editCopy ? [] : ["*"],
-        metadata: { loginom: details, ...(editCopy && copyQuestion(String(args.package_path))) },
+        metadata: editCopy ? copyQuestion(String(args.package_path)) : { loginom: details },
       })
       .catch((error) => {
         throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
