@@ -25,7 +25,7 @@ for (const width of [1280, 390]) {
     const source = nodeFixture.source
     const other = { id: "ses_node_other", title: "Другой разговор" }
     const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0][] = []
-    const bindings: { body: unknown; sessionID?: string }[] = []
+    const bindings: { body: unknown; sessionID: string }[] = []
     let creates = 0
 
     let binding: MockLoginomPackageBinding = {
@@ -51,6 +51,9 @@ for (const width of [1280, 390]) {
       seed: { locale: "ru", storage: { "opencode.e2e.loginom-node": "1" } },
       onRpc(request) {
         if (request.rpcID !== "loginom.package-state" || request.method !== "snapshot") return
+
+        if (request.sessionID === undefined) return { unavailable: true }
+
         bindings.push({ body: request.body, sessionID: request.sessionID })
 
         if (request.sessionID !== source.sessionID) return { unavailable: true }

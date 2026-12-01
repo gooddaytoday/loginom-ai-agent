@@ -1070,6 +1070,9 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
       onRpc(request) {
         if (request.rpcID !== "loginom.package-state" || request.method !== "snapshot") return
 
+        if (request.sessionID === undefined) return { unavailable: true }
+
+        expect(request.sessionID).toBe(sessionID)
         expect(request.body).toEqual({ input: { sessionID } })
         checks++
 
