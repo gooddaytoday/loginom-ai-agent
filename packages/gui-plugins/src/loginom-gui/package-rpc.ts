@@ -2,9 +2,10 @@ import { Definition } from "@loginom-ai-agent/loginom-agent/package-list"
 import type { Package as ServerPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import type { ServerRef } from "@opencode/plugin/gui"
 import type { PackageConnectionIdentity } from "./contract"
 import type { Package, Listing } from "./package-model"
-import { loginomLocation, type LoginomServer } from "./server"
+import { profileDirectory } from "./profile-service"
 
 function toPackage(item: typeof ServerPackage.Type, folder: string): Package {
   return { name: item.name, path: item.path, modified: item.modifiedAt, size: item.sizeBytes, folder }
@@ -14,8 +15,12 @@ export function samePackageConnection(left: PackageConnectionIdentity, right: Pa
   return left.server === right.server && left.key === right.key && left.generation === right.generation
 }
 
-export async function packageConnection(server: LoginomServer, signal: AbortSignal) {
-  const location = await loginomLocation(server, signal)
+export async function packageConnection(server: ServerRef, signal: AbortSignal) {
+  const directory = await profileDirectory(server, signal)
+
+  if (!directory) throw Error("Loginom location unavailable")
+
+  const location = { directory }
   const { client } = server
 
   const status = async (signal: AbortSignal) => {
