@@ -7,8 +7,11 @@ export const ReplacementSelection = {
   fingerprint: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 }
 
+// Generate one UUID per save request and reuse it for every retry of that request.
+export const CopyOperationId = Schema.String.check(Schema.isUUID())
 export const CopyRequest = Schema.Union([
-  Schema.Struct({ action: Schema.Literals(["save-version", "discard"]) }),
+  Schema.Struct({ action: Schema.Literal("save-version"), operationId: CopyOperationId }),
+  Schema.Struct({ action: Schema.Literal("discard") }),
   Schema.Struct({ action: Schema.Literal("undo-save"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), ...ReplacementSelection }),
   Schema.Struct({ action: Schema.Literal("restore-previous"), backupPath: PackagePath }),

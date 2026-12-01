@@ -929,7 +929,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const said = [
           deniedText({ action: "loginom_dock_action_run", kind: "save" }),
           deniedText({ action: "loginom_dock_prepare", kind: "save" }),
-          deniedText({ action: "loginom_dock_prepare", kind: "save" }),
+          deniedText({ action: "loginom_dock_prepare:copy", kind: "save" }),
         ]
         expect(
           (yield* test.calls(id)).map((part) => (part.state.status === "error" ? part.state.error : part.state.status)),
@@ -1016,7 +1016,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           message?: string
           metadata?: Record<string, unknown>
         }
-        expect(pending.action).toBe("loginom_dock_prepare")
+        expect(pending.action).toBe("loginom_dock_prepare:copy")
         expect(pending.message).toBe("Сделать копию «Демо.lgp» в «Копии агента»?")
         expect(pending.metadata?.input).toEqual({ Пакет: "/user/Демо.lgp", Папка: "Копии агента" })
         expect(host.requests("call")).toEqual([])
@@ -1057,6 +1057,43 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         ).toBe(204)
         yield* test.sessions.wait(second)
         expect(host.requests("call")).toHaveLength(2)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a saved local upload approval leaves the first server copy in another conversation asking (В-75)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host)
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Демо.lgp"), "LGP package bytes"))
+        const first = yield* test.create("local upload", true)
+        yield* test.wizard(first, script(upload, { text: "end" }), false)
+        const asked = yield* test.question(first)
+        expect(
+          (yield* test.call(`/api/session/${first}/permission/${asked.id}/reply`, { decision: "always" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(first)
+        expect(host.requests("call")).toHaveLength(1)
+
+        const second = yield* test.create("server copy", true)
+        const copy = {
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/План.lgp", copy_for_edit: true },
+        }
+        yield* test.wizard(second, script(copy, { text: "end" }), false)
+        const pending = yield* Effect.race(
+          test.question(second),
+          test.sessions.wait(second).pipe(Effect.as(undefined)),
+        )
+        expect(host.requests("call")).toHaveLength(1)
+        if (!pending) throw Error("expected permission to copy a server package")
+        expect(
+          (yield* test.call(`/api/session/${second}/permission/${pending.id}/reply`, { decision: "once" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(second)
+        expect(host.requests("call").slice(1)).toMatchObject([{ name: "dock_prepare", args: copy.input }])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -1122,7 +1159,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         // The managed policy denies both entries the wizard's model calls; the client's rules allow everything.
         const test = yield* boot(host, undefined, undefined, [
           { action: "tool.use", resource: "loginom_dock_action_run:*", effect: "deny" },
-          { action: "tool.use", resource: "loginom_dock_prepare:local_package", effect: "deny" },
+          { action: "tool.use", resource: "loginom_dock_prepare:*", effect: "deny" },
         ])
         yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Демо.lgp"), "LGP package bytes"))
         const id = yield* test.create("save denied by the administrator", true)
@@ -1130,12 +1167,17 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           sessionID: id,
           permissions: [{ action: "*", resource: "*", effect: "allow" }],
         })
-        yield* test.wizard(id, script(save, upload, { text: "end" }))
+        const copy = {
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/Демо.lgp", copy_for_edit: true },
+        }
+        yield* test.wizard(id, script(save, upload, copy, { text: "end" }))
         // The policy hides nothing: the model is offered the save and calls it.
         expect(loginom((yield* test.requests(id))[0])).toContain("loginom_dock_action_run")
         const said = [
           policyDeniedText({ action: "loginom_dock_action_run", kind: "save" }),
           policyDeniedText({ action: "loginom_dock_prepare", kind: "save" }),
+          policyDeniedText({ action: "loginom_dock_prepare:copy", kind: "save" }),
         ]
         expect(
           (yield* test.calls(id)).map((part) => (part.state.status === "error" ? part.state.error : part.state.status)),
@@ -1146,8 +1188,9 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           (yield* test.calls(id)).map((part) =>
             refusalOf(part.state.status === "error" ? part.state.metadata : undefined),
           ),
-        ).toEqual(["policy", "policy"])
+        ).toEqual(["policy", "policy", "policy"])
         expect(yield* test.answers(id)).toEqual([
+          { text: "", finish: "tool-calls" },
           { text: "", finish: "tool-calls" },
           { text: "", finish: "tool-calls" },
           { text: "end", finish: "stop" },

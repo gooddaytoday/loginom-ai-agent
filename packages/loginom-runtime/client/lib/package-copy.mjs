@@ -88,7 +88,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       || observed[verification.path] !== pending.before[verification.path]);
     const before = matches(pending.before);
     if (!applied && (!before && !matches(pending.backupOnly) || pending.closesDraft)) {
-      if (retry?.action !== pending.action || signal?.aborted) throw uncertain();
+      if (retry?.action !== pending.action || signal?.aborted
+          || (pending.action === 'save-version' && pending.input?.operationId !== retry.input.operationId)) throw uncertain();
       if (pending.action === 'discard' || pending.action === 'undo-save') {
         const paths = pending.action === 'discard' && previous.copy
           ? [previous.copy.path, sidecar(previous.copy.path)] : [retry.input.path];
@@ -176,6 +177,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     abortBeforeDispatch(signal);
     const journal = await read();
     const state = await reconcile(journal, {action, input}, signal);
+    const operationId = action === 'save-version' ? input.operationId : undefined;
+    if (operationId && state.saveVersionResults && Object.hasOwn(state.saveVersionResults, operationId))
+      return state.saveVersionResults[operationId];
     // An exact retry of a write that reconciliation proved applied returns that write's own result,
     // even if the draft changed since.
     const settled = journal.pending;
@@ -264,17 +268,24 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await checkpoint(copy.path, signal);
       abortBeforeDispatch(signal);
       const hash = await exact(copy.path);
-      if (copy.version && state.versions[copy.version]?.hash === hash && await storage.digest(copy.version) === hash)
-        return {path:copy.version, name:posix.basename(copy.version)};
+      const withResult = (next, result) => operationId
+        ? {...next, saveVersionResults:{...state.saveVersionResults, [operationId]:result}}
+        : next;
+      if (copy.version && state.versions[copy.version]?.hash === hash && await storage.digest(copy.version) === hash) {
+        const result = {path:copy.version, name:posix.basename(copy.version)};
+        if (operationId) await persist(withResult(state, result));
+        return result;
+      }
       const stem = posix.basename(copy.original).slice(0,-4).replace(/ — v\d+$/u, '');
       const path = await nextPath(posix.dirname(copy.original), n => stem + ' — v' + n + '.lgp', 2);
       const part = stage(path);
+      const result = {path, name:posix.basename(path)};
       await transaction(state, action, {
         before:snapshot([copy.path, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
-        next:{...state, versions:{...state.versions, [path]:{hash, original:copy.original}}, copy:{...copy, version:path}},
-        input, result:{path, name:posix.basename(path)},
+        next:withResult({...state, versions:{...state.versions, [path]:{hash, original:copy.original}}, copy:{...copy, version:path}}, result),
+        input, result,
       }, () => storage.copy(copy.path, path, hash, part, signal), signal);
-      return {path, name:posix.basename(path)};
+      return result;
     }
     if (action !== 'replace-original' || input.confirmed !== true) throw new PackageCopyError('access_denied');
     const card = replacementCard(state, input.sourcePath);

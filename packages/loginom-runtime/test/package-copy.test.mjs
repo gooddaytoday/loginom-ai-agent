@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createPackageCopy, PackageCopyError } from '../client/lib/package-copy.mjs';
 import { replacementFingerprint } from '../src/package-copy-source.mjs';
 import { packageCopyStorage } from '../src/package-copy-storage.mjs';
@@ -400,6 +400,40 @@ test('reconciliation after restart only reads Loginom before allowing edits', as
   assert.equal(files.get(firstVersion), edited);
 });
 
+for (const reconciledByGuard of [false, true]) {
+  test(`save-version returns the same publication after ${reconciledByGuard ? 'guard reconciles a lost reply' : 'the completed reply is lost'}`, async t => {
+    const {copy, files, native, runtime, server} = await fixture(t);
+    const input = {operationId:randomUUID()};
+    if (reconciledByGuard) {
+      const {FileExists, MoveFile} = native;
+      native.MoveFile = (...args) => {
+        MoveFile(...args);
+        native.FileExists = () => { throw Error('browser disconnected during observation'); };
+        throw Error('reply lost');
+      };
+      await assert.rejects(server.execute('save-version', input), {code:'state_check_required'});
+      native.FileExists = FileExists;
+      native.MoveFile = MoveFile;
+      assert.equal(await runtime().guard(copy), copy);
+    } else {
+      await server.execute('save-version', input);
+    }
+
+    files.set(copy, 'manual save after the first publication');
+    const result = {path:firstVersion, name:'Продажи — v2.lgp'};
+    assert.deepEqual(await runtime().execute('save-version', input), result);
+    assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion]);
+    assert.equal(files.get(firstVersion), edited);
+
+    const nextVersion = '/user/Продажи — v3.lgp';
+    const next = {operationId:randomUUID()};
+    assert.equal((await runtime().execute('save-version', next)).path, nextVersion);
+    assert.equal(files.get(nextVersion), files.get(copy));
+    assert.deepEqual(await runtime().execute('save-version', input), result);
+    assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion, nextVersion]);
+  });
+}
+
 test('binary hashes are exact across chunks and oversized packages fail before publication', async t => {
   const {copy, files, native, server, storage} = await fixture(t);
   const payload = Buffer.alloc(2 * 1024 * 1024 + 37);
@@ -449,15 +483,18 @@ test('an undo interrupted after moving the version can finish after restart', as
 
 test('retry after staged publication takes a fresh checkpoint without an extra version', async t => {
   const {copy, files, native, runtime, server, save} = await fixture(t);
+  const input = {operationId:randomUUID()};
   const move = native.MoveFile.bind(native);
   native.MoveFile = () => { throw Error('transport disconnected before publication'); };
-  await assert.rejects(server.execute('save-version'), {code:'state_check_required'});
+  await assert.rejects(server.execute('save-version', input), {code:'state_check_required'});
   assert.equal(files.has(firstVersion), false);
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), true);
   native.MoveFile = move;
   files.set(copy, 'manual save after transport loss');
   save.checkpoint = async path => files.set(path, 'latest checkpoint');
-  assert.equal((await runtime().execute('save-version')).path, firstVersion);
+  const restored = runtime();
+  await assert.rejects(restored.execute('save-version', {operationId:randomUUID()}), {code:'state_check_required'});
+  assert.equal((await restored.execute('save-version', input)).path, firstVersion);
   assert.equal(files.get(firstVersion), 'latest checkpoint');
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
 });

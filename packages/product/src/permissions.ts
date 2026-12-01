@@ -13,6 +13,9 @@ type Rule = { readonly action: string; readonly resource: string; readonly effec
 type Entry = Rule & { readonly kind: Kind }
 type Match = (input: string, pattern: string) => boolean
 
+export const localPackageUploadPermission = { action: "loginom_dock_prepare", resource: "local_package" } as const
+export const serverPackageCopyPermission = { action: "loginom_dock_prepare:copy", resource: "*" } as const
+
 export const permissionTable: readonly Entry[] = [
   ...[
     "read",
@@ -26,7 +29,8 @@ export const permissionTable: readonly Entry[] = [
   { action: "external_directory", resource: "*", kind: "read", effect: "ask" },
   { action: "edit", resource: "*", kind: "write", effect: permissionDefaults.write },
   { action: "loginom_dock_action_run", resource: "*", kind: "save", effect: permissionDefaults.save },
-  { action: "loginom_dock_prepare", resource: "local_package", kind: "save", effect: permissionDefaults.save },
+  { ...localPackageUploadPermission, kind: "save", effect: permissionDefaults.save },
+  { ...serverPackageCopyPermission, kind: "save", effect: permissionDefaults.save },
   { action: "dashboard_publish", resource: "*", kind: "save", effect: permissionDefaults.save },
   { action: "dashboard_delete", resource: "*", kind: "save", effect: permissionDefaults.save },
   { action: "loginom_dock_node_apply", resource: "exports.*", kind: "export", effect: permissionDefaults.export },
@@ -36,6 +40,17 @@ export const permissionTable: readonly Entry[] = [
 ]
 
 export const permissionKinds = Object.keys(permissionDefaults) as Kind[]
+
+/** Older Save settings used the upload key for both operations. Project approval receipts are separate from these rules. */
+export function withPackageCopyRules(rules: readonly Rule[]): readonly Rule[] {
+  if (rules.some((rule) => rule.action === serverPackageCopyPermission.action && rule.resource === "*")) return rules
+  return rules.flatMap((rule) =>
+    rule.action === localPackageUploadPermission.action &&
+    (rule.resource === localPackageUploadPermission.resource || rule.resource === "*")
+      ? [rule, { ...serverPackageCopyPermission, effect: rule.effect }]
+      : [rule],
+  )
+}
 
 export function settingRules(kind: Kind, effect: Effect = permissionDefaults[kind]): Rule[] {
   return permissionTable
@@ -52,9 +67,10 @@ export function permissionEffect(entry: Rule, rules: readonly Rule[], match: Mat
 }
 
 export function settingEffect(kind: Kind, rules: readonly Rule[], match: Match) {
+  const configured = kind === "save" ? withPackageCopyRules(rules) : rules
   const effects = new Set(
     settingRules(kind).map((entry) => {
-      const effect = permissionEffect(entry, rules, match) ?? entry.effect
+      const effect = permissionEffect(entry, configured, match) ?? entry.effect
       return kind === "terminal" && effect === "allow" ? "ask" : effect
     }),
   )

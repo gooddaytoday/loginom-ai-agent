@@ -18,7 +18,9 @@
 //   (`settle`), refuses the conversation grant for a kind it touches, and tells the model who denied (`refusal`).
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
-import { permissionEffect, permissionTable, settingRules, type Kind } from "@loginom-ai-agent/product/permissions"
+import {
+  permissionEffect, permissionTable, settingRules, withPackageCopyRules, type Kind,
+} from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import type { Permission } from "@opencode/schema/permission"
@@ -54,8 +56,9 @@ export const rules: Permission.Ruleset = table.map((entry) => ({
 
 /** An agent's rules with the defaults right after OpenCode's catch-all allow, or first when it has none. */
 export function withDefaults(permissions: readonly Permission.Rule[]) {
-  const at = permissions.findIndex((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow")
-  return [...permissions.slice(0, at + 1), ...rules, ...permissions.slice(at + 1)]
+  const configured = withPackageCopyRules(permissions)
+  const at = configured.findIndex((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow")
+  return [...configured.slice(0, at + 1), ...rules, ...configured.slice(at + 1)]
 }
 
 /** The table entry of a request: the same action, and every resource within the entry's resource. */

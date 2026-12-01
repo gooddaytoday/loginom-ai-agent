@@ -394,13 +394,16 @@ it.live(
   "denying the save permission group refuses package copy RPCs before acquiring a Host",
   () =>
     Effect.gen(function* () {
-      const test = yield* boot(undefined, { catalog: "missing" })
+      const host = scriptedHost()
+      const test = yield* boot(undefined, { catalog: "missing", host })
       const sessionID = yield* test.create("package copy permissions")
       yield* test.skills
       const at = `location[directory]=${encodeURIComponent(test.directory)}`
-      const call = () => test.post(`/api/rpc/loginom.package-copy/save-version?${at}`, { input: { sessionID } })
+      const input = { sessionID, operationId: crypto.randomUUID() }
+      const call = () => test.post(`/api/rpc/loginom.package-copy/save-version?${at}`, { input })
       const allowed = yield* call()
-      expect(yield* Effect.promise(() => allowed.json())).toMatchObject({ _tag: "RpcError", type: "not_applied" })
+      expect(yield* Effect.promise(() => allowed.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      expect(host.requests("packageCopy")).toMatchObject([{ action: "save-version", operationId: input.operationId }])
       yield* test.sessions.setPermissions({
         sessionID,
         permissions: table.filter(({ kind }) => kind === "save").map(({ action, resource }) => ({
@@ -409,6 +412,7 @@ it.live(
       })
       const denied = yield* call()
       expect(yield* Effect.promise(() => denied.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
+      expect(host.requests("packageCopy")).toHaveLength(1)
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )

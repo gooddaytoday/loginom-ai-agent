@@ -13,6 +13,7 @@ import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/error
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
+import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
@@ -257,11 +258,11 @@ export async function dockTools(input: {
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     // Both ways of preparing an editable copy use the existing package-write permission.
     const target = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
-    const resource = localPackage || editCopy ? "local_package" : typeof target === "string" ? target : "*"
+    const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
     await input.files
       .ask(call, {
-        action: key,
-        resources: [resource],
+        action: permission?.action ?? key,
+        resources: [permission?.resource ?? (typeof target === "string" ? target : "*")],
         // «Allow always» on a copy covers this conversation only (В-75): nothing is saved for the project.
         ...(editCopy ? { save: [], metadata: copyQuestion(String(args.package_path)) } : { save: ["*"] }),
       })
