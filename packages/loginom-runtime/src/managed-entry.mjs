@@ -536,6 +536,7 @@ async function handle(message) {
         result: {
           activeWork: state.bridge.hasActiveWork(),
           unsettledWork: state.bridge.hasUnsettledWork(),
+          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
           busy: state.protectedOperation.snapshot() ?? null,
         },
@@ -658,6 +659,7 @@ async function handle(message) {
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending,
+          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
           ...(graphBefore ? { graphBefore } : {}),
           ...(graphAfter ? { graphAfter } : {}),

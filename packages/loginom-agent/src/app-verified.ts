@@ -29,7 +29,6 @@ const reason = Schema.Literals([
   "noExecutionReceipt",
   "noSaveReceipt",
   "noReopenedGraphReadReceipt",
-  "noSavedFileReadReceipt",
   "noSavedVersionExecutionReceipt",
 ])
 const call = Schema.Struct({ messageID: Schema.String, toolCallID: Schema.String })
@@ -39,12 +38,12 @@ const gap = Schema.Struct({
   call: Schema.optional(call),
 })
 const report = Schema.Struct({ facts: Schema.Array(summaryFact), notVerified: Schema.Array(gap) })
-const schema = (value: typeof request | typeof report) =>
-  Schema.toJsonSchemaDocument(value, { referencePolicy: () => undefined }).schema
 
+// Core refuses `pattern` when it imports a plain JSON Schema, and the ID brands publish one. Standard Schema keeps
+// their prefix checks without that import.
 export const appVerifiedRpc = {
   id: "loginom.appVerified",
-  methods: { summary: { input: schema(request), output: schema(report) } },
+  methods: { summary: { input: Schema.toStandardSchemaV1(request), output: Schema.toStandardSchemaV1(report) } },
   events: {},
 } as const
 
@@ -67,7 +66,6 @@ const checks = {
   executed: "noExecutionReceipt",
   saved: "noSaveReceipt",
   reopenedGraphRead: "noReopenedGraphReadReceipt",
-  savedFileRead: "noSavedFileReadReceipt",
 } as const
 type Check = keyof typeof checks
 type EvidenceKind = (typeof LoginomEvidence.Type)["kind"]
@@ -96,8 +94,8 @@ function requestedChecks(tool: string, value: unknown, admitted: LoginomMetadata
         ...(input.execution === "execute" ? ["executed" as const] : []),
       ]
     case "loginom_dock_action_run":
-      if (input.action_key === "package.save_as") return ["saved", "reopenedGraphRead", "savedFileRead"]
-      if (input.action_key === "package.save_checkpoint") return ["saved", "savedFileRead"]
+      if (input.action_key === "package.save_as") return ["saved", "reopenedGraphRead"]
+      if (input.action_key === "package.save_checkpoint") return ["saved"]
   }
   return []
 }
@@ -201,7 +199,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       const { operationId, attempt, node, status, receiptWindow } = loginom
       for (const evidence of loginom.evidence ?? []) {
         if (evidence.kind !== "executed" && status !== "SUCCEEDED") continue
-        const saveEvidence = ["saved", "reopenedGraphRead", "savedFilePresence", "savedFileRead"].includes(evidence.kind)
+        const saveEvidence = evidence.kind === "saved" || evidence.kind === "reopenedGraphRead"
         if (saveEvidence) {
           if (!saveAdmission || !receiptWindow || saveAdmission !== saveKey(operationId, receiptWindow)) continue
         } else {
@@ -221,7 +219,13 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
             saveAdmission: saveEvidence ? saveAdmission : undefined,
             fact: {
               evidence,
-              source: { operationId, attempt, ...reference, nodeGuid: node?.guid },
+              // The HTTP response codec refuses a key set to undefined, so a receipt field it lacks stays absent.
+              source: {
+                operationId,
+                ...(attempt === undefined ? {} : { attempt }),
+                ...reference,
+                ...(node === undefined ? {} : { nodeGuid: node.guid }),
+              },
             },
           })
       }

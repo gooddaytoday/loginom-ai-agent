@@ -1,4 +1,3 @@
-import {createHash} from 'node:crypto';
 import {DOMParser} from '@xmldom/xmldom';
 import {Uint8ArrayReader, Uint8ArrayWriter, ZipReader} from '@zip.js/zip.js';
 
@@ -98,49 +97,50 @@ export async function readSaveGraph(budgetMs) {
 
 async function inSavedFileTab(page, options) {
   const owner = await page.evaluateHandle(options => {
+    const app = globalThis.bg?.app, prep = globalThis.__loginomDockPreparationV1;
+    const form = app?.Application?.FInstance?.FMainForm, workspace = form?.Items?.Workspace;
+    const card = workspace?.getActiveTab(), connection = form?.FMapTree?.FServerConnection;
+    let pack = card?.Controller?.Node?.data?.node;
+    for (let depth = 0; pack && !(pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
+    const verify = () => {
+      if (location.origin !== options.origin || app?.Version !== options.build || app.Version !== '7.4.2'
+        || globalThis.__loginomDockPreparationV1 !== prep || prep?.document !== document || prep.id !== options.documentId
+        || ![...prep.receipts.values()].some(receipt => receipt.phase === 'verified' && receipt.packageNode === pack
+          && JSON.parse(receipt.request).session === options.sessionId)
+        || form.FReconnecting === true || form.FMapTree.FServerConnection !== connection
+        || connection?.Connected !== true || connection.UserName !== options.account || connection.Session !== session
+        || !(pack instanceof app.PackageTreeNode) || pack.HasRunningNodes() !== false
+        || '/' + pack.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') !== options.path
+        || !Array.from({length: form.FMapTree.PackageNodes.Count}, (_, index) => form.FMapTree.PackageNodes.Items(index)).includes(pack))
+        throw Error('Saved package owner changed');
+    };
+    const session = connection?.Session;
     const previousRead = globalThis.__loginomDockSavedFileReadV1;
     if (previousRead && !previousRead.released) throw Error('Previous saved package stream release is unconfirmed');
     const release = {token:options.token, document, released:false};
     globalThis.__loginomDockSavedFileReadV1 = release;
+    let cards;
     try {
-      const app = globalThis.bg?.app, prep = globalThis.__loginomDockPreparationV1;
-      const form = app?.Application?.FInstance?.FMainForm, workspace = form?.Items?.Workspace;
-      const card = workspace?.getActiveTab(), connection = form?.FMapTree?.FServerConnection;
-      const session = connection?.Session;
-      let pack = card?.Controller?.Node?.data?.node;
-      for (let depth = 0; pack && !(pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
-      const verify = () => {
-        if (location.origin !== options.origin || app?.Version !== options.build || app.Version !== '7.4.2'
-          || globalThis.__loginomDockPreparationV1 !== prep || prep?.document !== document || prep.id !== options.documentId
-          || ![...prep.receipts.values()].some(receipt => receipt.phase === 'verified' && receipt.packageNode === pack
-            && JSON.parse(receipt.request).session === options.sessionId)
-          || form.FReconnecting === true || form.FMapTree.FServerConnection !== connection
-          || connection?.Connected !== true || connection.UserName !== options.account || connection.Session !== session
-          || !(pack instanceof app.PackageTreeNode) || pack.HasRunningNodes() !== false
-          || '/' + pack.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') !== options.path
-          || !Array.from({length: form.FMapTree.PackageNodes.Count}, (_, index) => form.FMapTree.PackageNodes.Items(index)).includes(pack))
-          throw Error('Saved package owner changed');
-      };
       verify();
-      const cards = workspace.items?.items;
+      cards = workspace.items?.items;
       if (!Array.isArray(cards) || cards.length > 32 || !cards.includes(card)) throw Error('Workspace tab inventory unavailable');
-      const initial = new Set(cards);
-      const isFiles = candidate => candidate?.Controller?.FController?.constructor?.name === 'FileStorageForm';
-      const inventory = () => {
-        const current = app.Application.FInstance.FMainForm.Items.Workspace;
-        if (current !== workspace || prep.document !== document) throw Error('Workspace changed during saved package read');
-        return current.items.items;
-      };
-      const openedFiles = () => {
-        const added = inventory().filter(candidate => !initial.has(candidate) && isFiles(candidate));
-        if (added.length > 1) throw Error('Ambiguous new Files tabs');
-        return added[0];
-      };
-      return {verify, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
     } catch (error) {
       release.released = true;
       throw error;
     }
+    const initial = new Set(cards);
+    const isFiles = candidate => candidate?.Controller?.FController?.constructor?.name === 'FileStorageForm';
+    const inventory = () => {
+      const current = app.Application.FInstance.FMainForm.Items.Workspace;
+      if (current !== workspace || prep.document !== document) throw Error('Workspace changed during saved package read');
+      return current.items.items;
+    };
+    const openedFiles = () => {
+      const added = inventory().filter(candidate => !initial.has(candidate) && isFiles(candidate));
+      if (added.length > 1) throw Error('Ambiguous new Files tabs');
+      return added[0];
+    };
+    return {verify, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
   }, options);
   const tab = page.locator('[data-tid='+JSON.stringify(options.tabTid)+']');
   let files, attempted = false, readerStarted = false;
@@ -166,7 +166,7 @@ async function inSavedFileTab(page, options) {
         readTimer = setTimeout(() => reject(Error('Saved package read timed out')), 9000);
       });
       const dispose = async () => {
-        const acquired = await opening?.catch(() => null);
+        const acquired = await opening;
         if (downloader) {
           if (acquired && await downloader.ReleaseStreamObj() === false) throw Error('Saved package stream release refused');
           const result = await downloader.Dispose();
@@ -179,34 +179,7 @@ async function inSavedFileTab(page, options) {
         verify();
         const name = owner.path.split('/').at(-1), dir = owner.path.slice(0, -name.length);
         if (bg.TBGFileOpenMode.fomRead !== 0) throw Error('Native read-only mode changed');
-        const storage = files.Controller.FController.FFileStorage;
-        const fileExists = await Promise.race([(async () => {
-          const info = await storage.GetFileInfo(owner.path);
-          if (info) {
-            await ReleaseObject(info, true);
-            return true;
-          }
-          if (await storage.DirectoryExists(dir.slice(0,-1) || '/') !== true) return null;
-          const list = await storage.FileInfoList;
-          const {fiaNormalFilesOnly, fiaHidden} = bg.TBGFileInfoAttributes;
-          if (!Number.isInteger(fiaNormalFilesOnly) || !Number.isInteger(fiaHidden)) throw Error('Saved package listing flags unavailable');
-          const items = await list.GetFileInfoItemsEx(dir, [name], fiaNormalFilesOnly | fiaHidden);
-          if (!items) throw Error('Saved package directory listing unavailable');
-          let shown = false, found = false;
-          try {
-            (await bg.selectAllAsync(items, item => [item.FileName]))(rows => {
-              bg.forEach(rows, row => {
-                if (typeof row.FileName !== 'string') throw Error('Invalid saved package directory listing');
-                if (row.FileName.toLowerCase() === name.toLowerCase()) found = true;
-              });
-              shown = true;
-            });
-          } finally { await ReleaseObject(items, true); }
-          return shown && !found ? false : null;
-        })(), deadline]);
-        verify();
-        if (fileExists !== true) return {fileExists};
-        downloader = new bg.filestorage.FileDownloader(name, dir, storage);
+        downloader = new bg.filestorage.FileDownloader(name, dir, files.Controller.FController.FFileStorage);
         if (downloader.FullFilename !== owner.path) throw Error('Native saved path differs');
         const size = await Promise.race([downloader.GetFileSize(), deadline]);
         if (!Number.isSafeInteger(size) || size < 1 || size > owner.limit) throw Error('Saved package size outside bound');
@@ -214,15 +187,6 @@ async function inSavedFileTab(page, options) {
         opening = Promise.resolve().then(() => downloader.GetFileStream());
         const stream = await Promise.race([opening, deadline]);
         if (downloader.FShareDenyNone) throw Error('Saved package does not have an exclusive read');
-        const mtime = await Promise.race([(async () => {
-          const stat = await storage.GetFileInfo(owner.path);
-          if (!stat) throw Error('Saved package version unavailable');
-          try {
-            const time = await stat.Time;
-            if (!(time instanceof Date) || await stat.Size !== size) throw Error('Saved package version unavailable');
-            return time.toISOString();
-          } finally { await ReleaseObject(stat, true); }
-        })(), deadline]);
         const bytes = new Uint8Array(size);
         for (let offset = 0; offset < size; offset += 16384) {
           verify();
@@ -231,7 +195,7 @@ async function inSavedFileTab(page, options) {
           bytes.set(chunk, offset);
         }
         verify();
-        return {fileExists:true, mtime, size, base64:bytes.toBase64()};
+        return {base64:bytes.toBase64()};
       } finally {
         clearTimeout(readTimer);
         const cleanupDeadline = new Promise((_, reject) => {
@@ -291,18 +255,20 @@ export function makeSavedPackageGraphCode(options) {
 export function makeSavedPackageReleaseCode(token) {
   return `async page=>page.evaluate(token=>{
     const read=globalThis.__loginomDockSavedFileReadV1;
-    return {released:read?.token===token && read.document===document && read.released===true};
+    return {state:!read || read.token!==token || read.document!==document
+      ? 'unavailable' : read.released===true ? 'released' : 'pending'};
   },${JSON.stringify(token)})`;
 }
 
-export function savedPackageReleaseConfirmed(response) {
-  return !response?.isError && response?.content?.some(block => block.type === 'text'
-    && /^\{\s*"released"\s*:\s*true\s*\}$/.test(resultText(block).trim()));
+export function savedPackageReleaseState(response) {
+  const [block, ...extra] = response?.content ?? [];
+  if (response?.isError || extra.length || block?.type !== 'text' || typeof block.text !== 'string') return;
+  return /^\{\s*"state"\s*:\s*"(released|pending|unavailable)"\s*\}$/.exec(resultText(block).trim())?.[1];
 }
 
 export function savedPackageReadRejected(response) {
   const [block, ...extra] = response?.content ?? [];
-  if (response?.isError !== true || extra.length || block?.type !== 'text') return false;
+  if (response?.isError !== true || extra.length || block?.type !== 'text' || typeof block.text !== 'string') return false;
   const [heading, error] = block.text.split('\n', 2);
   return heading === '### Error' && [
     'Tool "browser_run_code_unsafe" not found',
@@ -313,22 +279,19 @@ export function savedPackageReadRejected(response) {
 
 const resultText = block => block.text.match(/^### Result\n([\s\S]*?)(?:\n### |$)/)?.[1] ?? block.text;
 
-function parseSavedPackageRead(response) {
+export function parseSavedPackageBytes(response) {
   if (!response?.isError) for (const block of response?.content ?? []) {
     if (block.type !== 'text') continue;
     const text = resultText(block);
-    if (text.length > Math.ceil(maxBytes / 3) * 4 + 160) continue;
+    if (text.length > Math.ceil(maxBytes / 3) * 4 + 64) continue;
     try {
-      const {base64, fileExists, mtime, size} = JSON.parse(text);
-      if (fileExists === false && base64 === undefined) return {fileExists:false};
-      if (fileExists !== true || typeof base64 !== 'string' || typeof mtime !== 'string'
-          || new Date(mtime).toISOString() !== mtime) continue;
+      const {base64} = JSON.parse(text);
+      if (typeof base64 !== 'string') continue;
       const bytes = Buffer.from(base64, 'base64');
-      if (size === bytes.length && size > 0 && size <= maxBytes && bytes.toString('base64') === base64)
-        return {fileExists:true, mtime, bytes};
+      if (bytes.length && bytes.length <= maxBytes && bytes.toString('base64') === base64) return bytes;
     } catch {}
   }
-  return {fileExists:null};
+  throw Error('Saved package read unavailable');
 }
 
 const child = (parent, name) => Array.from(parent?.childNodes ?? []).find(element => element.nodeType === 1 && element.localName === name);
@@ -367,29 +330,10 @@ async function savedGraphs(bytes) {
   } finally { await archive.close(); }
 }
 
-export async function readSavedPackageFacts({response, before}) {
-  const {fileExists, mtime, bytes} = parseSavedPackageRead(response);
-  if (!bytes) return {fileExists};
-  let graphs;
-  try { graphs = await savedGraphs(bytes); } catch { return {fileExists}; }
-  let workflowGuidMatch = null;
-  if (before) try {
-    const expected = new Set(before.nodes.map(node => guid(node.id)));
-    const candidates = graphs.map(({nodes}) => ({count:nodes.length, ids:new Set(nodes.map(node => guid(node.getAttribute('Guid'))))}));
-    const matching = candidates.length === 1 ? candidates : candidates.filter(({ids}) => [...expected].some(id => ids.has(id)));
-    if (expected.size === before.nodes.length && matching.length === 1 && matching[0].count === matching[0].ids.size) {
-      const [{ids}] = matching;
-      workflowGuidMatch = expected.size === ids.size && [...expected].every(id => ids.has(id));
-    }
-  } catch {}
-  return {fileExists, graphs, evidence:{kind:'savedFileRead', scope:'package',
-    nodeCount:graphs.reduce((count, graph) => count + graph.nodes.length, 0), workflowGuidMatch,
-    file:{mtime, size:bytes.length, hash:createHash('sha256').update(bytes).digest('hex')}}};
-}
-
-export function compareSavedPackageGraph({graphs, before, intendedLabels = new Map()}) {
+export async function compareSavedPackageGraph({bytes, before, intendedLabels = new Map()}) {
   const expected = new Map(before.nodes.map(node => [guid(node.id), node]));
   if (!expected.size || expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
+  const graphs = await savedGraphs(bytes);
   const matching = graphs.filter(({nodes}) => nodes.some(node => expected.has(guid(node.getAttribute('Guid')))));
   if (matching.length !== 1) throw Error('Saved workflow identity unavailable');
   const {nodes, links} = matching[0];
@@ -435,7 +379,6 @@ export function compareSavedPackageGraph({graphs, before, intendedLabels = new M
   })).filter(([source,,target]) => observed.has(source?.toLowerCase()) && observed.has(target?.toLowerCase())).map(edge));
   for (const [kind, left, right] of [['link_removed', oldLinks, savedLinks], ['link_added', savedLinks, oldLinks]])
     for (const link of left) if (!right.has(link)) changes.push({kind, endpoints:link.split('/')});
-  for (const id of observed.keys()) if (!expected.has(id)) changes.push({kind:'node_added', node_id:id});
   return {scope:'active_workflow', saved_labels:savedLabels, changes, unchecked_sorting:uncheckedSorting};
 }
 
@@ -445,13 +388,11 @@ export function savedGraphMessage(report, mask = value => value) {
   const renames = report.changes.filter(change => change.kind === 'node_renamed');
   const order = report.changes.some(change => change.kind.startsWith('sorting_'));
   const links = report.changes.some(change => change.kind.startsWith('link_'));
-  const added = report.changes.some(change => change.kind === 'node_added');
   return [...renames.slice(0, 3).map(rename => `В сохранённом пакете имя узла отличается: «${label(rename.before)}» → «${label(rename.saved)}».`),
     renames.length > 3 && `Другие отличия в именах: ${renames.length - 3}.`,
     order && 'В сохранённом пакете изменился порядок полей «Сортировки».',
     links && 'В сохранённом пакете изменились связи.',
-    added && 'В сохранённом графе есть узлы, которых не было на схеме до сохранения.',
-    !renames.length && !order && !links && !added && (report.changes.length ? 'Сохранённый граф отличается.' : 'В проверенной части сохранённого графа расхождений нет.'),
+    !renames.length && !order && !links && (report.changes.length ? 'Сохранённый граф отличается.' : 'В проверенной части сохранённого графа расхождений нет.'),
     report.changes.length > 0 && 'Дальше используйте имена из сохранённого пакета; не исправляйте автоматически.',
     report.unchecked_sorting.length > 0 && 'Порядок полей проверен не для всех узлов «Сортировки».',
   ].filter(Boolean).join(' ');

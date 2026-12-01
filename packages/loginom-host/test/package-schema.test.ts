@@ -167,6 +167,7 @@ test("window identity normalizes UUID spelling and preserves its runtime-only sc
   })
   expect(windowPackageSchema({ workflow_id: "missing scope" })).toBeNull()
 })
+
 test("window and saved links share endpoint GUIDs and only a matching table receipt supplies a row count", async () => {
   const [savedLink] = (await saved("tasks/filter-active-rows/reference.lgp")).workflows[0].links
   const native = (id: string | null) => "{" + id?.toUpperCase() + "}"

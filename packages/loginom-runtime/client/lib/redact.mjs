@@ -28,8 +28,8 @@ const bareQuery = /[?&][\w%.-]+=[^\s<>"'`]+/;
 const fieldPattern = new RegExp(fields.map(field => field.source).join('|'), 'gi');
 const logFieldPattern = new RegExp([fields[0], bareQuery, ...fields.slice(1)].map(field => field.source).join('|'), 'gi');
 
-export function createRedactor(knownValues = [], {logQueries = false, minimumLength = 4} = {}) {
-  const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= minimumLength));
+export function createRedactor(knownValues = [], {logQueries = false} = {}) {
+  const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   function text(raw) {
     let value = raw;
