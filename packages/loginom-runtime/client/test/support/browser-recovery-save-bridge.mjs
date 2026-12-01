@@ -454,9 +454,9 @@ test('shutdown after a quit Save closes the package the user saved: '+scenario,a
 // after it, so another tab must keep both, whenever that tab appeared.
 for(const [when,retry] of [
   ['no other tab'],['another tab before the question'],['another tab during the question'],['another tab during Close'],
-  ['another tab during Close','save'],['another tab during Close','discard'],
+  ['another tab during Close','save'],['another tab during Close','discard'],['another tab during Close','quit'],
 ])
-test('Discard closes the Runtime only when its window is the only tab: '+when+(retry?' then '+retry+' another package':''),async t=>{
+test('Discard closes the Runtime only when its window is the only tab: '+when+(retry==='quit'?' then quit while logged out':retry?' then '+retry+' another package':''),async t=>{
   Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:false,saveCalls:0,cleanups:[],onCleanup:undefined});
   const directory=await mkdtemp(join(tmpdir(),'quit-discard-tabs-'));
   const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
@@ -468,9 +468,10 @@ test('Discard closes the Runtime only when its window is the only tab: '+when+(r
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
   const client=new AgentClient({name:'quit-discard-tabs',version:'1'});
   let observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  let signedOut=false;
   const tabs=[];
   const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page,...tabs]}),
-    evaluate:async()=>observed,bringToFront:async()=>{}};
+    evaluate:async(_read,{confirmedLogout}={})=>signedOut&&!confirmedLogout?null:observed,bringToFront:async()=>{}};
   try{
     const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
     await bridge.server.connect(serverTransport);await client.connect(clientTransport);
@@ -484,6 +485,7 @@ test('Discard closes the Runtime only when its window is the only tab: '+when+(r
     if(when==='another tab during the question')tabs.push({});
     if(when==='another tab during Close')f.onCleanup=()=>{
       observed={open:false,path:null,modified:null,packageCount:0};
+      signedOut=retry==='quit';
       tabs.push({});
     };
     const result=await bridge.packageAction(page,{decision:'discard',path,close:true,targetId});
@@ -494,6 +496,16 @@ test('Discard closes the Runtime only when its window is the only tab: '+when+(r
     assert.equal(await bridge.packageState(page,false,true),null);
     tabs.pop();
     f.onCleanup=undefined;
+    if(retry==='quit'){
+      const anotherPage={...page,context:()=>({pages:()=>[anotherPage]})};
+      assert.equal(await bridge.packageState(anotherPage,false,true),null);
+      assert.deepEqual(await bridge.packageState(page,false,true),{open:false,path:null,modified:null,targetId:null});
+      const shutdown=await bridge.close({inputLocked:true});
+      assert.equal(shutdown.package_cleanup?.package_path,path);
+      assert.equal(shutdown.package_cleanup?.logged_out,true);
+      assert.equal(f.cleanups.length,1);
+      return;
+    }
     const replacementPath='/test-2/packages/replacement.lgp';
     const prepared=await client.callTool({name:'dock_prepare',
       arguments:{intent:'open_package',package_path:replacementPath,operation_id:'prepare-replacement'}});

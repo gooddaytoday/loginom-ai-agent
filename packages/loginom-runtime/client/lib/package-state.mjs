@@ -1,10 +1,31 @@
 // Runs in the Loginom page. A verified preparation receipt identifies the
 // conversation's package even when another package is active.
-export async function readPackageState({ origin, build, documentId, operationId, account, sessionId, inventory = false }) {
+export async function readPackageState({ origin, build, documentId, operationId, account, sessionId, inventory = false, confirmedLogout = false }) {
+  const visible = element => element && element.getBoundingClientRect().width && element.getBoundingClientRect().height
+    && getComputedStyle(element).visibility !== 'hidden';
   const blocked = () => inventory && [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')]
-    .some(element => element.getBoundingClientRect().width && element.getBoundingClientRect().height
-      && getComputedStyle(element).visibility !== 'hidden');
+    .some(visible);
   if (blocked()) return null;
+  if (confirmedLogout) {
+    const app = globalThis.bg?.app;
+    const form = app?.Application?.FInstance?.FMainForm;
+    const map = form?.FMapTree;
+    const preparation = globalThis.__loginomDockPreparationV1;
+    const receipt = preparation?.receipts?.get(operationId);
+    const cleanup = globalThis.__loginomDockCleanupV1;
+    // Verify that the exact closed package is still absent on the sign-in screen.
+    if (location.origin !== origin || app?.Version !== build || form?.FReconnecting === true
+      || map?.PackageNodes?.Count !== 0 || map.FServerConnection?.Connected !== false
+      || preparation?.document !== document || preparation.id !== documentId
+      || !['verified', 'superseded'].includes(receipt?.phase) || !receipt.tab || !receipt.packageNode
+      || JSON.parse(receipt.request).session !== sessionId
+      || cleanup?.document !== document || cleanup.closed !== true || cleanup.tab !== receipt.tab
+      || cleanup.packageNode !== receipt.packageNode || cleanup.connection !== receipt.stepSession?.connection
+      || cleanup.serverSession !== receipt.stepSession?.nativeSession || document.contains(receipt.tab)
+      || !visible(document.querySelector('[data-tid="LoginForm;Login;edtUsername"] input'))
+      || visible(document.querySelector('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]'))) return null;
+    return { open: false, path: null, modified: null, packageCount: 0 };
+  }
   if (inventory && !operationId) {
     const form = globalThis.bg?.app?.Application?.FInstance?.FMainForm;
     const map = form?.FMapTree;
@@ -100,7 +121,7 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
   let evaluation;
   let dirty;
   let lastConfirmed;
-  return async (page, lastConfirmedSave, busy, inventory = false) => {
+  return async (page, lastConfirmedSave, busy, inventory = false, confirmedLogout = false) => {
     const lastSave = lastConfirmedSave ? { path: lastConfirmedSave.path, confirmedAt: lastConfirmedSave.confirmedAt } : null;
     const preparation = metadata.workspacePreparation;
     const prepared = preparation?.state;
@@ -113,14 +134,14 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
     });
     let observation = evaluation ? browserPending : null;
     if (!preparation && !busy && !inventory) observation = { open: false, path: null, modified: null };
-    if (!busy && page?.isClosed() && page.context().pages().length === 0) {
+    if (!busy && !confirmedLogout && page?.isClosed() && page.context().pages().length === 0) {
       observation = { open: false, path: null, modified: null };
     } else if (!busy && !evaluation && (stillPrepared() || inventory && !preparation)) {
       const target = packageTarget(metadata, page, origin);
       if (target || inventory && !preparation && page && !page.isClosed()) {
         let timer;
         try {
-          evaluation = page.evaluate(readPackageState, { ...(target?.owner ?? { origin }), inventory })
+          evaluation = page.evaluate(readPackageState, { ...(target?.owner ?? { origin }), inventory, confirmedLogout })
             .finally(() => { evaluation = undefined; });
           observation = await Promise.race([
             evaluation,

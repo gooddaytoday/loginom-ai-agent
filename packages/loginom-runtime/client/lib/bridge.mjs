@@ -367,6 +367,7 @@ export async function createBridge(config, session, { browserTransport: managedB
     // runtime rereads path and dirty state itself after the model's browser work.
     const saveRecoveries = new Map();
     let userCloseReceipt;
+    let deferredClose;
     // The Save the user chose at quit for the bound package. Shutdown cleanup
     // closes it while it stays this document's last confirmed Save.
     let quitSavedPackage = null;
@@ -380,6 +381,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           || previous.state?.document_id !== preparation.state?.document_id;
       },
     });
+    const readDeferredClose = async (page, busy) => {
+      const close = deferredClose;
+      if (!close || close.page !== page || session.metadata.workspacePreparation !== close.preparation || !ownsAllPages(page)) return;
+      const inventory = await readPackageState(page, lastConfirmedSave, busy, true, true);
+      if (inventory?.open === false && deferredClose === close) return {inventory, receipt:close.receipt};
+    };
     const readSavedState = async save => {
       const prepared = session.metadata.workspacePreparation?.state;
       const options = { sessionId: session.metadata.sessionId, documentId: prepared?.document_id,
@@ -1111,8 +1118,10 @@ export async function createBridge(config, session, { browserTransport: managedB
       || recovery.unsettled() || clipboardUncertain || heldLeases.size;
     const ownedPackage = page => packageTarget(session.metadata, page, config.loginomUrl && new URL(config.loginomUrl).origin);
     return { server, catalog,
-      packageState(page, busy, inventory = false) {
-        return readPackageState(page, lastConfirmedSave, busy, inventory);
+      async packageState(page, busy, inventory = false) {
+        const state = await readPackageState(page, lastConfirmedSave, busy, inventory);
+        if (state || !inventory) return state;
+        return (await readDeferredClose(page, busy))?.inventory ?? null;
       },
       async packageAction(page, { decision, path, close, targetId }) {
         if (decision === 'discard' && !targetId) return { status: 'blocked' };
@@ -1184,7 +1193,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           const alreadyClosed = close && observed?.open === false && observed.packageCount === 0;
           if (!alreadyClosed && (observed?.open !== true || observed.path !== path || typeof observed.modified !== 'boolean')) return blocked;
           if (decision !== 'discard' && observed?.modified) return blocked;
-          const prepared = metadata.workspacePreparation.state;
+          const preparation = metadata.workspacePreparation;
+          const prepared = preparation.state;
           const packagePath = result.lastSave?.path ?? path;
           const options = { ...target.owner, loginomUrl: config.loginomUrl, loginomBuild: target.owner.build,
             packagePath, tabTid: prepared.workflow_ref?.tab_tid, unsavedDraft: packagePath === null,
@@ -1196,7 +1206,10 @@ export async function createBridge(config, session, { browserTransport: managedB
           const receipt = parsePackageCleanupResult(response, options);
           if (receipt.status !== 'SUCCEEDED') return blocked;
           // A tab opened during Close keeps the Runtime available for later work.
-          if (page && !ownsAllPages(page)) return blocked;
+          if (page && !ownsAllPages(page)) {
+            deferredClose = {page, preparation, receipt};
+            return blocked;
+          }
           userCloseReceipt = receipt;
           return { ...result, status: 'closed' };
         });
@@ -1387,7 +1400,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           && quitSavedPackage.document_id === prepared?.state?.document_id ? quitSavedPackage : null;
         const packagePath = config.acceptanceCleanupPackage ?? (normalCleanup ? lastSavedPackage?.path ?? openedPackage ?? (failedOpen ? preparationRequest.package_path : null) : quitSaved?.path ?? (userProfile && savedPackages.size === 1 ? savedPackages.keys().next().value : null));
         const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : quitSaved?.operation_id ?? savedPackages.get(packagePath);
-        let cleanup = userCloseReceipt;
+        let cleanup = userCloseReceipt ?? (await readDeferredClose(deferredClose?.page, false))?.receipt;
         if (auditError || !cleanup && (packagePath || normalCleanup)) {
           if (auditError) cleanup = {status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
           else if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
