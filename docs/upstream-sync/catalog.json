@@ -318,8 +318,8 @@
         "packages/session-ui/src/timeline-next/tools/tool-display.tsx": "LAB-2394: use the stopped flag declared in shared tool props.",
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call.",
-        "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types.",
-        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test.",
+        "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types. LAB-2622 waits for the subagent indicator animations to pause before taking their midpoint.",
+        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload.",
         "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
@@ -631,7 +631,7 @@
         "packages/app/e2e/utils/console.ts": "LAB-2676: Check the Console gateway config and its saved OAuth integration.",
         "packages/app/e2e/utils/app.ts": "LAB-2676: Type the shared project, session, and model seeds.",
         "packages/app/e2e/user-story/model-selection-flow.spec.ts": "LAB-2676: Type the mutable project inventory.",
-        "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload.",
+        "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload. LAB-2622 exercises location collapse and recovery with room for the Loginom header controls.",
         "packages/app/e2e/regression/session-websearch-dock.spec.ts": "LAB-2676: Check the non-empty web-search form fields.",
         "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2676: Check the elicitation forms against the client form type.",
@@ -648,7 +648,13 @@
         "packages/app/src/runtime/plugin/stores.ts": "LAB-2621: keep the session-store observer under the plugin owner during preparation.",
         "packages/app/src/session/composer/go-limit-tray.tsx": "LAB-2621: dismiss the Go limit tray when the chosen model changes.",
         "packages/app/src/shell/titlebar/tab-strip.tsx": "LAB-2621: read the active tab on hover without creating an unowned Solid computation.",
-        "packages/app/vite.js": "LAB-2621: serve the markdown worker's KaTeX dependency without triggering a cold dev-server reload."
+        "packages/app/vite.js": "LAB-2621: serve the markdown worker's KaTeX dependency without triggering a cold dev-server reload. LAB-2622 serves the Pierre diff worker entry unbundled so its first use cannot trigger a dev reload.",
+        "packages/app/e2e/regression/patch-sticky-header.spec.ts": "LAB-2622 measures sticky patch headers below the session title and package status added by PR #1533.",
+        "packages/app/e2e/regression/terminal.spec.ts": "LAB-2622 verifies the terminal rename notice uses the product name from PR #1441.",
+        "packages/app/e2e/regression/timeline-history.spec.ts": "LAB-2622 supplies the idle package, work and window RPC responses introduced by PR #1533 during the paging check.",
+        "packages/app/e2e/regression/whats-new.spec.ts": "LAB-2622 verifies B4.12 version tracking and Settings restoration with no product changelog configured.",
+        "packages/session-ui/src/pierre/diffs.worker.ts": "LAB-2622 gives the diff worker its own entry URL, separate from the library's circular chunk imports.",
+        "packages/session-ui/src/pierre/worker.ts": "LAB-2622 starts the diff worker through the local entry so the library registers one message handler."
       }
     },
     {

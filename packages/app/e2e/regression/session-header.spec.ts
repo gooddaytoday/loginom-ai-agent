@@ -5,7 +5,7 @@ import { REMOTE_SERVER, seed, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
-import { expectSessionTitle } from "../utils/waits"
+import { expectAppVisible, expectSessionTitle } from "../utils/waits"
 import { mockRemoteServer, mockWorkspace, openSession } from "../utils/workspace"
 
 const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
@@ -621,10 +621,14 @@ test.describe("rename", () => {
 
       if (request.method() === "PATCH" && match) renames.push({ sessionID: match[1]!, body: request.postDataJSON() })
     })
-    await mockStressTimeline(page)
-    await page.goto("/")
-    await page.locator('[data-component="home-session-row"]').filter({ hasText: fixture.expected.targetTitle }).click()
-    await expect(heading(page, fixture.expected.targetTitle)).toBeVisible()
+    await openSession(page, {
+      name: fixture.project.name,
+      directory: fixture.directory,
+      project: fixture.project,
+      sessions: fixture.sessions,
+      sessionID: fixture.targetID,
+      seed: { tabs: [] },
+    })
   })
 
   for (const commit of ["Enter", "blur", "click outside"]) {
@@ -633,17 +637,23 @@ test.describe("rename", () => {
       const input = page.locator('input[data-slot="session-title-child"]')
       await expect(input).toBeFocused()
       await input.fill("Renamed session")
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === `/api/session/${fixture.targetID}`,
+      )
 
       if (commit === "Enter") await input.press("Enter")
 
       if (commit === "blur") await input.press("Tab")
 
       if (commit === "click outside") await page.locator('[data-component="composer-editor"]').click()
+      expect((await saved).ok()).toBe(true)
       await expect(heading(page, "Renamed session")).toBeVisible()
       await expect(tabs(page).filter({ hasText: "Renamed session" })).toBeVisible()
-      await expect.poll(() => renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Renamed session" } }])
+      expect(renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Renamed session" } }])
       await page.reload()
-      await expect(heading(page, "Renamed session")).toBeVisible()
+      await expectAppVisible(heading(page, "Renamed session"))
     })
   }
 
@@ -658,7 +668,7 @@ test.describe("rename", () => {
       await input.press(edit.key)
       await expect(heading(page, fixture.expected.targetTitle)).toBeVisible()
       await page.reload()
-      await expect(heading(page, fixture.expected.targetTitle)).toBeVisible()
+      await expectAppVisible(heading(page, fixture.expected.targetTitle))
       expect(renames).toEqual([])
     })
   }
@@ -695,7 +705,7 @@ test.describe("rename", () => {
     await expect(heading(page, "Renamed from tab")).toBeVisible()
     await expect.poll(() => renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Renamed from tab" } }])
     await page.reload()
-    await expect(heading(page, "Renamed from tab")).toBeVisible()
+    await expectAppVisible(heading(page, "Renamed from tab"))
     const renamed = tabs(page).filter({ hasText: "Renamed from tab" })
     await renamed.click({ button: "right" })
     await page.getByRole("menuitem", { name: "Close tab", exact: true }).click()
@@ -722,7 +732,7 @@ test.describe("rename", () => {
     await expect(heading(page, "Inactive tab renamed")).toBeVisible()
     expect(renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Inactive tab renamed" } }])
     await page.reload()
-    await expect(heading(page, "Inactive tab renamed")).toBeVisible()
+    await expectAppVisible(heading(page, "Inactive tab renamed"))
   })
 })
 
