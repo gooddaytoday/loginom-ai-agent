@@ -34,11 +34,13 @@ import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
+import { registerPackageSchema } from "./package-schema"
 import {
   classify,
   conversationGrantable,
@@ -629,6 +631,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     await ctx.rpc.register(appVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ctx.location),
     })
+    await registerPackageSchema(ctx, files, ownsSession)
     await ctx.rpc.register(runner, {
       start: async (value) => {
         // The RPC host validates the call against the JSON Schema above before the handler runs.
@@ -693,10 +696,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     await ctx.rpc.register(packageVariablesRpc, {
       variables: packageVariablesHandler({
         directory: ctx.location.directory,
-        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
-          (session) => session.location.directory,
-          () => undefined,
-        ),
+        sessionDirectory: async (sessionID) =>
+          (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
     })
@@ -774,11 +775,24 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
 
+    const windows = await ctx.rpc.register(windowsRpc, {
+      async list() {
+        const rows = await ServiceHost.windows.list()
+        const visible = await Promise.all(rows.map(async (row) =>
+          (await ownsSession(row.sessionID).catch(() => false)) ? row : undefined,
+        ))
+        return visible.filter((row) => row !== undefined)
+      },
+    })
+    const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
+      void windows.events.emit("changed", {}).catch(() => undefined)
+    })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
       void settingsRpc.events.emit(outcome, event).catch(() => undefined)
     })
     return async () => {
       unsubscribeApplication()
+      unsubscribeWindows()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

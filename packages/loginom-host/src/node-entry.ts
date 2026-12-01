@@ -8,6 +8,7 @@ import { chatId, loginomHostPort, type HostPort } from "./host-port"
 import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
+import { PackageSchemaSession } from "./package-schema"
 import { ReadFolder } from "./package-folder"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
@@ -134,7 +135,11 @@ async function dispatch(message: unknown) {
         closeSavedPackageOnShutdown:
           "closeSavedPackageOnShutdown" in input && input.closeSavedPackageOnShutdown === true,
         browserRecovery: "browserRecovery" in input && input.browserRecovery === true,
-        codec: cliCredentials(process.platform, { root: input.root, resources: input.resources }),
+        codec: cliCredentials(process.platform, {
+          root: input.root,
+          resources: input.resources,
+          desktop: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
+        }),
         environment: process.env,
         prepareConnectionSwitch:
           typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
@@ -145,6 +150,7 @@ async function dispatch(message: unknown) {
       state.starting = createLoginomHost(options).then(async (host) => {
         state.host = host
         state.port = loginomHostPort(port, host)
+        events.once("close", host.onWindowsChanged(() => reply({ event: "windows.changed" })))
         await host.settled()
       })
       await state.starting
@@ -169,6 +175,11 @@ async function dispatch(message: unknown) {
     if (message.method === "dashboard.read") {
       const result = await state.host.readDashboard(Schema.decodeUnknownSync(DashboardRead)(input))
       reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "package.schema") {
+      const { sessionID } = Schema.decodeUnknownSync(PackageSchemaSession)(input)
+      reply({ id: message.id, result: await state.host.packageSchema(sessionID) })
       return
     }
     if (message.method === "package.state") {
@@ -199,7 +210,8 @@ async function dispatch(message: unknown) {
       return
     }
     if (!message.method.startsWith("connection.")) {
-      events.emit("message", { data: message })
+      if (message.method === "windows.list") reply({ id: message.id, result: await state.host.listWindows() })
+      else events.emit("message", { data: message })
       return
     }
     if (message.method === "connection.settings.check") {

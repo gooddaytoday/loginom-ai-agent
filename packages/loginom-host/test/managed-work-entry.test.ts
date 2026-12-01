@@ -17,6 +17,7 @@ import { transport } from "../src/transport"
 import { HostTaskScope } from "../src/task-scope"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
+import { WindowSnapshot } from "../src/windows"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 import { dockTools } from "../../loginom-agent/src/dock"
 
@@ -25,11 +26,17 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "managed-work-entry-"))
   const work = join(directory, "work.json")
+  const snapshot = { document: "fixture-doc", workflow: "fixture-workflow", nodes: [], links: [] }
+  const snapshotHold = join(directory, "hold-snapshot")
   const snapshotRelease = join(directory, "release-snapshot")
   const src = join(directory, "runtime/src")
   const files = {
     "runtime/src/managed-entry.mjs": await readFile(
       new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/window-observer.mjs": await readFile(
+      new URL("../../loginom-runtime/src/window-observer.mjs", import.meta.url),
       "utf8",
     ),
     "runtime/src/start-input.mjs": await readFile(
@@ -72,6 +79,11 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       export const loginomAddress = value => value;
       export const loginBrowser = async ({ onContextCreated, onWindowPage }) => {
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
+        const page = Object.assign(new EventEmitter(), {
+          isClosed: () => false, context: () => context,
+          evaluate: async (_fn, { packagePath }) => ({ packages: [{ path: packagePath, readOnly: true }] }),
+          waitForFunction: async () => ({ async dispose() {} }),
+        });
         onContextCreated?.(context);
         let bounds = { left: 0, top: 0, width: 1600, height: 900, windowState: 'maximized' };
         let startupRead = true;
@@ -112,10 +124,6 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           async detach() {},
         };
         context.newCDPSession = async () => cdp;
-        const page = Object.assign(new EventEmitter(), {
-          isClosed: () => false, context: () => context, evaluate: async (_fn, { packagePath }) => ({ packages: [{ path: packagePath, readOnly: true }] }),
-          waitForFunction: async () => ({ async dispose() {} }),
-        });
         await onWindowPage?.(page);
         context.emit('response', { url: () => 'http://example.test/app/', fromServiceWorker: () => false });
         return { context, page };
@@ -168,15 +176,22 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
-      export async function createBridge(_config, _session, {presentNodeReply, protectOperation}) {
+      export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
        protect = protectOperation;
        return {
         server: { connect: async () => {} }, close: async () => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
+        hasReadCleanupPending: () => work().readCleanupPending === true,
         graphSnapshot: async () => work().graph ?? null,
+        schemaSnapshot: async signal => {
+          if (work().holdSchema) await new Promise((resolve, reject) =>
+            signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
+          return work().schema;
+        },
         async packageState(_context, busy) {
+          if (!existsSync(${JSON.stringify(snapshotHold)})) return { open: true, path: '/user/Sales.lgp' };
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
           return { staleForSeconds: busy ? 2 : null };
         },
@@ -199,6 +214,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         },
         prepareLocalPackage: async (args, pair, { signal }) => {
           signal.throwIfAborted();
+          session.metadata.workspacePreparation = { state: {
+            status: 'READY', document_id: 'new-document', workflow_ref: { workflow_id: 'new-workflow' }
+          } };
           return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }] };
         },
       } }`,
@@ -261,7 +279,12 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-  const startRuntime = (chat: string, window: { headless?: boolean; desktopWindow?: boolean }) => supervise({
+  const packageObserved = Promise.withResolvers<WindowSnapshot>()
+  const startRuntime = (
+    chat: string,
+    window: { headless?: boolean; desktopWindow?: boolean },
+    onWindow?: (value: unknown) => void,
+  ) => supervise({
     node,
     entry: join(src, "managed-entry.mjs"),
     resources: directory,
@@ -271,7 +294,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     connection: { url: "http://example.test", username: "test", apiKey: "fixture", password: "private-password" },
     ...window,
     environment: {},
-  })
+  }, undefined, onWindow)
   const windowBounds = { x: 1200, y: 0, width: 800, height: 900 }
   for (const window of [{ desktopWindow: true, headless: true }, { headless: false }]) {
     const runtime = await startRuntime("no-window", window)
@@ -286,11 +309,17 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       await runtime.close()
     }
   }
-  const runtime = await startRuntime("chat", { desktopWindow: true })
+  // Only the main runtime observes its window: the no-window runtimes above must not answer for it.
+  const runtime = await startRuntime("chat", { desktopWindow: true }, (value) => {
+    if (Schema.is(WindowSnapshot)(value) && value.package) packageObserved.resolve(value)
+  })
   try {
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
     )
+    expect(await packageObserved.promise).toEqual({
+      openedAt: expect.any(Number), state: "open", package: { name: "Sales.lgp", path: "/user/Sales.lgp" },
+    })
     const packagePath = "/user/window.lgp"
     expect(await runtime.request("packageAccess", { packagePath })).toEqual({
       packages: [{ path: packagePath, readOnly: true }],
@@ -309,17 +338,26 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     for (const state of [
       { activeWork: true, unsettledWork: true },
       { activeWork: false, unsettledWork: true },
+      { activeWork: false, unsettledWork: false, readCleanupPending: true },
       { activeWork: false, unsettledWork: false },
     ]) {
       await Bun.write(work, JSON.stringify(state))
       expect(await runtime.request("work")).toEqual({ ...state, dispatching: false, busy: null })
     }
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
+    expect(await runtime.request("packageSchema")).toEqual(snapshot)
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
     expect(await runtime.request("call", {
       name: "dock_prepare", arguments: args, packageArtifact, writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
     })).toEqual({
-      result: { content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }] },
+      result: {
+        content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }],
+        _meta: { loginomFields: { package_schema: {
+          source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
+        } } },
+      },
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",
@@ -405,13 +443,22 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       recoveryPending: true,
       activeWork: false,
     })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, readCleanupPending: true }))
+    expect(await runtime.request("call", { name: "fixture", arguments: {} })).toEqual({
+      result: { content: [] },
+      recoveryPending: false,
+      activeWork: false,
+      readCleanupPending: true,
+    })
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
+    await Bun.write(snapshotHold, "")
     const pendingSnapshot = runtime.request("packageState")
     const call = runtime
       .request("call", { name: "fixture", arguments: { hold: true } })
       .catch((error: unknown) => error)
     const platform = process.platform === "win32" ? "manual" : "focused"
     try {
+      expect(await runtime.request("packageSchema")).toBeNull()
       expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true, busy: lastBusy })
       expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2 })
       expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
@@ -426,6 +473,23 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await pendingSnapshot).toEqual({ staleForSeconds: null })
     expect(await call).toMatchObject({ message: "LOGINOM_RUNTIME_FAILED" })
     expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: false, busy: lastBusy })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, holdSchema: true }))
+    const reading = runtime.request("packageSchema")
+    expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
+    expect(await reading).toBeNull()
+    const readingBeforePrepare = runtime.request("packageSchema")
+    expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    const stepArgs = { operation_id: "schema-preemption" }
+    const write = await runtime.request("write-outcome.prepare", { name: "dock_node_apply", arguments: stepArgs })
+    expect(write).toMatchObject({
+      effect: "node", operation: "dock_node_apply",
+      receipt: { operationID: stepArgs.operation_id, fresh: true },
+    })
+    expect(await readingBeforePrepare).toBeNull()
+    expect(await runtime.request("call", { name: "dock_node_apply", arguments: stepArgs })).toMatchObject({
+      result: { content: [] },
+    })
     const stalled = runtime.request("placeWindow", windowBounds, 2500)
     const tool = runtime.request("call", { name: "fixture", arguments: {} }, 2500)
     expect(await Promise.all([stalled, tool])).toEqual([
@@ -450,6 +514,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   // All error-producing admission, managed entry, supervision, HostPort,
   // transport and adapter code is production code. Only browser/Help are fixtures.
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
+  await rm(snapshotHold, { force: true })
   await stageKnowledgeFixture(directory)
   await mkdir(join(directory, "bin"))
   await symlink(node, join(directory, "bin/node"))
@@ -466,7 +531,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     password: "secret-password",
   })
   await store.activate(1)
-  const host = await createLoginomHost({ root, resources: directory, codec, environment: {} })
+  // The window IPC below is Desktop's: only a runtime started for a desktop window controls it (#1566).
+  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, desktopWindow: true })
   const channel = new MessageChannel()
   const port = loginomHostPort(
     {
@@ -504,6 +570,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   try {
     await waitForKnowledge(host)
     const sessionID = Session.ID.make("ses_file_errors")
+    expect(await host.packageSchema(sessionID)).toBeNull()
     const run = await LoginomHost.acquire(sessionID)
     if (!run) throw Error("Adapter unavailable")
     await run.scope(
@@ -518,6 +585,19 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       lockMarker: "unknown",
     })
     await run.call("dock_prepare", {}, "msg_original")
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true,
+      schema: { ...snapshot, name: "Fixture", navigation_path: [] } }))
+    expect(await host.packageSchema("other-conversation")).toBeNull()
+    expect(await host.packageSchema(sessionID)).toMatchObject({
+      source: "window", generation: 1, workflow: { document_id: snapshot.document, workflow_id: snapshot.workflow },
+    })
+    expect(await host.showWindow(sessionID)).toBe(process.platform === "win32" ? "manual" : "focused")
+    expect(await host.listWindows()).toEqual([
+      {
+        sessionID, generation: 1, openedAt: expect.any(Number), state: "open",
+        package: { name: "Sales.lgp", path: "/user/Sales.lgp" },
+      },
+    ])
     await run.tools()
     const manualSessionID = Session.ID.make("ses_manual_edits")
     const messageID = SessionMessage.ID.make("msg_original")
@@ -536,6 +616,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         },
         model: { list: async () => { throw Error("No model access in fixture") } },
         session: { context: async () => [], get: async () => { throw Error("Unexpected session lookup") } },
+        storage: { set: async () => undefined },
       },
       files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
       profiles: directory,
