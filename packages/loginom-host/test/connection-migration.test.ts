@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -844,6 +845,45 @@ for (const sealedPending of [false, true]) {
   })
 }
 
+test.skipIf(process.platform !== "linux")("Desktop: a lost key erases plaintext records and abandoned writes at startup", async () => {
+  const f = await desktopSecretFixture()
+  try {
+    await f.store.stage(original)
+    await f.store.activate(original.generation)
+    await f.removeKey()
+    const pending = { ...original, generation: 2, revision: 2 }
+    const legacy = connectionStore(f.directory, credentials("linux"))
+    await legacy.savePending(pending)
+    await legacy.deferPending(pending)
+    await connectionStore(f.directory, cliCredentials("linux")).stage(pending)
+    const files = ["pending.json", "generations/2.json"].map((file) => join(f.directory, file))
+    const abandoned = []
+    for (const file of files) {
+      const contents = await readFile(file, "utf8")
+      expect(contents).toContain(pending.password)
+      const temporary = `${file}.${randomUUID()}.tmp`
+      await writeFile(temporary, contents, { mode: 0o600 })
+      abandoned.push(Bun.file(temporary))
+    }
+
+    const service = await f.start()
+    expect(await service.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING" })
+    const plaintext = []
+    for (const path of files) {
+      const file = Bun.file(path)
+      if (!(await file.exists())) continue
+      const contents = await file.text()
+      if (contents.includes(pending.apiKey) || contents.includes(pending.password)) plaintext.push(path)
+    }
+    expect(plaintext).toEqual([])
+    expect(await Promise.all(abandoned.map((file) => file.exists()))).toEqual([false, false])
+    expect(await f.store.latestGeneration()).toBe(pending.generation)
+    expect(await readdir(f.vault)).toEqual([])
+  } finally {
+    await f.close()
+  }
+})
+
 test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key permits a new encrypted save even after a failed activation", async () => {
   const f = await desktopSecretFixture()
   const replacement = "replacement-password"
@@ -878,7 +918,7 @@ test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key pe
     const unlocked = await first.api.check(input, true)
     await first.api.save({ revision: candidate.revision, validationId: unlocked.validationId }, true)
     await first.settled()
-    expect(await first.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_RUNTIME_START_FAILED" })
+    expect(await first.api.status()).toMatchObject({ ...missing, revision: 2, pendingNotice: expect.any(String) })
     await first.close()
 
     f.runtime.prepare = prepare
