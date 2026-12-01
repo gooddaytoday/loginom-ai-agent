@@ -44,7 +44,9 @@ describe("product defaults of the server", () => {
   test("diagnostics and the report use the model selected for the supplied session", async () => {
     const root = await temporary("cli-network-session-diagnostics-")
     const project = path.join(root, "project")
+    const otherProject = path.join(root, "other-project")
     await fs.mkdir(project)
+    await fs.mkdir(otherProject)
     const service = scriptedModel([{ text: "Fixture answer" }])
     const provider = stub(service.url).stub
     await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), JSON.stringify({
@@ -67,13 +69,17 @@ describe("product defaults of the server", () => {
         const selected = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, check: true } })
         const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: { sessionID } })
         const profile = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
-        return { selected: selected.output, report: JSON.parse(report.output), profile: profile.output }
+        await active(call, otherProject)
+        const otherQuery = `location[directory]=${encodeURIComponent(otherProject)}`
+        const unrelated = await call("POST", `/api/rpc/loginom.diagnostics/report?${otherQuery}`, { input: { sessionID } })
+        return { selected: selected.output, report: JSON.parse(report.output), profile: profile.output, unrelated: JSON.parse(unrelated.output) }
       })
       expect(requests).toEqual([])
       expect(service.requests).toEqual(expect.arrayContaining([expect.objectContaining({ model: "review-selected" })]))
       expect(value.selected).toMatchObject({ model: { id: "test/review-selected", available: true } })
       expect(value.report).toMatchObject({ model: "test/review-selected" })
       expect(value.profile).toMatchObject({ model: { id: "test/review-default", available: true } })
+      expect(value.unrelated).toMatchObject({ model: null })
     } finally {
       await service.server.stop(true)
     }

@@ -15,7 +15,7 @@ import { bundled } from "./skills"
 export async function diagnostics(
   models: Pick<Context["model"], "list" | "transform">,
   connection = connectionSettings(),
-  sessions?: Pick<Context["session"], "get">,
+  context?: Pick<Context, "session" | "location">,
 ) {
   let configuration: { selected?: ReturnType<ModelEditor["default"]["get"]>; keys: string[] } = { keys: [] }
   await models.transform((editor) => {
@@ -31,10 +31,15 @@ export async function diagnostics(
   async function modelStatus(sessionID: Session.ID | undefined, signal: AbortSignal) {
     const [response, session] = await Promise.all([
       models.list(undefined, { signal }).catch(() => undefined),
-      sessionID ? sessions?.get({ sessionID }, { signal }).catch(() => undefined) : undefined,
+      sessionID ? context?.session.get({ sessionID }, { signal }).catch(() => undefined) : undefined,
     ])
     const { selected: defaultModel, keys } = configuration
-    if (sessionID && !session) return { model: null, keys }
+    if (
+      sessionID &&
+      (!session || !context ||
+        session.location.directory !== context.location.directory ||
+        session.location.workspaceID !== context.location.workspaceID)
+    ) return { model: null, keys }
     const selected = session?.model
       ? { providerID: session.model.providerID, modelID: session.model.id }
       : defaultModel

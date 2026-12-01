@@ -655,7 +655,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     })
     const connection = connectionSettings()
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connection)
-    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, ctx.session))
+    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, ctx))
     await ctx.rpc.register(InstructionsDefinition, {
       read: readInstructions,
       save: async ({ text }) => {
