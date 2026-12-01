@@ -286,8 +286,9 @@ SDK icon fields take an `IconName` from `@opencode/plugin/gui`: the names of the
 | [`MenubarItem`](../plugin/src/gui/main.ts)           | main    | An item of the native app menu                                                                                                                                                                                                       |
 
 `BuiltinSlot` has separate draft-screen slots: `session.new.heading`, `session.new.composer.placeholder`,
-`session.new.composer.project`, `session.new.composer.add.menu` and `session.new.below`. Render Add-menu rows with
-`ctx.ui.MenuItem`. In `session.new.below`, `insertPrompt(text, origin)` replaces the draft text without submitting it;
+`session.new.composer.project` and `session.new.below`. Register Add-menu rows in `ComposerAddItem`;
+check `input.isNewSession` in `when` for draft-only rows. In `session.new.below`,
+`insertPrompt(text, origin)` replaces the draft text without submitting it;
 `onStarted` reports the captured origin once the draft becomes a session. Use a plugin-prefixed origin and dispose
 the listener with the contribution.
 
@@ -359,7 +360,8 @@ to the displayed repository or worktree instead of adding a second menu item.
 | `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
 | `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
 | `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
-| `ComposerAddItem`                                       | A menu item under the composer `+`, optionally with content above the current draft           |
+| `ComposerAddItem`                                       | A menu item under the composer `+`                                                             |
+| `ComposerFileType`                                      | A file type the composer attaches by path                                                      |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
 | `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
@@ -377,7 +379,10 @@ For example, open a contributed page from the composer menu:
 ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
 ```
 
-Use `ComposerAddItem` to extend the `+` menu. The opaque `draft` identity passed to `run` and `renderSelection` survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI provides one `PackagePicker` contract for opening the package dialog.
+Only built-in plugins can register `ComposerAddItem`, `ComposerFileType`, or fill `composer.above`.
+Use the shared menu for adding items and the slot above the editor for package cards. The opaque `draft` identity
+passed to both survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI
+provides one `PackagePicker` contract for opening the package dialog and listing package actions.
 
 ## Ipc: main ↔ window
 
