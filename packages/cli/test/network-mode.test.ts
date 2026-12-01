@@ -3,7 +3,12 @@ import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import { withRegistrationLock } from "@opencode/client/effect/service"
+import { Effect } from "effect"
+import { OpenCode } from "@opencode/client/promise"
 import { NetworkMode } from "../src/network-mode"
+import { ServiceConfig } from "../src/services/service-config"
 import { isolatedEnv } from "./fixture/environment"
 import { scriptedModel } from "./fixture/product-run"
 
@@ -39,6 +44,431 @@ describe("network mode in the global config", () => {
     expect(await NetworkMode.read(config)).toBe("device")
   })
 })
+
+test("settings RPC strips proxy credentials and keeps the active port until restart", async () => {
+  const root = await temporary("cli-network-settings-")
+  const [occupied, starting, next] = await Promise.all([listen(), listen(), listen()])
+  const current = boundPort(starting)
+  const saved = boundPort(next)
+  await close(starting)
+  await close(next)
+  await Bun.write(path.join(root, "config", "service-local.json"), JSON.stringify({ port: current }))
+  const env = {
+    LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+    HTTPS_PROXY: "http://sample-user:sample-pass@127.0.0.1:1",
+    https_proxy: "http://sample-user:sample-pass@127.0.0.1:1",
+    HTTP_PROXY: undefined,
+    http_proxy: undefined,
+    ALL_PROXY: undefined,
+    all_proxy: undefined,
+  }
+  const location = { location: { directory: root } }
+  const maximum = ServiceConfig.maximumPort()
+  try {
+    const result = await serve(
+      root,
+      async (call, client) => {
+        await active(call, root)
+        const settings = client.rpc(Definition)
+        expect(await settings.status({}, location)).toEqual({
+          proxy: { source: "environment", hosts: ["127.0.0.1:1"] },
+          port: { current, saved: current, editable: true, maximum },
+        })
+        if (process.platform === "win32") expect(await settings.savePort({ port: 0x8000 }, location)).toBe("invalid")
+        expect(await settings.savePort({ port: boundPort(occupied) }, location)).toBe("occupied")
+        expect((await settings.status({}, location)).port?.saved).toBe(current)
+        expect(await settings.savePort({ port: saved }, location)).toBe("saved")
+        expect((await settings.status({}, location)).port).toEqual({ current, saved, editable: true, maximum })
+      },
+      env,
+      ["--service"],
+    )
+    expect(result.requests).toEqual([])
+    await serve(
+      root,
+      async (call, client) => {
+        await active(call, root)
+        expect((await client.rpc(Definition).status({}, location)).port).toEqual({
+          current: saved,
+          saved,
+          editable: true,
+          maximum,
+        })
+      },
+      env,
+      ["--service"],
+    )
+  } finally {
+    await close(occupied)
+  }
+}, 60_000)
+
+test("starting the same managed service after saving a different port keeps the registered owner", async () => {
+  const root = await temporary("cli-network-single-owner-")
+  const [activePort, nextPort] = await Promise.all([listen(), listen()])
+  const current = boundPort(activePort)
+  const saved = boundPort(nextPort)
+  await Promise.all([close(activePort), close(nextPort)])
+
+  const name = "network-single-owner"
+  const file = ServiceConfig.filename("local", { name, port: undefined })
+  const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+  const env = {
+    LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+    LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+    LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+    LOGINOM_AI_AGENT_PASSWORD: password,
+    NO_PROXY: "*",
+    no_proxy: "*",
+  }
+  await Bun.write(path.join(root, "config", file), JSON.stringify({ port: current, password }))
+
+  await serve(root, async (call, client) => {
+    await active(call, root)
+    const owner = await waitForServiceInfo(current, 5_000)
+    expect(owner).toEqual({ status: 200, pid: expect.any(Number) })
+    expect(await client.rpc(Definition).savePort({ port: saved }, { location: { directory: root } })).toBe("saved")
+
+    const second = Bun.spawn([process.execPath, path.join(cli, "src/index.ts"), "serve", "--service"], {
+      cwd: cli,
+      env: isolatedEnv(root, env),
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    try {
+      expect(await waitForServiceInfo(saved, 4_000)).toBeUndefined()
+      expect(await Promise.race([second.exited, Bun.sleep(5_000).then(() => undefined)])).toBe(0)
+      expect(await Bun.file(registration).json()).toMatchObject({ pid: owner?.pid, url: `http://127.0.0.1:${current}` })
+      expect(await waitForServiceInfo(current, 1_000)).toEqual(owner)
+    } finally {
+      second.kill("SIGTERM")
+      await second.exited
+    }
+  }, env, ["--service"])
+}, 30_000)
+
+const recycledRegistrations = [
+  ["legacy", "same"],
+  ["legacy", "different"],
+  ["stamped", "different"],
+] as const
+
+test.each(recycledRegistrations)("a recycled PID does not keep a %s service registration on the %s port", async (format, destination) => {
+  const root = await temporary("cli-network-recycled-owner-")
+  const [activePort, nextPort] = await Promise.all([listen(), listen()])
+  const current = boundPort(activePort)
+  const saved = destination === "same" ? current : boundPort(nextPort)
+  await Promise.all([close(activePort), close(nextPort)])
+
+  const name = "network-recycled-owner"
+  const file = ServiceConfig.filename("local", { name, port: current })
+  const config = path.join(root, "config", file)
+  const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+  const env = {
+    LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+    LOGINOM_AI_AGENT_SERVICE_PORT: String(current),
+    LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+    LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+    NO_PROXY: "*",
+    no_proxy: "*",
+  }
+  await Bun.write(config, JSON.stringify({ port: current, password }))
+  const original = (await serve(root, async () => Bun.file(registration).json(), env, ["--service"])).value
+  expect(original.processStart).toEqual(expect.any(String))
+  const unrelated = Bun.spawn([process.execPath, "-e", "await Bun.sleep(30000)"], { env: isolatedEnv(root, env) })
+
+  let oldRequests = 0
+  const oldListener = format === "stamped"
+    ? Bun.serve({
+        hostname: "127.0.0.1",
+        port: current,
+        fetch() {
+          oldRequests += 1
+          return new Response(null, { status: 401 })
+        },
+      })
+    : undefined
+
+  try {
+    await Bun.write(config, JSON.stringify({ port: saved, password }))
+    await Bun.write(registration, JSON.stringify({
+      ...original,
+      pid: unrelated.pid,
+      ...(format === "legacy" ? { processStart: undefined } : {}),
+    }))
+    await serve(root, async (_call, _client, pid) => {
+      expect(await waitForServiceInfo(saved, 5_000)).toEqual({ status: 200, pid })
+      expect(await Bun.file(registration).json()).toMatchObject({ pid, url: `http://127.0.0.1:${saved}` })
+      expect(unrelated.exitCode).toBeNull()
+      expect(oldRequests).toBe(0)
+    }, env, ["--service"])
+  } finally {
+    await oldListener?.stop(true)
+    unrelated.kill("SIGTERM")
+    await unrelated.exited
+  }
+}, 30_000)
+
+for (const platform of ["linux", "win32"] as const) {
+  test.skipIf(process.platform !== "linux")(
+    `a live unresponsive owner prevents service replacement on ${platform}`,
+    async () => {
+      const root = await temporary("cli-network-unresponsive-owner-")
+      const maximum = ServiceConfig.maximumPort(platform)
+      const [activePort, nextPort] = await Promise.all([listen(maximum), listen(maximum)])
+      const current = boundPort(activePort)
+      const saved = boundPort(nextPort)
+      await Promise.all([close(activePort), close(nextPort)])
+
+      const name = "network-unresponsive-owner"
+      const file = ServiceConfig.filename("local", { name, port: current })
+      const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+      const env = {
+        LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+        LOGINOM_AI_AGENT_SERVICE_PORT: String(current),
+        LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+        LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+        LOGINOM_AI_AGENT_PASSWORD: password,
+        NO_PROXY: "*",
+        no_proxy: "*",
+      }
+      const managed = ["--service"]
+      const windows = platform === "win32" ? {} : undefined
+      await Bun.write(path.join(root, "config", file), JSON.stringify({ port: current, password }))
+
+      let originalPid = 0
+
+      await serve(root, async (call, client, pid) => {
+        originalPid = pid
+        await active(call, root)
+        expect(await waitForServiceInfo(current, 5_000)).toEqual({ status: 200, pid })
+        expect(await client.rpc(Definition).savePort({ port: saved }, { location: { directory: root } })).toBe("saved")
+
+        process.kill(pid, "SIGSTOP")
+
+        try {
+          expect(await waitForServiceInfo(current, 750)).toBeUndefined()
+          const command = windows
+            ? [path.join(import.meta.dir, "fixture/network-fallback.ts")]
+            : [path.join(cli, "src/index.ts"), "serve", ...managed]
+          const launch = () => Bun.spawn([process.execPath, ...command], {
+            cwd: cli,
+            env: isolatedEnv(root, env),
+            stdout: "ignore",
+            stderr: "pipe",
+          })
+
+          if (platform === "linux") {
+            let requests = 0
+            using unrelated = Bun.serve({
+              hostname: "127.0.0.1",
+              port: saved,
+              fetch() {
+                requests += 1
+                return new Response(null, { status: 401 })
+              },
+            })
+            expect(unrelated.port).toBe(saved)
+            const againstOccupiedPort = launch()
+            const output = new Response(againstOccupiedPort.stderr).text()
+            try {
+              expect(await Promise.race([againstOccupiedPort.exited, Bun.sleep(8_000).then(() => undefined)])).toBe(1)
+              expect(await output).toContain(`Managed service PID ${pid} still owns its registration`)
+              expect(requests).toBe(0)
+            } finally {
+              againstOccupiedPort.kill("SIGTERM")
+              await againstOccupiedPort.exited
+            }
+          }
+
+          const contender = launch()
+          const stderr = new Response(contender.stderr).text()
+          try {
+            expect(await waitForServiceInfo(saved, 5_000)).toBeUndefined()
+            expect(await Promise.race([contender.exited, Bun.sleep(8_000).then(() => undefined)])).toBe(1)
+            expect(await stderr).toContain(`Managed service PID ${pid} still owns its registration`)
+            expect(await Bun.file(registration).json()).toMatchObject({ pid, url: `http://127.0.0.1:${current}` })
+          } finally {
+            contender.kill("SIGTERM")
+            await contender.exited
+          }
+        } finally {
+          process.kill(pid, "SIGCONT")
+        }
+
+        expect(await waitForServiceInfo(current, 5_000)).toEqual({ status: 200, pid })
+        // Leave the registration behind to exercise recovery from a dead owner as well.
+        process.kill(pid, "SIGKILL")
+      }, env, managed, windows)
+
+      expect(await Bun.file(registration).json()).toMatchObject({ pid: originalPid })
+      await serve(root, async (_call, _client, pid) => {
+        expect(pid).not.toBe(originalPid)
+        expect(await waitForServiceInfo(saved, 5_000)).toEqual({ status: 200, pid })
+        expect(await Bun.file(registration).json()).toMatchObject({ pid, url: `http://127.0.0.1:${saved}` })
+      }, env, managed, windows)
+    },
+    45_000,
+  )
+}
+
+test("Windows accepts configured ports only below 0x8000", () => {
+  expect(ServiceConfig.maximumPort("win32")).toBe(0x7fff)
+  expect(ServiceConfig.maximumPort("linux")).toBe(65_535)
+})
+
+test.each(["EADDRINUSE", "EACCES"] as const)("a saved Windows port with %s falls back to the Desktop default", async (code) => {
+  const root = await temporary("cli-network-fallback-")
+  const maximum = ServiceConfig.maximumPort("win32")
+  const [candidate, fallbackListener] = await Promise.all([listen(maximum), listen(maximum)])
+  const saved = boundPort(candidate)
+  const fallback = boundPort(fallbackListener)
+  await close(fallbackListener)
+  if (code === "EACCES") await close(candidate)
+  const name = "network-test"
+  await Bun.write(path.join(root, "config", `service-${name}.json`), JSON.stringify({ port: saved }))
+  try {
+    const result = await serve(
+      root,
+      async (call, client) => {
+        await active(call, root)
+        const settings = client.rpc(Definition)
+        const location = { location: { directory: root } }
+        expect((await settings.status({}, location)).port).toEqual({
+          current: fallback,
+          saved,
+          fallback: saved,
+          editable: true,
+          maximum,
+        })
+        expect(await settings.savePort({ port: 0x8000 }, location)).toBe("invalid")
+      },
+      {
+        LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+        LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+        LOGINOM_AI_AGENT_SERVICE_PORT: String(fallback),
+      },
+      ["--service"],
+      { accessDeniedPort: code === "EACCES" ? saved : undefined },
+    )
+    expect(result.requests).toEqual([])
+  } finally {
+    if (candidate.listening) await close(candidate)
+  }
+}, 60_000)
+
+test.each(["EADDRINUSE", "EACCES"] as const)(
+  "Windows fallback keeps one service when the saved port becomes available after %s",
+  async (code) => {
+    const root = await temporary("cli-network-fallback-race-")
+    const maximum = ServiceConfig.maximumPort("win32")
+    const [candidate, fallbackListener] = await Promise.all([listen(maximum), listen(maximum)])
+    const saved = boundPort(candidate)
+    const fallback = boundPort(fallbackListener)
+    await close(fallbackListener)
+    if (code === "EACCES") await close(candidate)
+
+    const name = "network-race"
+    const file = ServiceConfig.filename("local", { name, port: fallback })
+    const registration = path.join(root, "state", "loginom-ai-agent-dev", file)
+    const env = isolatedEnv(root, {
+      LOGINOM_AI_AGENT_PASSWORD: password,
+      LOGINOM_AI_AGENT_SERVICE_IDENTITY: name,
+      LOGINOM_AI_AGENT_SERVICE_PORT: String(fallback),
+      LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "true",
+      NO_PROXY: "*",
+      no_proxy: "*",
+    })
+    await Bun.write(path.join(root, "config", file), JSON.stringify({ port: saved, password }))
+
+    // Pause publication while the fallback HTTP listener is already answering.
+    const held = Promise.withResolvers<void>()
+    const publish = Promise.withResolvers<void>()
+    const holding = Effect.runPromise(
+      withRegistrationLock(
+        registration,
+        Effect.promise(async () => {
+          held.resolve()
+          await publish.promise
+        }),
+      ),
+    )
+    await Promise.race([held.promise, holding])
+
+    const start = (denied?: number) =>
+      Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/network-fallback.ts"), String(denied ?? "")], {
+        cwd: cli,
+        env,
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+    const first = start(code === "EACCES" ? saved : undefined)
+    let second: ReturnType<typeof start> | undefined
+    try {
+      expect(await waitForServiceInfo(fallback, 30_000)).toEqual({ status: 503, pid: first.pid })
+      expect(await Bun.file(registration).exists()).toBe(false)
+      if (candidate.listening) await close(candidate)
+      second = start()
+      expect(await waitForServiceInfo(saved, 4_000)).toBeUndefined()
+
+      publish.resolve()
+      await holding
+      expect(await Promise.race([second.exited, Bun.sleep(15_000).then(() => undefined)])).toBe(0)
+      expect(await Bun.file(registration).json()).toMatchObject({
+        pid: first.pid,
+        url: `http://127.0.0.1:${fallback}`,
+      })
+      expect(await waitForServiceInfo(saved, 500)).toBeUndefined()
+    } finally {
+      publish.resolve()
+      await holding
+      second?.kill("SIGTERM")
+      first.kill("SIGTERM")
+      await Promise.all([first.exited, second?.exited])
+      if (candidate.listening) await close(candidate)
+    }
+  },
+  60_000,
+)
+
+async function waitForServiceInfo(port: number, timeout: number) {
+  const deadline = Date.now() + timeout
+
+  while (Date.now() < deadline) {
+    const response = await fetch(`http://127.0.0.1:${port}/api/info`, {
+      headers: { authorization: `Basic ${btoa(`loginom-ai-agent:${password}`)}` },
+      signal: AbortSignal.timeout(500),
+    }).catch(() => undefined)
+    if (response) {
+      const info = await response.json()
+      return { status: response.status, pid: info.pid }
+    }
+    await Bun.sleep(50)
+  }
+}
+
+async function listen(maximum = ServiceConfig.maximumPort()) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const server = net.createServer()
+    const port = maximum < 65_535 ? 20_000 + Math.floor(Math.random() * 12_000) : 0
+    const success = await new Promise<boolean>((resolve) => {
+      server.once("error", () => resolve(false))
+      server.listen(port, "127.0.0.1", () => resolve(true))
+    })
+    if (success) return server
+  }
+  throw new Error("No test port available")
+}
+
+function boundPort(server: net.Server) {
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("No test port bound")
+  return address.port
+}
+
+function close(server: net.Server) {
+  return new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+}
 
 describe("product defaults of the server", () => {
   test("all working directories use the server's startup terminal policy until restart", async () => {
@@ -295,9 +725,10 @@ type Call = ReturnType<typeof api>
 // `serve --port 0` (or `args`) in an isolated home with a recording proxy stub; `run` drives it, then the server stops.
 async function serve<A>(
   root: string,
-  run: (call: Call) => Promise<A>,
+  run: (call: Call, client: ReturnType<typeof OpenCode.make>, pid: number) => Promise<A>,
   overrides: Record<string, string | undefined> = {},
   args = ["--port", "0"],
+  windows?: { accessDeniedPort?: number },
 ) {
   const requests: string[] = []
   const proxy = net.createServer((socket) =>
@@ -308,7 +739,10 @@ async function serve<A>(
   )
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve))
   const address = `http://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`
-  const child = Bun.spawn([process.execPath, path.join(cli, "src/index.ts"), "serve", ...args], {
+  const command = windows
+    ? [path.join(import.meta.dir, "fixture/network-fallback.ts"), String(windows.accessDeniedPort ?? "")]
+    : [path.join(cli, "src/index.ts"), "serve", ...args]
+  const child = Bun.spawn([process.execPath, ...command], {
     // The CLI entry needs the preload from this package's bunfig.toml.
     cwd: cli,
     env: isolatedEnv(root, {
@@ -322,6 +756,7 @@ async function serve<A>(
       LOGINOM_AI_AGENT_PASSWORD: password,
       LOGINOM_AI_AGENT_SERVICE_IDENTITY: undefined,
       LOGINOM_AI_AGENT_SERVICE_PORT: undefined,
+      LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: undefined,
       OPENCODE_API_KEY: undefined,
       HTTPS_PROXY: address,
       HTTP_PROXY: address,
@@ -340,9 +775,17 @@ async function serve<A>(
     const url = await listening(child)
     // A service keeps its password in its config file, written before it listens.
     const secret = args.includes("--service")
-      ? (await Bun.file(path.join(root, "config", "service-local.json")).json()).password
+      ? (
+          await Bun.file(
+            path.join(root, "config", ServiceConfig.filename("local", ServiceConfig.identity(overrides))),
+          ).json()
+        ).password
       : password
-    const value = await run(api(url, secret))
+    const client = OpenCode.make({
+      baseUrl: url,
+      headers: { authorization: `Basic ${btoa(`loginom-ai-agent:${secret}`)}` },
+    })
+    const value = await run(api(url, secret), client, child.pid)
     return { value, requests }
   } finally {
     child.kill("SIGTERM")
