@@ -10,6 +10,7 @@ import { verifyInstallationResources } from "../src/host"
 import { connectionStore } from "../src/connection/connection-store"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { stageHeldKnowledge, stageKnowledgeFixture } from "./fixtures/knowledge"
+import { secretTool } from "./fixtures/secret-tool"
 import { constants } from "node:fs"
 
 const fixture = { directory: "", entry: "", node: process.env.LOGINOM_AI_AGENT_TEST_NODE ?? "" }
@@ -34,6 +35,60 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   if (fixture.directory) await rm(fixture.directory, { recursive: true, force: true })
+})
+
+test.skipIf(process.platform !== "linux")("Desktop refuses to save after a silent lock and restores on connection.read", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "desktop-locked-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  const tool = await secretTool(directory)
+  const locked = join(tool.vault, "quiet-lock")
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  const codec = cliCredentials("linux", { root, resources, desktop: true })
+  const profile = connectionStore(join(root, "connection"), codec)
+  const record = {
+    generation: 1, revision: 1, url: "https://loginom.example/app/", username: "analyst",
+    password: "synthetic-password", apiKey: "",
+  }
+  try {
+    Object.assign(process.env, tool.environment)
+    await mkdir(join(resources, "bin"), { recursive: true })
+    await symlink(fixture.node, join(resources, "bin", "node"))
+    await stageKnowledgeFixture(resources)
+    await profile.stage(record)
+    await profile.activate(record.generation)
+    const active = join(root, "connection", "connection.json")
+    const before = await readFile(active, "utf8")
+    await writeFile(locked, "")
+    const ready = Promise.withResolvers<void>()
+    const host = await launchNodeHost({
+      node: fixture.node, entry: fixture.entry, root, resources, headless: true,
+      environment: { ...process.env, LOGINOM_AI_AGENT_SERVICE_IDENTITY: "desktop" },
+      onConnectionApplication: (outcome) => { if (outcome === "ready") ready.resolve() },
+    })
+    try {
+      const status = { state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE" }
+      await expect(host.request("connection.read", {})).resolves.toMatchObject(status)
+      await expect(host.request("connection.settings.save", { revision: 0, validationId: "unused" }))
+        .rejects.toThrow("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+      expect(await readFile(active, "utf8")).toBe(before)
+      await rm(locked)
+      expect(await host.request("connection.status", {})).toMatchObject(status)
+      await expect(host.request("connection.read", {})).resolves.toMatchObject({
+        generation: 1, url: record.url, username: record.username, hasPassword: true,
+      })
+      await ready.promise
+      await expect(host.request("connection.ready", {})).resolves.toMatchObject({ state: "ready", generation: 1 })
+      expect(await readFile(active, "utf8")).toBe(before)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      if (value !== undefined) process.env[key] = value
+    }
+  }
 })
 
 test("Desktop keeps write evidence through lost replies, pending Save readback, runtime replacement and restart", async () => {
