@@ -1,3 +1,4 @@
+import { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
 import { Contract, Ipc } from "@opencode/plugin/gui"
 import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
@@ -32,7 +33,11 @@ export const PackagePicker = Contract.define<
 
 const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 
-export const WindowTarget = Schema.Struct({ sessionID: Session, location: Location.Ref })
+export const WindowTarget = Schema.Struct({
+  sessionID: Session,
+  location: Location.Ref,
+  identity: Schema.optionalKey(WindowIdentity),
+})
 
 export const Focus = Schema.Literals(["focused", "no-window", "starting", "taskbar", "manual", "workspace-unavailable"])
 
@@ -45,7 +50,10 @@ export const LoginomWindow = Ipc.define({
   id: "loginom-gui.window",
   methods: {
     track: { input: Schema.Union([Session, Schema.Literal(false), Schema.Null]) },
-    show: { input: WindowTarget, output: WindowFeedback },
+    show: {
+      input: Schema.Struct({ ...WindowTarget.fields, fromSessionID: Schema.optionalKey(Session) }),
+      output: WindowFeedback,
+    },
   },
 })
 
