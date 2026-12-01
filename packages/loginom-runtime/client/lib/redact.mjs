@@ -207,6 +207,9 @@ function balancedTail(raw, opener, from, bound) {
 export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false} = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
+  const hasShortKnown = raw => shortKnown.some(secret => raw.includes(secret)
+    || raw.includes(JSON.stringify(secret).slice(1, -1))
+    || (secret.isWellFormed() && raw.includes(encodeURIComponent(secret))));
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   // Exact known values go first, before any pattern can split one of them.
   function replaceKnown(raw, replacement = marker) {
@@ -245,7 +248,7 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     });
   }
   function nativeText(raw) {
-    if(shortKnown.some(value=>raw.includes(value)||raw.includes(encodeURIComponent(value))||raw.includes(JSON.stringify(value).slice(1,-1))))
+    if(hasShortKnown(raw))
       return '[сообщение скрыто]';
     // maskNative already covers URLs, queries, driver passwords and key fields.
     // An auth scheme token goes first, as part of any key value around it.
@@ -270,14 +273,14 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       else if (!forbiddenKey.test(key)) collect(item, depth + 1);
     }
   }
-  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false, preserveUnredacted = false) {
+  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false, preserveUnredacted = false, parsedJson = false) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string') {
       if (/^[\s]*[\[{]/.test(value)) {
         try {
           const parsed=JSON.parse(value, (key, item, context) =>
             typeof item === 'number' ? JSON.rawJSON(context.source) : item);
-          const cleaned=JSON.stringify(clean(parsed, seen, depth + 1, preserveJsonText, preserveUnredacted));
+          const cleaned=JSON.stringify(clean(parsed, seen, depth + 1, preserveJsonText, preserveUnredacted, true));
           // Keep lossless JSON text when only insignificant whitespace differs.
           // Duplicate keys, noncanonical escapes or any redaction still use the
           // cleaned serialization, so discarded input cannot escape redaction.
@@ -298,14 +301,15 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     try {
       if (Buffer.isBuffer(value) || value instanceof Uint8Array) return '[binary omitted]';
       if (['system', 'developer'].includes(value.role) || ['analysis', 'summary'].includes(value.channel)) return { omitted: 'non-visible instructions or reasoning' };
-      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted));
+      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted, parsedJson));
       if (['image', 'audio', 'video', 'image_url', 'input_image', 'resource'].includes(value.type)) return { type: 'text', text: '[binary artifact omitted]' };
       if ((/password|secret|token|api.key|пароль/i.test(String(scalar(value.element) || scalar(value.name) || '')))
           && ('text' in value || 'value' in value)) return { redacted: 'credential input' };
       const result = Object.create(null);
       for (const [key, item] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
-        const maskedKey = replaceKnown(key);
+        // Parsed JSON keys are user data. Short matches hide the full key.
+        const maskedKey = parsedJson && hasShortKnown(key) ? marker : replaceKnown(key);
         let outputKey = maskedKey;
         if (maskedKey !== key) {
           // Keep the value of every field, including any original key matching the mask.
@@ -325,7 +329,7 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
           result[outputKey] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[outputKey] = '[credential operation omitted]';
-        else result[outputKey] = clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted);
+        else result[outputKey] = clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted, parsedJson);
       }
       return result;
     } finally { seen.delete(value); }

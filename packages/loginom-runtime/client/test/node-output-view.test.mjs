@@ -304,3 +304,19 @@ test('a learned secret matching a cell field keeps the fresh sample and the next
  });
  assert.deepEqual(JSON.parse(JSON.stringify(later.rows)),next.sample);
 });
+
+test('fresh sample masks configured short secrets in JSON field names',()=>{
+ const values=Array(10).fill('{"note":"unchanged"}');
+ const port=readPort(makeReceipt({values,rowCount:11}));
+ const known=['#','ty','qZ?','synthetic-key'];
+ const extra=makeCell(JSON.stringify({
+  '#':'one',nested:[{'prefix-ty':'two'},{'qZ%3F':'three'},{'synthetic-key':'long'}],note:'safe',
+ }));
+ const output={...port,sample:[...port.sample,[extra]],sample_rows:11,sample_complete:true};
+ const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output},createRedactor(known));
+ assert.deepEqual(sample.rows.map(row=>row[0].type),Array(11).fill('string'));
+ assert.deepEqual(sample.rows.slice(0,10).map(row=>row[0].value),values);
+ assert.deepEqual(JSON.parse(sample.rows[10][0].value),{
+  '[redacted]':'one',nested:[{'[redacted]':'two'},{'[redacted]':'three'},{'[redacted]':'long'}],note:'safe',
+ });
+});
