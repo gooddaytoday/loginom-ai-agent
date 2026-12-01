@@ -184,6 +184,7 @@ function SessionTabEntry(
   const sdk = createMemo(() => props.serverCtx?.sdk ?? null)
   const persisted = createMemo(() => tabs.info[props.id])
   const session = () => props.view.session
+  const highlighted = () => props.active && props.highlightActive !== false
 
   const status = useSessionTabAvatarState(
     () => props.tab.server,
@@ -304,7 +305,7 @@ function SessionTabEntry(
         footer={props.footer}
         label={props.label}
         hideAvatar={props.hideAvatar}
-        active={props.active && props.highlightActive !== false}
+        active={highlighted()}
         orientation={props.orientation}
         session={session()}
         preparing={props.view.phase === "preparing"}

@@ -1,3 +1,4 @@
+import type { FormInfo } from "@opencode/client/promise"
 // The new question dock with its motion on: five questions, switched with the arrow keys while each switch is still
 // moving, so the frame loop steps the switch, the dock's heights and the footer every frame. At 1440×900.
 import { bench, web } from "@hona/strobe"
@@ -35,18 +36,7 @@ export default bench({
               sessionID,
               title: "Questions",
               metadata: { kind: "question" },
-              fields: Array.from({ length: 5 }, (_, index) => ({
-                key: `q${index}`,
-                type: index % 2 ? "multiselect" : "string",
-                title: `Question ${index + 1}`,
-                description: `Question ${index + 1}: ${"Which of these should the change keep as it is? ".repeat(index + 1)}`,
-                options: Array.from({ length: 3 + index }, (_, option) => ({
-                  value: `option-${option}`,
-                  label: `Option ${option + 1}`,
-                  description: "Keeps the current behavior and adds coverage for it.",
-                })),
-                custom: true,
-              })),
+              fields: [field(0), ...[1, 2, 3, 4].map(field)],
             },
           ],
         })
@@ -83,3 +73,18 @@ export default bench({
     },
   },
 })
+
+function field(index: number) {
+  return {
+    key: `q${index}`,
+    type: index % 2 ? "multiselect" : "string",
+    title: `Question ${index + 1}`,
+    description: `Question ${index + 1}: ${"Which of these should the change keep as it is? ".repeat(index + 1)}`,
+    options: Array.from({ length: 3 + index }, (_, option) => ({
+      value: `option-${option}`,
+      label: `Option ${option + 1}`,
+      description: "Keeps the current behavior and adds coverage for it.",
+    })),
+    custom: true,
+  } satisfies FormInfo["fields"][number]
+}

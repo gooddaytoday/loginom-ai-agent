@@ -15,7 +15,7 @@ import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
-import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
@@ -295,8 +295,21 @@ export async function packageInventory() {
   return sessions.length ? request("package.inventory", sessions) : []
 }
 
-export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId: string }) {
-  return request("package.action", input, input.close ? 90_000 : 60_000)
+export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+  return request("package.action", input)
+}
+
+export async function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const view = await connectionView()
+  if (view.generation !== input.generation) return null
+  if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  const snapshot = await request("packages.schema", input, 145_000, signal)
+  signal.throwIfAborted()
+  const after = await connectionView()
+  if (after.generation !== input.generation) return null
+  if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  return snapshot
 }
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {

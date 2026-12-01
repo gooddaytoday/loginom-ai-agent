@@ -1,3 +1,10 @@
+export function findSaveOutcome(result) {
+ const key=result?.action_key;
+ const outcome=key==='operation.inspect'?result.output?.outcome
+  :key==='operation.recover'?result.output?.original_outcome:result;
+ return ['package.save_as','package.save_checkpoint'].includes(outcome?.action_key)?outcome:undefined;
+}
+
 // Read-only follow-up to a confirmed save. Never alters the save receipt or
 // discards changes; a reopened package can already be dirty in Loginom.
 export function makeSavedPackageStateCode(options) {
@@ -34,6 +41,11 @@ export function readSavedPackageState(o) {
    return {prep,card,pack,proxy:pack.Package,connection:m.FServerConnection,session:m.FServerConnection.Session,count:m.PackageNodes.Count};
   };
   const before=snapshot();
+  if(o.restNormalization){
+   const saved=before.prep.savedPackageReopen;
+   need(saved?.path===o.packagePath&&saved.packageNode===before.pack&&saved.connection===before.connection
+    &&saved.serverSession===before.session,'Saved reopen native owner changed');
+  }
   const checkOwner=()=>{
    const after=snapshot();
    need(Object.keys(before).every(k=>before[k]===after[k]),'Saved package changed during read');

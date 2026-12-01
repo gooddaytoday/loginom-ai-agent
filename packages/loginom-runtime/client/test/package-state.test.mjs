@@ -5,11 +5,17 @@ import { createPackageStateReader } from '../lib/package-state.mjs';
 
 function fixture() {
   const origin = 'https://loginom.test';
-  const document = { querySelectorAll: () => [] };
+  const data = { time: 100, modified: false, onRead: () => {}, login: false, avatar: true, blocker: false };
+  const visible = { getBoundingClientRect: () => ({ width: 10, height: 10 }) };
+  const tab = {};
+  const document = {
+    contains: (element) => element === tab && data.tabAttached === true,
+    querySelectorAll: () => data.blocker ? [visible] : [],
+    querySelector: (selector) => selector.endsWith(' input') ? data.login && visible : data.avatar && visible,
+  };
   const owned = { PackageFileName: '', Package: {}, HasRunningNodes: () => false };
   const other = { PackageFileName: 'user/other.lgp', Package: {} };
   const packages = [owned, other];
-  const data = { time: 100, modified: false, onRead: () => {} };
   const session = {
     async IsPackageModified(proxy) {
       assert.equal(proxy, packages[0].Package);
@@ -27,12 +33,12 @@ function fixture() {
     Items: { Workspace: { getActiveTab: () => ({ Controller: { Node: { data: { node: other } } } }) } },
   };
   const receipt = {
-    phase: 'verified', request: JSON.stringify({ session: 'chat' }), packageNode: owned,
+    phase: 'verified', request: JSON.stringify({ session: 'chat' }), packageNode: owned, tab,
     openConnection: connection, openServerSession: session,
     stepSession: { connection, nativeSession: session },
   };
   const globals = {
-    document, location: { origin },
+    document, location: { origin }, getComputedStyle: () => ({ visibility: 'visible' }),
     bg: { app: { Version: '7.4.2', Application: { FInstance: { FMainForm: form } } } },
     __loginomDockPreparationV1: { document, id: 'doc', receipts: new Map([['prepare', receipt]]) },
   };
@@ -43,10 +49,14 @@ function fixture() {
       state: { document_id: 'doc', loginom_account: 'user', workflow_ref: { tab_tid: 'owned' } },
     },
   };
-  const page = { url: () => origin, isClosed: () => false,
+  const tabs = [];
+  const page = { url: () => origin, isClosed: () => false, context: () => ({ pages: () => [page, ...tabs] }),
     evaluate: (read, input) => runInNewContext(`(${read})(input)`, { ...globals, input, setTimeout, clearTimeout }) };
   const read = createPackageStateReader(metadata, origin, { now: () => data.time });
-  const snapshot = (save, busy, inventory) => read(page, save, busy, inventory);
+  const snapshot = (save, busy, inventory, confirmedLogout) => read(page, save, busy, inventory, confirmedLogout);
+  const recordClose = () => {
+    globals.__loginomDockCleanupV1 = { document, tab, packageNode: owned, connection, serverSession: session, closed: true };
+  };
   const stepRefresh = (tabTid = 'owned', packageNode = owned) => {
     const { phase, request, stepSession } = receipt;
     globals.__loginomDockPreparationV1.receipts.set('refresh', { phase, request, packageNode, stepSession, stepRefresh: true });
@@ -55,7 +65,7 @@ function fixture() {
       state: { ...metadata.workspacePreparation.state, workflow_ref: { tab_tid: tabTid } },
     };
   };
-  return { snapshot, data, owned, packages, connection, page, stepRefresh, metadata };
+  return { snapshot, data, owned, other, packages, connection, page, tabs, stepRefresh, metadata, recordClose };
 }
 
 test('reads the conversation draft even when another package is active', async () => {
@@ -84,6 +94,50 @@ test('quit inventory does not confuse a closed bound package with an empty Login
   assert.equal(await snapshot(undefined, false, true), null);
   packages.pop();
   assert.deepEqual(await snapshot(undefined, false, true), { open: false, path: null, modified: null, targetId: null });
+});
+
+test('quit inventory is unknown while the managed Chromium has another tab', async () => {
+  const { snapshot, packages, tabs, data } = fixture();
+  packages.pop();
+  data.modified = true;
+  const alone = await snapshot(undefined, false, true);
+  assert.equal(alone.open, true);
+  assert.equal(alone.modified, true);
+  tabs.push({});
+  assert.equal(await snapshot(undefined, false, true), null);
+  tabs.pop();
+  assert.deepEqual(await snapshot(undefined, false, true), alone);
+});
+
+test('quit inventory rechecks the signed-out window after a confirmed Close and Logout', async () => {
+  const { snapshot, data, packages, connection, other, tabs, stepRefresh, recordClose } = fixture();
+  const inventory = (confirmedLogout = true) => snapshot(undefined, false, true, confirmedLogout);
+  packages.length = 0;
+  connection.Connected = false;
+  Object.assign(data, { login: true, avatar: false });
+  assert.equal(await inventory(), null);
+  recordClose();
+  assert.equal(await inventory(false), null);
+  assert.deepEqual(await inventory(), { open: false, path: null, modified: null, targetId: null });
+  for (const flag of ['avatar', 'blocker', 'tabAttached']) {
+    data[flag] = true;
+    assert.equal(await inventory(), null, flag);
+    data[flag] = false;
+  }
+  data.login = false;
+  assert.equal(await inventory(), null);
+  data.login = true;
+  connection.Connected = true;
+  assert.equal(await inventory(), null);
+  connection.Connected = false;
+  packages.push(other);
+  assert.equal(await inventory(), null);
+  packages.pop();
+  tabs.push({});
+  assert.equal(await inventory(), null);
+  tabs.pop();
+  stepRefresh('different', other);
+  assert.equal(await inventory(), null);
 });
 
 test('quit inventory confirms a closed window only when its context has no pages', async () => {

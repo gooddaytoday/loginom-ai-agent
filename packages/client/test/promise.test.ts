@@ -64,11 +64,15 @@ test("exposes every standard HTTP API group", () => {
     "schedule",
     "artifacts",
     "job",
+    "project",
+    "rpc",
     "migration",
     "usage",
     "config",
   ])
   expect(Object.keys(client.experimental.job)).toEqual(["list"])
+  expect(Object.keys(client.experimental.rpc)).toEqual(["session"])
+  expect(Object.keys(client.experimental.rpc.session)).toEqual(["call"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
     "import",
@@ -174,6 +178,7 @@ test("nests a method under client.experimental exactly when its route is experim
   ])
   expect(Object.keys(client.shell)).toEqual(["list", "create", "get", "output", "remove"])
   expect(Object.keys(client.project)).toEqual(["list", "update"])
+  expect(Object.keys(client.experimental.project)).toEqual(["list", "register", "forget"])
   expect(Object.keys(client.worktree)).toEqual(["list", "create", "remove", "refresh"])
 })
 

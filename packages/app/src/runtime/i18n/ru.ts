@@ -651,6 +651,7 @@ export const dict = {
   "common.closeTabsBelow": "Закрыть вкладки ниже",
   "common.dismiss": "Закрыть",
   "common.requestFailed": "Запрос не выполнен",
+  "session.new.workspaceTimedOut": "Не удалось вовремя открыть новый разговор. Попробуйте ещё раз.",
   "common.moreOptions": "Дополнительные опции",
   "common.learnMore": "Подробнее",
   "common.rename": "Переименовать",
@@ -892,6 +893,8 @@ export const dict = {
   "settings.models.enableAll": "Включить все модели",
   "settings.models.disableAll": "Выключить все модели",
   "settings.permissions.tool.read.title": "Чтение",
+  "ui.permission.inputFile": "Файл",
+  "ui.permission.inputDestination": "Место назначения",
   "settings.permissions.tool.read.description": "Чтение файла (по совпадению пути)",
   "settings.permissions.tool.edit.title": "Редактирование",
   "settings.permissions.tool.edit.description":
@@ -1055,7 +1058,7 @@ export const dict = {
   "settings.workspaces.delete.blocked.linked":
     "Связанные разговоры останутся, но их рабочую папку восстановить будет нельзя.",
   "settings.permissions.autoAccept.default.description":
-    "Разрешать действия без запроса. В настройках проекта можно изменить это правило.",
+    "Разрешать действия без запроса. В настройках проекта можно изменить это правило. Для каждой команды терминала нужно подтверждение.",
   "settings.workspaces.default.title": "Среда по умолчанию",
   "settings.workspaces.default.description": "Выберите, где начинаются новые разговоры",
   "settings.workspaces.default.lastUsed": "Последнее использование в проекте",
@@ -1124,6 +1127,8 @@ export const dict = {
   "session.queue.alreadySent": "Эта поправка уже отправлена",
   "session.queue.noLongerPending": "Эта поправка уже отправлена или удалена из очереди",
   "session.queue.undo": "Вернуть",
+  "session.queue.recoverRejected": "Вернуть неотправленный запрос",
+  "session.queue.noRejectedPrompt": "Нет неотправленного запроса для восстановления",
   "session.queue.undoShell": "Выйдите из режима командной строки, чтобы вернуть запрос из очереди",
   "session.queue.reorder": "Изменить порядок запроса в очереди",
   "session.queue.reverted": "Верните отменённые изменения, чтобы переставить или изменить запросы в очереди",
@@ -1277,7 +1282,7 @@ export const dict = {
   "settings.about.tagline": "AI не сможет создать отличное программное обеспечение без вас",
   "settings.about.copyright": "© Anomaly Innovations, Inc.",
   "project.settings.title": "Редактировать проект",
-  "project.settings.autoAccept.description": "Разрешать действия в этом проекте без запроса",
+  "project.settings.autoAccept.description": "Разрешать действия в этом проекте без запроса. Для каждой команды терминала нужно подтверждение.",
   "project.settings.autoAccept.default.on": "По умолчанию (включено)",
   "project.settings.autoAccept.default.off": "По умолчанию (выключено)",
   "project.settings.autoAccept.on": "Вкл.",

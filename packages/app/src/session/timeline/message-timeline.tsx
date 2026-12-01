@@ -106,6 +106,7 @@ type MessageTimelineProps = {
   setPage?: (fn: (direction: 1 | -1) => void) => void
   reveal?: TimelineRouteReveal
   search?: JSX.Element
+  footer?: JSX.Element
 }
 
 export function MessageTimeline(props: MessageTimelineProps) {
@@ -314,7 +315,9 @@ function MessageTimelineView(
   const api = useServerSDK().api
   const history = props.session.history.messages
   const config = useSessionConfig(sessionDirectory)
-  const modelsManaged = createMemo(() => config.isSuccess && modelConnectionRestricted(config.data))
+  const [modelsManaged, setModelsManaged] = createSignal(false)
+  // A new timeline's config observer can suspend even with cached data. Keep that read off the render path.
+  createEffect(() => setModelsManaged(config.isSuccess && modelConnectionRestricted(config.data)))
 
   const modelName = (model: ModelRef | undefined) =>
     model ? (models.find({ modelID: model.id, providerID: model.providerID })?.name ?? model.id) : "—"
@@ -378,17 +381,20 @@ function MessageTimelineView(
 
         return !!model && freeModelLimits.canSend(model)
       }
+
       const candidates = createMemo(() =>
         !canContinue()
           ? []
           : models.list().flatMap((item) => {
               const model = { id: item.id, providerID: item.provider.id }
+
               if (
                 !models.visible({ modelID: model.id, providerID: model.providerID }) ||
                 sameModel(model, presentation().model) ||
                 !freeModelLimits.canSend(model)
               )
                 return []
+
               return [{ model, name: item.name }]
             }),
       )
@@ -686,6 +692,7 @@ function MessageTimelineView(
     <VirtualizedTimeline
       bottomSpacer={
         <>
+          {props.footer}
           {activity(() => !activityRow())}
           <PluginSlot
             at="session.timeline.end"

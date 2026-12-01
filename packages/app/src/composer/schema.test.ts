@@ -30,6 +30,27 @@ const decode = Schema.decodeUnknownSync(
 )
 
 describe("composer persistence schemas", () => {
+  test("keeps a rejected prompt stored with only the older notes field", () => {
+    const saved = {
+      id: "inb_old",
+      prompt: [text],
+      notes: [
+        {
+          type: "note",
+          origin: "loginom-gui",
+          commentID: "node",
+          label: "Sales",
+          icon: "branch",
+          subject: "Sales node",
+          data: "{}",
+          comment: "",
+        },
+      ],
+    } satisfies NonNullable<ComposerStore["queueEdits"]>[number]
+
+    expect(decode({ queueEdits: [saved] }).queueEdits).toEqual([saved])
+  })
+
   test("defaults missing or invalid fields independently and normalizes the cursor", () => {
     expect(decode({})).toEqual({ prompt: DEFAULT_PROMPT, context: { items: [] } })
     const selection = { startLine: 1, startChar: 0, endLine: 2, endChar: 3 }

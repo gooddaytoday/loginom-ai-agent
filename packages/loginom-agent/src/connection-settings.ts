@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import {
@@ -6,6 +7,7 @@ import {
   settingsAddress,
   type Candidate,
   type Issue,
+  type Recovery,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
@@ -14,6 +16,10 @@ import { ServiceHost } from "./host"
 
 type Request = typeof ServiceHost.connectionSettings.request
 
+function recoveryToken(ids: readonly string[]) {
+  return createHash("sha256").update(JSON.stringify(ids.toSorted())).digest("hex")
+}
+
 const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
   ["LOGINOM_PENDING_RESUME_FAILED", "pendingResumeFailed"],
   ["LOGINOM_PENDING_NOT_APPLIED", "pendingNotApplied"],
@@ -21,7 +27,10 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
   ["LOGINOM_PENDING_CLEAR_FAILED", "pendingCleanupFailed"],
 ])
 
-export function connectionSettings(request: Request = ServiceHost.connectionSettings.request) {
+export function connectionSettings(
+  request: Request = ServiceHost.connectionSettings.request,
+  { publicStandDisabled = false } = {},
+) {
   const readStatus = (reply: unknown): Status => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
     if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)
@@ -35,19 +44,25 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
       hasPassword: view.hasPassword,
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
-      failed: !!view.failure || view.state === "recoverable-error",
+      failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
+      ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
+      ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
+      ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
+      recoveryPending: !!view.recoveries?.length,
+      ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),
       ...(view.cleanupFailure ? { pendingCleanupFailed: true } : {}),
       ...(pendingOutcome ? { pendingOutcome } : {}),
       ...(view.pendingNotice ? { pendingNotice: view.pendingNotice } : {}),
     }
   }
   const status = async (
-    method: "connection.status" | "connection.settings.save" | "connection.acknowledge-pending-notice",
+    method: "connection.status" | "connection.read" | "connection.settings.save" | "connection.acknowledge-pending-notice",
     input: unknown,
     fallback: Issue,
+    signal?: AbortSignal,
   ) => {
     try {
-      const value = readStatus(await request(method, input))
+      const value = readStatus(await request(method, input, method === "connection.read" ? 30_000 : undefined, signal))
       return { ok: true as const, value }
     } catch (error) {
       return {
@@ -56,12 +71,14 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
       }
     }
   }
-  return {
-    async status() {
+  // The Host request waits for the handshake. The public status RPC can answer while it is still pending.
+  const settledStatus = (signal?: AbortSignal) => status("connection.status", {}, "unavailable", signal)
+  const rpc = {
+    async status(input = {}) {
       const startup = ServiceHost.connectionSettings.startup()
       if (startup === "starting") return { ok: true, state: "starting" }
       if (typeof startup === "object") return { ok: false, issue: "unavailable", reason: startup.reason }
-      return status("connection.status", {}, "unavailable")
+      return input?.retryProfile ? status("connection.read", {}, "unavailable") : settledStatus()
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
@@ -77,7 +94,24 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
     save: (input: typeof Loginom.Save.Type) => status("connection.settings.save", input, "saveFailed"),
     acknowledgePendingNotice: (input: typeof Loginom.AcknowledgePendingNotice.Type) =>
       status("connection.acknowledge-pending-notice", input, "acknowledgeFailed"),
+    async recover(input: Recovery, { signal }: { signal: AbortSignal }) {
+      try {
+        const current = Schema.decodeUnknownSync(Loginom.View)(await request("connection.status", {}, undefined, signal))
+        const ids = current.recoveries
+
+        if (input.revision !== current.revision || !ids?.length || input.token !== recoveryToken(ids))
+          return { ok: false, issue: "changed" }
+
+        signal.throwIfAborted()
+        const reply = await request("connection.recover", { revision: input.revision, ids }, undefined, signal)
+
+        return { ok: true, value: readStatus(reply) }
+      } catch (error) {
+        return { ok: false, issue: issue(error, "recoverFailed") }
+      }
+    },
   } satisfies RpcHandlers<typeof ConnectionSettingsRpc>
+  return { ...rpc, settledStatus }
 }
 
 function issue(error: unknown, fallback: Issue): Issue {
@@ -102,6 +136,7 @@ function issue(error: unknown, fallback: Issue): Issue {
       return "loginUnavailable"
     case "LOGINOM_REVISION_CONFLICT":
     case "LOGINOM_APPLICATION_PENDING":
+    case "LOGINOM_RECOVERY_CONFLICT":
       return "changed"
     case "LOGINOM_VALIDATION_EXPIRED":
       return "expired"

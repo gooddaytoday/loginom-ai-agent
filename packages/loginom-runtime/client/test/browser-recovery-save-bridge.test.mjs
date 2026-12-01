@@ -4,12 +4,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-test('the managed bridge recovers Save receipts and rejects stale close targets', async () => {
+test('the managed bridge preserves Save recovery, diagnostics and close targets', async () => {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   const result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
     fileURLToPath(new URL('./support/browser-recovery-save-bridge.mjs', import.meta.url))], { env, timeout: 60000 })
     .catch(error => error);
-  assert.match(result.stdout, /pass 11/, result.stdout + result.stderr);
+  assert.match(result.stdout, /pass 30\b/, result.stdout + result.stderr);
   assert.match(result.stdout, /fail 0/);
 });
