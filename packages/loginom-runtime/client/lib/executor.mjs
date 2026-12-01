@@ -1690,35 +1690,49 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if(actualPrefix===null)return expected.nodes.length>0;
     if(actualPrefix!==expectedPrefix)return false;
     const expectedPorts=new Map(expected.ports.map(port=>[port.node_label,port.tids]));
-    const expectedLinks=new Set(expected.links);
+    const actualPorts=new Map(actual.ports.map(port=>[port.node_label,port.tids]));
     const aliases=new Map();
-    for(const [label,key] of redraw.nodeKeys)aliases.set(label,aliases.has(label)?null:key);
-    // A native name without its SVG binding is only a candidate for another read.
-    const nodeKey=label=>{
-      if(expectedPorts.has(label))return label;
-      const candidate=aliases.get(label);
-      return expectedPorts.has(candidate)?candidate:null;
+    for(const [label,key] of redraw.nodeKeys){
+      if(!expectedPorts.has(key))continue;
+      const keys=aliases.get(label)??[];
+      keys.push(key);
+      aliases.set(label,keys);
+    }
+    // Loginom suffixes duplicate captions. Native names can only guide another read.
+    const nativeCandidates=label=>expectedPorts.has(label)?[label]
+      : aliases.get(label)??aliases.get(label.replace(/@\d+(?:-\d+)?$/,''))??[];
+    const compatibleNodes=new Map();
+    for(const [label,tids] of actualPorts){
+      const keys=nativeCandidates(label).filter(key=>tids.every(tid=>expectedPorts.get(key).includes(key+tid.slice(label.length))));
+      if(!keys.length)return false;
+      compatibleNodes.set(label,keys);
+    }
+    if(new Set([...compatibleNodes.values()].flat()).size<actualPorts.size)return false;
+    const nodeCandidates=label=>compatibleNodes.get(label)??nativeCandidates(label);
+    const countPorts=(ports,label,kind)=>(ports.get(label)??[]).filter(tid=>tid.startsWith(label+';'+kind+'[')).length;
+    const portCouldMatch=(label,key,port,expectedPort)=>{
+      if(port===expectedPort)return true;
+      const saved=/^(.+)\[(\d+)\]$/.exec(expectedPort);
+      if(!saved)return false;
+      const visible=/^(.+)\[(\d+)\]$/.exec(port);
+      if(!visible)return redraw.missingEndpoints&&/^(.*)-\d+$/.exec(port)?.[1]===saved[1];
+      if(visible[1]!==saved[1])return false;
+      // Earlier ports may still be missing from the visible ordinal sequence.
+      const shift=Number(saved[2])-Number(visible[2]);
+      return shift>=0&&shift<=countPorts(expectedPorts,key,saved[1])-countPorts(actualPorts,label,visible[1]);
     };
-    const seen=new Set();
-    const portsMatch=actual.ports.every(port=>{
-      const key=nodeKey(port.node_label);
-      if(!key||seen.has(key))return false;
-      seen.add(key);
-      return port.tids.every(tid=>expectedPorts.get(key).includes(key+tid.slice(port.node_label.length)));
-    });
-    const portCouldMatch=(port,expectedPort)=>{
-      const kind=/^(.*)-\d+$/.exec(port)?.[1];
-      return port===expectedPort||!!kind&&expectedPort.startsWith(kind+'[');
-    };
-    return portsMatch&&actual.links.every(link=>{
+    const expectedLinks=new Map();
+    for(const link of expected.links){
       const [source,output,target,input]=link.split('|');
-      const sourceKey=nodeKey(source),targetKey=nodeKey(target);
-      if(!sourceKey||!targetKey)return false;
-      if(expectedLinks.has(`${sourceKey}|${output}|${targetKey}|${input}`))return true;
-      return redraw.missingEndpoints&&expected.links.some(expectedLink=>{
-        const [from,fromPort,to,toPort]=expectedLink.split('|');
-        return from===sourceKey&&to===targetKey&&portCouldMatch(output,fromPort)&&portCouldMatch(input,toPort);
-      });
+      const pair=source+'|'+target,pairs=expectedLinks.get(pair)??[];
+      pairs.push([output,input]);
+      expectedLinks.set(pair,pairs);
+    }
+    return actual.links.every(link=>{
+      const [source,output,target,input]=link.split('|');
+      return nodeCandidates(source).some(from=>nodeCandidates(target).some(to=>
+        expectedLinks.get(from+'|'+to)?.some(([fromPort,toPort])=>
+          portCouldMatch(source,from,output,fromPort)&&portCouldMatch(target,to,input,toPort))));
     });
   };
   const inspectSavedContinuations = async (target, redrawDeadline = 0) => {

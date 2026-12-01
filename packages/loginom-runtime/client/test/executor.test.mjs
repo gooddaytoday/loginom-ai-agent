@@ -1459,8 +1459,8 @@ test(action+' REST normalization observes '+redraw+' redraw'+(changed?' with a n
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const redraw of ['linked-port','guid-shape','session-change',
- ...(action==='package.save_checkpoint'?['linked-port-stalled','linked-port-foreign','guid-shape-stalled']:[])])
+for(const redraw of ['linked-port','guid-shape','session-change','ordinal-gap','duplicate-guid-shape',
+ ...(action==='package.save_checkpoint'?['linked-port-stalled','linked-port-foreign','guid-shape-stalled','ordinal-wrong','duplicate-guid-shapes']:[])])
 test(action+' REST Save redraw proof: '+redraw,async()=>{
  const page=await restSavePage([true,false]),diagram=page.model.FDiagram;
  const {receipts}=page.context.__loginomDockPreparationV1,original=receipts.get('prepared');
@@ -1468,15 +1468,22 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
   .map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent}));
  original.crumbs=structuredClone(crumbs);
  const {tab,packageNode,nodeTargetWorkflowNode}=original;
- const link='Источник|Output_Data-0|Приёмник|Input_Data-0';
- if(redraw.startsWith('linked-port'))page.edges=[link];
+ const duplicate=redraw.startsWith('duplicate-guid');
+ const ordinal=redraw.startsWith('ordinal');
+ if(duplicate){
+  page.nodes[0].label='Data@0-0';
+  page.nodes[1].label='Data@0-1';
+ }
+ if(ordinal)page.nodes[1].ports.push('Input_Data-1');
+ const link=page.nodes[0].label+'|Output_Data-0|'+page.nodes[1].label+'|Input_Data-'+(ordinal?1:0);
+ if(redraw.startsWith('linked-port')||ordinal||duplicate)page.edges=[link];
  let missingShape=false;
- if(redraw.startsWith('guid-shape')){
+ if(redraw.includes('guid-shape')){
   diagram.FNodes.FCollection.slice(0,2).forEach((node,index)=>{
    node.FCell={index};
-   node.FLabel={FRawValue:page.nodes[index].label,parent:node,FCell:{parent:node.FCell}};
+   node.FLabel={FRawValue:duplicate?'Data':page.nodes[index].label,parent:node,FCell:{parent:node.FCell}};
   });
-  diagram.FmxGraph.view.getState=cell=>({shape:{node:missingShape&&cell.index===0?undefined:
+  diagram.FmxGraph.view.getState=cell=>({shape:{node:missingShape&&(cell.index===0||redraw==='duplicate-guid-shapes')?undefined:
    diagram.FmxGraph.container.children.find(e=>e.tid===page.prefix+';Graph;'+page.nodes[cell.index].label)}});
  }
  const connection=page.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
@@ -1488,6 +1495,9 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
    const graph=diagram.FmxGraph.container,children=graph.children;
    const source=page.prefix+';Graph;Источник';
    if(redraw.startsWith('linked-port'))graph.children=children.filter(e=>e.tid!==source+';Output_Data-0');
+   if(redraw==='ordinal-gap')graph.children=children.filter(e=>e.tid!==page.prefix+';Graph;Приёмник;Input_Data-0');
+   if(redraw==='ordinal-wrong')graph.children=children.map(e=>e.tid===page.prefix+';Graph;'+link
+    ?{...e,tid:e.tid.replace(/-1$/,'-0')}:e);
    if(redraw==='linked-port-foreign')graph.children=graph.children.map(e=>e.tid===page.prefix+';Graph;'+link
     ?{...e,tid:e.tid.replace('|Output_Data-0|','|Output_Var-0|')}:e);
    if(redraw==='session-change')graph.children=children.filter(e=>e.tid===source||e.tid.startsWith(source+';'));
@@ -1501,7 +1511,7 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
  };
  const wait=page.waitForTimeout.bind(page);
  const stalled=redraw.endsWith('stalled');
- const foreign=redraw==='linked-port-foreign';
+ const foreign=redraw==='linked-port-foreign'||redraw==='ordinal-wrong';
  page.waitForTimeout=async ms=>{await wait(ms);if(!stalled&&finishRedraw){finishRedraw();finishRedraw=undefined;}};
  const deadline=page.clock+1500;
  const outcome=await run(page,action,{path:'/user/data/packages/rest-draw-proof.lgp',conflict_policy:'fail'},{deadline_at:deadline});
@@ -1524,7 +1534,10 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
     assert.equal(mismatch.incomplete_link_endpoints,true);
     assert.equal(mismatch.actual_graph.links[0],`Источник|Output_${foreign?'Var':'Data'}-0|Приёмник|Input_Data[0]`);
    }
-   else assert.ok(mismatch.actual_graph.nodes.includes('Источник'));
+   else if(redraw==='ordinal-wrong'){
+    assert.ok(mismatch.actual_graph.links[0].endsWith('Input_Data[0]'));
+    assert.ok(mismatch.expected_graph.links[0].endsWith('Input_Data[1]'));
+   }else assert.ok(mismatch.actual_graph.nodes.includes('Источник'));
    if(foreign)assert.equal(typeof finishRedraw,'function');
   }else{
    assert.notEqual(connection.Session,session);
