@@ -668,9 +668,8 @@ function collectStrings(value: unknown, out: string[], depth = 0) {
   }
 }
 
-// The credential values (`credential`) and account tokens of an OpenCode 2 database (core/src/{credential,account}/sql.ts),
-// Use PRAGMA query_only on a read-write connection. macOS system SQLite needs that open mode to read a WAL
-// database when its -wal and -shm files are absent.
+// Read credential values and account tokens with query_only enabled. Node opens the database read-only.
+// Bun opens it read-write because macOS system SQLite needs that mode to read a WAL database without -wal and -shm files.
 async function databaseSecrets(file: string) {
   const db = await openCredentialDatabase(file)
   try {
