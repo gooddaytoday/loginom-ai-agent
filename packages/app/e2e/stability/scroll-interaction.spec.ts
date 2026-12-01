@@ -277,6 +277,7 @@ test("copies the same backward selection across two answers after scrolling", as
 
   const upper = page.getByText("History 78.", { exact: false })
   const lower = page.getByText("History 79.", { exact: false })
+
   const point = async (answer: typeof upper, inset: number) => {
     await expect(answer).toBeInViewport()
     await expect
@@ -286,13 +287,16 @@ test("copies the same backward selection across two answers after scrolling", as
         ),
       )
       .toBe(true)
+
     return answer.evaluate((element, inset) => {
       const range = document.createRange()
       range.selectNodeContents(element)
       const rect = range.getClientRects()[0]!
+
       return { x: rect.x + inset, y: rect.y + rect.height / 2 }
     }, inset)
   }
+
   const from = await point(lower, 180)
   const to = await point(upper, 2)
   await page.mouse.move(from.x, from.y)
