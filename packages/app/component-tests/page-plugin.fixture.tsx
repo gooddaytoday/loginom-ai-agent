@@ -15,11 +15,11 @@ export function pagePlugin({ failRender = false, packageAction = false } = {}): 
             onCleanup(picker.register({
               id: "example",
               title: "Example package action",
+              acceptsFile: true,
               run(input) {
-                if (input.kind === "loginom") {
-                  runs += 1
-                  ctx.toast.show({ title: `Package action ${runs}: ${input.package.path}` })
-                }
+                if (input.kind === "file") return
+                runs += 1
+                ctx.toast.show({ title: `Package action ${runs}: ${input.kind === "loginom" ? input.package.path : input.path}` })
               },
             }))
           })

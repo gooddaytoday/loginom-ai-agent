@@ -2,6 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect } from "bun:test"
+import { Database } from "bun:sqlite"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
@@ -574,7 +575,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
         const started = Promise.withResolvers<void>()
         const finish = Promise.withResolvers<void>()
-        yield* Effect.addFinalizer(() => Effect.sync(finish.resolve))
+        const busyStarted = Promise.withResolvers<void>()
+        const busyFinish = Promise.withResolvers<void>()
+        yield* Effect.addFinalizer(() => Effect.sync(() => {
+          finish.resolve()
+          busyFinish.resolve()
+        }))
         const operation = (id: string) => id === "third" ? "second" : id
         const expected = (id: string) => ({
           artifact_id: `artifact-${id}`,
@@ -594,6 +600,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               started.resolve()
               await finish.promise
               return nodeResultReply({ operation_id: id, state: "running" }, { userProfile: true })
+            }
+            if (id === "journal-busy") {
+              busyStarted.resolve()
+              await busyFinish.promise
             }
             const { node, name, ...file } = expected(id)
             const execution_id = `execution-${id}`
@@ -748,6 +758,25 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const other = yield* test.create("another conversation")
         expect((yield* turn(messages[0].id, other)).body).toMatchObject({ type: "not_found" })
 
+        yield* test.wizard(id, script(call("apply", "journal-busy")), false)
+        yield* Effect.promise(() => busyStarted.promise)
+        const journalRoot = path.join(journal, "loginom", "export-receipts")
+        const [scope] = yield* Effect.promise(() => fs.readdir(journalRoot))
+        {
+          using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          busyFinish.resolve()
+          yield* test.sessions.wait(id)
+          database.exec("ROLLBACK")
+        }
+        const busyExport = (yield* test.calls(id)).at(-1)
+        expect(busyExport?.state).toMatchObject({
+          status: "completed",
+          metadata: { loginom: { export: { artifactId: "artifact-journal-busy" } } },
+        })
+        const [busyPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
+        expect(yield* turn(busyPrompt.id)).toEqual({ status: 200, body: { output: { files: [], incomplete: true } } })
+
         yield* Effect.promise(async () => {
           const root = path.join(journal, "loginom", "export-receipts")
           await fs.rename(root, path.join(journal, "journal-backup"))
@@ -759,6 +788,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(unavailable?.state).toMatchObject({
           status: "completed",
           metadata: { loginom: { step, export: { artifactId: "artifact-journal-unavailable" } } },
+        })
+        const [unavailablePrompt] = yield* test.sessions.messages({
+          sessionID: id, order: "desc", type: "user", limit: 1,
+        })
+        expect(yield* turn(unavailablePrompt.id)).toEqual({
+          status: 200, body: { output: { files: [], incomplete: true } },
         })
         yield* test.prompt(id, script({ text: "chat is still working" }))
         expect((yield* test.answers(id)).at(-1)).toEqual({ text: "chat is still working", finish: "stop" })

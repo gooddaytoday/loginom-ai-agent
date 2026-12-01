@@ -23,6 +23,22 @@ const ExportRecord = Schema.Struct({
   node,
 })
 const storedReceipt = Schema.decodeUnknownSync(Schema.fromJsonString(ExportRecord))
+export const missingExportReceipt = "loginomMissingExportReceipt"
+
+export function exportSummary(
+  messages: readonly SessionMessage.Info[] | undefined,
+  files: readonly (typeof ExportRecord.Type)[],
+) {
+  const known = new Set(files.map((file) => file.artifact_id))
+  const incomplete = !messages || messages.some((message) =>
+    message.type === "assistant" && message.content.some((part) => {
+      if (part.type !== "tool" || part.state.status !== "completed") return false
+      const missing = part.state.metadata?.[missingExportReceipt]
+      return typeof missing === "string" && !known.has(missing)
+    }),
+  )
+  return { files, ...(incomplete && { incomplete: true as const }) }
+}
 
 export function exportRecord(file: typeof ExportMetadata.Type): typeof ExportRecord.Type {
   return {
@@ -67,7 +83,10 @@ export const exportReceiptsRpc = {
   methods: {
     turn: {
       input: Schema.toStandardSchemaV1(turnInput),
-      output: Schema.toStandardSchemaV1(Schema.Struct({ files: Schema.Array(ExportRecord) })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({
+        files: Schema.Array(ExportRecord),
+        incomplete: Schema.optional(Schema.Literal(true)),
+      })),
       errors: { not_found: Schema.toStandardSchemaV1(Schema.Undefined) },
     },
   },

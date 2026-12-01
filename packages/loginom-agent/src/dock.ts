@@ -23,7 +23,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
-import { exportRecord, type exportReceipts } from "./export-receipts"
+import { exportRecord, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
@@ -327,6 +327,7 @@ export async function dockTools(input: {
       toolCallId: call.id,
       host,
       ...(file && (recorded === "duplicate" ? { duplicateArtifactId: file.artifactId } : { agent: { export: file } })),
+      missingExport: recorded === undefined ? file?.artifactId : undefined,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
     }, forwarded.operation_id)
   }
@@ -351,6 +352,7 @@ export async function dockTools(input: {
 }
 
 type DockMetadataInput = LoginomMetadataInput & {
+  missingExport?: string
   hasSession?: (id: SessionID) => Promise<unknown>
 }
 
@@ -415,6 +417,7 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
+      ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
       // A reply within OpenCode's limits is left to it; a larger one with a control summary was shortened here.
       ...(outputPath ? { truncated: true, outputPath } : {}),

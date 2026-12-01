@@ -29,6 +29,7 @@ const reason = Schema.Literals([
   "noExecutionReceipt",
   "noSaveReceipt",
   "noReopenedGraphReadReceipt",
+  "noSavedFileReadReceipt",
   "noSavedVersionExecutionReceipt",
 ])
 const call = Schema.Struct({ messageID: Schema.String, toolCallID: Schema.String })
@@ -66,6 +67,7 @@ const checks = {
   executed: "noExecutionReceipt",
   saved: "noSaveReceipt",
   reopenedGraphRead: "noReopenedGraphReadReceipt",
+  savedFileRead: "noSavedFileReadReceipt",
 } as const
 type Check = keyof typeof checks
 type EvidenceKind = (typeof LoginomEvidence.Type)["kind"]
@@ -94,8 +96,8 @@ function requestedChecks(tool: string, value: unknown, admitted: LoginomMetadata
         ...(input.execution === "execute" ? ["executed" as const] : []),
       ]
     case "loginom_dock_action_run":
-      if (input.action_key === "package.save_as") return ["saved", "reopenedGraphRead"]
-      if (input.action_key === "package.save_checkpoint") return ["saved"]
+      if (input.action_key === "package.save_as") return ["saved", "reopenedGraphRead", "savedFileRead"]
+      if (input.action_key === "package.save_checkpoint") return ["saved", "savedFileRead"]
   }
   return []
 }
@@ -191,7 +193,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       const { operationId, attempt, node, status, receiptWindow } = loginom
       for (const evidence of loginom.evidence ?? []) {
         if (evidence.kind !== "executed" && status !== "SUCCEEDED") continue
-        const saveEvidence = evidence.kind === "saved" || evidence.kind === "reopenedGraphRead"
+        const saveEvidence = ["saved", "reopenedGraphRead", "savedFilePresence", "savedFileRead"].includes(evidence.kind)
         if (saveEvidence) {
           if (!saveAdmission || !receiptWindow || saveAdmission !== saveKey(operationId, receiptWindow)) continue
         } else {
