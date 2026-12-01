@@ -51,9 +51,9 @@ type Draft = { url: string; username: string; password: string; noPassword: bool
 
 type Form = { status: Status; draft: Draft }
 
-type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword">
+type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword"> & { kind: "save" }
 
-type Submitted = (SavedIdentity & { kind: "save" }) | { kind: "recovery"; revision: number }
+type Submitted = SavedIdentity | { kind: "recovery"; revision: number }
 
 type State = { attempt: number } & (
   | { type: "disposed" }
