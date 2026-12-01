@@ -11,6 +11,7 @@ const RecordSchema = Schema.Struct({
   url: Schema.String,
   urlSource: Schema.optional(Schema.Literal("explicit")),
   activationStarted: Schema.optional(Schema.Literal(true)),
+  secretServiceKeyLost: Schema.optional(Schema.Literal(true)),
   username: Schema.String,
   secrets: Schema.Union([
     // When Linux Desktop erased them (`retireOlderGenerations`), 0 when that lost no value diagnostics mask; absent on
@@ -26,7 +27,8 @@ const RecordSchema = Schema.Struct({
   ]),
 })
 export type ConnectionRecord = typeof RecordSchema.Type
-export type ActiveConnection = Omit<ConnectionRecord, "secrets" | "activationStarted"> & { apiKey: string; password: string }
+export type ConnectionIdentity = Pick<ConnectionRecord, "generation" | "revision" | "url" | "username">
+export type ActiveConnection = ConnectionIdentity & Pick<ConnectionRecord, "urlSource"> & { apiKey: string; password: string }
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(RecordSchema))
 const decodeMigration = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ state: Schema.Literals(["resetting", "complete"]) })),
@@ -38,6 +40,7 @@ const decodeDiscard = Schema.decodeUnknownOption(
 
 // Only the owning host accesses this directory; it is outside renderer stores.
 export function connectionStore(directory: string, codec: CredentialCodec = credentials(process.platform)) {
+  const activePath = join(directory, "connection.json")
   const pendingPath = join(directory, "pending.json")
   const discardPath = join(directory, "pending-discarded.json")
   let initialized: Promise<void> | undefined
@@ -263,6 +266,33 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       ...(await codec.decode(record.secrets)),
     }
   }
+  async function restoreActive() {
+    const record = await read(activePath)
+    if (!record) return { kind: "unconfigured" } as const
+    try {
+      return { kind: "active", active: await decodeRecord(record) } as const
+    } catch (error) {
+      if (
+        !codec.retireDesktopSecrets ||
+        !("protection" in record.secrets) ||
+        record.secrets.protection !== "secret-service" ||
+        !(error instanceof Error) ||
+        (error.message !== "LOGINOM_CREDENTIAL_KEY_MISSING" &&
+          !(record.secretServiceKeyLost && error.message === "LOGINOM_CREDENTIAL_FORMAT_INVALID"))
+      )
+        throw error
+      return {
+        kind: "key-missing",
+        record,
+        identity: {
+          generation: record.generation,
+          revision: record.revision,
+          url: record.url,
+          username: record.username,
+        } satisfies ConnectionIdentity,
+      } as const
+    }
+  }
   async function removeRecords(...paths: string[]) {
     await protectDirectory()
     for (const path of paths) await rm(path, { force: true })
@@ -324,8 +354,17 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
         throw Error("LOGINOM_STORE_WRITE_FAILED")
       await write(pendingPath, { ...record, activationStarted: undefined }, true)
     },
-    async savePending(value: ActiveConnection) {
+    async savePending(value: ActiveConnection, missingKeyGeneration?: number) {
       await initialize()
+      if (missingKeyGeneration !== undefined) {
+        const restored = await restoreActive()
+        if (
+          restored.kind === "key-missing" &&
+          restored.identity.generation === missingKeyGeneration &&
+          !restored.record.secretServiceKeyLost
+        )
+          await write(activePath, { ...restored.record, secretServiceKeyLost: true }, true)
+      }
       await write(
         pendingPath,
         {
@@ -378,9 +417,14 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       )
     },
     async read(): Promise<ActiveConnection | undefined> {
-      const record = await read(join(directory, "connection.json"))
+      const record = await read(activePath)
       if (!record) return
       return decodeRecord(record)
+    },
+    async restore() {
+      const restored = await restoreActive()
+      if (restored.kind === "key-missing") return { missingKey: restored.identity }
+      return { active: restored.kind === "active" ? restored.active : undefined }
     },
     async stage(value: ActiveConnection) {
       await initialize()

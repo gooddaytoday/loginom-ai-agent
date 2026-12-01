@@ -465,6 +465,53 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
 }
 
 for (const width of [1280, 390]) {
+  test(`Loginom replaces a lost Secret Service key after Retry at width ${width}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 })
+    let unlocked = false
+    const replacement = "replacement-password"
+    const identity = { url: loginomAddress, username: "analyst", folder: "/analyst" }
+    const form = await openLoginomSettings(page, ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.connection") return
+      if (method === "status") {
+        if (!unlocked || JSON.stringify(body) !== '{"input":{"retryProfile":true}}')
+          return { output: { ok: false, issue: "secretServiceUnavailable" } }
+        return { output: { ok: true, value: {
+          ...identity, revision: 7, generation: 0, hasPassword: false, state: "recoverable-error",
+          failed: true, secretServiceKeyMissing: true,
+        } } }
+      }
+      if (method === "check") {
+        expect(body).toEqual({
+          input: { revision: 7, url: loginomAddress, username: "analyst", password: { operation: "replace", value: replacement } },
+        })
+        return { output: { ok: true, value: { validationId: "replacement-verified", expiresAt: Date.now() + 60_000 } } }
+      }
+      if (method === "save") {
+        expect(body).toEqual({ input: { revision: 7, validationId: "replacement-verified" } })
+        return { output: { ok: true, value: {
+          ...identity, revision: 8, generation: 5, hasPassword: true, state: "ready", failed: false,
+        } } }
+      }
+    })
+    const password = form.getByLabel("Password", { exact: true })
+    const save = form.getByRole("button", { name: "Save", exact: true })
+    await expect(form.getByRole("alert")).toContainText("unlock your session’s keyring, then click Reload connection.")
+    await expect(save).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath("keyring-locked.png"), animations: "disabled" })
+
+    unlocked = true
+    await form.getByRole("button", { name: "Reload connection", exact: true }).click()
+    await expect(form.getByRole("status")).toContainText("Enter your password again and save the connection.")
+    await expect(form.getByRole("textbox", { name: "Address" })).toHaveValue(loginomAddress)
+    await expect(password).toBeEditable()
+    await expect(password).toHaveValue("")
+    await page.screenshot({ path: testInfo.outputPath("keyring-key-missing.png"), animations: "disabled" })
+    await password.fill(replacement)
+    await save.click()
+    await expect(form.getByRole("status")).toContainText("Connected as analyst")
+    await expect(password).toHaveValue("")
+  })
+
   test(`Loginom keeps polling with a saved warning and acknowledges it at width ${width}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 })
     const directory = "/test/loginom"

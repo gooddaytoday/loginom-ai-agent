@@ -734,3 +734,69 @@ test.skipIf(process.platform !== "linux")("Desktop: an upgraded profile with a d
     await rm(keyring, { recursive: true, force: true })
   }
 })
+
+test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key permits a new encrypted save even after a failed activation", async () => {
+  const keyring = await mkdtemp(join(tmpdir(), "loginom-keyring-"))
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  const f = await fixture(cliCredentials("linux", { root: keyring, resources: keyring, desktop: true }))
+  const replacement = "replacement-password"
+  try {
+    const tool = await secretTool(keyring)
+    Object.assign(process.env, tool.environment)
+    await f.store.stage(original)
+    await f.store.activate(original.generation)
+    for (const item of await readdir(tool.vault)) await rm(join(tool.vault, item))
+
+    f.runtime.check = async () => ({ state: "verified" })
+    const prepare = f.runtime.prepare
+    f.runtime.prepare = async () => { throw Error("LOGINOM_RUNTIME_START_FAILED") }
+    const first = await f.start()
+    const missing = {
+      state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING",
+      url: original.url, username: original.username, hasPassword: false, revision: original.revision,
+    }
+    expect(await first.api.read()).toMatchObject(missing)
+    const candidate = { revision: original.revision, url: original.url, username: original.username }
+    await expect(first.api.check({ ...candidate, password: { operation: "preserve" } }, true))
+      .rejects.toThrow("LOGINOM_PASSWORD_REQUIRED")
+    const input = { ...candidate, password: { operation: "replace" as const, value: replacement } }
+    const initial = await first.api.check(input, true)
+    const locked = join(tool.vault, "locked")
+    const active = join(f.directory, "connection.json")
+    const before = await readFile(active, "utf8")
+    await writeFile(locked, "")
+    await expect(first.api.save({ revision: candidate.revision, validationId: initial.validationId }, true))
+      .rejects.toThrow("LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
+    expect(await readFile(active, "utf8")).toBe(before)
+    expect(await f.store.pending()).toBeUndefined()
+    await rm(locked)
+    const unlocked = await first.api.check(input, true)
+    await first.api.save({ revision: candidate.revision, validationId: unlocked.validationId }, true)
+    await first.settled()
+    expect(await first.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_RUNTIME_START_FAILED" })
+    await first.close()
+
+    f.runtime.prepare = prepare
+    const restarted = await f.start()
+    expect(await restarted.api.read()).toMatchObject(missing)
+    const checked = await restarted.api.check(input, true)
+    await restarted.api.save({ revision: candidate.revision, validationId: checked.validationId }, true)
+    await restarted.settled()
+    expect(await restarted.api.status()).toMatchObject({ state: "ready", hasPassword: true, generation: 2 })
+    expect(await f.store.read()).toMatchObject({ password: replacement, generation: 2 })
+    await restarted.close()
+    expect(await (await f.start()).api.status()).toMatchObject({ state: "ready", generation: 2 })
+    for (const file of ["connection.json", "generations/2.json"]) {
+      const text = await readFile(join(f.directory, file), "utf8")
+      expect(text).toContain('"protection":"secret-service"')
+      expect(text).not.toContain(replacement)
+    }
+  } finally {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      if (value !== undefined) process.env[key] = value
+    }
+    await f.close()
+    await rm(keyring, { recursive: true, force: true })
+  }
+})
