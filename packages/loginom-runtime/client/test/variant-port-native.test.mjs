@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
 import {adaptCell,temporalProfile} from '../lib/variant-native-values.mjs';
 import {decodeVariantFrame} from '../lib/variant-native-decode.mjs';
 import {createNativeVariantReader} from '../lib/variant-native-read.mjs';
@@ -92,7 +93,7 @@ function transportFixture({deferred=false,foreign=false,changed=false,unpinned=f
  vm.runInContext('treePins.get_as_variant='+JSON.stringify(createHash('sha256').update(vm.runInContext('bg.rpc.TIBGDataTreeReaderRpcCachedInternal_Proxy.GetAsVariant.toString()',context)).digest('hex')),context);
  vm.runInContext('sourcePins.as_variant='+JSON.stringify(createHash('sha256').update(vm.runInContext('bg.rpc.TIBGDataSource_Proxy.prototype.AsVariant.toString()',context)).digest('hex')),context);
  if(unpinned)environment.pins[build].functions.send='bad';
- return {context,environment,run:(deadline=Date.now()+5000)=>vm.runInContext(`make(source,{deadline:${deadline},stable,variableValue,treeValue,directSource},decode,collect,pins,treePins,sourcePins)`,context)};
+ return {context,environment,run:(deadline=Date.now()+5000,drainPending=false)=>vm.runInContext(`make(source,{deadline:${deadline},stable,variableValue,treeValue,directSource,drainPending:${drainPending}},decode,collect,pins,treePins,sourcePins)`,context)};
 }
 
 test('direct interface71 uses its observed method166 and preserves every native Variant subtype',async()=>{
@@ -293,6 +294,21 @@ test('generic fixed321 timeout retains native ownership until the late callback 
  vm.runInContext('next()',f.context);assert.equal(reader.pending,0);
  await assert.rejects(reader.read(1,2),/retired/);
  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(counters)',f.context)),{requests:1,releasedRequests:1,releasedResponses:1});
+});
+
+test('a late sample Variant response drains both native buffers before rejecting the expired read',async()=>{
+ const {context,run}=transportFixture({deferred:true});
+ const reader=await run(Date.now()+300,true);
+ let finished=false;
+ const read=reader.read(0,2).finally(()=>{finished=true;});
+ const rejected=assert.rejects(read,/deadline/);
+ await delay(320);
+ assert.equal(finished,false);
+ assert.equal(reader.unsettled,true);
+ vm.runInContext('next()',context);
+ await rejected;
+ assert.equal(reader.unsettled,false);
+ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(counters)',context)),{requests:1,releasedRequests:1,releasedResponses:1});
 });
 
 test('observed serial retains 006ms in UTC and Europe/Moscow',async()=>{
