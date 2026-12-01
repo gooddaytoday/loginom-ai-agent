@@ -1,4 +1,12 @@
-import { Predicate, Schema, SchemaGetter } from "effect"
+import { Predicate, Schema, SchemaGetter, type Effect } from "effect"
+import type {
+  ExperimentalPersistentPtySnapshotOutput,
+  MessageListOutput,
+  ModelDefaultOutput,
+  SessionContextOutput,
+  SessionMessageGetOutput,
+} from "@opencode/client/promise"
+import type { ClientApi } from "@opencode/protocol/client"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api"
 import { Patch as ConfigPatch } from "@opencode/schema/config"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
@@ -243,6 +251,7 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(HttpApiEndpoint.get("projectList", "/api/project", { success: Json }))
+  .add(HttpApiEndpoint.get("experimentalProjectList", "/api/experimental/project", { success: Json }))
   .add(
     HttpApiEndpoint.patch("projectUpdate", "/api/project/:projectID", {
       params: { projectID: Schema.String },
@@ -391,6 +400,18 @@ const Group = HttpApiGroup.make("mock")
   .add(
     HttpApiEndpoint.post("rpcCall", "/api/rpc/:rpcID/:method", {
       params: { rpcID: Schema.String, method: Schema.String },
+      payload: JsonPayload,
+      success: Json,
+      error: [
+        Unsupported,
+        MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
+        MockRpcUnavailable.pipe(HttpApiSchema.status(400)),
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("sessionRpcCall", "/api/experimental/rpc/session/:sessionID/:rpcID/:method", {
+      params: { ...SessionParams, rpcID: Schema.String, method: Schema.String },
       payload: JsonPayload,
       success: Json,
       error: [
@@ -607,3 +628,50 @@ const Group = HttpApiGroup.make("mock")
   )
 
 export const MockApi = HttpApi.make("mock").add(Group)
+
+type MockEndpoints = typeof Group.endpoints
+
+type ProtocolGroups = typeof ClientApi.groups
+
+type ProtocolEndpoint = HttpApiGroup.Endpoints<ProtocolGroups[keyof ProtocolGroups]>
+
+// Mock handlers build wire JSON directly. Match each route by method and path, and use the schema's encoded type.
+type EncodedSuccess<S> = S extends Schema.toCodecJson<infer Body> ? Body["Encoded"] : never
+
+// HttpApi's JSON codecs also encode values such as byte arrays and undefined. Use the generated wire types there.
+type JsonResponses = {
+  modelDefault: Omit<ModelDefaultOutput, "data"> & {
+    data: MockResponses["model"]["data"][number] | Extract<ModelDefaultOutput["data"], null>
+  }
+  persistentPtySnapshot: { data: ExperimentalPersistentPtySnapshotOutput }
+  messageGet: { data: SessionMessageGetOutput }
+  messageList: MessageListOutput
+  sessionContext: { data: SessionContextOutput }
+}
+
+type ProtocolResponses = {
+  [Endpoint in ProtocolEndpoint as `${Endpoint["method"]} ${Endpoint["path"]}`]: EncodedSuccess<
+    HttpApiEndpoint.Success<Endpoint>
+  >
+}
+
+type MockResponses = {
+  [Route in keyof MockEndpoints]: ProtocolResponses[`${MockEndpoints[Route]["method"]} ${MockEndpoints[Route]["path"]}` &
+    keyof ProtocolResponses]
+}
+
+type WireResponses = Omit<MockResponses, keyof JsonResponses> & JsonResponses
+
+export type MockResponse<Route extends keyof WireResponses> = WireResponses[Route]
+
+// Raw routes check their normal response separately so scenarios can still inject a custom HTTP response.
+export type MockHandlers = {
+  [Route in Exclude<
+    keyof MockEndpoints,
+    "event" | "fsRead" | "worktreeCreate" | "sessionCreate" | "sessionFork"
+  >]: unknown extends HttpApiEndpoint.Success<MockEndpoints[Route]>["Type"]
+    ? (
+        request: Parameters<HttpApiEndpoint.Handler<MockEndpoints[Route], never, never>>[0],
+      ) => Effect.Effect<MockResponse<Route>, unknown, unknown>
+    : HttpApiEndpoint.Handler<MockEndpoints[Route], never, unknown>
+}

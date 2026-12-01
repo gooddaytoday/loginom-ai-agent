@@ -25,6 +25,21 @@ import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
 
+for (const platform of ['linux','macos','windows'])
+test('private Save As admits only the verified common package destination: '+platform, async () => {
+ const release = new URL('../../executor/catalog-releases/2026.11.16-rest-save-'+platform+'-candidate/', import.meta.url);
+ const catalog = JSON.parse(await readFile(new URL('actions.json',release),'utf8'));
+ const action = catalog.actions.find(action=>action.action_key==='package.save_as');
+ const original='/common/Team/Plan.lgp';
+ const parameters={path:original,conflict_policy:'replace'};
+ const options={storage_binding:{document_id:'document',loginom_account:'fixture',
+  directories:{inputs:'/fixture',packages:'/fixture',exports:'/fixture'}}};
+ assert.throws(()=>makeCapabilityCode(action,selectors,parameters,options),/outside the selected/);
+ assert.throws(()=>makeCapabilityCode(action,selectors,parameters,{...options,sharedPackageDestination:'/common/Team/Other.lgp'}),/outside the selected/);
+ assert.ok(makeCapabilityCode(action,selectors,parameters,{...options,sharedPackageDestination:original})
+  .includes('"storage_destination":"'+original+'"'));
+});
+
 test('an independent readback opens only the exact saved package, in read mode',async()=>{
  const saved=new Uint8Array([0,255,3]);
  const target='/fixture/packages/target.lgp';

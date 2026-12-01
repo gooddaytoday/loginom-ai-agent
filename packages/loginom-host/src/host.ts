@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
-import { PackageObservation, type PackageAccess, type PackageRecheck } from "./package-access"
+import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -19,15 +19,17 @@ import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
+import { packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal } from "../../loginom-runtime/src/package-copy-source.mjs"
+import type { CopyRequest } from "./package-copy"
 import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
 import { decodeBusy } from "./step-progress"
-import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
+import { decodeFolderListings, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
-import { windowPackageSchema } from "./package-schema"
+import { maxPackageBytes, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
 
@@ -235,14 +237,19 @@ export async function createLoginomHost(options: {
 }) {
   if (![options.root, options.resources].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const root = options.root
+  const runtimeStateDir = join(root, "runtime")
   const resources = options.resources
   const environment = { ...(options.environment ?? process.env) }
   const inputs = inputStore(join(root, "inputs"))
   const references = fileReferences(join(root, "file-references"))
   await references.cleanup()
+  const connections = connectionStore(join(root, "connection"), options.codec)
   const journal = await recoveryStore(join(root, "recovery"), { strict: options.strictRecovery === true })
   const writes = options.desktopWriteOutcomes && !options.strictRecovery
-    ? await writeOutcomes(join(root, "write-outcomes")) : undefined
+    ? await writeOutcomes(join(root, "write-outcomes"), (generation) => connections.identity(generation)
+        .then((identity) => identity && packageCopyScope(identity))
+        .catch(() => undefined))
+    : undefined
   const generations = new Map<
     number,
     {
@@ -403,7 +410,7 @@ export async function createLoginomHost(options: {
   async function launch(
     connection: ActiveConnection,
     chat: string,
-    purpose: "validation" | "dashboard" | "chat" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput },
+    purpose: "validation" | "dashboard" | "chat" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput; packagePath?: string },
     signal?: AbortSignal,
     deadline?: number,
     validationHttpCache = false,
@@ -428,7 +435,8 @@ export async function createLoginomHost(options: {
             }),
       )
     const waitStarted = performance.now()
-    const stateDir = join(root, validation ? "validation" : packageFolder !== undefined ? "package-list" : "runtime")
+    const stateDir = validation ? join(root, "validation")
+      : packageFolder !== undefined ? join(root, "package-list") : runtimeStateDir
     const phaseLog = join(packageFolder === undefined ? root : stateDir, "startup-phases.jsonl")
     if (packageFolder !== undefined) await mkdir(stateDir, { recursive: true, mode: 0o700 })
     const waitFailure = async (error: unknown): Promise<never> => {
@@ -513,6 +521,7 @@ export async function createLoginomHost(options: {
         packageFolder,
         packageQuery: typeof purpose === "object" ? purpose.packageQuery : undefined,
         packageUpload: typeof purpose === "object" ? purpose.packageUpload : undefined,
+        packagePath: typeof purpose === "object" ? purpose.packagePath : undefined,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -586,7 +595,7 @@ export async function createLoginomHost(options: {
     }
   }
   const service = await connectionService(
-    connectionStore(join(root, "connection"), options.codec),
+    connections,
     {
       async check(connection, signal, settings) {
         signal?.throwIfAborted()
@@ -705,7 +714,7 @@ export async function createLoginomHost(options: {
   let packageTail: Promise<Awaited<ReturnType<typeof performPackageStorage>>> | undefined
   const packageOperations = new Set<AbortController>()
 
-  function enqueuePackageStorage(input: ReadFolder | UploadInput, signal?: AbortSignal) {
+  function enqueuePackageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal) {
     signal?.throwIfAborted()
     const controller = new AbortController()
     if ("folder" in input) {
@@ -749,11 +758,13 @@ export async function createLoginomHost(options: {
       await rename(temporary, log)
     }
   }
-  async function performPackageStorage(input: ReadFolder | UploadInput, signal: AbortSignal) {
+  async function performPackageStorage(input: ReadFolder | UploadInput | StoredPackage, signal: AbortSignal) {
     signal.throwIfAborted()
     const purpose = "folder" in input
       ? { packageFolder: input.folder, packageQuery: input.query }
-      : { packageFolder: "/user", packageUpload: input }
+      : "path" in input
+        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path }
+        : { packageFolder: "/user", packageUpload: input }
     const chat = randomUUID()
     const lease = service.acquire(chat)
     if (!lease) {
@@ -815,6 +826,12 @@ export async function createLoginomHost(options: {
     return Schema.is(StepCheckResult)(result) ? result : unavailable
   }
 
+  function uploadDirectory(generation: number) {
+    const current = generations.get(generation)
+    if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
+    return `/${current.connection.username}`
+  }
+
   return {
     ...service,
     beginClose,
@@ -866,6 +883,15 @@ export async function createLoginomHost(options: {
       if (!Schema.is(Package)(uploaded) || uploaded.path !== "/user/" + input.name || uploaded.name !== input.name)
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
+    },
+    async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
+      if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      const ready = await enqueuePackageStorage(input, signal)
+      const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
+      if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
+      const bytes = Buffer.from(encoded, "base64")
+      if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
+      return savedPackageSchema(basename(input.path), bytes)
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
@@ -967,6 +993,19 @@ export async function createLoginomHost(options: {
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       return writeServer(current.connection.url)
     },
+    async copyWriteTarget(
+      generation: number, chat: string, request: CopyRequest | { action: "begin"; originalPath: unknown },
+    ) {
+      const current = generations.get(generation)
+      if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      const { connection } = current
+      const copyScope = packageCopyScope(connection)
+      const file = packageCopyJournal(runtimeStateDir, connection, chat)
+      const paths = await readPackageCopyJournal(file)
+        .then((state) => packageCopyPaths(state, request).filter(Schema.is(PackagePath)))
+        .catch(() => [])
+      return { copyScope, paths: [...new Set(paths)] }
+    },
     async checkRecordedStep(entry: WriteRecord) {
       const unavailable = { state: "unavailable", retryAvailable: false } as const
       const operationId = entry.receipt.operationID
@@ -1065,10 +1104,9 @@ export async function createLoginomHost(options: {
       )
       if (results.some((result) => result.status === "rejected")) throw new Error("LOGINOM_RUNTIME_INTERRUPT_FAILED")
     },
+    uploadDirectory,
     async inputs(generation: number, chat: string, userMessage: string, files: InputFile[]) {
-      const current = generations.get(generation)
-      if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
-      return inputs.admit(`${generation}:${chat}`, userMessage, files, `/${current.connection.username}`)
+      return inputs.admit(`${generation}:${chat}`, userMessage, files, uploadDirectory(generation))
     },
     async packageState(sessionID: string) {
       const chat = createHash("sha256").update(sessionID).digest("hex")
@@ -1116,14 +1154,18 @@ export async function createLoginomHost(options: {
       }
       throw new Error("LOGINOM_REPLY_INVALID")
     },
-    async packageAccess(input: typeof PackageRecheck.Type, expectedGeneration?: number): Promise<PackageAccess> {
+    async packageAccess(
+      input: typeof PackageRecheck.Type,
+      run?: { chat: string; generation: number },
+      observedBusy = false,
+    ): Promise<PackageAccess> {
       const { sessionID, packagePath } = input
       const unavailable = { packagePath, kind: "unavailable" } as const
       const { generation } = await service.api.status()
-      if (expectedGeneration !== undefined && generation !== expectedGeneration) return unavailable
+      if (run && generation !== run.generation) return unavailable
       const children = generations.get(generation)?.children
       if (!children) return unavailable
-      const chat = createHash("sha256").update(sessionID).digest("hex")
+      const chat = run?.chat ?? chatId(sessionID)
       const current = children.get(chat)
       const live = (key: string, child: Promise<Runtime>) =>
         children.get(key) === child && !lost.has(key) && !stale.has(key)
@@ -1139,11 +1181,11 @@ export async function createLoginomHost(options: {
           return null
         }
       }
-      const observed = await observe(current, packagePath)
+      const observed = observedBusy ? null : await observe(current, packagePath)
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const target = observed?.packages.find((pkg) => pkg.path === packagePath)
-      if (!target) return unavailable
-      if (!target.readOnly) return { packagePath, kind: "writable" }
+      if (!target && !observedBusy) return unavailable
+      if (target?.readOnly === false) return { packagePath, kind: "writable" }
       const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
       const observations = await Promise.all([...peers].map(async ([key, child]) => {
         const seen = readyRuntimes.has(child) && live(key, child) ? await observe(child) : null
@@ -1159,7 +1201,7 @@ export async function createLoginomHost(options: {
         observations.every((peer) => peer.writes === false && live(peer.key, peer.child)) &&
         [...children].every(([key, child]) => key === chat || !conversations.has(child) || peers.get(key) === child)
       if (!ownWindowsChecked) return { packagePath, kind: "read_only", lockMarker, ownWindowsChecked }
-      if (lockMarker === "present") return { packagePath, kind: "other_loginom_session" }
+      if (observedBusy || lockMarker === "present") return { packagePath, kind: "other_loginom_session" }
       return { packagePath, kind: "read_only", lockMarker }
     },
     placeWindow(input: WindowPlacement) {

@@ -7,12 +7,13 @@
 // (`registry`), reloads it when the catalog changes, and each session sees only what its own Host run offers
 // (`catalogs`); the access gate (B2.2) still decides by the task's profile.
 import { createHash } from "node:crypto"
-import { mkdir, writeFile } from "node:fs/promises"
-import { extname, join, resolve } from "node:path"
+import { mkdir, realpath, writeFile } from "node:fs/promises"
+import { basename, extname, join, resolve } from "node:path"
 import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
+import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
@@ -29,6 +30,7 @@ import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { manualEditNotice } from "./manual-edits"
+import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
@@ -250,20 +252,77 @@ export async function dockTools(input: {
             resolve(directory, args.local_package_path),
         )
     }
+    const editCopy = name === "dock_prepare" && args.copy_for_edit === true
+    if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
+      throw Error("copy_for_edit requires open_package with a server package_path")
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
+    const packagePermission = packagePath
+      ? await (async () => {
+          call.signal.throwIfAborted()
+          const sourcePath = resolve(directory, packagePath)
+          const name = basename(await realpath(sourcePath).catch(() => sourcePath))
+          if (extname(name).toLowerCase() !== ".lgp")
+            throw Error("local_package_path requires a .lgp file. Путь: " + sourcePath)
+          const admissionID = JSON.stringify(["local-file", call.messageID, call.id])
+          const target = await lease.packageUploadTarget(admissionID, name)
+          return { admissionID, name, target }
+        })()
+      : undefined
+    const artifactTarget = name === "dock_artifact_deliver"
+      ? await (async () => {
+          call.signal.throwIfAborted()
+          const { artifact_id, upload_grant_id } = args
+          if (typeof artifact_id !== "string" || typeof upload_grant_id !== "string")
+            throw Error("LOGINOM_INPUT_INVALID")
+          // The runtime resolves the same immutable, session-scoped grant at dispatch.
+          return lease.artifactUploadTarget(artifact_id, upload_grant_id).catch((error) => {
+            throw Error(hostErrorText(error))
+          })
+        })()
+      : undefined
+    const uploadTarget = packagePermission
+      ? { name: packagePermission.name, destination: packagePermission.target.destination }
+      : artifactTarget
     // The resource tells the product's permission kinds apart (B2.6a): an uploaded local package is a save, an export
     // node writes outside the package.
-    const target = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
-    const resource = localPackage ? "local_package" : typeof target === "string" ? target : "*"
-    await input.files.ask(call, { action: key, resources: [resource], save: ["*"] }).catch((error) => {
+    const nodeType = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
+    const resource = localPackage ? "local_package" : artifactTarget?.destination ?? (typeof nodeType === "string" ? nodeType : "*")
+    const actionInput = args.parameters
+    const path = actionInput && typeof actionInput === "object" && "path" in actionInput ? actionInput.path : undefined
+    const targetPath = typeof path === "string" ? path : args.package_path
+    const operation = args.action_key
+    const savePackage =
+      name === "dock_action_run" && (operation === "package.save_as" || operation === "package.save_checkpoint")
+    const conflictPolicy =
+      savePackage && actionInput && typeof actionInput === "object" && "conflict_policy" in actionInput
+        ? actionInput.conflict_policy
+        : undefined
+    const details = {
+      ...(typeof operation === "string" ? { operation } : {}),
+      ...(typeof targetPath === "string" ? { path: targetPath } : {}),
+      ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
+    }
+    const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
+    const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
+    await input.files.ask(call, {
+      action: permission?.action ?? key,
+      resources: [resource],
+      save: permission || uploadTarget ? [] : ["*"],
+      metadata: {
+        ...(conversation && { approvalScope: "conversation" }),
+        ...(uploadTarget
+          ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
+          : { loginom: details }),
+        ...(editCopy && copyQuestion(String(args.package_path))),
+      },
+    }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
     const forwarded = { ...args }
-    const packageSource = packagePath
+    const packageSource = packagePermission && packagePath
       ? await (async () => {
           const source = await input.files.snapshot(packagePath, call)
-          if (extname(source.file.name).toLowerCase() !== ".lgp")
-            throw Error("local_package_path requires a .lgp file. Путь: " + source.sourcePath)
+          if (source.file.name !== packagePermission.name) throw Error("LOGINOM_FILE_CHANGED: " + source.sourcePath)
           delete forwarded.local_package_path
           if (forwarded.operation_id === undefined) forwarded.operation_id = prepareOperationId(call.id)
           return source
@@ -280,6 +339,7 @@ export async function dockTools(input: {
     const signal = call.signal
     let publishing = Promise.resolve()
     let progressMetadata = {}
+    let confirmedUpload: ReturnType<typeof decodeLoginomMetadata>
     const result = await lease
       .call(
         name,
@@ -288,14 +348,23 @@ export async function dockTools(input: {
         signal,
         // Help and connection diagnostics carry no attachments (0.4 `toolPolicy.isLocalLoginom`).
         local.has(key) ? undefined : await admissions(call.sessionID),
-        packageSource && { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: packageSource.file },
+        packageSource && packagePermission && {
+          admissionID: packagePermission.admissionID, target: packagePermission.target, file: packageSource.file,
+        },
         scanReceipt,
         (update) => {
-          const metadata = { ...progressMetadata, ...update }
-          progressMetadata = metadata
+          if ("upload" in update) {
+            confirmedUpload = decodeLoginomMetadata(undefined, { toolCallId: call.id, host: { upload: update.upload } })
+            if (!confirmedUpload?.upload) return
+            progressMetadata = { ...progressMetadata, generation: update.generation, loginom: confirmedUpload }
+          } else {
+            if (signal.aborted) return
+            progressMetadata = { ...progressMetadata, ...update, ...(confirmedUpload && { loginom: confirmedUpload }) }
+          }
+          const metadata = progressMetadata
           publishing = publishing
             .then(async () => {
-              if (!signal.aborted) await call.progress(metadata)
+              if ("upload" in update || !signal.aborted) await call.progress(metadata)
             })
             .catch(() => undefined)
         },

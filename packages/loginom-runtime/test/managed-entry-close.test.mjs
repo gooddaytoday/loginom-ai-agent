@@ -18,13 +18,13 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   const directory = await mkdtemp(join(tmpdir(), "managed-exit-fallback-"))
   // Entry, input validation and resource closure remain byte-identical. Only
   // external browser/MCP boundaries are fixtures, as in managed-work-entry.
-  for (const name of ["managed-entry", "managed-resources-close", "start-input", "call-timeout", "short-login-timeouts", "dashboard-storage", "browser-window", "protected-operation"]) {
+  for (const name of ["managed-entry", "managed-resources-close", "start-input", "call-timeout", "short-login-timeouts", "dashboard-storage", "browser-window", "protected-operation", "package-copy-storage", "package-copy-source"]) {
     await mkdir(join(directory, "src"), { recursive: true })
     await copyFile(new URL(`../src/${name}.mjs`, import.meta.url), join(directory, "src", `${name}.mjs`))
   }
   await copyFile(new URL("../src/window-observer.mjs", import.meta.url), join(directory, "src/window-observer.mjs"))
   await mkdir(join(directory, "client/lib"), { recursive: true })
-  for (const name of ["browser-downloads", "step-progress", "loginom-feed-metadata"])
+  for (const name of ["browser-downloads", "step-progress", "package-copy", "loginom-feed-metadata"])
     await copyFile(new URL(`../client/lib/${name}.mjs`, import.meta.url), join(directory, "client/lib", `${name}.mjs`))
   const files = {
     "src/resources.mjs": "export async function verifyResources() { return {manifestHash:'fixture',manifest:{}} }",

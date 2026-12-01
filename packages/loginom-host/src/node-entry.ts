@@ -9,12 +9,11 @@ import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
 import { PackageSchemaSession } from "./package-schema"
-import { ReadFolder } from "./package-folder"
+import { ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
-
 import { PackageRecheck } from "./package-access"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
@@ -190,11 +189,13 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result })
       return
     }
-    if (message.method === "packages.list" || message.method === "packages.upload") {
+    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema") {
       const host = state.host
       const run = message.method === "packages.list"
         ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
-        : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+        : message.method === "packages.schema"
+          ? Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => host.storedPackageSchema(input, signal))
+          : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)

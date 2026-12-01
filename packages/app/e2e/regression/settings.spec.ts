@@ -3,6 +3,9 @@ import { expect, test, type Page } from "@playwright/test"
 import type { Schema } from "effect"
 import type {
   ConfigEntry,
+  ConnectionInfo,
+  IntegrationInfo,
+  McpServer,
   OpenCodeEvent,
   PermissionRequest,
   PermissionRule,
@@ -146,7 +149,7 @@ for (const { width, height, mode, scenario } of [
     const { editor, push, directory: location } = await openSession(page, {
       name: "Loginom setup",
       sessions: [{ id, title: "Loginom setup" }, ...(own ? [] : [{ id: other, title: "Other conversation" }])],
-      seed: { locale: "ru" },
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       pageMessages: (sessionID) => ({
         items: prompted && sessionID === id ? [...previous, ...task, ...(newTask ? [next] : [])] : [],
@@ -492,7 +495,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     const { editor } = await openDraft(page, {
       name: "Loginom connection status",
-      seed: { locale: "ru" },
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method }) => {
         if (rpcID === "loginom.connection" && method === "status")
@@ -513,6 +516,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
       return !!loginom && !!selector && loginom.x + loginom.width <= selector.x
     }).toBe(true)
+
+    await model.press("Shift+Tab")
+    await expect(chip).toBeFocused()
 
     await page.goto("/settings")
     const settings = page.getByTestId("settings-screen")
@@ -642,7 +648,7 @@ test("Loginom package picker connects before listing packages and keeps the sele
 
   const { editor } = await openDraft(page, {
     name: "Loginom picker setup",
-    seed: { locale: "ru" },
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
     plugins: [loginomProductPlugin],
     onRpc: ({ rpcID, method }) => {
       if (rpcID === "loginom.connection") {
@@ -695,7 +701,7 @@ for (const response of ["ready", "starting"] as const) {
 
     const { editor, push, directory: location } = await openDraft(page, {
       name: "Loginom picker recovery",
-      seed: { locale: "ru" },
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID === "loginom.connection") {
@@ -771,7 +777,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       name: "Loginom local server",
       sessions: [local],
       plugins: [loginomProductPlugin],
-      seed: { tabs: [local.id, { session: remote.id, server: REMOTE_SERVER }] },
+      seed: {
+        tabs: [local.id, { session: remote.id, server: REMOTE_SERVER }],
+        storage: { "opencode.e2e.loginom-composer": "1" },
+      },
       onRpc,
     })
 
@@ -1761,7 +1770,7 @@ for (const previouslyEnabled of [false, true]) {
     await expect(allow).toBeVisible()
     expect(replies).toEqual([])
     await allow.click()
-    await expect.poll(() => replies).toEqual([{ decision: "once" }])
+    await expect.poll(() => replies).toEqual([{ decision: "once", notice: "You allowed once: Run shell commands" }])
   })
 }
 
@@ -2601,7 +2610,10 @@ test("project extensions link Console MCPs and skills and offer sign-in as the s
       },
     ],
     mcp: [
-      ...["figma", "github", "slack"].map((name) => ({ name, status: { status: "connected" } })),
+      ...["figma", "github", "slack"].map((name) => ({
+        name,
+        status: { status: "connected" } satisfies McpServer["status"],
+      })),
       { name: "stripe", integrationID: "stripe-oauth", status: { status: "needs_auth", error: "Sign in required" } },
     ],
     integrations: [
@@ -2609,7 +2621,7 @@ test("project extensions link Console MCPs and skills and offer sign-in as the s
       {
         id: "stripe-oauth",
         name: "Stripe",
-        methods: [{ id: "oauth", type: "oauth" }],
+        methods: [{ id: "oauth", type: "oauth", label: "Sign in" }],
         connections: [],
         metadata: { source: "mcp" },
       },
@@ -2886,8 +2898,23 @@ test("single extension rows stay aligned when switching tabs", async ({ page }) 
 
   const { settings } = await open(page, {
     mcp: [{ name: "demo-mcp", status: { status: "connected" } }],
-    plugins: [{ id: "demo-plugin", source: { type: "package", target: "demo-plugin" } }],
-    skills: [{ name: "demo-skill", description: "Demo skill", path: "/skills/demo/SKILL.md" }],
+    plugins: [
+      {
+        id: "demo-plugin",
+        source: { type: "package", target: "demo-plugin" },
+        features: {},
+        state: { status: "active" },
+      },
+    ],
+    skills: [
+      {
+        id: "demo-skill",
+        name: "demo-skill",
+        description: "Demo skill",
+        path: "/skills/demo/SKILL.md",
+        content: "Demo skill",
+      },
+    ],
   })
 
   await settings.getByRole("tab", { name: "Extensions", exact: true }).click()
@@ -2985,7 +3012,7 @@ test.describe("pages open before slow data", () => {
         {
           id: "stripe-oauth",
           name: "Stripe",
-          methods: [{ id: "oauth", type: "oauth" }],
+          methods: [{ id: "oauth", type: "oauth", label: "Sign in" }],
           connections: [],
           metadata: { source: "mcp" },
         },
@@ -3051,7 +3078,10 @@ test.describe("pages open before slow data", () => {
         },
       ],
       integrations: [consoleSignIn],
-      mcp: ["figma", "linear", "github", "clickhouse"].map((name) => ({ name, status: { status: "connected" } })),
+      mcp: ["figma", "linear", "github", "clickhouse"].map((name) => ({
+        name,
+        status: { status: "connected" } satisfies McpServer["status"],
+      })),
       skills: [
         {
           id: "review",
@@ -3535,7 +3565,7 @@ for (const row of [
     connections: [{ type: "credential", id: "cred_account", label: "Clara Team", method: "oauth" }],
     console: false,
   },
-]) {
+] satisfies { name: string; paid: boolean; connections: ConnectionInfo[]; console: boolean }[]) {
   test(`providers: ${row.name}`, async ({ page }) => {
     const { settings } = await open(page, {
       provider: {
@@ -3594,7 +3624,7 @@ const consoleIntegrations = [
     connections: [],
   },
   { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] },
-]
+] satisfies IntegrationInfo[]
 
 test("providers: OpenCode Console signs in from its method list", async ({ page, context }) => {
   const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
@@ -3964,7 +3994,7 @@ test("providers: the connect dialog lists connected providers and manages their 
   const accounts = [
     { type: "credential", id: "cred_work", label: "Work", method: "key" },
     { type: "credential", id: "cred_personal", label: "Personal", method: "key" },
-  ]
+  ] satisfies ConnectionInfo[]
 
   const state = { active: "cred_work" }
   const activated: string[] = []
@@ -4218,8 +4248,8 @@ test("providers: Back from a Console connection without models returns to its si
 })
 
 test("providers: the account options rename and remove the active account", async ({ page }) => {
-  const account = { type: "credential", id: "cred_work", label: "Work", method: "key" }
-  const other = { type: "credential", id: "cred_personal", label: "Personal", method: "key" }
+  const account = { type: "credential", id: "cred_work", label: "Work", method: "key" } satisfies ConnectionInfo
+  const other = { type: "credential", id: "cred_personal", label: "Personal", method: "key" } satisfies ConnectionInfo
   const removed: string[] = []
 
   const { settings } = await open(page, {
@@ -4305,7 +4335,7 @@ test("providers: switching to a Zen API key does not wait for a Console workspac
   const accounts = [
     { type: "credential", id: "cred_console", label: "Anomaly", method: "oauth" },
     { type: "credential", id: "cred_zen", label: "Zen key", method: "key" },
-  ]
+  ] satisfies ConnectionInfo[]
 
   const state = { active: "cred_console" }
 
@@ -4395,7 +4425,9 @@ test("providers: adding a Console account keeps the Console row in place", async
         methods: [{ id: "device", type: "oauth", label: "OpenCode Console account" }],
         connections: [
           { type: "credential", id: "cred_console", label: "Anomaly", method: "oauth" },
-          ...(state.authorized ? [{ type: "credential", id: "cred_clara", label: "Clara", method: "oauth" }] : []),
+          ...(state.authorized
+            ? [{ type: "credential", id: "cred_clara", label: "Clara", method: "oauth" } satisfies ConnectionInfo]
+            : []),
         ],
       },
       { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] },
@@ -4436,7 +4468,7 @@ test("providers: switching Console accounts keeps the list until the new workspa
   const accounts = [
     { type: "credential", id: "cred_clara", label: "Clara", method: "oauth" },
     { type: "credential", id: "cred_anomaly", label: "Anomaly", method: "oauth" },
-  ]
+  ] satisfies ConnectionInfo[]
 
   // The server loads the new workspace's providers a few catalog reads after the switch.
   const state = { active: "cred_clara", pendingReads: 0 }

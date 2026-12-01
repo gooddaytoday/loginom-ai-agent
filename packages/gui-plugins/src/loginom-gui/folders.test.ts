@@ -1,0 +1,131 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtemp, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { allocateManagedFolder, availableProjectName, conversationTitle } from "./folders"
+import { managedFolders } from "./folders-main"
+
+const roots: string[] = []
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
+})
+
+test("each draft is private and conversations have separate dated folders", async () => {
+  const documents = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
+  roots.push(documents)
+  const profile = path.join(documents, "profile")
+  const api = managedFolders(documents, profile, () => new Date(2026, 10, 27))
+  const draft = await api.draftDirectory("first-draft")
+  const other = await api.draftDirectory("second-draft")
+  expect(draft).not.toBe(other)
+  expect(path.dirname(draft)).toBe(path.join(profile, "drafts"))
+  expect(await readdir(draft)).toEqual([])
+
+  const title = conversationTitle("  Анализ продаж  \nИз файла", "Новый разговор")
+  const [first, second] = await Promise.all([api.conversation(title), api.conversation(title)])
+  expect(first).not.toBe(second)
+  expect([first, second]).toContain(path.join(documents, "Loginom AI Agent", "Без проекта", "2026-11-27 Анализ продаж"))
+
+  for (const directory of [first, second]) {
+    expect(path.dirname(directory)).toBe(path.join(documents, "Loginom AI Agent", "Без проекта"))
+    expect((await stat(directory)).isDirectory()).toBe(true)
+  }
+
+  const project = await api.project("Отчёты")
+  expect(project).toBe(path.join(documents, "Loginom AI Agent", "Проекты", "Отчёты"))
+  expect((await stat(project)).isDirectory()).toBe(true)
+})
+
+test("repeated long conversation titles fit the date and a multi-digit suffix", async () => {
+  const documents = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
+  roots.push(documents)
+  const api = managedFolders(documents, path.join(documents, "profile"), () => new Date(2026, 10, 27))
+  const title = "😀".repeat(60)
+  const directories = await Promise.all(Array.from({ length: 12 }, () => api.conversation(title)))
+  const names = await readdir(path.join(documents, "Loginom AI Agent", "Без проекта"))
+  expect(new Set(directories).size).toBe(12)
+  expect(names).toHaveLength(12)
+  expect(names).toContain(`2026-11-27 ${"😀".repeat(59)} (10)`)
+
+  for (const name of names) {
+    expect(name).toMatch(/^2026-11-27 😀+( \(\d+\))?$/u)
+    expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255)
+  }
+})
+
+test("path characters in titles cannot escape the managed directories", async () => {
+  const documents = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
+  roots.push(documents)
+  const api = managedFolders(documents, path.join(documents, "profile"))
+  const parent = path.join(documents, "Loginom AI Agent", "Проекты")
+  expect(path.dirname(await api.project("../..\\elsewhere"))).toBe(parent)
+  expect(path.basename(await api.project("CON.txt"))).toBe("_CON.txt")
+  await expect(api.draftDirectory("../outside")).rejects.toThrow()
+})
+
+test("an unavailable Documents directory falls back to the profile", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
+  roots.push(root)
+  const documents = path.join(root, "Documents")
+  await writeFile(documents, "")
+  const profile = path.join(root, "profile")
+  const api = managedFolders(documents, profile, () => new Date(2026, 10, 27))
+  const directory = await api.conversation("Сводка")
+  const parent = path.join(profile, "Loginom AI Agent", "Без проекта")
+  expect(path.dirname(directory)).toBe(parent)
+  expect(await readdir(parent)).toEqual(["2026-11-27 Сводка"])
+})
+
+test("project display names preserve punctuation and distinguish duplicates", () => {
+  const requested = "Отчёт: Q1/Q2"
+  expect(availableProjectName(requested, ["Отчёт- Q1-Q2"])).toBe(requested)
+  expect(availableProjectName(requested, [requested])).toBe("Отчёт: Q1/Q2 (2)")
+  expect(availableProjectName(requested, [requested, "ОТЧЁТ: Q1/Q2 (2)"])).toBe("Отчёт: Q1/Q2 (3)")
+})
+
+test("only private draft locations are eligible for cleanup on tab close", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-drafts-")))
+  roots.push(root)
+
+  const api = managedFolders(path.join(root, "Documents"), path.join(root, "profile"))
+  const draft = await api.draftDirectory("unused")
+  const project = await api.project("Project")
+  expect(await api.isDraftDirectory(draft)).toBe(true)
+  expect(await api.isDraftDirectory(project)).toBe(false)
+})
+
+test("a draft registration that completes after Ctrl+N times out is rolled back", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-drafts-")))
+  roots.push(root)
+  const folders = managedFolders(root, path.join(root, "profile"))
+  const hidden = new Set<string>()
+  const timeout = new AbortController()
+  const registered = Promise.withResolvers<void>()
+  const response = Promise.withResolvers<void>()
+
+  const attempt = allocateManagedFolder(
+    folders.draftDirectory("timed-out"),
+    async (directory) => {
+      hidden.add(directory)
+      registered.resolve()
+      await response.promise
+      timeout.signal.throwIfAborted()
+    },
+    async (directory) => {
+      await rmdir(directory)
+
+      return hidden.delete(directory)
+    },
+  ).then(
+    () => "opened",
+    (error) => (error instanceof DOMException ? error.name : "failed"),
+  )
+
+  await registered.promise
+  timeout.abort(new DOMException("Draft not opened", "TimeoutError"))
+  response.resolve()
+  expect(await attempt).toBe("TimeoutError")
+  expect([...hidden]).toEqual([])
+  await expect(stat(path.join(root, "profile", "drafts", "timed-out"))).rejects.toMatchObject({ code: "ENOENT" })
+})

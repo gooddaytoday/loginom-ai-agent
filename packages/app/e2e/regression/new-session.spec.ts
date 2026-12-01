@@ -3,6 +3,7 @@ import type { OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@open
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { draftHref, expectPath, holdRoute, NO_PROVIDER, project, provider, seed, sessionHref, T0 } from "../utils/app"
 import { openWithDirection } from "../utils/direction"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import {
   mockWorkspace,
@@ -858,10 +859,21 @@ test("a pending worktree session keeps Session as its mobile title until the gen
 })
 
 test("the title and message stay stable through worktree creation", async ({ page }) => {
-  const mock = await openWorktreeDraft(page, pendingDraft)
+  const mock = await openWorktreeDraft(page, {
+    ...pendingDraft,
+    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
+    onRpc: idleLoginomHeaderRpc,
+  })
   const pending = await submitPending(page, mock)
   await draftFollowUp(page)
   await editor(page).press("ControlOrMeta+Home")
+  const connection = page.getByRole("button", { name: "Loginom connection", exact: true })
+  const composerConnection = page.locator('[data-slot="composer-controls"]').getByRole("button", {
+    name: "Loginom connection",
+    exact: true,
+  })
+  await expect(connection).toHaveCount(1)
+  await expect(composerConnection).toBeVisible()
   const title = page.locator("[data-session-title]").getByRole("heading", { level: 1 })
   const before = await title.boundingBox()
   const messageBefore = await pending.message.boundingBox()
@@ -927,6 +939,8 @@ test("the title and message stay stable through worktree creation", async ({ pag
   expect(after?.y).toBe(before?.y)
   expect(after?.height).toBe(before?.height)
   expect(await pending.message.boundingBox()).toEqual(messageBefore)
+  await expect(connection).toHaveCount(1)
+  await expect(composerConnection).toBeVisible()
   await editor(page).pressSequentially("Also: ")
   await expect(editor(page)).toHaveText(`Also: ${followUp}`)
   await expect.poll(() => mock.calls).toEqual(["worktree", "session", "prompt"])

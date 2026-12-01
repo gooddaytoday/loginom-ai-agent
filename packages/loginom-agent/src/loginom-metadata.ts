@@ -1,3 +1,4 @@
+import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
 import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
@@ -133,7 +134,7 @@ export const LoginomPackageVariables = Schema.Struct({
     }),
   ),
 })
-const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
+const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath, revision: Schema.optionalKey(CopyRevision) })
 
 export const PackageSchemaRef = Schema.Struct({
   source: Schema.Literal("window"),
@@ -147,8 +148,18 @@ const identity = Schema.Struct({
   operationId: id,
   state: Schema.Literals(["running", "settled"]),
 })
+const Upload = Schema.Struct({
+  operationId: id,
+  runtimeId: Schema.optional(Schema.String.check(Schema.isUUID())),
+  name: Schema.NonEmptyString,
+  folder: Schema.NonEmptyString,
+  destination: Schema.NonEmptyString,
+  issue: Schema.optional(Schema.Literals(["open_unconfirmed", "response_budget"])),
+}).check(Schema.makeFilter((upload) => loginomMetadataBytes(upload) <= LOGINOM_METADATA_FIELD_MAX_BYTES.upload))
+const isUpload = Schema.is(Upload)
 const extensionFields = {
-  kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save"]),
+  kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"]),
+  upload: Upload,
   busy: Busy,
   step: Step,
   manualEdits: ManualEdits,
@@ -354,9 +365,21 @@ export function decodeLoginomMetadata(
       delete accepted.manualEdits
       delete accepted.verificationStale
     }
+    const upload = isUpload(accepted.upload) ? accepted.upload : undefined
+    const uploadReceipt = upload && ({ operationId: upload.operationId, state: "settled", status: "SUCCEEDED" } as const)
+    // An upload can accompany another receipt. Its identity lives in upload.operationId.
+    if (accepted.kind === "upload") delete accepted.kind
+    const primaryUpload = !input?.operation && !result._meta?.loginom && accepted.kind === undefined
+      ? uploadReceipt
+      : undefined
     result = withLoginomMetadata(result, {
       ...accepted,
-      ...(base || writeStep ? {} : (input?.operation ?? { operationId: input?.toolCallId, state: "settled" })),
+      ...(primaryUpload ? { kind: "upload" } : {}),
+      ...(result._meta?.loginom
+        ? {}
+        : primaryUpload
+          ? { receipt: primaryUpload }
+          : (input?.operation ?? { operationId: input?.toolCallId, state: "settled" })),
       dropped,
       omitted,
     })
