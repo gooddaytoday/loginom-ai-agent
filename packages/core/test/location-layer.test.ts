@@ -547,6 +547,7 @@ describe("LocationServiceMap", () => {
             "edit",
             "glob",
             "grep",
+            "loginom_connection_required",
             "loginom_file_admit", // Fork: tools of the built-in product plugin (U1, CAT-07)
             "loginom_file_profile",
             "loginom_file_sample",
@@ -571,6 +572,7 @@ describe("LocationServiceMap", () => {
             "edit",
             "glob",
             "grep",
+            "loginom_connection_required",
             "loginom_file_admit", // Fork: tools of the built-in product plugin (U1, CAT-07)
             "loginom_file_profile",
             "loginom_file_sample",

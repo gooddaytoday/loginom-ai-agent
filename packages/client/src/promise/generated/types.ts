@@ -3528,6 +3528,7 @@ export type SessionSyntheticInput = {
   readonly metadata?: { readonly [x: string]: JsonValue } | undefined
   readonly delivery?: ("steer" | "queue") | null | undefined
   readonly resume?: boolean | null | undefined
+  readonly ifLastInput?: string | null | undefined
 }
 
 export type SessionSyntheticOutput = { data: SessionInboxSynthetic }["data"]

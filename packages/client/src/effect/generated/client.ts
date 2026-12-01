@@ -576,6 +576,7 @@ const EndpointSessionSynthetic = (raw: RawClient["server.session"]) => (input: S
         metadata: input["metadata"],
         delivery: input["delivery"],
         resume: input["resume"],
+        ifLastInput: input["ifLastInput"],
       },
     }).pipe(
       Effect.mapError(mapClientError),

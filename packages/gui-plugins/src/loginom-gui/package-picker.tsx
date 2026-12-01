@@ -2,7 +2,7 @@ import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { MAX_PACKAGE_BYTES, PackageName } from "@loginom-ai-agent/loginom-host/package-upload"
 import { TextField } from "@opencode/ui/text-field"
 import { Schema } from "effect"
-import { batch, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { batch, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
 import type { PackageSelection } from "./contract"
 import type definition from "./index"
 import { transitionUpload, type UploadState } from "./machine"
@@ -36,6 +36,8 @@ export default function Picker(props: {
   select: (selection: PackageSelection) => void
   showPage?: () => void
   close: () => void
+  connectionCard: () => JSX.Element
+  connectionVersion?: number
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
@@ -75,11 +77,11 @@ export default function Picker(props: {
   const target = createMemo(() => {
     const current = server()
 
-    return current && { current, client: current.client, attempt: retryStatus() }
+    return current && { current, client: current.client, attempt: retryStatus(), version: props.connectionVersion }
   })
 
   const connection = createLatest(target, async (request, signal) => {
-    const value = await packageConnection(request.current, AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
+    const value = await packageConnection(request.current, signal)
       .finally(() => {
         if (!signal.aborted) props.refreshSelection()
       })
@@ -242,11 +244,6 @@ export default function Picker(props: {
     setDeep(undefined)
     setQuery("")
     setTrail(next)
-  }
-
-  const connect = () => {
-    props.close()
-    ctx.layout.settings("loginom")
   }
 
   function refresh() {
@@ -556,6 +553,9 @@ export default function Picker(props: {
         <Show when={connection.loading}>
           <p role="status">{ctx.t("loading")}</p>
         </Show>
+        <Show when={!connection.loading && !connection.error && !statusIssue() && !connected()}>
+          {props.connectionCard()}
+        </Show>
         <div class="flex flex-wrap items-center gap-2">
           <Show when={!props.upload && props.acceptsFile}>
             <FileButton />
@@ -563,9 +563,6 @@ export default function Picker(props: {
           <Show when={statusIssue() || (connection.error && "packages.statusFailed")}>
             <span role="alert">{ctx.t(statusIssue() ?? "packages.statusFailed")}</span>
             <ui.Button onClick={refresh}>{ctx.t("packages.retry")}</ui.Button>
-          </Show>
-          <Show when={!connection.loading && !connection.error && !statusIssue() && !connected()}>
-            <ui.Button onClick={connect}>{ctx.t("packages.connect")}</ui.Button>
           </Show>
           <Show when={connected() && props.showPage}>
             {(showPage) => (
