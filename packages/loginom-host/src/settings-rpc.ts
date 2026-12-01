@@ -60,6 +60,7 @@ export const Issue = Schema.Literals([
   "changed",
   "expired",
   "saveFailed",
+  "secretServiceUnavailable",
   "acknowledgeFailed",
   "recoverFailed",
 ])
