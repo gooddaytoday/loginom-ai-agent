@@ -155,6 +155,7 @@ const extensionFields = {
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
   verificationRequest,
+  readSelection: Schema.Struct({ ports: Schema.Array(count), variablePorts: Schema.Array(count) }),
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,

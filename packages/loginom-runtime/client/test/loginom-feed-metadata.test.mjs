@@ -93,9 +93,10 @@ test('feed describes the admitted variable snapshot before the node produces any
   const tool = 'dock_node_read';
   const reply = nodeResultReply(runner.start(read), {userProfile:true, tool});
   const result = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool,
-    facts:{verificationRequest:runner.verificationRequest(operationId)}})});
+    facts:{verificationRequest:runner.verificationRequest(operationId),readSelection:runner.readSelection(operationId)}})});
   assert.equal(result._meta.loginom.operationId, operationId);
   assert.deepEqual(result._meta.loginom.verificationRequest, {kind:'node', execute:false, tableRead:false});
+  assert.deepEqual(result._meta.loginom.readSelection, {ports:[], variablePorts:[4]});
   assert.equal(result._meta.loginom.evidence, undefined);
   await runner.close();
 });

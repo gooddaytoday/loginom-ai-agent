@@ -150,7 +150,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
       attempt === 1 ? "prt_loginom_read_first" : "prt_loginom_read_second",
       readTool,
       "error",
-      { ...input, operation_id: `read-${attempt}` },
+      { ...input, read: attempt === 1 ? undefined : input.read, operation_id: `read-${attempt}` },
       {
         error: secret,
         metadata: {
@@ -162,6 +162,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
             status: "FAILED",
             phase: "read",
             node,
+            readSelection: { ports: [0], variablePorts: [] },
           },
         },
       },
@@ -438,24 +439,28 @@ test("Loginom: counts distinct terminal failures of the same asynchronous read",
   const node = { guid: "source-guid", label: "Импорт", type: "imports.text" }
 
   const projected = (operationId: string, state: "running" | "settled") =>
-    Schema.decodeUnknownSync(Schema.MutableJson)(
-      decodeLoginomMetadata({
-        v: 1,
-        operationId,
-        state,
-        kind: "read",
-        phase: "read",
-        node,
-        status: state === "settled" ? "FAILED" : undefined,
-      }),
-    )
+    Schema.decodeUnknownSync(Schema.MutableJson)({
+      v: 1,
+      operationId,
+      state,
+      kind: "read",
+      phase: "read",
+      node,
+      readSelection: { ports: [0], variablePorts: [] },
+      ...(state === "settled" && { status: "FAILED" }),
+    })
 
   const start = (operationId: string) =>
     toolPart(
       `prt_start_${operationId}`,
       readTool,
       "completed",
-      { ...args, execution: operationId === "read-1" ? undefined : "existing", operation_id: operationId },
+      {
+        ...args,
+        execution: operationId === "read-1" ? undefined : "existing",
+        read: operationId === "read-1" ? undefined : { ports: [0] },
+        operation_id: operationId,
+      },
       {
         metadata: { loginom: projected(operationId, "running"), loginomPending: true },
       },

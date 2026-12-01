@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {createStepState,followStepProgress} from './step-progress.mjs';
+import {NODE_READ_MODE} from './node-read-contract.mjs';
 
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'
  ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
@@ -41,6 +42,11 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
   verificationRequest(id){
    const request=jobs.get(id)?.request;
    return request&&{kind:'node',execute:request.finish==='execute',tableRead:!!request.read?.ports?.length};
+  },
+  readSelection(id){
+   const request=jobs.get(id)?.request;
+   if(request?.mode===NODE_READ_MODE)
+    return {ports:[...request.read.ports],variablePorts:[...(request.read.variable_ports??[])]};
   },
   workflow(id){
    const request=jobs.get(id)?.request;

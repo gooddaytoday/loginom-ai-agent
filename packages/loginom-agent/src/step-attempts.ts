@@ -10,6 +10,7 @@ type StepTool = Pick<SessionMessage.AssistantTool, "type" | "id" | "name"> & {
 type StepMessage<Tool extends StepTool> =
   | { type: "assistant"; id: string; content: readonly (Tool | { type: "reasoning" | "text" })[] }
   | { type: Exclude<SessionMessage.Info["type"], "assistant"> }
+type ReadSelection = LoginomMetadata["readSelection"]
 
 type Identity = { id: string; messageID: string; tool: string }
 export type WriteFailure = Identity & { kind: "write"; operationId: string; step?: typeof Step.Type }
@@ -46,7 +47,12 @@ function requestedPhase(input: Record<string, unknown>, tool: string) {
   return input.finish ?? input.execution ?? (tool === "loginom_dock_node_read" ? "existing" : input.phase)
 }
 
-function stepInput(input: Record<string, unknown>, tool: string, nodeKnown: boolean) {
+function stepInput(
+  input: Record<string, unknown>,
+  tool: string,
+  nodeKnown: boolean,
+  selection?: ReadSelection | "omit",
+) {
   const target = Predicate.isObject(input.target) ? input.target : undefined
   const node = tool === "loginom_dock_node_read" && Predicate.isObject(input.node) ? input.node : undefined
   const ref = Predicate.isObject(target?.ref) ? target.ref : node
@@ -67,8 +73,8 @@ function stepInput(input: Record<string, unknown>, tool: string, nodeKnown: bool
       input.mode,
       nodeKnown ? undefined : input.source_operation_id,
       input.package_path ?? parameters?.path,
-      read?.ports,
-      read?.variable_ports,
+      selection === "omit" ? undefined : (selection?.ports.toSorted((a, b) => a - b) ?? read?.ports),
+      selection === "omit" ? undefined : (selection?.variablePorts.toSorted((a, b) => a - b) ?? read?.variable_ports),
       tool === "loginom_dock_workspace_observe" ? (input.scope ?? "all") : undefined,
       input.root_ref,
       input.cursor,
@@ -118,8 +124,12 @@ export function sameStep(original: StepTool, candidate: StepTool) {
     return false
 
   const nodeKnown = !!(before?.node && after?.node)
+  const resolved = original.name === "loginom_dock_node_read" && before?.readSelection && after?.readSelection
 
-  return stepInput(input, original.name, nodeKnown) === stepInput(candidate.state.input, candidate.name, nodeKnown)
+  return (
+    stepInput(input, original.name, nodeKnown, resolved ? before.readSelection : undefined) ===
+    stepInput(candidate.state.input, candidate.name, nodeKnown, resolved ? after.readSelection : undefined)
+  )
 }
 
 export function isPoll(name: string) {
@@ -255,7 +265,8 @@ export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<T
     }
 
     // The input key narrows the search. sameStep also compares receipt facts when both calls provide them.
-    const key = call.name + ":" + stepInput(call.state.input, call.name, true)
+    const selection = call.name === "loginom_dock_node_read" ? "omit" : undefined
+    const key = call.name + ":" + stepInput(call.state.input, call.name, true, selection)
     const prior = byTarget.get(key) ?? []
     const index = prior.findLastIndex((previous) => sameStep(previous.call, call))
     const previous = prior[index]

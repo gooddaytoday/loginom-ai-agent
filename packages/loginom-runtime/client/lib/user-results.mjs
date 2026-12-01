@@ -285,6 +285,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const result = {
     v: 1, operationId: receipt.operation_id, state,
     ...(facts?.verificationRequest && {verificationRequest:facts.verificationRequest}),
+    ...(facts?.readSelection && {readSelection:facts.readSelection}),
     attempt: receipt.attempt, status: state === 'settled' ? receipt.status : undefined,
     phase: text(receipt.phase ?? receipt.progress?.pending_phase, 128),
     node: typeof guid === 'string' && guid && label !== undefined && type ? {guid, label, type} : undefined,

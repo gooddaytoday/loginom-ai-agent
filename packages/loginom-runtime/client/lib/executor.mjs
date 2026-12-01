@@ -5047,17 +5047,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }]));
   return Object.freeze({...exposed,...browserRecoveryApi,
     nodeFeedFacts:id=>{
-      const verificationRequest=nodeJobs.verificationRequest(id);
+      const admission={verificationRequest:nodeJobs.verificationRequest(id),readSelection:nodeJobs.readSelection(id)};
       const state=operations.get(id)?.nodeApply;
       const observed=state?.phases.find(phase=>phase.phase==='target')?.value?.target?.node;
-      if(!observed||observed.ref?.node_id!==state.node?.node_id)return {verificationRequest};
+      if(!observed||observed.ref?.node_id!==state.node?.node_id)return admission;
       const finish=state.phases.find(phase=>phase.phase==='finish')?.value;
       const label=finish?.node_label??observed.label;
       const request=state.request;
       const kind=request.mode===NODE_READ_MODE?'read':request.mode==='add_only'?'add':request.finish==='execute'
         ?observed.type?.startsWith('exports.')?'export':'execute'
         :request.finish==='done'?'configure':undefined;
-      return {node:{ref:observed.ref,label,type:observed.type},kind,verificationRequest,
+      return {...admission,node:{ref:observed.ref,label,type:observed.type},kind,
         launchedExecutionId:finish?.mode==='execute'?finish.execution_id:undefined,
         executionWindow:receiptSequence&&{runtimeId:receiptSequence.id,documentId:observed.ref.document_id,
           startSequence:state.execution_started,confirmedSequence:state.execution_confirmed}};
