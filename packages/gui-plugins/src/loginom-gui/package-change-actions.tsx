@@ -66,7 +66,7 @@ export function createPackageChangeActions(
           .open({ sessionID: current.id, path }, { location: { directory: target.directory } }),
       )
     } catch (error) {
-      send({ kind: "failure", failure: rpcFailure(error) })
+      ctx.toast.show({ variant: "error", title: ctx.t(`changes.error.${rpcFailure(error)}`) })
     }
   }
 

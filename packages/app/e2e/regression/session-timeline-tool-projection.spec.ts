@@ -172,6 +172,22 @@ test("confirms replacement on a narrow screen and restores the previous version"
   ])
 })
 
+test("replaces the original with the selected saved version and its fingerprint", async ({ page }) => {
+  const { card, calls, sessionID, version, revision, fingerprint, backup } = await setupPackageChanges(page)
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await card.getByRole("button", { name: "Заменить исходный…" }).click()
+  await page
+    .getByRole("dialog", { name: "Заменить исходный пакет?" })
+    .getByRole("button", { name: "Заменить", exact: true })
+    .click()
+  await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
+  expect(calls).toEqual([
+    { method: "save-version", input: { sessionID, revision } },
+    { method: "replace-original", input: { sessionID, sourcePath: version, fingerprint, confirmed: true } },
+  ])
+})
+
 test("shows settings and connections before and after each package change", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { facts: true })
   await page.setViewportSize({ width: 1280, height: 1080 })
