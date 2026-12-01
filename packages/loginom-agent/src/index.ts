@@ -34,6 +34,7 @@ import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
@@ -174,6 +175,14 @@ const permission = {
 } as const
 
 export const pluginID = "loginom.product"
+
+export function usesSessionRpcLocation(rpcID: string, method: string) {
+  return (
+    (rpcID === packageStateRpc.id && method === "snapshot") ||
+    (rpcID === packageAccessRpc.id && method === "recheck") ||
+    (rpcID === work.id && method === "busy")
+  )
+}
 
 export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
   id: pluginID,
@@ -729,12 +738,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(packageStateRpc, {
-      snapshot: async (value, call) => {
-        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
-          return call.error("invalid_session", "A conversation ID is required", {})
-        if (!(await ownsSession(value.sessionID).catch(() => false)))
+      snapshot: async ({ sessionID }, call) => {
+        if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return ServiceHost.packageState(value.sessionID)
+        call.signal.throwIfAborted()
+        return ServiceHost.packageState(sessionID, call.signal)
       },
     })
     await ctx.rpc.register(permission, {
@@ -774,11 +782,24 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
 
+    const windows = await ctx.rpc.register(windowsRpc, {
+      async list() {
+        const rows = await ServiceHost.windows.list()
+        const visible = await Promise.all(rows.map(async (row) =>
+          (await ownsSession(row.sessionID).catch(() => false)) ? row : undefined,
+        ))
+        return visible.filter((row) => row !== undefined)
+      },
+    })
+    const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
+      void windows.events.emit("changed", {}).catch(() => undefined)
+    })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
       void settingsRpc.events.emit(outcome, event).catch(() => undefined)
     })
     return async () => {
       unsubscribeApplication()
+      unsubscribeWindows()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()
