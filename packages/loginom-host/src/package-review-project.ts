@@ -169,10 +169,12 @@ function historyNode(node: ReviewNode, previous?: ReviewNode): HistoryNode {
 }
 
 function settingsSchema(before: Graph, after: Graph, edits: readonly Edit[]): PackageReviewSchemas | undefined {
+  const beforeNodes: HistoryNode[] = []
+  const afterNodes: HistoryNode[] = []
   const schema: PackageReviewSchemas = {
     scope: "changed_settings",
-    before: { nodes: [], links: [] },
-    after: { nodes: [], links: [] },
+    before: { nodes: beforeNodes, links: [] },
+    after: { nodes: afterNodes, links: [] },
   }
   let bytes = jsonBytes(schema)
   for (const edit of edits) {
@@ -184,13 +186,13 @@ function settingsSchema(before: Graph, after: Graph, edits: readonly Edit[]): Pa
     if (!pair) continue
 
     const [left, right] = pair
-    const addition = jsonBytes(left) + jsonBytes(right) + (schema.before.nodes.length ? 2 : 0)
+    const addition = jsonBytes(left) + jsonBytes(right) + (beforeNodes.length ? 2 : 0)
     if (bytes + addition > maxSchemaBytes) continue
-    schema.before.nodes.push(left)
-    schema.after.nodes.push(right)
+    beforeNodes.push(left)
+    afterNodes.push(right)
     bytes += addition
   }
-  if (schema.before.nodes.length) return schema
+  if (beforeNodes.length) return schema
 }
 
 function changedSettings(before: HistoryNode, after: HistoryNode) {
