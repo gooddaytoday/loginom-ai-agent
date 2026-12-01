@@ -1175,8 +1175,9 @@ export async function createBridge(config, session, { browserTransport: managedB
           if(remaining<=0)throw deadlineError;
           let timer;
           try {
-            await Promise.race([write(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(deadlineError),remaining);})]);
+            const result=await Promise.race([write(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(deadlineError),remaining);})]);
             if(performance.now()>=expiresAt)throw deadlineError;
+            return result;
           } finally {clearTimeout(timer);}
         };
         const writeCloseAudit=event=>writeBeforeDeadline(()=>recordExecution(event),auditDeadline);
@@ -1375,24 +1376,37 @@ export async function createBridge(config, session, { browserTransport: managedB
               auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
               cleanup={...cleanup,status:'BLOCKED',reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
             };
-            let draft;
+            let draft, publicationStarted=false;
+            const publishReceipt=async expiresAt=>{
+              draft=await stageReceipt(expiresAt);
+              await writeBeforeDeadline(()=>{
+                publicationStarted=true;
+                return rename(draft,receiptPath);
+              },expiresAt);
+              draft=undefined;
+            };
             try {
               await writeTimelineAudit();
               // Expired verification or terminal audit can still occupy the queue.
               if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
                 if(bindingAudit)await writeCloseAudit(bindingAudit);
-                draft=await stageReceipt(auditDeadline);
+                await publishReceipt(auditDeadline);
                 await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+                return;
               }
             } catch (error) {
-              discardDraft(draft);
+              // Revoke the source before removing any published receipt: a late rename then cannot recreate it.
+              const rollback=(async()=>{
+                if(draft)await rm(draft,{force:true});
+                if(publicationStarted)await rm(receiptPath,{force:true});
+              })().then(()=>true,()=>false);
+              const revoked=await writeBeforeDeadline(()=>rollback,closeDeadline).catch(()=>false);
               draft=undefined;
               failAudit(error);
+              if(!revoked)return;
             }
             try {
-              draft??=await stageReceipt(closeDeadline);
-              await writeBeforeDeadline(()=>rename(draft,receiptPath),closeDeadline);
-              draft=undefined;
+              await publishReceipt(closeDeadline);
             } catch (error) { failAudit(error); }
             finally { discardDraft(draft); }
           };

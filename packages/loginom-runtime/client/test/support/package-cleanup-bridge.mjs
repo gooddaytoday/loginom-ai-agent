@@ -25,6 +25,7 @@ import {stoppedImportOpen} from './stopped-import-open.mjs';
 // Bridge lifecycle test: external services and the action executor are fixtures.
 // The serialized Loginom close body is exercised separately in package-cleanup.test.
 let current;
+const renameFile=fsPromises.rename;
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
 const secondPath='/test-2/packages/other.lgp';
@@ -131,6 +132,7 @@ class ExternalClient {
 class ExternalTransport{}
 mock.module('node:fs/promises',{exports:{...fsPromises,default:fsPromises,
   writeFile:(file,data,options)=>current?.writeCleanupReceipt?.(file,data)??writeFile(file,data,options),
+  rename:(from,to)=>current?.renameCleanupReceipt?.(from,to)??renameFile(from,to),
 }});
 mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:ExternalClient}});
 mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
@@ -919,7 +921,8 @@ const cases=['success','unprepared','no-save','native-blocked','busy','dirty-aft
 const productCases=['product-success','product-unsettled','product-gate-unsettled','product-native-blocked','product-evidence-directory','product-journal-directory','product-no-save','product-multiple-paths','product-busy','product-native-error','product-native-malformed'];
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
-  'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
+  'normal-receipt-rename-error','normal-receipt-rename-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1001,6 +1004,41 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       assert.notEqual(receipt?.status,'SUCCEEDED');
       const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
       assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+      return;
+    }
+    if(scenario.startsWith('normal-receipt-rename-')){
+      const stalled=scenario.endsWith('-stalled'), release=Promise.withResolvers();
+      let attempted=false, lateRename;
+      f.renameCleanupReceipt=(from,to)=>{
+        if(to!==receiptPath||attempted)return;
+        attempted=true;
+        if(!stalled)return Promise.reject(Object.assign(Error('Receipt publication failed'),{code:'EIO'}));
+        lateRename=release.promise.then(()=>renameFile(from,to));
+        return lateRename;
+      };
+      const started=performance.now();
+      const closing=bridge.close({deadline:Date.now()+1000});
+      let timer;
+      try{
+        const result=await Promise.race([closing,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('Close waits for receipt publication after its deadline')),2000);
+        })]);
+        assert.equal(attempted,true);
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(result.package_cleanup.status,'BLOCKED');
+        assert.equal(result.package_cleanup.audit_error?.code,stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED');
+        t.diagnostic('Close refused after '+Math.round(performance.now()-started)+' ms');
+      }finally{
+        clearTimeout(timer);
+        release.resolve();
+        await lateRename?.catch(()=>{});
+        await closing;
+      }
+      const records=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(records.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+      const receipt=JSON.parse(await readFile(receiptPath,'utf8'));
+      assert.equal(receipt.status,'BLOCKED');
+      assert.equal(receipt.audit_error?.code,stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED');
       return;
     }
     const first=bridge.close();assert.equal(bridge.close(),first);const result=await first;
