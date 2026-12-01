@@ -1,31 +1,108 @@
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
-  ComposerAddItem,
   Page,
+  PermissionDock,
   QuestionRenderer,
+  ShellNavigation,
   subscribeBuiltinDeepLinks,
-  type ComposerAddInput,
+  type NavigationActivity,
+  type NavigationSession,
   type ProviderSetupProps,
+  type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createSignal, lazy, onCleanup, Show, Suspense, type Accessor, type Setter } from "solid-js"
+import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { unwrap } from "solid-js/store"
-import { DashboardLink, PackagePicker, type PackageAction, type PackageInput, type PackageSelection } from "./contract"
+import { registerComposer } from "./composer"
+import {
+  DashboardLink,
+  PackagePicker,
+  type PackageAction,
+  type PackageInput,
+  type PackageSelection,
+  type RemotePackageSelection,
+} from "./contract"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import type { ChatAction } from "./documentation-run"
+import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
+import setupPackageSchema from "./package-schema/renderer"
+import { createNavigationActions } from "./navigation-actions"
+import type { SidebarActions } from "./sidebar-actions"
+import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
+import PermissionPrompt from "./permission-dock"
+import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
+import { registerPackageWindows } from "./package-windows"
+import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
 import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
+import { createConnection } from "./connection"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
+
+const activityLabels: Record<NavigationActivity, Parameters<SidebarText>[0]> = {
+  input: "conversationWaiting",
+  running: "conversationRunning",
+  idle: "conversationNavigation",
+}
+
+function Navigation(props: {
+  input: ShellNavigationInput
+  text: SidebarText
+  actions: SidebarActions
+  create(name: string, signal: AbortSignal): Promise<void>
+}) {
+  const loose = createMemo(() => props.input.sessions.filter((session) => session.hiddenProject))
+
+  const projects = createMemo(() => {
+    const sessions = new Map<string, NavigationSession[]>()
+
+    for (const session of props.input.sessions) {
+      if (session.hiddenProject) continue
+      const conversation = sessions.get(session.directory)
+
+      if (conversation) conversation.push(session)
+      else sessions.set(session.directory, [session])
+    }
+
+    return props.input.projects.map((project) => ({
+      ...project,
+      conversations: sessions.get(project.directory) ?? [],
+    }))
+  })
+
+  createKeyed(
+    () => {
+      const status = folderActivity([...loose(), ...projects().flatMap((project) => project.conversations)])
+
+      return { status, label: props.text(activityLabels[status]) }
+    },
+    ({ status, label }) => props.input.announce(status, label),
+    { equals: (previous, next) => previous.status === next.status && previous.label === next.label },
+  )
+
+  return (
+    <ConversationSidebar
+      projects={projects()}
+      conversations={loose()}
+      text={props.text}
+      actions={props.actions}
+      onCreate={props.create}
+      onLoadProjectSessions={props.input.loadProjectSessions}
+      onOpenProject={props.input.openProject}
+      onOpenConversation={props.input.openSession}
+    />
+  )
+}
 
 function packageInput(selection: PackageSelection): PackageInput {
   return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
@@ -33,8 +110,72 @@ function packageInput(selection: PackageSelection): PackageInput {
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupSteps(ctx)
-  registerStartScreen(ctx)
+  setupPackageSchema(ctx)
+  registerNodeContext(ctx)
   windowSetup(ctx)
+  registerPackageWindows(ctx)
+
+  const connection = createConnection(ctx)
+
+  const Documentation = lazy(() => import("./documentation"))
+  const [chatAction, setChatAction] = createSignal<ChatAction>()
+  // The package that «What to do with the package» handed to the wizard; the wizard opens with it.
+  const [documented, setDocumented] = createSignal<PackageInput>()
+
+  createKeyed(ctx.use(PackagePicker), (picker) => {
+    onCleanup(
+      picker.register({
+        id: "document-package",
+        get title() {
+          return ctx.t("docs.action")
+        },
+        get description() {
+          return ctx.t("docs.actionDescription")
+        },
+        acceptsFile: true,
+        run(input) {
+          setDocumented(input)
+          builtinContext(ctx).router.openPage("document-package")
+        },
+      }),
+    )
+  })
+
+  createKeyed(
+    () => {
+      const action = chatAction()
+
+      if (!action) return
+
+      const session = ctx.sessions.current()
+
+      if (session?.id !== action.sessionID || session.server.id !== action.server) return
+
+      const screen = ctx.screen.current()
+
+      if (screen) return { action, session, screen }
+    },
+    ({ action, session, screen }) => {
+      setChatAction(undefined)
+
+      if (action.kind === "preview") ctx.links.open({ href: action.file, exact: true, session })
+
+      if (action.kind === "discuss") {
+        for (const path of action.files) screen.composer.attach({ type: "file", path })
+      }
+    },
+  )
+  ctx.add(Page, {
+    id: "document-package",
+    get title() {
+      return ctx.t("docs.title")
+    },
+    render: () => (
+      <Suspense>
+        <Documentation source={documented()} onChatAction={setChatAction} />
+      </Suspense>
+    ),
+  })
 
   const ModelServer = lazy(() => import("./model-server"))
 
@@ -136,7 +277,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     )),
   })
 
-  const Settings = lazy(() => import("./page"))
   const Catalog = lazy(() => import("./catalog-page"))
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
@@ -144,17 +284,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [connectionCheck, setConnectionCheck] = createSignal(0)
   const [selected, setSelected] = createSignal<PackageSelection>()
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
-  const drafts = new WeakMap<object, [Accessor<PackageSelection | undefined>, Setter<PackageSelection | undefined>]>()
-
-  const draftPackage = (draft: ComposerAddInput["draft"]) => {
-    const existing = drafts.get(draft)
-
-    if (existing) return existing
-    const selection = createSignal<PackageSelection>()
-    drafts.set(draft, selection)
-
-    return selection
-  }
 
   function open(options: {
     action?: PackageAction
@@ -175,7 +304,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           initialFile={options.file}
           acceptsFile={options.action?.acceptsFile ?? !options.action}
           recent={(account) => history.value.accounts[account] ?? []}
-          refreshSelection={() => setConnectionCheck((value) => value + 1)}
+          refreshSelection={() => {
+            setConnectionCheck((value) => value + 1)
+
+            connection.refreshFromPicker()
+          }}
+          connectionVersion={connection.version()}
+          connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
           close={dialog.close}
           showPage={options.showPage}
           select={(input) => {
@@ -216,44 +351,28 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  ctx.add(ComposerAddItem, {
-    get title() {
-      return ctx.t("packages.pickFromLoginom")
-    },
-    icon: "file-document",
-    run({ draft, openPage }) {
-      open({ select: draftPackage(draft)[1], showPage: () => openPage("packages") })
-    },
-    renderSelection({ draft, openPage }) {
-      const [selection, setSelection] = draftPackage(draft)
-      const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), connectionCheck)
+  const run = (action: PackageAction, selection: RemotePackageSelection) => {
+    const { package: entry, connection } = selection
+    history.update((draft) => {
+      const items = draft.accounts[connection.key]
 
-      return (
-        <Show when={guard.visible()}>
-          {(item) => {
-            const name = () => {
-              const input = item()
+      if (items?.some((item) => item.package.path === entry.path))
+        draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
+    })
 
-              return input.kind === "loginom" ? input.package.name : input.file.name
-            }
+    action.run(packageInput(selection))
+  }
 
-            return (
-              <div class="flex min-w-0 items-center gap-2 rounded-lg border border-border-weak-base px-2 py-1">
-                <ctx.ui.Icon name="file-document" />
-                <span class="min-w-0 flex-1 truncate" title={name()}>{name()}</span>
-                <ctx.ui.Button onClick={() => { setSelected(item()); openPage("packages") }}>
-                  {ctx.t("packages.diagram")}
-                </ctx.ui.Button>
-                <ctx.ui.Button aria-label={ctx.t("packages.removeSelection")} onClick={() => setSelection(undefined)}>
-                  <ctx.ui.Icon name="close" />
-                </ctx.ui.Button>
-              </div>
-            )
-          }}
-        </Show>
-      )
-    },
+  registerComposer(ctx, {
+    actions,
+    refresh: connectionCheck,
+    choose: (select, showPage) => open({ select, showPage }),
+    selected,
+    showDiagram: setSelected,
+    run,
   })
+  registerStartScreen(ctx)
+
   ctx.add(Page, {
     id: "packages",
     get title() {
@@ -270,16 +389,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             choose={() => open({ select: setSelected })}
             upload={upload}
             run={async (action, selection) => {
-              if (!(await guard.verify(selection)) || selected() !== selection) return
-              const { package: entry, connection } = selection
-              history.update((draft) => {
-                const items = draft.accounts[connection.key]
-
-                if (items?.some((item) => item.package.path === entry.path))
-                  draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
-              })
-
-              action.run(packageInput(selection))
+              if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
             }}
           />
         </Suspense>
@@ -300,23 +410,112 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
+  ctx.add(PermissionDock, {
+    id: "loginom",
+    matches: (request) => permissionDescription(request) !== undefined,
+    get waiting() {
+      return ctx.t("permissionWaiting")
+    },
+    render: (input) => <PermissionPrompt {...input} />,
+  })
+
   const Instructions = lazy(() => import("./instructions"))
 
   ctx.add(SettingsPage, {
     id: "loginom",
+    group: "work",
+    order: 10,
     icon: "arrow-up-right",
     get title() {
       return ctx.t("title")
     },
-    render: () => (
-      <Suspense>
-        <Settings />
-      </Suspense>
-    ),
+    render: connection.renderSettings,
   })
+
+  if (ctx.desktop) {
+    const folders = ctx.main(ManagedFolders)
+    const ProjectPage = lazy(() => import("./project-page"))
+
+    ctx.add(ShellNavigation, {
+      get newSessionTitle() {
+        return ctx.t("newConversation")
+      },
+      sidebarShortcut: "mod+b",
+      projectPage: (input) => (
+        <Suspense>
+          <ProjectPage input={input} folders={folders} />
+        </Suspense>
+      ),
+      render: (input) => {
+        const create = async (requested: string, attempt: AbortSignal, open: boolean) => {
+          const signal = AbortSignal.any([attempt, ctx.signal])
+          const names = await input.projectNames(signal)
+          signal.throwIfAborted()
+
+          const name = availableProjectName(requested, names)
+          const project = await allocateManagedFolder(
+            folders.project(name),
+            (directory) => {
+              signal.throwIfAborted()
+
+              return input.createProject({ directory, name, signal, open })
+            },
+            input.forgetProject,
+          )
+
+          return { directory: project.directory, title: name }
+        }
+
+        return (
+          <Navigation
+            input={input}
+            text={(key) => ctx.t(key)}
+            actions={createNavigationActions(ctx, input, folders, create)}
+            create={async (name, signal) => {
+              await create(name, signal, true)
+            }}
+          />
+        )
+      },
+      async draft({ directory, draftID, hidden, register, forget, signal }) {
+        if (directory && !hidden) return directory
+
+        const active = AbortSignal.any([signal, ctx.signal])
+
+        const draft = await allocateManagedFolder(
+          folders.draftDirectory(draftID),
+          async (directory) => {
+            active.throwIfAborted()
+            await register({ directory, hidden: true })
+            active.throwIfAborted()
+          },
+          forget,
+        )
+
+        return draft.directory
+      },
+      async discardDraft(input) {
+        const options = { signal: ctx.signal }
+
+        if (await folders.isDraftDirectory(input.directory, options)) await input.forget()
+      },
+      prepare({ hidden, prompt, register, forget }) {
+        if (!hidden) return
+
+        return () =>
+          allocateManagedFolder(
+            folders.conversation(conversationTitle(prompt, ctx.t("newConversation"))),
+            (directory) => register({ directory, hidden: true }),
+            forget,
+          )
+      },
+    })
+  }
 
   ctx.add(SettingsPage, {
     id: "instructions",
+    group: "work",
+    order: 40,
     icon: "file-document",
     get title() {
       return ctx.t("instructionsTitle")
@@ -331,6 +530,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const Permissions = lazy(() => import("./permissions-page"))
   ctx.add(SettingsPage, {
     id: "permissions",
+    group: "work",
+    order: 50,
     icon: "lock",
     get title() {
       return ctx.t("permissionsTitle")
@@ -345,6 +546,29 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(QuestionRenderer, {
     matches: (request) => request.metadata?.loginomRepeat === true,
     render: (props) => <LoginomRepeatDock {...props} />,
+  })
+
+  const Network = lazy(() => import("./network"))
+
+  ctx.add(SettingsPage, {
+    id: "network",
+    group: "work",
+    order: 60,
+    icon: "globe",
+    get title() {
+      return ctx.t("network.title")
+    },
+    get entries() {
+      return [
+        { id: "network-proxy", title: ctx.t("network.proxy") },
+        { id: "network-port", title: ctx.t("network.port") },
+      ]
+    },
+    render: () => (
+      <Suspense>
+        <Network />
+      </Suspense>
+    ),
   })
 
   if (!ctx.desktop) return

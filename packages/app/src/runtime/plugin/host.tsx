@@ -24,11 +24,16 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BuiltinContract,
+  ComposerNoteHandler,
   BuiltinProviderSetup,
   BuiltinSlot,
   ComposerAddItem,
+  ComposerFileType,
   Page,
+  PermissionDock,
   QuestionRenderer,
+  ShellNavigation,
   ToolRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
@@ -698,6 +703,8 @@ function createHost(input: HostInput) {
     const lives = new Map<string, Accessor<Live<unknown>>>()
 
     const liveOf = (token: Token) => {
+      if (token.kind === "contract" && !builtin && BuiltinContract.isReserved(token.id)) return () => inactive.disabled
+
       const existing = lives.get(token.id)
 
       if (existing) return existing
@@ -830,21 +837,33 @@ function createHost(input: HostInput) {
       add<T>(registry: Registry<T>, item: T | (() => T | undefined)) {
         if (late()) return () => {}
 
-        const toolRenderer = registry.id === ToolRenderer.id
-        const restrictSlot = registry.id === BuiltinSlot.id && !builtin
+        const registryID = registry.id
+        const toolRenderer = registryID === ToolRenderer.id
+        const restrictSlot = registryID === BuiltinSlot.id && !builtin
 
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
 
-        if (registry.id === ComposerAddItem.id && !input.builtins?.has(plugin))
+        if (registryID === ComposerAddItem.id && !builtin)
           throw new Error("Only built-in plugins can add composer menu items")
 
-        if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
+        if (registryID === ComposerFileType.id && !builtin)
+          throw new Error("Only built-in plugins can add composer file types")
+
+        if (registryID === QuestionRenderer.id && !builtin)
           throw new Error("Only built-in plugins can add question renderers")
 
-        if (registry.id === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
+        if (registryID === PermissionDock.id && !builtin) throw new Error("Only built-in plugins can add permission docks")
 
-        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
+        if (registryID === ComposerNoteHandler.id && !builtin)
+          throw new Error("Only built-in plugins can add composer note handlers")
+
+        if (registryID === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
+
+        if (registryID === BuiltinProviderSetup.id && !builtin)
           throw new Error("Only built-in plugins can add provider setup forms")
+
+        if (registryID === ShellNavigation.id && !builtin)
+          throw new Error("Only built-in plugins can add shell navigation")
 
         let active = toolRenderer
         let claimed: string | undefined
@@ -856,8 +875,15 @@ function createHost(input: HostInput) {
         }
 
         const validate = (value: T | undefined) => {
-          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
-            throw new Error("Only built-in plugins can add narrow session header slots")
+          if (
+            restrictSlot &&
+            Predicate.hasProperty(value, "at") &&
+            (value.at === "session.header.mobile" || value.at === "session.header.below")
+          )
+            throw new Error("Only built-in plugins can add this session header slot")
+
+          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "composer.above")
+            throw new Error("Only built-in plugins can add composer content")
 
           if (!active) return value
 
@@ -914,25 +940,23 @@ function createHost(input: HostInput) {
 
         const key = `${plugin}/${++sequence.value}`
 
-        setState("entries", registry.id, (entries = []) => [
+        setState("entries", registryID, (entries = []) => [
           ...entries,
-          {
-            key,
-            registry: registry.id,
-            plugin,
-            value: value ?? (() => initial),
-          },
+          { key, registry: registryID, plugin, value: value ?? (() => initial) },
         ])
 
         return register(() => {
           active = false
           releaseName()
-          setState("entries", registry.id, (entries = []) => entries.filter((entry) => entry.key !== key))
+          setState("entries", registryID, (entries = []) => entries.filter((entry) => entry.key !== key))
         })
       },
       list,
       provide<T>(token: Contract<T> | Ipc, impl: T) {
         if (token.kind === "ipc") throw new Error("Ipcs are provided by a plugin's main entry")
+
+        if (!builtin && BuiltinContract.isReserved(token.id))
+          throw new Error("Only built-in plugins can provide built-in contracts")
 
         if (!owns(plugin, token.id)) throw new Error(`${plugin} provides only its own contracts, not "${token.id}"`)
 

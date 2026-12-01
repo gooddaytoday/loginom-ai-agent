@@ -1,22 +1,56 @@
 import { Button } from "@opencode/ui/button"
+import { createKeyed } from "@opencode/plugin/gui"
+import { useDialog } from "@opencode/ui/context/dialog"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
-import { For, Show, createSignal, type JSX } from "solid-js"
-import { createStore } from "solid-js/store"
+import { Predicate } from "effect"
+import { For, Show, createMemo, createSignal, onCleanup, type Accessor, type JSX } from "solid-js"
 import en from "./i18n/en"
-import { createSidebarActions, projectPin, sessionPin, type SidebarActions } from "./sidebar-actions"
+import { ConversationMenu, ProjectMenu, SidebarActionDialog, type SidebarActions } from "./sidebar-actions"
+import { projectPin, sessionPin } from "./sidebar-pins"
+import { sameDirectory } from "@opencode/util/path"
+import {
+  projectHistoryView,
+  transitionProjectConversations,
+  transitionProjectForm,
+  type ProjectForm,
+  type ProjectHistory,
+} from "./machine"
 
 export type SidebarActivity = "input" | "running" | "idle"
-export type SidebarConversation = { id: string; title: string; active: boolean; activity: SidebarActivity }
-export type SidebarProject = { directory: string; title: string; conversations: readonly SidebarConversation[] }
+
+export type SidebarConversation = {
+  id: string
+  title: string
+  created: number
+  active: boolean
+  activity: SidebarActivity
+}
+
+export type SidebarProject = {
+  id: string
+  directory: string
+  title: string
+  activeDraftID?: string
+  conversations: readonly SidebarConversation[]
+}
+
 export type SidebarText = (key: keyof typeof en) => string
 
-const pageSize = 6
 const row =
   "flex min-w-0 min-h-7 w-full items-center gap-2 rounded-md px-2 text-start text-sm hover:bg-v2-overlay-simple-overlay-hover focus-visible:bg-v2-overlay-simple-overlay-hover"
 
+const projectActions =
+  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+
+function newest(items: readonly SidebarConversation[]) {
+  return items.toSorted((left, right) => right.created - left.created || right.id.localeCompare(left.id))
+}
+
 export function folderActivity(items: readonly SidebarConversation[]): SidebarActivity {
   if (items.some((item) => item.activity === "input")) return "input"
+
   return items.some((item) => item.activity === "running") ? "running" : "idle"
 }
 
@@ -28,131 +62,316 @@ function Activity(props: { value: SidebarActivity; text: SidebarText }) {
         aria-label={props.text(props.value === "input" ? "conversationWaiting" : "conversationRunning")}
         title={props.text(props.value === "input" ? "conversationWaiting" : "conversationRunning")}
         class="size-2 shrink-0 rounded-full"
-        classList={{
-          "bg-amber-500": props.value === "input",
-          "bg-blue-500 motion-safe:animate-pulse": props.value === "running",
+        classList={{ "motion-safe:animate-pulse": props.value === "running" }}
+        style={{
+          "background-color": props.value === "input" ? "var(--v2-state-fg-warning)" : "var(--v2-state-fg-info)",
         }}
       />
     </Show>
   )
 }
 
-export function ConversationSidebar(
-  props: {
-    projects: readonly SidebarProject[]
-    conversations: readonly SidebarConversation[]
-    text: SidebarText
-    onCreate(name: string): Promise<boolean>
-    onNewInProject(directory: string): void
-    onOpenConversation(id: string): void
-  } & SidebarActions,
-) {
-  const [expanded, setExpanded] = createStore<Record<string, number | undefined>>({})
-  const [form, setForm] = createSignal<"closed" | "editing" | "saving">("closed")
-  const open = (directory: string) => setExpanded(directory, (limit) => limit || pageSize)
+function NewProjectDialog(props: { text: SidebarText; onCreate(name: string, signal: AbortSignal): Promise<void> }) {
+  const dialog = useDialog()
+  const [form, setForm] = createSignal<ProjectForm>({ type: "editing" })
+  let attempt: AbortController | undefined
+
+  const send = (event: Parameters<typeof transitionProjectForm>[1]) =>
+    setForm((state) => transitionProjectForm(state, event))
+
+  const issue = () => {
+    const state = form()
+
+    return state.type === "editing" ? state.issue : undefined
+  }
+
+  const cancel = () => {
+    const current = attempt
+    attempt = undefined
+    current?.abort()
+  }
+
+  onCleanup(cancel)
+  createKeyed(() => (dialog.closing ? true : undefined), cancel)
 
   const submit: JSX.EventHandler<HTMLFormElement, SubmitEvent> = async (event) => {
     event.preventDefault()
+
     const name = new FormData(event.currentTarget).get("name")
-    if (form() !== "editing" || typeof name !== "string" || !name.trim()) return
-    setForm("saving")
-    setForm((await props.onCreate(name.trim())) ? "closed" : "editing")
+
+    if (form().type !== "editing" || !Predicate.isString(name)) return
+
+    const next = send({ type: "submit", name })
+
+    if (next.type !== "saving") return
+
+    const controller = new AbortController()
+    attempt = controller
+
+    const timer = setTimeout(() => {
+      cancel()
+      send({ type: "timedOut" })
+    }, 15_000)
+
+    controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
+
+    try {
+      await props.onCreate(next.name, controller.signal)
+
+      if (!controller.signal.aborted) dialog.close()
+    } catch {
+      if (!controller.signal.aborted) send({ type: "failed" })
+    } finally {
+      clearTimeout(timer)
+
+      if (attempt === controller) attempt = undefined
+    }
   }
 
-  const { ConversationMenu, ProjectMenu, ActionDialog } = createSidebarActions(props, open)
-  const isPinned = (id: string) => props.pins.includes(id)
-  const pinnedProjects = () => props.projects.filter((project) => isPinned(projectPin(project.directory)))
-  const pinnedConversations = () =>
-    [
-      ...props.conversations.map((item) => ({ item, project: undefined })),
-      ...props.projects.flatMap((project) => project.conversations.map((item) => ({ item, project }))),
-    ].filter(({ item }) => isPinned(sessionPin(item.id)))
-
-  const conversation = (item: SidebarConversation, project?: SidebarProject, pinned = false) => (
-    <div class="group flex min-w-0 items-center">
-      <button
-        type="button"
-        class={row}
-        classList={{ "ps-7": !!project && !pinned, "bg-v2-overlay-simple-overlay-hover": item.active }}
-        aria-current={item.active ? "page" : undefined}
-        onClick={() => {
-          if (project) open(project.directory)
-          props.onOpenConversation(item.id)
-        }}
-      >
-        <span class="min-w-0 flex-1" dir="auto">
-          <span class="block truncate">{item.title}</span>
-          <Show when={pinned && project}>
-            <span class="block truncate text-xs text-v2-text-text-muted">{project?.title}</span>
+  return (
+    <Dialog>
+      <DialogHeader>
+        <DialogTitle>{props.text("newProject")}</DialogTitle>
+      </DialogHeader>
+      <form class="flex flex-col" onSubmit={submit}>
+        <DialogBody class="flex flex-col gap-2">
+          <input
+            name="name"
+            autofocus
+            required
+            maxLength={120}
+            disabled={form().type === "saving"}
+            aria-label={props.text("projectName")}
+            placeholder={props.text("projectName")}
+            class="min-w-0 rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
+          />
+          <Show when={issue()}>
+            {(reason) => (
+              <p role="alert">
+                {props.text(reason() === "timedOut" ? "projectCreateTimedOut" : "projectCreateFailed")}
+              </p>
+            )}
           </Show>
-        </span>
-        <Activity value={item.activity} text={props.text} />
-      </button>
-      <ConversationMenu item={item} project={project} />
-    </div>
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="ghost" size="small" onClick={() => dialog.close()}>
+            {props.text("cancelProject")}
+          </Button>
+          <Button type="submit" size="small" disabled={form().type === "saving"}>
+            {props.text("createProject")}
+          </Button>
+        </DialogFooter>
+      </form>
+    </Dialog>
+  )
+}
+
+export function ConversationSidebar(props: {
+  projects: readonly SidebarProject[]
+  conversations: readonly SidebarConversation[]
+  text: SidebarText
+  actions?: SidebarActions
+  onCreate(name: string, signal: AbortSignal): Promise<void>
+  onLoadProjectSessions(id: string, limit: number, signal: AbortSignal): Promise<boolean>
+  onOpenProject(directory: string): void
+  onOpenConversation(id: string): void
+}) {
+  const dialog = useDialog()
+  const [expanded, setExpanded] = createSignal<ReadonlyMap<string, ProjectHistory>>(new Map())
+
+  const expand = (input: Parameters<typeof transitionProjectConversations>[1]) =>
+    setExpanded((current) => transitionProjectConversations(current, input))
+
+  const open = (id: string) => expand({ type: "open", id })
+  const loose = createMemo(() => newest(props.conversations))
+  const projects = createMemo(() => new Map(props.projects.map((project) => [project.id, project])))
+
+  const pinned = (id: string) => props.actions?.pinned(id) ?? false
+  const pinnedProjects = createMemo(() => props.projects.filter((project) => pinned(projectPin(project.directory))))
+  const pinnedSessions = createMemo(() =>
+    newest(
+      [...loose(), ...props.projects.flatMap((project) => project.conversations)].filter((item) =>
+        pinned(sessionPin(item.id)),
+      ),
+    ),
+  )
+  const projectsBySession = createMemo(
+    () =>
+      new Map(
+        props.projects.flatMap((project) => project.conversations.map((session) => [session.id, project.id] as const)),
+      ),
   )
 
-  const projectRow = (project: SidebarProject) => {
-    const visible = () => project.conversations.filter((item) => !isPinned(sessionPin(item.id)))
-    const limit = () => expanded[project.directory] ?? (visible().some((item) => item.active) ? pageSize : 0)
+  createKeyed(
+    () => props.actions?.movedProject(),
+    ({ directory }) => {
+      const project = props.projects.find((item) => sameDirectory(item.directory, directory))
+
+      if (project) open(project.id)
+    },
+  )
+
+  const conversation = (
+    item: Accessor<SidebarConversation>,
+    owner?: Accessor<string | undefined>,
+    inPinned = false,
+  ) => {
+    const project = () => projects().get(owner?.() ?? "")
+
     return (
-      <div>
-        <div class="group flex items-center">
-          <button
-            type="button"
-            class={row}
-            aria-expanded={limit() > 0}
-            onClick={() => setExpanded(project.directory, limit() ? 0 : pageSize)}
-          >
-            <Icon name="folder" size="small" class="shrink-0" />
-            <span class="min-w-0 flex-1 truncate" dir="auto">
-              {project.title}
-            </span>
-            <Show when={!limit()}>
-              <Activity value={folderActivity(project.conversations)} text={props.text} />
+      <div class="group flex min-w-0 items-center">
+        <button
+          type="button"
+          class={row}
+          classList={{ "ps-7": !!project() && !inPinned, "bg-v2-overlay-simple-overlay-hover": item().active }}
+          aria-current={item().active ? "page" : undefined}
+          onClick={() => {
+            const id = owner?.()
+
+            if (id) open(id)
+            props.onOpenConversation(item().id)
+          }}
+        >
+          <span class="min-w-0 flex-1" dir="auto">
+            <span class="block truncate">{item().title}</span>
+            <Show when={inPinned && project()}>
+              <span class="block truncate text-xs text-v2-text-text-muted">{project()?.title}</span>
             </Show>
-          </button>
-          <IconButton
-            icon={<Icon name="edit" size="small" />}
-            class="[@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-            size="small"
-            variant="ghost"
-            aria-label={props.text("newInProject")}
-            title={props.text("newInProject")}
-            onClick={() => {
-              open(project.directory)
-              props.onNewInProject(project.directory)
-            }}
-          />
-          <ProjectMenu project={project} />
-        </div>
-        <Show when={limit() > 0}>
-          <For each={visible().slice(0, limit())}>{(item) => conversation(item, project)}</For>
-          <Show when={visible().length > limit()}>
-            <Button
-              variant="ghost-muted"
-              size="small"
-              class="ms-5"
-              onClick={() => setExpanded(project.directory, limit() + pageSize)}
-            >
-              {props.text("showMoreConversations")}
-            </Button>
+          </span>
+          <Show when={inPinned || !project()}>
+            <Activity value={item().activity} text={props.text} />
           </Show>
+        </button>
+        <Show when={props.actions}>
+          {(actions) => (
+            <ConversationMenu
+              item={item()}
+              project={project()}
+              projects={props.projects}
+              actions={actions()}
+              text={props.text}
+            />
+          )}
         </Show>
       </div>
     )
   }
+
+  const conversations = (items: Accessor<readonly SidebarConversation[]>, owner?: string, inPinned = false) => {
+    const byID = createMemo(() => new Map(items().map((item) => [item.id, item])))
+
+    return (
+      <For each={[...byID().keys()]}>
+        {(id) => (
+          <Show when={byID().get(id)}>
+            {(item) => conversation(item, () => (inPinned ? projectsBySession().get(id) : owner), inPinned)}
+          </Show>
+        )}
+      </For>
+    )
+  }
+
+  const projectRows = (ids: Accessor<string[]>) => (
+    <For each={ids()}>
+      {(id) => (
+        <Show when={projects().get(id)}>
+          {(project) => {
+            createKeyed(
+              () => project().conversations.find((item) => item.active)?.id,
+              () => open(id),
+            )
+            createKeyed(
+              () => project().activeDraftID,
+              () => open(id),
+            )
+            const unpinned = createMemo(() => project().conversations.filter((item) => !pinned(sessionPin(item.id))))
+            const page = createMemo(() => projectHistoryView(expanded().get(id), unpinned().length))
+            const limit = () => page().limit
+
+            const ordered = createMemo(() => newest(unpinned()).slice(0, limit()))
+
+            createKeyed(
+              () => page().request,
+              (request) => {
+                const controller = new AbortController()
+                onCleanup(() => controller.abort())
+
+                void props.onLoadProjectSessions(id, request.requested, controller.signal).then(
+                  (more) => {
+                    if (!controller.signal.aborted) expand({ id, type: "loaded", request, more })
+                  },
+                  () => {
+                    if (!controller.signal.aborted) expand({ id, type: "failed", request })
+                  },
+                )
+              },
+            )
+
+            return (
+              <div>
+                <div class="group flex items-center">
+                  <button
+                    type="button"
+                    class={row}
+                    aria-expanded={limit() > 0}
+                    onClick={() => expand({ type: "toggle", id })}
+                  >
+                    <Icon name="folder" size="small" class="shrink-0" />
+                    <span class="min-w-0 flex-1 truncate" dir="auto">
+                      {project().title}
+                    </span>
+                    <Show when={!limit()}>
+                      <Activity value={folderActivity(project().conversations)} text={props.text} />
+                    </Show>
+                  </button>
+                  <IconButton
+                    icon={<Icon name="edit" size="small" />}
+                    size="small"
+                    variant="ghost"
+                    class={projectActions}
+                    aria-label={props.text("openProject")}
+                    title={props.text("openProject")}
+                    onClick={() => {
+                      open(id)
+                      props.onOpenProject(project().directory)
+                    }}
+                  />
+                  <Show when={props.actions}>
+                    {(actions) => <ProjectMenu project={project()} actions={actions()} text={props.text} />}
+                  </Show>
+                </div>
+                <Show when={limit() > 0}>
+                  {conversations(ordered, id)}
+                  <Show when={page().more}>
+                    <Button
+                      variant="ghost-muted"
+                      size="small"
+                      class="ms-5"
+                      disabled={!!page().request}
+                      onClick={() => expand({ type: "more", id })}
+                    >
+                      {props.text("showMoreConversations")}
+                    </Button>
+                  </Show>
+                </Show>
+              </div>
+            )
+          }}
+        </Show>
+      )}
+    </For>
+  )
 
   return (
     <nav
       aria-label={props.text("conversationNavigation")}
       class="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto pb-2"
     >
-      <Show when={pinnedProjects().length || pinnedConversations().length}>
+      <Show when={pinnedProjects().length || pinnedSessions().length}>
         <section aria-label={props.text("pinned")}>
           <h2 class="px-2 text-sm font-medium text-v2-text-text-muted">{props.text("pinned")}</h2>
-          <For each={pinnedProjects()}>{projectRow}</For>
-          <For each={pinnedConversations()}>{({ item, project }) => conversation(item, project, true)}</For>
+          {projectRows(() => pinnedProjects().map((project) => project.id))}
+          {conversations(pinnedSessions, undefined, true)}
         </section>
       </Show>
       <section aria-label={props.text("projects")}>
@@ -160,50 +379,21 @@ export function ConversationSidebar(
         <button
           type="button"
           class={row}
-          aria-expanded={form() !== "closed"}
-          disabled={form() === "saving"}
-          onClick={() => setForm("editing")}
+          aria-haspopup="dialog"
+          onClick={() => dialog.show(() => <NewProjectDialog text={props.text} onCreate={props.onCreate} />)}
         >
           <Icon name="folder-add-left" size="small" />
           {props.text("newProject")}
         </button>
-        <Show when={form() !== "closed"}>
-          <form class="flex flex-col gap-2 p-2" onSubmit={submit}>
-            <input
-              name="name"
-              autofocus
-              required
-              maxLength={120}
-              disabled={form() === "saving"}
-              aria-label={props.text("projectName")}
-              placeholder={props.text("projectName")}
-              class="min-w-0 rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
-            />
-            <div class="flex gap-2">
-              <Button type="submit" size="small" disabled={form() === "saving"}>
-                {props.text("createProject")}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="small"
-                disabled={form() === "saving"}
-                onClick={() => setForm("closed")}
-              >
-                {props.text("cancelProject")}
-              </Button>
-            </div>
-          </form>
-        </Show>
-        <For each={props.projects.filter((project) => !isPinned(projectPin(project.directory)))}>{projectRow}</For>
+        {projectRows(() =>
+          props.projects.filter((project) => !pinned(projectPin(project.directory))).map((project) => project.id),
+        )}
       </section>
       <section aria-label={props.text("conversations")}>
         <h2 class="px-2 text-sm font-medium text-v2-text-text-muted">{props.text("conversations")}</h2>
-        <For each={props.conversations.filter((item) => !isPinned(sessionPin(item.id)))}>
-          {(item) => conversation(item)}
-        </For>
+        {conversations(() => loose().filter((item) => !pinned(sessionPin(item.id))))}
       </section>
-      <ActionDialog />
+      <Show when={props.actions}>{(actions) => <SidebarActionDialog actions={actions()} text={props.text} />}</Show>
     </nav>
   )
 }

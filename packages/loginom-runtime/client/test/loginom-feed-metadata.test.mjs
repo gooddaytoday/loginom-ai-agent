@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import {win32} from 'node:path';
 import test from 'node:test';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata, loginomSaveMetadata} from '../lib/user-results.mjs';
+import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
+import {createRedactor} from '../lib/redact.mjs';
+import {nativeErrorKnownValue, nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses,
+  nativeErrorRedactionFailures} from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
@@ -58,7 +62,24 @@ test('save proves only the path unless the reopened workflow graph was checked',
   assert.deepEqual(loginomSaveMetadata({...save, output:{...save.output, reopened:true}, trace:[
     {event:'reopened_package_observed', actual_path:path, path_matches:true, graph_matches:true, graph:{nodes:['first','second']}},
   ]}).evidence, [{kind:'saved', path}, {kind:'reopenedGraphRead', nodeCount:2, scope:'activeWorkflow'}]);
-  assert.equal(loginomSaveMetadata({...save, status:'AMBIGUOUS'}), undefined);
+  assert.equal(loginomSaveMetadata({...save,status:'AMBIGUOUS'}),undefined);
+});
+
+test('a 200-port result over the wire limit keeps its settled receipt and execution proof', () => {
+  const tool = 'dock_node_wait';
+  const ports = Array.from({length:200}, (_, index) => ({...port([[cell('value')]], index),
+    port_guid:'port-'+index+'Ж'.repeat(100)}));
+  const reply = {content:[{type:'text',text:'Result'}], structuredContent:{result_version:'user-v1',
+    operation_id:'operation', state:'settled', status:'SUCCEEDED', node,
+    execution:{status:'completed',execution_id:'exec'},output:{ports}}};
+  const receipt = loginomFeedMetadata(reply, {tool, facts:{...facts,launchedExecutionId:'exec'}});
+  const delivered = withLoginomMetadata(reply, {receipt})._meta.loginom;
+  assert.equal(delivered.state,'settled');
+  assert.equal(delivered.operationId,'operation');
+  assert.equal(delivered.status,'SUCCEEDED');
+  assert.deepEqual(delivered.evidence[0],{kind:'executed',executionId:'exec',scope:'activeWorkflow'});
+  assert.ok(delivered.omitted.evidence > 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(delivered)) <= 16 * 1024);
 });
 
 test('feed describes the admitted variable snapshot before the node produces any output', async () => {
@@ -157,6 +178,31 @@ test('a nearly full receipt keeps a prefix of manual edits and counts all omitte
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 16 * 1024);
 });
 
+test('feed keeps manual-edit omissions only with the edits', () => {
+  const identity = {operationId:'operation', state:'settled'};
+  const manualEdits = {edits:[], omitted:2};
+  const receipt = {...identity, manualEdits, omitted:{manualEdits:2, 'manualEdits.edits':2, ports:3}};
+  const expected = {v:1, ...identity, manualEdits, omitted:{ports:3}};
+  assert.deepEqual(withLoginomMetadata({content:[]}, {receipt})._meta.loginom, expected);
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:{v:1, ...receipt}}}, {})._meta.loginom, expected);
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:expected}}, {
+    manualEdits, omitted:{manualEdits:2, 'manualEdits.edits':2},
+  })._meta.loginom, expected);
+});
+
+test('feed migrates the only manual-edit count in a legacy block or receipt', () => {
+  const identity = {operationId:'operation', state:'settled'};
+  const legacy = {...identity, omitted:{manualEdits:2, ports:3}};
+  const expected = {v:1, ...identity, manualEdits:{edits:[], omitted:2}, omitted:{ports:3}};
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:{v:1, ...legacy}}}, {})._meta.loginom, expected);
+
+  const edits = [{kind:'node_renamed', guid:'node', from:'Old', to:'New'}];
+  assert.deepEqual(withLoginomMetadata({}, {receipt:{...legacy, manualEdits:edits}})._meta.loginom,
+    {...expected, manualEdits:{edits, omitted:2}});
+  assert.deepEqual(withLoginomMetadata({_meta:{loginom:{v:1, ...legacy, manualEdits:{edits, omitted:0}}}}, {})._meta.loginom,
+    {...expected, manualEdits:{edits, omitted:0}});
+});
+
 test('configuration keeps the model text and exposes only the observed node and signals', () => {
   const tool = 'dock_node_apply';
   const reply = nodeResultReply(receipt({execution:{status:'not_requested', execution_id:null}}), {userProfile:true, tool});
@@ -218,14 +264,71 @@ test('exports use only verified runtime files, never local paths or server desti
 
 test('node errors retain native attribution and mask credentials without changing model text', () => {
   const tool = 'dock_node_wait';
-  const failure = {code:'NODE_EXECUTION_FAILED', message:'Ошибка: credential-example', native:{source:'loginom_error_toast'}};
+  const message = 'Ошибка: credential-example; Password=fixture several words;UID=reader';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
   const reply = nodeResultReply(receipt({status:'FAILED', failure, ports:[port([[cell('irrelevant')]])]}), {userProfile:true, tool});
   const before = reply.content[0].text;
   const metadata = loginomFeedMetadata(reply, {tool, facts, knownSecrets:['credential-example']});
-  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]', source:'loginom', attribution:'verified_node'});
+  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]; Password= [redacted];UID=reader',
+    source:'loginom', attribution:'verified_node',node:ref});
   assert.equal(metadata.ports, undefined);
   assert.ok(before.includes('credential-example'));
   assert.equal(reply.content[0].text, before);
+});
+
+for (const [message, expected] of [
+  ['ODBC: pWd={sample-first;sample-second,sample-third}}sample-last};UID=reader', 'ODBC: [redacted];UID=reader'],
+  ['ODBC: PWD={sample-first}};sample-last', 'ODBC: [redacted]'],
+  ['ODBC: pWd=sample phrase, second part;UID=reader\r\nPWD=sample tail with spaces\nNext line',
+    'ODBC: [redacted];UID=reader\r\n[redacted]\nNext line'],
+  ['Driver: Password=fixture several words;UID=reader\r\nPASSWORD=fixture last words\nNext line',
+    'Driver: Password= [redacted];UID=reader\r\nPASSWORD= [redacted]\nNext line'],
+  ['Driver: Password={fixture part;other part}}tail};UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture part;escaped \\" quote and tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ["Driver: PWD='fixture single'';masked tail';UID=reader", 'Driver: [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail\\\nNext line', 'Driver: Password= [redacted]'],
+  [`Файлы «${win32.join('C:\\', 'Users', 'Example Name', 'input.csv')}» и “${win32.join('D:\\', 'Users', 'Second Name', 'output.csv')}” недоступны`,
+    'Файлы «[путь скрыт]» и “[путь скрыт]” недоступны'],
+]) test(`v1 metadata sanitizes native diagnostics: ${expected}`, () => {
+  const tool = 'dock_node_wait';
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'native_group_error_details', message}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  const metadata = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+  assert.equal(metadata.error.message, expected);
+  assert.equal(metadata.error.attribution, 'after_launch');
+  assert.equal(metadata.error.node, undefined);
+});
+
+for (const [label, message, expected] of nativeErrorRedactionCases) test('v1 redacts native diagnostic: '+label, () => {
+  const tool = 'dock_node_wait';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  const metadata = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:expected, source:'loginom', attribution:'verified_node', node:ref});
+});
+
+const verifiedNativeError = message => {
+  const tool = 'dock_node_wait';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  return withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool, knownSecrets:[nativeErrorKnownValue]})})._meta.loginom;
+};
+
+for (const [name, variants] of Object.entries(nativeErrorRedactionClasses))
+  test(`v1 hides every ${name} variant of a native diagnostic and keeps the text around it`, () => {
+    const failures = nativeErrorRedactionFailures(variants, variant => {
+      const metadata = verifiedNativeError(variant.message);
+      return metadata.error.message + '\n' + JSON.stringify(metadata);
+    });
+    assert.deepEqual(failures.slice(0, 5), [], `${failures.length} of ${variants.length} variants failed`);
+  });
+
+test('v1 keeps ordinary native diagnostics, captions and bare file names unchanged', () => {
+  assert.deepEqual(nativeErrorPlainTexts.map(message => verifiedNativeError(message).error.message), nativeErrorPlainTexts);
 });
 
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {
@@ -307,6 +410,42 @@ test('the block budget also applies to results without previews', () => {
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
 });
 
+test('the Save projector distinguishes confirmed absence from unknown presence without changing the receipt', () => {
+  const reply={content:[{type:'text',text:'Save succeeded'}]};
+  const path='/account/result.lgp', operationId='save-id';
+  const save={action_key:'package.save_checkpoint',operation_id:operationId,status:'SUCCEEDED',
+    output:{package_ref:{path,active_identity:path}}};
+  for (const fileExists of [false,null,true]) {
+    const receipt=loginomSaveMetadata(save,{savedFile:{fileExists}});
+    const projected=withLoginomMetadata(reply,{receipt});
+    assert.deepEqual(projected.content,reply.content);
+    assert.equal(projected._meta.loginom.status,'SUCCEEDED');
+    assert.deepEqual(projected._meta.loginom.evidence,[{kind:'saved',path},{kind:'savedFilePresence',fileExists}]);
+  }
+  assert.deepEqual(loginomSaveMetadata(save).evidence,[{kind:'saved',path}]);
+});
+
+test('one Save receipt keeps both graph evidence kinds and masks only recognized secrets in the path', () => {
+  const reply={content:[{type:'text',text:'Save succeeded'}]};
+  const packagePath='/account/x/credential-example.lgp', operationId='save-id';
+  const save={action_key:'package.save_as',operation_id:operationId,status:'SUCCEEDED',
+    output:{package_ref:{path:packagePath,active_identity:packagePath},reopened:true},trace:[{
+      event:'reopened_package_observed',actual_path:packagePath,path_matches:true,graph_matches:true,graph:{nodes:['node-199']},
+    }]};
+  const receiptWindow={runtimeId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',documentId:'document',startSequence:1,confirmedSequence:2};
+  const savedFileRead={kind:'savedFileRead',scope:'package',nodeCount:200,workflowGuidMatch:true,
+    file:{mtime:'2026-11-27T15:00:00.000Z',size:10157,hash:'a'.repeat(64)}};
+  const savedFile={fileExists:true,evidence:savedFileRead};
+  const knownSecrets=['x','credential-example'];
+  const receipt=loginomSaveMetadata(save,{savedFile,receiptWindow,knownSecrets});
+  const metadata=withLoginomMetadata(reply,{receipt})._meta.loginom;
+  assert.equal(metadata.v,1);
+  assert.deepEqual(metadata.receiptWindow,receiptWindow);
+  assert.deepEqual(metadata.evidence,[{kind:'saved',path:'/account/x/[redacted].lgp'},
+    {kind:'reopenedGraphRead',nodeCount:1,scope:'activeWorkflow'},{kind:'savedFilePresence',fileExists:true},savedFileRead]);
+  assert.equal(loginomSaveMetadata({...save,output:{package_ref:{path:packagePath,active_identity:'/other.lgp'}}},
+    {savedFile,receiptWindow}),undefined);
+});
 
 test('feed reports a whole files field discarded by the runtime projection budget', () => {
   const tool = 'dock_node_apply';
@@ -339,4 +478,29 @@ test('a full block makes room for a step by shortening its largest scenario list
   assert.equal(loginom.omitted['packageVariables.definitions'], definitions.length - loginom.packageVariables.definitions.length);
   assert.equal(loginom.packageVariables.definitionsCoverage, 'partial');
   assert.ok(Buffer.byteLength(JSON.stringify(loginom)) <= 16 * 1024);
+});
+
+test('saved package graph preserves host fields, redacts labels and marks omitted items', () => {
+  const packagePath='/account/result.lgp', operationId='save-id';
+  const save={action_key:'package.save_checkpoint',operation_id:operationId,status:'SUCCEEDED', output:{package_ref:{path:packagePath}}};
+  const busy={version:1,windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',operationId,active:false};
+  const packageAccess={kind:'writable',packagePath};
+  const reply={content:[{type:'text',text:'Save succeeded'}],_meta:{loginomFields:{busy,packageAccess}}};
+  const saved_labels=Array.from({length:200},(_,index)=>({node_id:'node-'+index,label:index===199?'Левое':'credential-example'+'Ж'.repeat(200)}));
+  const savedPackageGraph={status:'compared',package_path:packagePath,save_operation_id:operationId,
+    unchecked_sorting:[],saved_labels,changes:[{kind:'node_renamed',node_id:'node-199',before:'Слияние',saved:'Левое',
+      observed_before_save:'Слияние',repair:{label:'Попросить исправить',prompt:'Проверить узел node-199'}}]};
+  const mask=createRedactor(['credential-example']).text;
+  const {loginomFields}=withSavedPackageGraph(reply,save,savedPackageGraph,mask)._meta;
+  assert.deepEqual(loginomFields.busy,busy);
+  assert.deepEqual(loginomFields.packageAccess,packageAccess);
+  const graph=loginomFields.savedPackageGraph;
+  assert.equal(graph.scope,'activeWorkflow');
+  assert.equal(loginomFields.omitted['savedPackageGraph.savedLabels'],200-graph.savedLabels.length);
+  assert.ok(graph.savedLabels.length<=32);
+  assert.deepEqual(graph.savedLabels[0],{nodeId:'node-199',label:'Левое'});
+  assert.equal(graph.changes[0].repair.label,'Попросить исправить');
+  assert.doesNotMatch(JSON.stringify(graph),/credential-example/);
+  assert.ok(Buffer.byteLength(JSON.stringify(graph))<=8*1024);
+  assert.equal(withSavedPackageGraph(reply,save,{...savedPackageGraph,save_operation_id:'other'},mask),reply);
 });

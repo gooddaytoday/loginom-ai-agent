@@ -6,12 +6,37 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
-import { decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { decodeNodeOutput } from "./node-output"
+import { NodeOutputPort } from "./node-output-view"
+import { completedUpload, decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails, uploadPhrase } from "./step-phrase"
+import { projectUploadSteps } from "./upload-timeline"
 
 const modes = ["compact", "detailed"] as const
 
+type OutputSelection = {
+  current(turn: string): string | undefined
+  toggle(turn: string, port: string): void
+}
+
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const timeline = builtinContext(ctx).timeline
+
+  const [openPorts, setOpenPorts] = createSignal(new Map<string, string>())
+  createKeyed(
+    () => ctx.sessions.current()?.visit,
+    () => setOpenPorts(new Map()),
+  )
+
+  const selection: OutputSelection = {
+    current: (turn) => openPorts().get(turn),
+    toggle: (turn, port) => {
+      const next = new Map(openPorts())
+
+      if (next.get(turn) === port) next.delete(turn)
+      else next.set(turn, port)
+      setOpenPorts(next)
+    },
+  }
 
   const renderDetail = () => (
     <div
@@ -44,26 +69,50 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("step.label")
     },
     separate: true,
+    project: projectUploadSteps,
     matches: (status, metadata, stopped) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((stopped || status === "running" || status === "streaming") &&
         Option.isSome(decodeProgress(metadata.loginomStep))),
-    handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
-    render: (props) => <Step {...props} />,
+    handlesFailure: (metadata) => {
+      const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+      return Boolean(completedUpload(facts) || failureReason(ctx, facts))
+    },
+    render: (props) => <Step {...props} selection={selection} />,
   })
 }
 
-function Step(props: ToolRendererProps) {
+function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
 
+  const upload = () => completedUpload(facts())
+  const uploadIsPrimary = () => facts()?.kind === "upload"
+
+  const output = createMemo(() => decodeNodeOutput(props.metadata.loginom))
+  const ports = createMemo(() => output()?.ports.filter((port) => port.details) ?? [])
+
+  const counters = createMemo(() => {
+    const receipt = output()
+
+    if (!receipt) return []
+
+    return [
+      ...receipt.ports.filter((port) => !port.details),
+      ...receipt.reads.filter((read) => !receipt.ports.some((port) => port.guid === read.portGuid)),
+    ]
+  })
+
+  const rowID = createUniqueId()
+  const turnID = () => props.call?.turnID ?? rowID
+
   const failed = () =>
     !props.stopped &&
-    (props.status === "error" ||
-      props.metadata.isError === true ||
-      (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED"))
+    (upload()?.issue === "open_unconfirmed" ||
+      (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
+      (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
 
   const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
@@ -96,7 +145,8 @@ function Step(props: ToolRendererProps) {
   const title = () => {
     if (props.stopped) return ctx.t("step.stopped")
 
-    if (failed()) return failureTitle(ctx, facts())
+    if (failed())
+      return upload()?.issue === "open_unconfirmed" ? ctx.t("failure.packageOpenUnconfirmed") : failureTitle(ctx, facts())
 
     if (!running())
       return loginomStepPhrase(ctx, outcome(), {
@@ -111,8 +161,10 @@ function Step(props: ToolRendererProps) {
     return ctx.t(`phase.${step.phase}`)
   }
 
+  const shownPorts = createMemo(() => new Set(ports().map((port) => port.guid)))
+
   const details = createMemo(() => {
-    const values = stepDetails(ctx, facts())
+    const values = stepDetails(ctx, facts(), shownPorts())
     const substep = progress()?.substep
 
     return substep ? [...values, ctx.t("phase.fields", substep)] : values
@@ -131,6 +183,20 @@ function Step(props: ToolRendererProps) {
 
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
+      <Show
+        when={props.metadata.loginomUploadRepeated !== true && (running() || props.stopped || failed() || !uploadIsPrimary())
+          ? upload()
+          : undefined}
+      >
+        {(receipt) => (
+          <div class="flex min-w-0 items-start gap-2">
+            <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+              <Icon name="check" size="small" />
+            </span>
+            <span class="min-w-0 break-words leading-5">{uploadPhrase(ctx, receipt())}</span>
+          </div>
+        )}
+      </Show>
       <div class="flex min-w-0 items-start gap-2">
         <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
           <Show when={running()} fallback={<Icon name={icon()} size="small" />}>
@@ -167,6 +233,31 @@ function Step(props: ToolRendererProps) {
       <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
         <For each={details()}>{(detail) => <li>{detail}</li>}</For>
       </ul>
+      <Show when={output()}>
+        {(receipt) => (
+          <For each={ports()}>
+            {(port) => {
+              const id = () => JSON.stringify([props.call?.messageID, props.call?.toolCallID ?? rowID, port.guid])
+
+              return (
+                <NodeOutputPort
+                  output={receipt()}
+                  port={port}
+                  call={props.call}
+                  detailed={detailed()}
+                  open={props.selection.current(turnID()) === id()}
+                  onToggle={() => props.selection.toggle(turnID(), id())}
+                />
+              )
+            }}
+          </For>
+        )}
+      </Show>
+      <Show when={!open()}>
+        <For each={counters()}>
+          {(counter) => <div class="min-w-0 ps-7 leading-5">{ctx.plural("output.rows", counter.rowCount)}</div>}
+        </For>
+      </Show>
     </div>
   )
 }

@@ -60,6 +60,22 @@ test('compact JS delivery bounds only analytical rows and inspection preserves t
  assert.deepEqual(result,before);
 });
 
+test('an oversized delivery retains its verified transfer receipt and reuse flag',()=>{
+ for(const reused of [undefined,true]){
+  const output={status:'SUCCEEDED',upload_operation_id:'deliver:upload',destination:'/user/sales.csv',
+    upload_completion_verified:true,cleanup_complete:true,reused};
+  const result={operation_id:'deliver',upload_operation_id:'deliver:upload',state:'settled',
+    outcome:{...output,diagnostics:'x'.repeat(50000)}};
+  const reply=nodeResultReply(result,{userProfile:true,tool:'dock_artifact_delivery_status'});
+  assert.equal(reply.isError,true);
+  assert.equal(JSON.parse(reply.content[0].text).error.code,'USER_RESPONSE_BUDGET');
+  assert.ok(bytes(reply)<=46000);
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.structuredContent)),JSON.parse(JSON.stringify({
+    operation_id:'deliver',state:'settled',status:'SUCCEEDED',output,result_delivery:'refused',
+  })));
+ }
+});
+
 test('only user-v1 wait removes the structured table copy and retains the declared output schema',()=>{
  const result={operation_id:'large-js',attempt:1,state:'settled',outcome:{status:'SUCCEEDED',effect_possible:true,
   cleanup_complete:true,action_key:'node.apply',phase:'read',output:{configuration:{verified:true,readback:{kind:'javascript'}},
@@ -329,6 +345,14 @@ test('local open_package delivers its first full knowledge bundle and retains ge
  const result=await promisify(execFile)(process.execPath,['--test','--test-reporter=tap','--experimental-test-module-mocks',
    new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
    env:{...process.env,NODE_TEST_CONTEXT:undefined,LOGINOM_TEST_OPEN_PACKAGE:'1'}});
+ assert.match(result.stdout,/# pass 1/);
+ assert.match(result.stdout,/# fail 0/);
+});
+
+for(const failure of ['ordinary','oversized'])test('confirmed local package upload survives an '+failure+' open failure',async()=>{
+ const result=await promisify(execFile)(process.execPath,['--test','--test-reporter=tap','--experimental-test-module-mocks',
+  new URL('./support/bridge-budget.mjs',import.meta.url).pathname],{maxBuffer:200000,
+  env:{...process.env,NODE_TEST_CONTEXT:undefined,LOGINOM_TEST_PACKAGE_OPEN_FAILURE:failure}});
  assert.match(result.stdout,/# pass 1/);
  assert.match(result.stdout,/# fail 0/);
 });

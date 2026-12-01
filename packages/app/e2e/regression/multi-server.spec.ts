@@ -1,3 +1,4 @@
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { expect, test, type Page } from "@playwright/test"
 import {
   REMOTE_SERVER,
@@ -34,12 +35,12 @@ type Reply = { origin: string; sessionID: string; permissionID: string; body: un
 test.use({ serviceWorkers: "block" })
 
 function pending(id: string, sessionID: string) {
-  return { id, sessionID, action: "shell", resources: ["git status"], metadata: {}, save: [] }
+  return { id, sessionID, action: "read", resources: ["notes.md"], metadata: {}, save: [] }
 }
 
 async function setup(
   page: Page,
-  input: { tabs: TabSeed[]; a?: Partial<MockServerConfig>; b?: Partial<MockServerConfig> },
+  input: { tabs: TabSeed[]; autoApprove?: boolean; a?: Partial<MockServerConfig>; b?: Partial<MockServerConfig> },
 ) {
   const replies: Reply[] = []
   const lists: URL[] = []
@@ -79,7 +80,11 @@ async function setup(
     [REMOTE_SERVER]: { ...config(REMOTE_SERVER, "Server B", directoryB, [sessionB]), ...input.b },
   })
 
-  await seed(page, { servers: [REMOTE_SERVER], tabs: input.tabs })
+  await seed(page, {
+    servers: [REMOTE_SERVER],
+    tabs: input.tabs,
+    settings: { permissions: { autoApprove: input.autoApprove ?? false } },
+  })
 
   const listed = (origin: string, directory: string) =>
     expect
@@ -93,15 +98,7 @@ async function setup(
     sessionGets,
     transport: servers[SERVER]!.transport,
     listed,
-    enableAutoAccept: () => enableAutoAccept(page),
   }
-}
-
-async function enableAutoAccept(page: Page) {
-  await page.keyboard.press("Control+,")
-  const autoAccept = page.getByTestId("settings-screen").locator('[data-action="settings-auto-accept-permissions"]')
-  await autoAccept.locator('[data-slot="switch-control"]').click()
-  await expect(autoAccept.getByRole("switch")).toBeChecked()
 }
 
 async function chooseProjectAutoAccept(page: Page, project: string, current: string, choice: "On" | "Off") {
@@ -123,19 +120,16 @@ const reply = (sessionID: string, permissionID: string) => ({
   body: { decision: "once" },
 })
 
-test("settings opened from a remote session sweep every server and keep the remote scope", async ({ page }) => {
-  // Server A has no tab and is never visited: its pending request proves one toggle sweeps every connected server.
-  const view = await setup(page, { tabs: [], a: { permissions: [pending("permission-pending-a", sessionA.id)] } })
+test("settings opened from a remote session keep the remote scope", async ({ page }) => {
+  await setup(page, { tabs: [] })
   await page.goto(sessionHref(sessionB.id, REMOTE_SERVER))
   await expectSessionTitle(page, sessionB.title)
 
-  await view.enableAutoAccept()
+  await page.keyboard.press("Control+,")
   const settings = page.getByTestId("settings-screen")
   await expect(page).toHaveURL("/settings")
   await expect(page.locator('[data-titlebar-tab][data-active="true"]')).toHaveCount(0)
   await expect(page.getByRole("dialog")).toHaveCount(0)
-  await view.listed(REMOTE_SERVER, directoryB)
-  await expect.poll(() => view.replies).toEqual([reply(sessionA.id, "permission-pending-a")])
 
   // Per-server pages start on the server of the tab settings opened from.
   await settings.getByRole("tab", { name: "Models", exact: true }).click()
@@ -200,9 +194,11 @@ test("a session its server never answers for says the server is unreachable, the
   const sessions = [sessionA]
   await setup(page, { tabs: [], a: { sessions } })
   const metadata = await holdRoute(page, new RegExp(`/api/session/${late.id}(\\?|$)`), { method: "GET" })
+  // The tabs also prefetch metadata. The route has started its timer once it requests the transcript.
+  const transcript = page.waitForRequest(`**/api/session/${late.id}/message?*`)
   await page.clock.install()
   await page.goto(sessionHref(late.id))
-  await metadata.arrived
+  await Promise.all([metadata.arrived, transcript])
   const unreachable = page.getByText("Can't reach this server", { exact: true })
   await expect(unreachable).toHaveCount(0)
 
@@ -264,12 +260,16 @@ test("an open session stays visible while its server stops answering", async ({ 
 })
 
 test("auto-accept responds for an unfocused server session and its child", async ({ page }) => {
-  const view = await setup(page, { tabs: [sessionA.id, { session: sessionB.id, server: REMOTE_SERVER }] })
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
+
+  const view = await setup(page, {
+    autoApprove: true,
+    tabs: [sessionA.id, { session: sessionB.id, server: REMOTE_SERVER }],
+  })
+
   await page.goto(sessionHref(sessionA.id))
   await expectSessionTitle(page, sessionA.title)
-  await view.enableAutoAccept()
   await view.listed(SERVER, directoryA)
-  await page.keyboard.press("Escape")
 
   await page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(sessionB.id, REMOTE_SERVER)}"])`).click()
   await expectSessionTitle(page, sessionB.title)
@@ -291,10 +291,12 @@ test("auto-accept responds for an unfocused server session and its child", async
 })
 
 test("auto-accept sweeps again after a reconnect and resyncs active sessions", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const queued: ReturnType<typeof pending>[] = []
   const failures = { next: 0 }
 
   const view = await setup(page, {
+    autoApprove: true,
     tabs: [sessionA.id],
     a: {
       permissions: () => queued,
@@ -305,9 +307,7 @@ test("auto-accept sweeps again after a reconnect and resyncs active sessions", a
   await page.goto(sessionHref(sessionA.id))
   await expectSessionTitle(page, sessionA.title)
   const first = await view.transport.waitForConnection()
-  await view.enableAutoAccept()
   await view.listed(SERVER, directoryA)
-  await page.keyboard.press("Escape")
 
   // Asked while the client is disconnected, so only a reconnect sweep finds it. The first listing after the
   // reconnect fails, so only the bounded sweep retry can deliver the reply.
@@ -322,19 +322,22 @@ test("auto-accept sweeps again after a reconnect and resyncs active sessions", a
 })
 
 test("auto-accept approves a request discovered by opening a session", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
+
   // Served only by the per-session permission list, never by a location sweep or an event.
   const view = await setup(page, {
+    autoApprove: true,
     tabs: [sessionA.id],
     a: { sessionPermissions: { [sessionA.id]: [pending("permission-synced-a", sessionA.id)] } },
   })
 
   await page.goto(sessionHref(sessionA.id))
   await expectSessionTitle(page, sessionA.title)
-  await view.enableAutoAccept()
   await expect.poll(() => view.replies).toEqual([reply(sessionA.id, "permission-synced-a")])
 })
 
 test("a project's auto-accept choice overrides the default in both directions", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const api = session({ id: "ses_project_api", directory: "/work/api", title: "API session", projectID: "proj_api" })
   const web = session({ id: "ses_project_web", directory: "/work/web", title: "Web session", projectID: "proj_web" })
   const requests = { [api.id]: [pending("permission-api", api.id)], [web.id]: [pending("permission-web", web.id)] }
@@ -362,7 +365,7 @@ test("a project's auto-accept choice overrides the default in both directions", 
 
   await page.goto(sessionHref(web.id))
   await expectSessionTitle(page, web.title)
-  await expect(dock.getByText("git status")).toBeVisible()
+  await expect(dock.getByText("notes.md")).toBeVisible()
 
   // On for api while the default is off; off for web before the default turns on.
   await page.keyboard.press("Control+,")
@@ -376,7 +379,7 @@ test("a project's auto-accept choice overrides the default in both directions", 
   await settings.getByRole("button", { name: "Back to app" }).click()
 
   await expectSessionTitle(page, web.title)
-  await expect(dock.getByText("git status")).toBeVisible()
+  await expect(dock.getByText("notes.md")).toBeVisible()
   expect(replies).toEqual(["permission-api"])
 
   // Back on the default, web follows it.

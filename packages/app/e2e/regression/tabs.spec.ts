@@ -1,4 +1,7 @@
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { expect, test, type Page } from "@playwright/test"
+import { readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import {
@@ -9,6 +12,7 @@ import {
   draftHref,
   expectPath,
   holdRoute,
+  holdSessionAndDraftModules,
   pageMessagesFrom,
   project,
   seed,
@@ -16,11 +20,14 @@ import {
   sessionHref,
 } from "../utils/app"
 import { openFileLauncher, reviewTabs } from "../utils/side-panel"
-import { mockServers } from "../utils/mock-server"
+import { mockServers, type MockSession } from "../utils/mock-server"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { openWithDirection } from "../utils/direction"
+import { savedPackageFixture } from "../utils/loginom-schema"
+import { loginomProductPlugin } from "../utils/loginom-settings"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
 
@@ -32,10 +39,206 @@ test.use({ serviceWorkers: "block" })
 
 const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message: Schema.String })
 
+// Packages attached in the tests below, served back by file name from the folder the composer uploaded them to.
+const attachedPackages = new Map([
+  ["reference.lgp", new URL("../../../../evals/tasks/filter-active-rows/reference.lgp", import.meta.url)],
+  ["demo.lgp", new URL("../../../loginom-host/test/fixtures/package-docs/demo.lgp", import.meta.url)],
+  [
+    "cohort.lgp",
+    new URL(
+      "../../../../evals/tasks/analytic-business/observed-purchase-cohort-retention-business/reference.lgp",
+      import.meta.url,
+    ),
+  ],
+])
+
+async function attachedPackage(path: string) {
+  const file = attachedPackages.get(path)
+
+  return file && { content: (await readFile(file)).toString("base64"), encoding: "base64" }
+}
+
+async function attachPackage(page: Page, name: string) {
+  await page
+    .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
+    .filter({ visible: true })
+    .click()
+  const chooser = page.waitForEvent("filechooser")
+  await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
+  const file = attachedPackages.get(name)!
+  await (await chooser).setFiles({ name, mimeType: "application/octet-stream", buffer: await readFile(file) })
+  await expect(page.getByRole("button", { name: `Убрать пакет ${name}` })).toBeVisible()
+}
+
+// The innermost element that holds the package's remove button is its card row.
+function packageDiagram(page: Page, name: string) {
+  return page
+    .locator("div")
+    .filter({ has: page.getByRole("button", { name: `Убрать пакет ${name}`, exact: true }) })
+    .last()
+    .getByRole("button", { name: "Схема пакета" })
+}
+
+test("a late read of an attached package never replaces the diagram opened after it", async ({ page }) => {
+  await openSession(page, {
+    name: "Packages",
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+    onFileWrite: () => {},
+    fileContent: attachedPackage,
+  })
+  await attachPackage(page, "reference.lgp")
+  await attachPackage(page, "demo.lgp")
+  const held = await holdRoute(page, (url) => url.pathname.endsWith("/api/fs/read/reference.lgp"))
+
+  await packageDiagram(page, "reference.lgp").click()
+  await held.arrived
+  await packageDiagram(page, "demo.lgp").click()
+  const demo = page.getByRole("heading", { name: "demo.lgp", exact: true })
+
+  await expect(demo).toBeVisible()
+  held.release()
+  // A late read that still applied would switch the page within a few tasks of its response.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1000)))
+  await expect(demo).toBeVisible()
+  await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор" })).toBeVisible()
+})
+
+test("leaving a conversation cancels an attached package read even when the conversation is reopened", async ({ page }) => {
+  await openSession(page, {
+    name: "Packages",
+    sessions: [a, b],
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+    onFileWrite: () => {},
+    fileContent: attachedPackage,
+  })
+  await attachPackage(page, "reference.lgp")
+  const held = await holdRoute(page, /\/api\/fs\/read\/reference\.lgp(?:\?|$)/)
+
+  await packageDiagram(page, "reference.lgp").click()
+  const request = await held.arrived
+  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`).click()
+  await expectPath(page, sessionHref(b.id))
+  await expect.poll(() => request.failure()?.errorText).toBe("net::ERR_ABORTED")
+
+  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref(a.id)}"]`).click()
+  await expectPath(page, sessionHref(a.id))
+  held.release()
+  await expect(packageDiagram(page, "reference.lgp")).toBeVisible()
+
+  await packageDiagram(page, "reference.lgp").click()
+  await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
+})
+
+test("a package attached to a new draft on another server opens its diagram from that server", async ({ page }) => {
+  const directory = "/remote/packages"
+  const reads: string[] = []
+
+  await mockServers(page, {
+    [SERVER]: {
+      directory: "C:/OpenCode/Local",
+      project: project({ id: "proj_local", directory: "C:/OpenCode/Local" }),
+      provider: NO_PROVIDER,
+      sessions: [],
+      pageMessages: () => ({ items: [] }),
+      fileContent: (path) => void reads.push(`local:${path}`),
+    },
+    [REMOTE_SERVER]: {
+      directory,
+      project: project({ id: "proj_remote", directory, name: "remote-packages" }),
+      provider: {
+        all: [{ id: "remote", name: "Remote", models: { remote: { id: "remote", name: "Remote model" } } }],
+        connected: ["remote"],
+        default: { providerID: "remote", modelID: "remote" },
+      },
+      sessions: [],
+      pageMessages: () => ({ items: [] }),
+      onFileWrite: () => {},
+      fileContent: (path) => {
+        reads.push(`remote:${path}`)
+
+        return attachedPackage(path)
+      },
+    },
+  })
+  await seed(page, {
+    locale: "ru",
+    servers: [REMOTE_SERVER],
+    tabs: [{ draft: "draft_remote_package", directory, server: REMOTE_SERVER }],
+    storage: { "opencode.e2e.loginom-composer": "1" },
+  })
+  await page.goto(draftHref("draft_remote_package"))
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await attachPackage(page, "cohort.lgp")
+  await packageDiagram(page, "cohort.lgp").click()
+  await expect(page.getByRole("heading", { name: "cohort.lgp", exact: true })).toBeVisible()
+  await page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Полностью наблюдаемые периоды" }).click()
+  await expect(page.getByText("Условие", { exact: true }).locator("..")).toContainText(
+    "observed = 1 И age_month в интервале от 0 до 2",
+  )
+  expect(reads).toEqual(["remote:cohort.lgp"])
+})
+
 for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
+  test(`Loginom attached package cards open their diagrams at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+
+    const writes: string[] = []
+    const packageRequests: string[] = []
+
+    const workspace = await openSession(page, {
+      name: "Packages",
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+      onFileWrite: (write) => void writes.push(write.path),
+      fileContent: attachedPackage,
+    })
+
+    await page.route(/\/api\/rpc\/loginom\.(?:package|package-upload)\//, (route) => {
+      packageRequests.push(new URL(route.request().url()).pathname)
+
+      return route.abort()
+    })
+    await expect(workspace.editor).toBeEditable()
+    const plus = page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true })
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+
+    await plus.click()
+    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    await picker.locator('input[accept=".lgp"]').setInputFiles(fileURLToPath(attachedPackages.get("reference.lgp")!))
+    await expect(page.getByRole("button", { name: "Убрать пакет reference.lgp" })).toBeVisible()
+    await page.getByRole("button", { name: "Схема пакета" }).click()
+    await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
+    await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
+    const exporter = graph.getByRole("button", { name: "Export", exact: true })
+
+    await expect(exporter).toContainText("Экспорт в текстовый файл")
+    await graph.getByRole("button", { name: "Filter", exact: false }).click()
+    await expect(page.getByRole("heading", { name: "Filter", exact: true })).toBeVisible()
+    await expect(page.getByText("Условие", { exact: true }).locator("..")).toContainText("Active")
+    await expect(page.getByRole("button", { name: "Загрузить копию и открыть" })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("local-package.png") })
+
+    await page.goBack()
+    await page.getByRole("button", { name: "Убрать пакет reference.lgp" }).click()
+    await plus.click()
+    const chooser = page.waitForEvent("filechooser")
+    await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
+    await (await chooser).setFiles(fileURLToPath(attachedPackages.get("demo.lgp")!))
+    await expect(page.getByRole("button", { name: "Убрать пакет demo.lgp" })).toBeVisible()
+    await page.getByRole("button", { name: "Схема пакета" }).click()
+    await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+    await expect(graph.getByRole("button", { name: "Источник" }).locator("small")).toHaveText("Импорт из LGD-файла")
+    await expect(graph.getByRole("button", { name: "Калькулятор" }).locator("small")).toHaveText("Калькулятор")
+    await expect(graph).not.toContainText("TBG")
+    expect(writes.map((path) => path.split("/").at(-1))).toEqual(["reference.lgp", "demo.lgp"])
+    expect(packageRequests).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath("attached-package.png") })
+  })
+
   test(`Loginom package picker and page at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
 
@@ -72,6 +275,7 @@ for (const viewport of [
     let generation = 1
     let username = "analyst"
     let holdStatus: Promise<void> | undefined
+    let packageSchemaAvailable = false
 
     let nextSearchPage = Promise.withResolvers<void>()
     const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
@@ -85,7 +289,10 @@ for (const viewport of [
     const workspace = await openSession(page, {
       name: "Packages",
       directory,
-      seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+      seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages", "opencode.e2e.loginom-composer": "1" } },
+      plugins: [loginomProductPlugin],
+      skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
+      onFileWrite: () => {},
       provider: {
         all: [
           {
@@ -99,7 +306,7 @@ for (const viewport of [
       },
     })
 
-    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload)\//, async (route) => {
+    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package)\//, async (route) => {
       const url = new URL(route.request().url())
       expect(url.searchParams.get("location[directory]")).toBe(directory)
       const method = url.pathname.split("/").at(-1)
@@ -136,6 +343,19 @@ for (const viewport of [
           status: 400,
           json: RpcError.make({ type: "connection_changed", message: "Connection changed" }),
         })
+      }
+
+      if (method === "storedSchema") {
+        const selected = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
+
+        if (selected.path === archive.path && !packageSchemaAvailable)
+          return route.fulfill({ status: 400, json: RpcError.make({ type: "session_limit", message: "Sessions busy" }) })
+
+        return answer(Schema.decodeUnknownSync(Schema.Json)({
+          snapshot: selected.path === archive.path
+            ? { ...savedPackageFixture, package: { ...savedPackageFixture.package, name: archive.name } }
+            : null,
+        }))
       }
 
       if (method === "upload") return answer(entry(copy))
@@ -203,10 +423,39 @@ for (const viewport of [
     await result.click()
     await expect(page).toHaveURL(draftUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
+    const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
+    const cardAction = actions.getByRole("button", { name: "Example package action" })
+    await expect(actions.getByText(/Скачайте пакет из Loginom/)).toBeVisible()
+    await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toHaveCount(0)
+    await expect(workspace.editor).toHaveText("")
     await page.screenshot({ path: testInfo.outputPath("composer-card.png") })
+    await cardAction.click()
+    await expect(page.getByText("Package action 1: /user/Архив/Архив.lgp")).toBeVisible()
+    await expect(workspace.editor).toHaveText("")
+    const chooser = page.waitForEvent("filechooser")
+    await actions.getByRole("button", { name: "Выбрать файл с компьютера" }).click()
+    const localName = "Архив с компьютера.lgp"
+    await (await chooser).setFiles({ name: localName, mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
+    const removeLocal = page.getByRole("button", { name: `Убрать пакет ${localName}`, exact: true })
+    await expect(removeLocal).toBeVisible()
+    await expect(page.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
+    await expect(cardAction).toHaveCount(2)
+    await removeLocal.click()
+    await expect(cardAction).toHaveCount(1)
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+
+    await expect(page.getByText("Не удалось загрузить схему пакета.")).toBeVisible()
+    await expect(page.getByText("Для этого сохранённого пакета нет доступной схемы.")).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath("retry-package.png") })
+    packageSchemaAvailable = true
+    await page.getByRole("button", { name: "Повторить" }).click()
+    await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
+    await graph.getByRole("button", { name: "Фильтр продаж" }).click()
+    await expect(page.getByRole("heading", { name: "Фильтр продаж" })).toBeVisible()
+    await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("packages.png") })
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
@@ -214,10 +463,18 @@ for (const viewport of [
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     await page.goBack()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    await expect(graph.getByRole("button", { name: "Фильтр продаж" })).toBeVisible()
     await page.goBack()
     await expect(page).toHaveURL(draftUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
-    await page.getByRole("button", { name: "Схема пакета" }).click()
+    // Another account behind the same Loginom address drops the package chosen under the first one.
+    username = "another-user"
+    generation = 2
+    await expect(page.getByText("Архив.lgp", { exact: true })).toHaveCount(0, { timeout: 15_000 })
+    await expect(cardAction).toHaveCount(0)
+    username = "analyst"
+    generation = 1
+    await page.goForward()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
 
     await page.getByRole("button", { name: "Из Loginom" }).click()
@@ -370,11 +627,12 @@ for (const viewport of [
     await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toHaveCount(0)
     status = "recoverable-error"
     await picker.getByRole("button", { name: "Повторить" }).click()
-    await expect(picker.getByRole("alert")).toHaveText("Не удалось проверить подключение к Loginom.")
-    await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toHaveCount(0)
+    const connection = picker.getByRole("region", { name: "Подключиться к Loginom" })
+    await expect(connection).toBeVisible()
+    await picker.getByRole("button", { name: "Закрыть" }).click()
     status = "unconfigured"
-    await picker.getByRole("button", { name: "Повторить" }).click()
-    await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toBeVisible()
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await expect(connection).toBeVisible()
     await expect(picker.getByRole("button", { name: "Файл .lgp с компьютера" })).toBeVisible()
     await expect(picker.getByRole("textbox")).toHaveCount(0)
     await expect(picker.getByRole("region", { name: "Недавние" })).toHaveCount(0)
@@ -567,6 +825,32 @@ test("recently closed fills remaining slots in Home order without open or duplic
   await expect(items).toHaveText([11, 10, 3, 4, 5, 6, 7, 8, 9].map((index) => `OOther session ${index}`))
   await menu.getByRole("searchbox", { name: "Search recently closed" }).fill("session 9")
   await expect(items).toHaveText(["OOther session 9"])
+})
+
+test("Ctrl+N opens a draft while the restored session is still loading", async ({ page }) => {
+  const workspace = await openSession(page, { name: "Restored composer" })
+  const modules = await holdSessionAndDraftModules(page)
+
+  const metadata = page.waitForResponse(
+    (response) => response.ok() && new URL(response.url()).pathname === `/api/session/${workspace.session.id}`,
+  )
+
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await Promise.all([modules.session.arrived, metadata])
+    await expect(workspace.editor).toHaveCount(0)
+    await page.keyboard.press("ControlOrMeta+n")
+    await modules.draft.arrived
+    modules.session.release()
+    await expectSessionTitle(page, workspace.session.title)
+  } finally {
+    modules.session.release()
+    modules.draft.release()
+  }
+
+  await expect(page).toHaveURL(/\/new-session\?draftId=[^&]+$/)
+  await expect(newSessionLocation(page)).toContainText("Restored composer")
+  await expect(workspace.editor).toBeEditable()
 })
 
 test("tab strip keeps draft tabs as wide as session tabs and navigates on mouse down", async ({ page }) => {
@@ -1153,9 +1437,16 @@ test("Recent and Pinned rows show the side tabs' status dots and shortcuts for s
   await expect(row(b.id).locator('[data-mark="unread"]')).toBeHidden()
 
   // The next-unread shortcut steps through Recent rows like side tabs; opening the finished session clears its dot.
+  const viewed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === `/api/session/${c.id}/view`,
+  )
+
   await page.keyboard.press("Shift+Alt+ArrowDown")
   await expect(link(c.id)).toHaveAttribute("aria-current", "page")
   await expect(row(c.id).locator('[data-mark="unread"]')).toBeHidden()
+  // The active row hides its unread dot before the server confirms the view.
+  expect((await viewed).ok()).toBe(true)
   await link(a.id).click()
   await expect(link(a.id)).toHaveAttribute("aria-current", "page")
   await expect(row(c.id).locator('[data-mark="unread"]')).toBeHidden()
@@ -1890,6 +2181,7 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
   })
   const state = { text: "Original fixture answer" }
   await mockStressTimeline(page, {
+    onRpc: idleLoginomHeaderRpc,
     sessionStatus: { [fixture.childID]: { type: "running" } },
     pageMessages: (id) => ({
       items: [
@@ -2664,7 +2956,7 @@ test("deleting from the inbox closes its dialog at once and a slow delete leaves
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText("Kept inbox session")
 
-  await page.getByRole("button", { name: "Search sessions", exact: true }).click()
+  await page.getByRole("button", { name: "Search", exact: true }).click()
   const search = page.getByRole("dialog")
   await expect(search.getByRole("combobox")).toBeFocused()
 
@@ -2757,7 +3049,7 @@ test("sessions opened from Home and Search get a temporary Current session row w
   await expectPath(page, sessionHref("ses_current_recent"))
   await expect(rows).toHaveCount(10)
   await expect(rows.filter({ hasText: "Recent inbox session" })).toHaveAttribute("data-state", "active")
-  await page.getByRole("button", { name: "Search sessions", exact: true }).click()
+  await page.getByRole("button", { name: "Search", exact: true }).click()
 
   const dialog = page.getByRole("dialog")
 
@@ -2782,12 +3074,15 @@ test("the inbox keeps every unread result separate from expandable Recent, inclu
   await mockWorkspace(page, {
     name: "InboxSections",
     sessions: [
-      ...Array.from({ length: 12 }, (_, index) => ({
-        id: `ses_unread_${index}`,
-        title: `Unread result ${index}`,
-        outcome: index === 0 ? "failed" : "succeeded",
-        time: { created: T0, updated: T0 + index, idle: T0 + index },
-      })),
+      ...Array.from(
+        { length: 12 },
+        (_, index): MockSession => ({
+          id: `ses_unread_${index}`,
+          title: `Unread result ${index}`,
+          outcome: index === 0 ? "failed" : "succeeded",
+          time: { created: T0, updated: T0 + index, idle: T0 + index },
+        }),
+      ),
       ...Array.from({ length: 12 }, (_, index) => ({
         id: `ses_read_${index}`,
         title: index === 0 ? "Never-run session" : `Read session ${index}`,
@@ -2927,6 +3222,7 @@ test("the inbox waits for initial requests and orders attention by waiting age r
 })
 
 test("an inactive tab shows attention once auto-accept gives up on its permission", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const reply = await mockGaveUpPermission(page, "horizontal")
   await page.goto(sessionHref(a.id))
   const tab = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
@@ -2944,6 +3240,7 @@ test("an inactive tab shows attention once auto-accept gives up on its permissio
 })
 
 test("the inbox moves a session to Needs attention once auto-accept gives up on its permission", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const reply = await mockGaveUpPermission(page, "inbox")
   await page.goto(sessionHref(a.id))
 
@@ -2979,7 +3276,7 @@ async function mockGaveUpPermission(page: Page, tabLayout: "horizontal" | "inbox
     sessions: [a, b],
     sessionPermissions: {
       [b.id]: [
-        { id: permissionID, sessionID: b.id, action: "shell", resources: ["git status"], metadata: {}, save: [] },
+        { id: permissionID, sessionID: b.id, action: "read", resources: ["notes.md"], metadata: {}, save: [] },
       ],
     },
     seed: {

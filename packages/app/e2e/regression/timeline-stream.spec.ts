@@ -2,9 +2,17 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
+import { Schema } from "effect"
+import { readFile } from "node:fs/promises"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
+import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
+import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
+import outputEdge from "../fixtures/loginom-node-output-edge.json" with { type: "json" }
 import {
   assistantID,
   assistantMessage,
@@ -1518,7 +1526,7 @@ test.describe("compaction", () => {
       sessionStatus: { [sessionID]: { type: "busy" } },
     })
 
-    await timeline.send(compactionStarted({ sessionID, reason: "manual", recent: "" }))
+    await timeline.send(compactionStarted({ sessionID, reason: "manual" }))
     const compaction = page.locator('[data-component="session-compaction-message"]')
     await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
     await expect(compaction.getByRole("status").getByLabel("Compacting", { exact: true })).toBeVisible()
@@ -1549,7 +1557,6 @@ test.describe("compaction", () => {
         sessionID,
         reason: "manual",
         text: "## Checkpoint\n\nFinal implementation details.",
-        recent: "",
       }),
     )
     await expect(compaction).toContainText("Final implementation details.")
@@ -1639,7 +1646,7 @@ test.describe("compaction", () => {
 
       for (const [index, name] of names.entries()) {
         const outcome = outcomes[name]
-        await timeline.send(compactionStarted({ sessionID, reason: outcome.reason, recent: "" }))
+        await timeline.send(compactionStarted({ sessionID, reason: outcome.reason }))
         await timeline.send(compactionDelta({ sessionID, text: outcome.partial }))
         await expect(compactions).toHaveCount(index + 1)
         const compaction = compactions.nth(index)
@@ -3328,8 +3335,8 @@ function pauseExitAnimations(locator: Locator) {
   return locator.evaluateHandle((element) => {
     const animations: Animation[] = []
 
-    const pause = (event: AnimationEvent) => {
-      if (event.target !== element || event.animationName !== "exit") return
+    const pause = (event: Event) => {
+      if (!(event instanceof AnimationEvent) || event.target !== element || event.animationName !== "exit") return
 
       animations.push(...element.getAnimations())
       animations.forEach((animation) => animation.pause())
@@ -3406,6 +3413,75 @@ function summaryDiff(index: number) {
   }
 }
 
+const decodeToolMetadata = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.MutableJson))
+
+test("delivers the persisted Save comparison and host fields to the Loginom timeline", async ({ page }) => {
+  const packagePath = "/user/ABC-анализ.lgp"
+  const operationId = "save"
+  const nodeId = "770a65bc-5ea0-47f2-80f8-ab900e5e43c2"
+  const bytes = await readFile(
+    new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
+  )
+  const graph = await compareSavedPackageGraph({
+    bytes,
+    graphs: undefined,
+    before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
+  })
+  const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
+  const save = {
+    action_key: "package.save_checkpoint",
+    operation_id: operationId,
+    status: "SUCCEEDED",
+    output: { package_ref: { path: packagePath } },
+  }
+  const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
+  const packageAccess = { kind: "writable", packagePath }
+  const raw = withSavedPackageGraph(
+    {
+      content: [{ type: "text", text: savedGraphMessage(report) }],
+      _meta: { loginomFields: { busy, packageAccess } },
+    },
+    save,
+    report,
+    (value: string) => value,
+  )
+  const receipt = { operationId, state: "settled", status: save.status } as const
+  const { _meta } = withLoginomMetadata(raw, { receipt })
+  const loginom = decodeLoginomMetadata(_meta?.loginom, {
+    toolCallId: operationId,
+    host: _meta?.loginomFields,
+    agent: { kind: "save", evidence: [{ kind: "saved", path: packagePath }] },
+  })
+  expect(loginom).toMatchObject({
+    v: 1,
+    operationId,
+    busy,
+    packageAccess,
+    savedPackageGraph: {
+      saveOperationId: operationId,
+      packagePath,
+      scope: "activeWorkflow",
+      renameAttribution: "unconfirmed",
+      savedLabels: [{ nodeId, label: "По убыванию выручки" }],
+      changes: expect.arrayContaining([
+        expect.objectContaining({ kind: "node_renamed", nodeId, before: "Сортировка", saved: "По убыванию выручки" }),
+      ]),
+    },
+  })
+  await setupTimeline(page, {
+    locale: "ru",
+    messages: [
+      userMessage(),
+      assistantMessage([
+        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, {
+          metadata: decodeToolMetadata({ loginom }),
+        }),
+      ]),
+    ],
+  })
+  await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+})
+
 for (const width of [1280, 390]) {
   test(`Loginom shows live, completed and failed steps in both detail modes at ${width}px`, async ({
     page,
@@ -3440,7 +3516,7 @@ for (const width of [1280, 390]) {
               "completed",
               {},
               {
-                metadata: { loginom: receipts.save },
+                metadata: decodeToolMetadata({ loginom: receipts.save }),
               },
             ),
             toolPart(
@@ -3565,6 +3641,9 @@ for (const width of [1280, 390]) {
 }
 
 test("Loginom shows aborted steps as stopped and preserves tool failures", async ({ page }, testInfo) => {
+  const upload = {
+    operationId: "stopped:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
+  }
   await setupTimeline(page, {
     locale: "ru",
     viewport: { width: 1280, height: 900 },
@@ -3599,6 +3678,20 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
             },
           },
           {
+            id: "stopped-after-upload",
+            type: "tool",
+            name: "loginom_dock_prepare",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { intent: "open_package", local_package_path: "Demo.lgp" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginom: {
+                v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload,
+              } },
+            },
+          },
+          {
             id: "failed-with-cancellation-message",
             type: "tool",
             name: "loginom_dock_node_wait",
@@ -3620,10 +3713,12 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
 
-    for (const id of ["stopped-with-receipt", "stopped-during-progress"]) {
+    for (const id of ["stopped-with-receipt", "stopped-during-progress", "stopped-after-upload"]) {
       const step = page.locator(`[data-timeline-part-id="${id}"]`)
       await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
     }
+
+    await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
 
     await expect(failure).toContainText(
       "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
@@ -3658,3 +3753,418 @@ test("Loginom updates the current step when live progress arrives", async ({ pag
   await expect(progress.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
   await expect(progress.locator('[data-component="spinner"]')).toHaveCount(0)
 })
+
+for (const width of [1280, 390]) {
+  test(`Loginom node output shows receipt rows and a bounded sample at ${width}px`, async ({ page }, testInfo) => {
+    // Captured through loginomFeedMetadata and withLoginomMetadata at 389bfd7b52 (#1504)
+    // and 0dd4c06fd5 (#1484), with sampleFromReceipt from #1504 and synthetic Loginom rows.
+    const rpc = "**/api/rpc/loginom.node-output/sample*"
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 920 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage([userText("Покажи подтверждённый выход узлов.")]),
+        assistantMessage([
+          toolPart(
+            "prt_sales_output",
+            "loginom_dock_node_wait",
+            "completed",
+            {},
+            {
+              metadata: { loginom: nodeOutput.sales },
+            },
+          ),
+        ]),
+        assistantMessage(
+          [
+            toolPart(
+              "prt_filtered_output",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: nodeOutput.filtered },
+              },
+            ),
+            toolPart(
+              "prt_legacy_count",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: nodeOutput.counters },
+              },
+            ),
+          ],
+          { id: "msg_filtered_output", created: 1700000003000 },
+        ),
+      ],
+    })
+
+    const calls: object[] = []
+    await page.route(rpc, async (route) => {
+      const request = route.request().postDataJSON()
+      calls.push(request.input)
+      const result = request.input.port === 0 ? nodeOutput.fresh : { kind: "unavailable", reason: "historical_only" }
+      await route.fulfill({ json: { output: result } })
+    })
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+
+    const brief = page.getByRole("button", { name: "Кратко", exact: true })
+    const detailed = page.getByRole("button", { name: "Подробно", exact: true })
+    const agent = page.getByRole("table", { name: "Строки, которые видел агент" })
+    await expect(brief).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByText("132 строки", { exact: true })).toBeVisible()
+    await expect(page.getByText("16 строк", { exact: true })).toBeVisible()
+    await expect(page.getByText("7 строк", { exact: true })).toBeVisible()
+    await expect(page.getByText("132 строки · 4 столбца")).toHaveCount(0)
+    await expect(agent).toHaveCount(0)
+
+    await detailed.click()
+    await expect(page.getByText("Выход 1 · строк: 7, столбцов: 1", { exact: true })).toBeVisible()
+    await expect(page.getByText("Выход 1 · прочитано 2 из 7 строк", { exact: true })).toBeVisible()
+    const sales = page.getByRole("button", { name: "132 строки · 4 столбца" })
+    const filtered = page.getByRole("button", { name: "16 строк · 4 столбца" })
+    await sales.click()
+    await expect(agent.getByRole("row")).toHaveCount(3)
+    await expect(agent.getByRole("cell", { name: "Товар 2", exact: true })).toBeVisible()
+    await expect(page.getByText("Агент видел 2 из 132", { exact: false })).toBeVisible()
+    expect(calls).toEqual([])
+    await page.getByRole("button", { name: "Копировать таблицу" }).click()
+    await expect(page.getByText("Таблица скопирована")).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "Товар\tОтчётный период по подтверждённым продажам\tВыручка\tСегмент\n" +
+        "Товар 1\tНоябрь 2026\t0\t\nТовар 2\tНоябрь 2026\t0\t",
+    )
+
+    if (width === 390) {
+      const scroll = page.getByRole("region", { name: "Строки, которые видел агент" })
+      await scroll.focus()
+      await scroll.press("ArrowRight")
+      await expect.poll(() => scroll.evaluate((table) => table.scrollLeft)).toBeGreaterThan(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+      await scroll.evaluate((table) => {
+        table.scrollLeft = 0
+      })
+    }
+
+    await page.screenshot({ path: testInfo.outputPath(`node-output-${width}-detailed.png`), animations: "disabled" })
+
+    await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    const output = dialog.getByRole("table", { name: "Образец выходных данных" })
+    await expect(dialog.getByRole("tab", { name: "Образец" })).toHaveAttribute("aria-selected", "true")
+    await expect(dialog.getByText("Показано 100 из 132 строк.")).toBeVisible()
+    await expect(output.getByRole("row")).toHaveCount(101)
+    await expect(output.getByRole("cell", { name: "Товар 100", exact: true })).toHaveCount(1)
+    expect(calls).toEqual([{ sessionID, messageID: assistantID, toolCallID: "prt_sales_output", port: 0 }])
+    await page.screenshot({ path: testInfo.outputPath(`node-output-${width}-sample.png`), animations: "disabled" })
+
+    await dialog.getByRole("tab", { name: "Столбцы" }).click()
+    const schema = dialog.getByRole("table", { name: "Столбцы выходных данных" })
+    await expect(
+      schema.getByRole("row").filter({ hasText: "Выручка" }).getByRole("cell", { name: "real" }),
+    ).toBeVisible()
+    await dialog.getByRole("tab", { name: "Как получено" }).click()
+    await expect(dialog.getByText("Регион = Центр", { exact: false })).toBeVisible()
+    await expect(dialog.getByText("1", { exact: true })).toBeVisible()
+    await expect(dialog.getByRole("heading", { name: "Продажи" })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+
+    await filtered.click()
+    await expect(sales).toHaveAttribute("aria-expanded", "false")
+    await expect(agent.getByRole("row")).toHaveCount(14)
+    await expect(agent.getByRole("cell", { name: "Товар из Центра 13", exact: true })).toHaveCount(1)
+    await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+    await expect(dialog.getByText("Для образца до 16 строк доступны только показанные строки.")).toBeVisible()
+    await expect(output.getByRole("row")).toHaveCount(14)
+    expect(calls[1]).toEqual({
+      sessionID,
+      messageID: "msg_filtered_output",
+      toolCallID: "prt_filtered_output",
+      port: 1,
+    })
+
+    if (width === 390) return
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    await page.clock.install()
+    const pending = await holdRoute(page, rpc, { method: "POST" })
+
+    try {
+      await sales.click()
+      await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+      await pending.arrived
+      await expect(dialog.getByText("Загружаем образец…", { exact: false })).toBeVisible()
+      await page.clock.fastForward(8_001)
+      await expect(dialog.getByText("Время ожидания образца истекло.", { exact: false })).toBeVisible()
+      await expect(output.getByRole("row")).toHaveCount(3)
+    } finally {
+      pending.release()
+    }
+  })
+}
+
+// Captured through loginomFeedMetadata and withLoginomMetadata on 2e3d0ded02 and #1504 at 15849dd0fa.
+test.describe("Loginom node output review", () => {
+  for (const { name, receipt, count, details } of [
+    {
+      name: "v1 port summary",
+      receipt: outputEdge.base,
+      count: "2400 строк",
+      details: "Выход 1 · строк: 2400, столбцов: 4",
+    },
+    {
+      name: "incomplete cleanup",
+      receipt: outputEdge.cleanup,
+      count: "132 строки",
+      details: "Выход 1 · строк: 132, столбцов: 4",
+    },
+  ]) {
+    test(`shows the confirmed row count in Compact for ${name}`, async ({ page }) => {
+      await setupTimeline(page, {
+        locale: "ru",
+        settings: { newTimeline: true },
+        messages: [
+          userMessage(),
+          assistantMessage([
+            toolPart(
+              "prt_summary_output",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: receipt },
+              },
+            ),
+          ]),
+        ],
+      })
+
+      await expect(page.getByRole("button", { name: "Кратко", exact: true })).toHaveAttribute("aria-pressed", "true")
+      await expect(page.getByText(count, { exact: true })).toBeVisible()
+      await expect(page.getByText(details, { exact: true })).toBeHidden()
+      await page.getByRole("button", { name: "Подробно", exact: true }).click()
+      await expect(page.getByText(details, { exact: true })).toBeVisible()
+    })
+  }
+
+  test("keeps the saved preview when the original rows and fresh sample are unavailable", async ({
+    page,
+  }, testInfo) => {
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width: 1280, height: 920 },
+      settings: { newTimeline: true, timelineDetail: timelinePresets[1].value },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart(
+            "prt_limited_output",
+            "loginom_dock_node_wait",
+            "completed",
+            {},
+            {
+              metadata: { loginom: outputEdge.limited },
+            },
+          ),
+        ]),
+      ],
+    })
+
+    await page.route("**/api/rpc/loginom.node-output/sample*", (route) =>
+      route.fulfill({ json: { output: { kind: "unavailable", reason: "historical_only" } } }),
+    )
+    await page.getByRole("button", { name: "132 строки · 4 столбца" }).click()
+    await expect(page.getByText("Доставленные агенту строки недоступны.")).toBeVisible()
+    await expect(page.getByRole("table", { name: "Строки, которые видел агент" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+
+    const dialog = page.getByRole("dialog")
+    const table = dialog.getByRole("table", { name: "Образец выходных данных" })
+    await expect(
+      dialog.getByText("Для образца до 100 строк доступны только показанные строки.", { exact: false }),
+    ).toBeVisible()
+    await expect(dialog.getByText("Показано 10 из 132 строк.", { exact: false })).toBeVisible()
+    await expect(dialog.getByText("Сохранённый предпросмотр.", { exact: false })).toBeVisible()
+    await expect(dialog.getByText(/Агент видел/)).toHaveCount(0)
+    await expect(table.getByRole("row")).toHaveCount(11)
+    await expect(table.getByRole("cell", { name: "Товар 10", exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("node-output-historical-preview.png"), animations: "disabled" })
+  })
+
+  for (const { name, settings } of [
+    { name: "default timeline", settings: {} },
+    { name: "new timeline", settings: { newTimeline: true } },
+  ]) {
+    test(`exposes completed output to accessibility tools during a live turn in the ${name}`, async ({ page }) => {
+      const id = "prt_live_output"
+      const tool = "loginom_dock_node_wait"
+      const liveText = "Проверяю результаты расчёта."
+
+      const timeline = await setupTimeline(page, {
+        locale: "ru",
+        settings: { ...settings, timelineDetail: timelinePresets[1].value },
+        messages: [userMessage(), assistantMessage([toolPart(id, tool, "running", {})], { completed: false })],
+      })
+
+      const stop = page.getByRole("button", { name: "Остановить", exact: true })
+      const label = "132 строки · 4 столбца"
+      await expect(stop).toBeVisible()
+      await expect(page.getByText(label, { exact: true })).toHaveCount(0)
+
+      await timeline.send(partUpdated(toolPart(id, tool, "completed", {}, { metadata: { loginom: nodeOutput.sales } })))
+      await timeline.send(partUpdated(textPart("prt_live_text", liveText)))
+
+      await expect(page.getByText(liveText, { exact: true })).toBeVisible()
+      await expect(page.getByRole("paragraph", { includeHidden: true }).filter({ hasText: liveText })).toHaveCount(1)
+      await expect(page.getByRole("paragraph").filter({ hasText: liveText })).toHaveCount(0)
+      await expect(page.getByText(label, { exact: true })).toBeVisible()
+      await expect(stop).toBeVisible()
+
+      const disclosure = page.getByRole("button", { name: label })
+      await expect(disclosure).toBeVisible()
+      await disclosure.press("Enter")
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true")
+      await expect(page.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(3)
+    })
+  }
+})
+
+for (const width of [1280, 390]) {
+  test(`Loginom shows exactly one verified upload at ${width}px`, async ({ page }, testInfo) => {
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_delivery", "loginom_dock_artifact_deliver", "completed", {}, { metadata: { loginomPending: true } }),
+          textPart("prt_delivery_pending", "Жду подтверждения передачи."),
+        ], { completed: false }),
+      ],
+    })
+    const name = "loginom_dock_artifact_delivery_status"
+    const upload = {
+      operationId: "transfer:upload", name: "sales#2025.csv", folder: "/user", destination: "/user/sales_2025.csv",
+      runtimeId: "11111111-1111-4111-8111-111111111111",
+    }
+    const metadata = {
+      loginom: { v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload },
+    }
+    const phrase = page.getByText("Загрузил «sales#2025.csv» в /user", { exact: true })
+    await expect(page.getByText("Жду подтверждения передачи.", { exact: true })).toBeVisible()
+    await expect(phrase).toHaveCount(0)
+    await timeline.send(partUpdated(toolPart("prt_verified_status", name, "error", {}, {
+      error: "USER_RESPONSE_BUDGET",
+      metadata: { isError: true, loginom: { ...metadata.loginom, upload: { ...upload, issue: "response_budget" } } },
+    })))
+    await expect(phrase).toBeVisible()
+
+    await timeline.send(partUpdated(toolPart("prt_repeat_status", name, "completed", {}, { metadata })))
+    await timeline.send(partUpdated(toolPart("prt_distinct_status", name, "completed", {}, {
+      metadata: { loginom: { ...metadata.loginom,
+        upload: { ...upload, runtimeId: "22222222-2222-4222-8222-222222222222", name: "north.tsv", destination: "/user/north.tsv" } } },
+    })))
+    await expect(page.getByText("Загрузил «north.tsv» в /user", { exact: true })).toBeVisible()
+    await expect(phrase).toHaveCount(1)
+
+    const again = { ...upload, runtimeId: "33333333-3333-4333-8333-333333333333" }
+    for (const id of ["prt_same_destination", "prt_repeated_same_destination"]) {
+      await timeline.send(partUpdated(toolPart(id, name, "completed", {}, {
+        metadata: { loginom: { ...metadata.loginom, upload: again } },
+      })))
+    }
+    await expect(phrase).toHaveCount(2)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-upload-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom keeps an upload when messages reuse a tool call ID at ${width}px`, async ({ page }, testInfo) => {
+    const file = (operationId: string, name: string) => ({
+      v: 1,
+      kind: "upload",
+      state: "settled",
+      status: "SUCCEEDED",
+      operationId,
+      upload: { operationId, name, folder: "/user", destination: `/user/${name}` },
+    })
+    const sales = file("sales:upload", "sales.csv")
+    const north = file("north:upload", "north.tsv")
+    const uploads = [sales, sales, north]
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      sessionMessages: [
+        userMessage(),
+        ...uploads.map((loginom, index) =>
+          assistantMessage([
+            toolPart("call_0", "loginom_dock_artifact_delivery_status", "completed", {}, {
+              metadata: { generation: 1, loginom },
+            }),
+          ], { id: `msg_upload_${index}`, created: 1700000001000 + index * 2_000 }),
+        ),
+      ],
+    })
+
+    for (const name of ["sales.csv", "north.tsv"]) {
+      const receipt = page.getByText(`Загрузил «${name}» в /user`, { exact: true })
+      await expect(receipt).toHaveCount(1)
+      await expect(receipt).toBeVisible()
+    }
+    await page.screenshot({ path: testInfo.outputPath(`loginom-reused-call-id-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom preserves companion results for verified uploads at ${width}px`, async ({ page }, testInfo) => {
+    const packageUpload = {
+      operationId: "package:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
+    }
+    const dataUpload = {
+      operationId: "data:upload", name: "sales.csv", folder: "/user", destination: "/user/sales.csv",
+    }
+    const settled = { v: 1, state: "settled", status: "SUCCEEDED" }
+    const read = {
+      ...settled, operationId: "node:read", kind: "read", upload: dataUpload,
+      node: { guid: "sales", label: "Sales", type: "transform.filter_data" },
+    }
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_data_read", "loginom_dock_node_read", "completed", {}, { metadata: { loginom: read } }),
+          toolPart("prt_data_status", "loginom_dock_artifact_delivery_status", "completed", {}, {
+            metadata: { loginom: { ...settled, operationId: dataUpload.operationId, kind: "upload", upload: dataUpload } },
+          }),
+          toolPart("prt_package_open", "loginom_dock_prepare", "error", {}, {
+            error: "LOCAL_PACKAGE_OPEN_UNCONFIRMED",
+            metadata: { isError: true, loginom: {
+              ...settled, operationId: packageUpload.operationId, kind: "upload",
+              upload: { ...packageUpload, issue: "open_unconfirmed" },
+            } },
+          }),
+          toolPart("prt_data_other_read", "loginom_dock_node_read", "completed", {}, {
+            metadata: { loginom: { ...read, operationId: "other:read", node: { ...read.node, guid: "other", label: "Other" } } },
+          }),
+        ]),
+      ],
+    })
+    await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
+    await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()
+    await expect(page.getByText("Прочитал результат узла «Other»", { exact: true })).toBeVisible()
+    const upload = page.getByText("Загрузил «sales.csv» в /user", { exact: true })
+    await expect(upload).toBeVisible()
+    await expect(upload).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-upload-companion-${width}.png`), animations: "disabled" })
+  })
+}

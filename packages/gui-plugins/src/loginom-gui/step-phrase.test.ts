@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { Option } from "effect"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -56,11 +57,29 @@ test("uses the same phrase inline and preserves the filename's case", () => {
   )
 })
 
+test("Save receipts use Save-specific titles for confirmed and ambiguous outcomes", () => {
+  const confirmed = decodeFacts(decodeLoginomMetadata(saved))
+  const ambiguous = decodeFacts(decodeLoginomMetadata({ ...settled, kind: "save", status: "AMBIGUOUS" }))
+  expect(loginomStepPhrase(russianCopy(), confirmed)).toBe("Сохранил «ABC-анализ.lgp» в /user")
+  expect(failureTitle(russianCopy(), Option.getOrUndefined(ambiguous))).toBe(
+    "Не удалось сохранить пакет в Loginom",
+  )
+})
+
 test("falls back for an older receipt and distinguishes pending work", () => {
   expect(loginomStepPhrase(russianCopy(), decodeFacts(undefined))).toBe("Выполнил шаг в Loginom")
   expect(loginomStepPhrase(russianCopy(), decodeFacts({ ...settled, state: "running" }))).toBe(
     "Получил промежуточный результат Loginom",
   )
+})
+
+test("step details display the omitted manual edits even when every edit was omitted", () => {
+  const details = (omitted: number) =>
+    stepDetails(russianCopy(), Option.getOrUndefined(decodeFacts({ ...settled, manualEdits: { edits: [], omitted } })))
+
+  expect(details(2)).toEqual(["Не показано ручных правок · 2"])
+  expect(details(0)).toEqual([])
+  expect(details(-1)).toEqual([])
 })
 
 test("uses the confirmed error code and short reason without inferring a retry limit", () => {

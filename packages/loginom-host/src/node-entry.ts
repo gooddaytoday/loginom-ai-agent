@@ -8,12 +8,12 @@ import { chatId, loginomHostPort, type HostPort } from "./host-port"
 import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
-import { ReadFolder } from "./package-folder"
+import { PackageSchemaSession } from "./package-schema"
+import { ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
-
 import { PackageRecheck } from "./package-access"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
@@ -134,7 +134,11 @@ async function dispatch(message: unknown) {
         closeSavedPackageOnShutdown:
           "closeSavedPackageOnShutdown" in input && input.closeSavedPackageOnShutdown === true,
         browserRecovery: "browserRecovery" in input && input.browserRecovery === true,
-        codec: cliCredentials(process.platform, { root: input.root, resources: input.resources }),
+        codec: cliCredentials(process.platform, {
+          root: input.root,
+          resources: input.resources,
+          desktop: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
+        }),
         environment: process.env,
         prepareConnectionSwitch:
           typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
@@ -145,6 +149,7 @@ async function dispatch(message: unknown) {
       state.starting = createLoginomHost(options).then(async (host) => {
         state.host = host
         state.port = loginomHostPort(port, host)
+        events.once("close", host.onWindowsChanged(() => reply({ event: "windows.changed" })))
         await host.settled()
       })
       await state.starting
@@ -163,12 +168,18 @@ async function dispatch(message: unknown) {
       return
     }
     if (message.method === "window.show") {
-      reply({ id: message.id, result: await state.host.showWindow(Schema.decodeUnknownSync(WindowChat)(input).sessionID) })
+      const target = Schema.decodeUnknownSync(WindowChat)(input)
+      reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.identity) })
       return
     }
     if (message.method === "dashboard.read") {
       const result = await state.host.readDashboard(Schema.decodeUnknownSync(DashboardRead)(input))
       reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "package.schema") {
+      const { sessionID } = Schema.decodeUnknownSync(PackageSchemaSession)(input)
+      reply({ id: message.id, result: await state.host.packageSchema(sessionID) })
       return
     }
     if (message.method === "package.state") {
@@ -178,11 +189,39 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result })
       return
     }
-    if (message.method === "packages.list" || message.method === "packages.upload") {
+    if (message.method === "package.inventory") {
+      if (!Array.isArray(input) || !input.every((sessionID): sessionID is string => typeof sessionID === "string"))
+        throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageInventory(input) })
+      return
+    }
+    if (message.method === "package.quit.prepare" || message.method === "package.quit.release") {
+      const attempt = Schema.decodeUnknownSync(Schema.String.check(Schema.isUUID()))(input)
+      const result = message.method === "package.quit.prepare"
+        ? await state.host.preparePackageQuit(attempt)
+        : await state.host.releasePackageQuit(attempt)
+      reply({ id: message.id, result })
+      return
+    }
+    if (message.method === "package.action") {
+      if (!input || typeof input !== "object" || !("sessionID" in input) || typeof input.sessionID !== "string"
+        || !("path" in input) || (input.path !== null && typeof input.path !== "string")
+        || !("decision" in input) || (input.decision !== "save" && input.decision !== "discard" && input.decision !== "clean")
+        || !("close" in input) || typeof input.close !== "boolean"
+        || ("targetId" in input && input.targetId !== undefined && typeof input.targetId !== "string")) throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageAction({
+        sessionID: input.sessionID, decision: input.decision, path: input.path, close: input.close,
+        targetId: "targetId" in input && typeof input.targetId === "string" ? input.targetId : undefined,
+      }) })
+      return
+    }
+    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema") {
       const host = state.host
       const run = message.method === "packages.list"
         ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
-        : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+        : message.method === "packages.schema"
+          ? Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => host.storedPackageSchema(input, signal))
+          : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)
@@ -199,7 +238,8 @@ async function dispatch(message: unknown) {
       return
     }
     if (!message.method.startsWith("connection.")) {
-      events.emit("message", { data: message })
+      if (message.method === "windows.list") reply({ id: message.id, result: await state.host.listWindows() })
+      else events.emit("message", { data: message })
       return
     }
     if (message.method === "connection.settings.check") {
@@ -240,7 +280,8 @@ async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHo
 }
 
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {
-  if (method === "connection.status" || method === "connection.read") return host.api.status()
+  if (method === "connection.status") return host.api.status()
+  if (method === "connection.read") return host.api.read()
   if (method === "connection.acknowledge-pending-notice") {
     const notice = Schema.decodeUnknownOption(Loginom.AcknowledgePendingNotice)(input)
     if (Option.isNone(notice)) throw Error("LOGINOM_INPUT_INVALID")

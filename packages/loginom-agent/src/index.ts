@@ -1,16 +1,23 @@
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { join } from "node:path"
+import { basename, extname, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
+import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
+import { Runner } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import {
   ConnectionSettingsRpc,
+  connectionRequiredTool,
   InstructionsDefinition,
   instructionsBytes,
   instructionsMaxBytes,
+  TerminalPolicyRpc,
+  type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
@@ -21,8 +28,8 @@ import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
-import { Schema } from "effect"
-import { grants, next, permits, type Grant, type Profile } from "./access"
+import { Predicate, Schema } from "effect"
+import { next, permits, type Profile } from "./access"
 import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
@@ -32,13 +39,18 @@ import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
+import { discardDocumentation, prepareDocumentation } from "./documentation-run"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
+import { PackageActionReply, packageStateRpc } from "./package-state-contract"
+import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
-import { packageStateRpc } from "./package-state-contract"
+import { registerPackageCopy } from "./package-copy"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
+import { registerPackageSchema } from "./package-schema"
 import {
   classify,
   conversationGrantable,
@@ -49,17 +61,19 @@ import {
   kinds,
   ownRead,
   policyDenied,
+  questionText,
   refusal,
   refusalMetadata,
   settle,
   table,
+  terminalClosedText,
   withDefaults,
-  type Kind,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
 
 export { Dashboard }
+export { checkNodeDraftDelivery } from "./node-draft-delivery"
 export { registerWindowRpc } from "./browser-window"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
@@ -71,27 +85,6 @@ export const instructionsKey = "profile-instructions"
 export function profileInstructions(text: unknown) {
   return typeof text === "string" && text.trim() && instructionsBytes(text) <= instructionsMaxBytes ? text : undefined
 }
-
-// The wizard's RPC: grant a profile to one prompt and admit it. The UI is stage C.
-const runner = {
-  id: "loginom.runner",
-  methods: {
-    start: {
-      input: {
-        type: "object",
-        properties: {
-          sessionID: { type: "string" },
-          profile: { type: "string", enum: [...grants] },
-          text: { type: "string" },
-        },
-        required: ["sessionID", "profile", "text"],
-        additionalProperties: false,
-      },
-      output: { type: "object", properties: { granted: { type: "boolean" } }, required: ["granted"] },
-    },
-  },
-  events: {},
-} as const
 
 // The checks 0.4's product CLI made before the model (B2.7a4b): its `run` asks them of this server's Host before it
 // prompts (`ServiceHost.preflight`). The answer is a product code, or none when the run may go on.
@@ -147,41 +140,54 @@ const loginomStep = {
 // Prompt metadata key that carries the wizard's one-time token to admission and its receipt to delivery.
 const token = "loginom.runner"
 const wizardKey = (sessionID: string, messageID: string) => `wizard:${sessionID}:${messageID}`
+// The documentation wizard's run beside that receipt (C4.3): the package copy's name and whether the user described
+// the document, so the generator names the result as the wizard expects and skips the standard structure check.
+const documentationKey = (sessionID: string, messageID: string) => `${wizardKey(sessionID, messageID)}:documentation`
+const isDocumentationRun = Schema.is(Schema.Struct({ filename: Schema.String, custom: Schema.Boolean }))
 // Permission request metadata key of the product's own check of the rules (B2.6b).
 const marker = "loginom.permission.probe"
 
-// «Разрешать в этом разговоре» (B2.6a): the answer to one open request that also allows its kind for the rest of the
-// session. The button is stage C.
+// The product's one `loginom.permission` registration: the terminal policy of a closed network and «Разрешать в этом
+// разговоре» (B2.6a), whose contract the permission dock shares.
 const permission = {
-  id: "loginom.permission",
-  methods: {
-    conversation: {
-      input: {
-        type: "object",
-        properties: { sessionID: { type: "string" }, requestID: { type: "string" } },
-        required: ["sessionID", "requestID"],
-        additionalProperties: false,
-      },
-      output: { type: "object", properties: { kind: { type: "string" } }, required: ["kind"] },
-      // The terminal (В-31) and a request the product does not ask by default are answered one at a time.
-      errors: {
-        not_grantable: { type: "object", properties: { action: { type: "string" } }, required: ["action"] },
-      },
-    },
-  },
-  events: {},
+  ...TerminalPolicyRpc,
+  methods: { ...TerminalPolicyRpc.methods, ...PermissionConversation.methods },
 } as const
 
 export const pluginID = "loginom.product"
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+export function usesSessionRpcLocation(rpcID: string, method: string) {
+  return (
+    (rpcID === packageStateRpc.id && method === "snapshot") ||
+    (rpcID === packageAccessRpc.id && method === "recheck") ||
+    (rpcID === work.id && method === "busy")
+  )
+}
+
+type PackageConversation = {
+  id: string
+  title?: string
+  location: { directory: string; workspaceID?: string }
+}
+
+export default (
+  readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
+  deviceOnly: boolean,
+) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
+    const packageConversation = async (sessionID: string, workspaceID: string | undefined = ctx.location.workspaceID) => {
+      if (ctx.location.workspaceID !== undefined && workspaceID !== ctx.location.workspaceID) return
+      const session = await readSession(sessionID)
+      return session?.location.directory === ctx.location.directory
+        && session.location.workspaceID === workspaceID ? session : undefined
+    }
+    const ownsSession = async (sessionID: string) => (await packageConversation(sessionID)) !== undefined
     const readInstructions = async () => {
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
     }
-    const pending = new Map<string, { sessionID: string; profile: Grant }>()
+    const pending = new Map<string, typeof Runner.methods.start.input.Type>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
     const dashboard = Dashboard.latch(ctx.location.directory)
@@ -236,6 +242,13 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
       return current
     }
+    const deliveredDocumentation = async (sessionID: string) => {
+      const active = await ctx.session.experimental.activePrompt({ sessionID })
+      const user = active.user
+      if (!user || active.inherited || user.metadata?.[token] !== true) return
+      const run = await ctx.storage.get(documentationKey(sessionID, user.id))
+      return isDocumentationRun(run) ? run : undefined
+    }
     const profile = async (sessionID: string): Promise<Profile> => {
       if (dashboard()) return "loginom-dashboard"
       const current = await turn(sessionID)
@@ -279,6 +292,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     // lease is `undefined`. A failed record write only loses that lease: the event loop below must keep running to
     // release the others.
     const runs = new Map<string, { lease: Promise<ServiceHost.Lease | undefined>; endTurn: () => Promise<void> }>()
+    const hostStarting = new Set<string>()
     // Why the Host refused a session's lease; the model is told (B2.5d).
     const refused = new Map<string, string>()
     // A dashboard session never leases the Host (0.4 `turnLifecycle.acquireRun`): without a lease it has no Dock
@@ -311,6 +325,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       refused.delete(sessionID)
       offered.delete(sessionID)
       deleted.delete(sessionID)
+      hostStarting.delete(sessionID)
       dock.forget(sessionID)
       const lease = await current?.lease
       if (lease) await ServiceHost.release(lease).catch(() => undefined)
@@ -347,10 +362,13 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
 
     // Product permissions (B2.6a, `./permissions`): the defaults go into every agent's rules, the hook settles what rules
     // cannot express. It is registered before `localFiles`, whose rules-only check then still turns a remaining `ask`
-    // into `allow`. Conversation grants are memory only, keyed by the exact session ID, like access grants: a restart
-    // asks again, and a subagent's or a fork's session holds none.
+    // into `allow`. Core copies session.permissions into forks and children. The plugin store keeps each grant
+    // bound to the session that received it, even after a restart.
     const subagents = new Set<string>()
-    const conversation = new Map<string, Set<Kind>>()
+    const conversationPrefix = (sessionID: string) => `permission/conversation/${sessionID}/`
+    const conversationKey = (sessionID: string, scope: string) => conversationPrefix(sessionID) + scope
+    const packageGrants = new Map<string, Set<string>>()
+    const packageQuestions = new Map<string, string>()
     // The product's own directories outside the project, which the agent reads without the «outside the project»
     // question (B2.6a2): the full text of a large tool result (`<data>/tool-output`, where OpenCode and `dock.ts` keep
     // it), the bundled skills' files and the `plan` agent's plans (the directory of `core/src/plugin/plan.ts`).
@@ -365,7 +383,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     const offered = new Map<string, Set<string>>()
     // The product's defaults and settings: the rules of the default agent `build`, which has none of its own (B2.6b2).
     const settings: Permission.Rule[] = []
-    const eligible = (entry: ReturnType<typeof classify>) => conversationGrantable(entry, settings)
+    const eligible = (entry: ReturnType<typeof classify>, scopedPackage = false) =>
+      conversationGrantable(entry, settings, scopedPackage)
     await ctx.agent.transform((editor) => {
       subagents.clear()
       editor.list().forEach((agent) => {
@@ -403,6 +422,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (deviceOnly && event.action === "shell" && event.effect !== "deny") {
+        event.effect = "deny"
+        event.message = terminalClosedText
+        return
+      }
       if (event.metadata?.[marker] === probe) {
         // The policy's deny arrives from OpenCode's hook, which runs before this one (B2.6c).
         if (event.effect !== "deny") event.effect = "allow"
@@ -425,15 +449,28 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return
       }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
+      const entry = classify(event.action, event.resources)
+      const packageAction = conversationPackageAction(event)
+      const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
+      const canGrant = eligible(entry, packageAction !== undefined)
+      const granted =
+        event.effect !== "deny" &&
+        canGrant &&
+        grantScope &&
+        (await ctx.storage.get(conversationKey(event.sessionID, grantScope))) === true
       const settled = settle(
         event,
         event.agent !== undefined && subagents.has(event.agent),
-        conversation.get(event.sessionID) ?? new Set(),
+        granted && entry ? new Set([entry.kind]) : new Set(),
         ownRead(tool, event, own),
-        eligible,
+        () => canGrant,
       )
-      event.effect = settled.effect
-      if (settled.message) event.message = settled.message
+      const packageAllowed =
+        settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
+      event.effect = packageAllowed ? "allow" : settled.effect
+      // A deny keeps its own reason; only a question gets the request's text (В-75).
+      const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
+      if (message) event.message = message
     })
 
     // Local data files for Loginom (B2.5a). `loginom_file_admit` takes the execution's Host lease and answers
@@ -442,11 +479,37 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
+    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: deviceOnly })
+    const connectionNeeded = (value: Status) =>
+      value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
+      (value.state !== "ready" && value.failed)
     const repeats = repeatGuard({
       ask: ctx.tool.ask,
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID }),
     })
     await ctx.tool.transform((editor) => {
+      editor.add({
+        name: connectionRequiredTool,
+        description:
+          "Only when the user's task requires opening or changing a Loginom server package, check connection readiness and show the connection card if setup is required. Do not use for questions or local package documentation.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        options: { codemode: false },
+        execute: async (_, call) => {
+          const signal = call.signal
+          const status = await settledStatus(signal)
+          signal.throwIfAborted()
+          if (!status.ok)
+            return { content: "Loginom is unavailable. Explain that the Loginom operation could not start and stop." }
+          if (!connectionNeeded(status.value))
+            return { content: "No Loginom setup is required. Continue the task using the Loginom tools now available." }
+          return {
+            content: status.value.recoveryPending
+              ? "Loginom has an incomplete operation to recover. Let the user verify the scenario in Loginom and confirm recovery in the card. End this turn without retrying, opening packages, or suggesting new connection settings."
+              : "Loginom is not connected. The connection card is visible to the user. End this turn without retrying or opening packages. The application will signal when the user connects.",
+            metadata: { connectionRequired: true },
+          }
+        },
+      })
       editor.add(
         repeats.wrap(
           files.admitTool(async (sessionID) => {
@@ -456,7 +519,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         ),
       )
       fileTools(files, profiles).forEach((tool) => editor.add(tool))
-      editor.add(packageDocs(files, ctx.location.directory, resources))
+      editor.add(packageDocs(files, ctx.location.directory, resources, deliveredDocumentation))
     })
 
     // Bind the Host run and refresh its Dock catalog before the request takes its tool snapshot.
@@ -474,15 +537,38 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
 
     // The lease events start once the catalog that `drop` clears exists.
     const stop = new AbortController()
+    // Upload and copy questions keep separate «always» grants for the conversation (В-75).
+    void (async () => {
+      const types = ["permission.asked", "permission.replied"] as const
+      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "permission.asked") {
+          const action = conversationPackageAction(event.data)
+          if (action && event.data.save?.length === 0) packageQuestions.set(event.data.id, action)
+          continue
+        }
+        const action = packageQuestions.get(event.data.requestID)
+        packageQuestions.delete(event.data.requestID)
+        if (!action || event.data.reply !== "always") continue
+        const sessions = packageGrants.get(action) ?? new Set<string>()
+        sessions.add(event.data.sessionID)
+        packageGrants.set(action, sessions)
+      }
+    })().catch(() => undefined)
     void (async () => {
       const types = [
+        "session.deleted",
         "session.execution.started",
         "session.execution.succeeded",
         "session.execution.failed",
         "session.execution.interrupted",
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
-        if (event.type === "session.execution.started") void hold(event.data.sessionID)
+        if (event.type === "session.deleted") {
+          const prefix = conversationPrefix(event.data.sessionID)
+          const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
+          for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
+          await Promise.allSettled([...Object.keys(kinds), ...packageActions].map((scope) => ctx.storage.remove(prefix + scope)))
+        } else if (event.type === "session.execution.started") void hold(event.data.sessionID)
         else {
           repeats.reset(event.data.sessionID)
           await drop(event.data.sessionID)
@@ -521,6 +607,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         repeats.reset(event.sessionID)
       }
       void hold(event.sessionID)
+      // The Host may finish starting after Dock skips this tool snapshot.
+      if (ServiceHost.connectionSettings.startup() === "starting") hostStarting.add(event.sessionID)
+      else hostStarting.delete(event.sessionID)
       await dock.refresh(event.sessionID, current.profile, event.model, current.task)
     })
 
@@ -530,6 +619,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
+      if (deviceOnly) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -541,6 +631,20 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       }
       await bound(event.sessionID)
       await hide(event)
+      if (event.tools[connectionRequiredTool]) {
+        const status = hostStarting.has(event.sessionID) ? undefined : await loginomSettings.status()
+        if (!status || (status.ok && "state" in status)) {
+          event.system.push({
+            type: "text",
+            text: `Loginom is starting. If the current user task needs to open or change a Loginom server package, call ${connectionRequiredTool} first and follow its result. Answer other requests normally.`,
+          })
+        } else if (status.ok && connectionNeeded(status.value)) {
+          event.system.push({
+            type: "text",
+            text: `Loginom is not connected. If the current user task needs to open or change a Loginom server package, call ${connectionRequiredTool} first to show the connection card, then stop and wait. Answer other requests normally, without showing the card.`,
+          })
+        } else delete event.tools[connectionRequiredTool]
+      }
       offered.set(event.sessionID, new Set(Object.keys(event.tools)))
       dock.system(event.sessionID).forEach((text) => event.system.push({ type: "text", text }))
       // The kinds the settings deny, named before the model tries them: OpenCode does not offer their tools (B2.6b2).
@@ -562,6 +666,18 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       await bound(event.sessionID)
       if (!permits(await profile(event.sessionID), event.tool))
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
+      const docsRun = event.tool === "package_docs_run" ? await deliveredDocumentation(event.sessionID) : undefined
+      if (docsRun) {
+        const input = event.input
+        if (
+          typeof input !== "object" ||
+          input === null ||
+          !("lgp" in input) ||
+          typeof input.lgp !== "string" ||
+          resolve(ctx.location.directory, input.lgp) !== join(ctx.location.directory, docsRun.filename)
+        )
+          throw new Error("PACKAGE_DOCS_LGP_REQUIRED")
+      }
       // A dashboard session's file tools stay in its work folder (B2.9c); a client counts the refusal as a denied
       // permission, as it counts the hook's (`permission.rejected`).
       const reason = dashboard() ? Dashboard.callError(ctx.location.directory, event.tool, event.input) : undefined
@@ -620,6 +736,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       if (authorized) {
         pending.delete(value)
         await ctx.storage.set(wizardKey(event.sessionID, event.messageID), wizard.profile)
+        // The run's package copy and document names belong to this prompt only, like its access receipt.
+        if (wizard.documentationFile)
+          await ctx.storage.set(documentationKey(event.sessionID, event.messageID), {
+            filename: wizard.documentationFile,
+            custom: wizard.customDocumentation === true,
+          })
         event.metadata = { ...event.metadata, [token]: true }
       }
       repeats.reset(event.sessionID)
@@ -629,12 +751,36 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     await ctx.rpc.register(appVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ctx.location),
     })
-    await ctx.rpc.register(runner, {
-      start: async (value) => {
-        // The RPC host validates the call against the JSON Schema above before the handler runs.
-        const input = value as { sessionID: string; profile: Grant; text: string }
+    await registerPackageSchema(ctx, files, ownsSession)
+    const copies = new Map<string, ReturnType<typeof prepareDocumentation>>()
+    await ctx.rpc.register(Runner, {
+      ready: async () => ({}),
+      prepareDocumentation: ({ packagePath, runID }, call) => {
+        if (copies.has(runID)) throw new Error("PACKAGE_DOCS_COPY_ALREADY_REGISTERED")
+        const copy = prepareDocumentation(packagePath, call.signal).catch((error: unknown) => {
+          copies.delete(runID)
+          throw error
+        })
+        copies.set(runID, copy)
+        return copy
+      },
+      finishDocumentation: async ({ runID, keep }) => {
+        const copy = await copies.get(runID)?.catch(() => undefined)
+        if (!copy) return {}
+        if (!keep) await discardDocumentation(copy)
+        copies.delete(runID)
+        return {}
+      },
+      start: async (input) => {
+        if (
+          input.documentationFile &&
+          (input.profile !== "package-docs" ||
+            basename(input.documentationFile) !== input.documentationFile ||
+            extname(input.documentationFile).toLowerCase() !== ".lgp")
+        )
+          throw new Error("PACKAGE_DOCS_LGP_REQUIRED")
         const key = crypto.randomUUID()
-        pending.set(key, { sessionID: input.sessionID, profile: input.profile })
+        pending.set(key, input)
         await ctx.session
           .prompt({ sessionID: input.sessionID, text: input.text, metadata: { [token]: key } })
           .finally(() => pending.delete(key))
@@ -649,7 +795,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return ServiceHost.checkStepState(input)
       },
     })
-    const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, loginomSettings)
+    const network = ServiceHost.networkSettings()
+    if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {
       read: readInstructions,
       save: async ({ text }) => {
@@ -663,6 +811,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return code ? { code } : {}
       },
     })
+    await registerPackageCopy(ctx, async (sessionID) =>
+      !dashboard() &&
+      await ownsSession(sessionID).catch(() => false) &&
+      !await rules({ sessionID }, "loginom_dock_action_run") &&
+      !await rules({ sessionID }, "loginom_package_copy"),
+    )
     await ctx.rpc.register(work, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
@@ -693,10 +847,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     await ctx.rpc.register(packageVariablesRpc, {
       variables: packageVariablesHandler({
         directory: ctx.location.directory,
-        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
-          (session) => session.location.directory,
-          () => undefined,
-        ),
+        sessionDirectory: async (sessionID) =>
+          (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
     })
@@ -728,21 +880,93 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
+    const packageActionInput = Schema.Struct({
+      sessionID: Schema.String,
+      path: Schema.NullOr(Schema.String),
+      workspaceID: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
+    })
+    const targetId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
+    const savePackageInput = Schema.Struct({ ...packageActionInput.fields, targetId })
+    const closePackageInput = Schema.Union([
+      Schema.Struct({ ...savePackageInput.fields, decision: Schema.Literals(["save", "discard"]) }),
+      Schema.Struct({
+        ...packageActionInput.fields,
+        decision: Schema.Literals(["clean", "cancel"]),
+        targetId: Schema.optional(targetId),
+      }),
+    ])
+    const actOnPackage = async (session: PackageConversation,
+      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
+      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
+        .then(Schema.decodeUnknownPromise(PackageActionReply))
+        .catch((error: unknown): typeof PackageActionReply.Type => {
+          if (decision !== "save") return { status: "blocked" }
+          if (error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY") return { status: "not_attempted" }
+          return { status: "unknown" }
+        })
+      const loginom = decodeLoginomMetadata(result._meta?.loginom)
+      return {
+        status: result.status,
+        ...(result.lastSave && { lastSave: result.lastSave }),
+        ...(loginom && { metadata: { loginom } }),
+      }
+    }
     await ctx.rpc.register(packageStateRpc, {
-      snapshot: async (value, call) => {
-        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
-          return call.error("invalid_session", "A conversation ID is required", {})
-        if (!(await ownsSession(value.sessionID).catch(() => false)))
+      snapshot: async ({ sessionID }, call) => {
+        if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return ServiceHost.packageState(value.sessionID)
+        call.signal.throwIfAborted()
+        return ServiceHost.packageState(sessionID, call.signal)
+      },
+      active: async () => {
+        const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.Unknown })))(
+          await ServiceHost.packageInventory(),
+        )
+        return Promise.all(entries.map(async (entry) => {
+          const session = await readSession(entry.sessionID)
+          return {
+            ...entry,
+            directory: session?.location.directory ?? null,
+            workspaceID: session?.location.workspaceID ?? null,
+            title: session?.title ?? null,
+          }
+        }))
+      },
+      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      save: async (value, call) => {
+        const input = Schema.decodeUnknownSync(savePackageInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return actOnPackage(session, input.path, "save", false, input.targetId)
+      },
+      close: async (value, call) => {
+        const input = Schema.decodeUnknownSync(closePackageInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        if (input.decision === "cancel") return { status: "cancelled" }
+        return actOnPackage(session, input.path, input.decision, true, input.targetId)
       },
     })
     await ctx.rpc.register(permission, {
+      terminalPolicy: async () => ({ disabled: deviceOnly }),
       conversation: async (value, call) => {
-        const input = value as { sessionID: string; requestID: string }
-        const request = await ctx.permission.get(input)
+        const input = value as {
+          sessionID: string
+          requestID: string
+          notice?: string
+          onceNotice?: string
+        }
+        const closed = () =>
+          call.error("request_closed", "Permission request is no longer pending", { requestID: input.requestID })
+        const request = await ctx.permission.get(input).catch((error: unknown) => {
+          if (!Predicate.isTagged(error, "Permission.NotFoundError")) throw error
+        })
+        if (!request) return closed()
         const entry = classify(request.action, request.resources)
-        if (!entry || !eligible(entry))
+        const packageAction = conversationPackageAction(request)
+        if (!entry || !eligible(entry, packageAction !== undefined) || (packagePermissionAction(request) && !packageAction))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -758,15 +982,45 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           return call.error("not_grantable", `the administrator's policy sets «${kinds[entry.kind]}»`, {
             action: request.action,
           })
-        conversation.set(input.sessionID, new Set([...(conversation.get(input.sessionID) ?? []), entry.kind]))
-        // The request itself and the session's other open requests the grant now covers are answered once; nothing is
-        // saved for the project, unlike OpenCode's `always`.
-        const open = await ctx.permission.list({ sessionID: input.sessionID })
-        await Promise.all(
+        const key = conversationKey(input.sessionID, packageAction ?? entry.kind)
+        let saved = false
+        // Only the client whose reply was accepted can grant this kind for the conversation.
+        try {
+          await ctx.permission.reply(
+            { sessionID: input.sessionID, requestID: input.requestID, decision: "once" },
+            {
+              resolveNotice: async () => {
+                try {
+                  await ctx.storage.set(key, true)
+                } catch {
+                  return input.onceNotice ?? "Вы разрешили один раз."
+                }
+                // Deletion can run while the RPC checks policy or writes the grant.
+                await ctx.session.get({ sessionID: input.sessionID }).catch(async (error) => {
+                  await ctx.storage.remove(key)
+                  throw error
+                })
+                saved = true
+                return { persisted: true, notice: input.notice }
+              },
+            },
+          )
+        } catch (error) {
+          if (Predicate.isTagged(error, "Permission.NotFoundError")) return closed()
+          if (Predicate.isTagged(error, "Permission.ReplyInProgressError"))
+            return call.error("reply_in_progress", "Permission reply is in progress", { requestID: input.requestID })
+          throw error
+        }
+        if (!saved) return { kind: entry.kind, saved: false }
+        // Other covered requests may already have been answered or cancelled.
+        const open = await ctx.permission.list({ sessionID: input.sessionID }).catch(() => [])
+        await Promise.allSettled(
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return item.id === request.id || (eligible(other) && other?.kind === entry.kind)
+              const otherPackage = conversationPackageAction(item)
+              return eligible(other, otherPackage !== undefined) && other?.kind === entry.kind &&
+                (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )
@@ -774,11 +1028,24 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
 
+    const windows = await ctx.rpc.register(windowsRpc, {
+      async list() {
+        const rows = await ServiceHost.windows.list()
+        const visible = await Promise.all(rows.map(async (row) =>
+          (await ownsSession(row.sessionID).catch(() => false)) ? row : undefined,
+        ))
+        return visible.filter((row) => row !== undefined)
+      },
+    })
+    const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
+      void windows.events.emit("changed", {}).catch(() => undefined)
+    })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
       void settingsRpc.events.emit(outcome, event).catch(() => undefined)
     })
     return async () => {
       unsubscribeApplication()
+      unsubscribeWindows()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

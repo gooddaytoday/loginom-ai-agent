@@ -1,115 +1,266 @@
-import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir } from "node:fs/promises"
+import { lstat, mkdir, readdir, realpath, rename, rm, rmdir } from "node:fs/promises"
 import path from "node:path"
-import { conversationsFolder, isConversationFolder, workspaceFolder } from "./folders"
+import { sameDirectory } from "@opencode/util/path"
+import {
+  conversationsFolder,
+  isManagedConversation,
+  projectsFolder,
+  workspaceFolder,
+  type MoveFilesResult,
+} from "./folders"
 
 function folderName(title: string) {
   const clean = [...title.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")]
     .slice(0, 60)
     .join("")
     .replace(/[. ]+$/, "")
+
   if (!clean) return "—"
+
   return /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(clean) ? `_${clean}` : clean
 }
 
 async function createFolder(parent: string, name: string) {
   await mkdir(parent, { recursive: true })
-  const directory = path.join(parent, name)
-  try {
-    await mkdir(directory)
-    return directory
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error
-    return mkdtemp(`${directory} — `)
-  }
-}
+  const canonical = await realpath(parent)
 
-async function replaceEmptyDirectory(source: string, destination: string) {
-  // Windows does not support replacing a directory with rename.
-  if (process.platform === "win32") {
-    await rmdir(destination)
-    await rename(source, destination)
-    return
-  }
-  try {
-    await rename(source, destination)
-  } catch (error) {
-    await rmdir(destination)
-    throw error
-  }
-}
+  for (let index = 1; ; index++) {
+    const suffix = index === 1 ? "" : ` (${index})`
+    let remaining = 255 - Buffer.byteLength(suffix)
+    let base = ""
 
-export function managedFolders(documents: string, today = () => new Date()) {
-  const root = path.resolve(documents, workspaceFolder)
-  const loose = path.join(root, conversationsFolder)
-  const projects = path.join(root, "Проекты")
+    for (const point of name) {
+      remaining -= Buffer.byteLength(point)
 
-  async function childPath(directory: string, parent: string) {
-    const normalized = path.resolve(directory)
-    if (path.dirname(normalized) !== parent) throw new Error("Outside managed folders")
-    const canonicalDocuments = await realpath(documents)
-    const canonicalParent = path.join(canonicalDocuments, path.relative(documents, parent))
-    if ((await realpath(parent)) !== canonicalParent) throw new Error("Redirected managed folder")
-    return normalized
-  }
+      if (remaining < 0) break
 
-  async function child(directory: string, parent: string) {
-    const normalized = await childPath(directory, parent)
-    const info = await lstat(normalized)
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("Expected managed directory")
-    return normalized
-  }
-
-  async function count(directory: string): Promise<number> {
-    let total = 0
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      total += entry.isDirectory() ? await count(path.join(directory, entry.name)) : 1
+      base += point
     }
-    return total
+
+    const directory = path.join(canonical, base.replace(/[. ]+$/, "") + suffix)
+
+    try {
+      await mkdir(directory)
+
+      return directory
+    } catch (error) {
+      if (!(error instanceof Error) || !hasCode(error, ["EEXIST"])) throw error
+    }
   }
+}
+
+function hasCode(error: Error, codes: readonly string[]) {
+  return "code" in error && codes.some((code) => code === error.code)
+}
+
+async function absent(file: string) {
+  return lstat(file).then(
+    () => false,
+    (error) => {
+      if (error instanceof Error && hasCode(error, ["ENOENT"])) return true
+      throw error
+    },
+  )
+}
+
+async function countFiles(directory: string): Promise<number> {
+  let count = 0
+
+  for (const item of await readdir(directory, { withFileTypes: true })) {
+    count += item.isDirectory() ? await countFiles(path.join(directory, item.name)) : 1
+  }
+
+  return count
+}
+
+export function managedFolders(documents: string, profile: string, today = () => new Date(), moveEntry = rename) {
+  const drafts = path.join(profile, "drafts")
+
+  const allocate = (folder: string, name: string) =>
+    createFolder(path.join(documents, workspaceFolder, folder), name).catch((error) => {
+      if (!(error instanceof Error) || !hasCode(error, ["EACCES", "EPERM", "EROFS", "ENOENT", "ENOTDIR", "ENOSPC"]))
+        throw error
+
+      return createFolder(path.join(profile, workspaceFolder, folder), name)
+    })
+
+  async function directChild(directory: string, parent: string, canonicalParent: string) {
+    const normalized = path.resolve(directory)
+
+    if (!sameDirectory(path.dirname(normalized), parent)) throw new Error("Outside managed folders")
+
+    const info = await lstat(normalized)
+    const actual = await realpath(normalized)
+
+    if (
+      !info.isDirectory() ||
+      info.isSymbolicLink() ||
+      !sameDirectory(path.dirname(actual), canonicalParent) ||
+      !sameDirectory(actual, path.join(canonicalParent, path.basename(normalized)))
+    ) {
+      throw new Error("Redirected managed folder")
+    }
+
+    return actual
+  }
+
+  async function managedChild(directory: string, folder: string) {
+    const parent = path.dirname(path.resolve(directory))
+
+    for (const base of [documents, profile]) {
+      const configured = path.resolve(base, workspaceFolder, folder)
+      const resolvedBase = await realpath(base).catch((cause: unknown) => {
+        if (
+          cause instanceof Error &&
+          !sameDirectory(parent, configured) &&
+          hasCode(cause, ["ENOENT", "ENOTDIR", "EACCES", "EPERM"])
+        )
+          return
+        throw cause
+      })
+
+      if (!resolvedBase) continue
+      const canonical = path.join(resolvedBase, workspaceFolder, folder)
+
+      if (!sameDirectory(parent, configured) && !sameDirectory(parent, canonical)) continue
+
+      return directChild(directory, parent, canonical)
+    }
+
+    throw new Error("Outside managed folders")
+  }
+
+  function conversationChild(directory: string) {
+    if (!isManagedConversation(directory)) throw new Error("Expected a managed conversation folder")
+
+    return managedChild(directory, conversationsFolder)
+  }
+
+  // Moving entries into an allocated directory works on Windows without replacing a directory
+  // or renaming a session's open working directory.
+  async function transfer(source: string, destination: string) {
+    const moved: string[] = []
+
+    try {
+      for (const name of await readdir(source)) {
+        const target = path.join(destination, name)
+
+        if (!(await absent(target))) throw new Error("File already exists")
+        await moveEntry(path.join(source, name), target)
+        moved.push(name)
+      }
+    } catch (cause) {
+      let restored = true
+
+      for (const name of moved.reverse()) {
+        const original = path.join(source, name)
+
+        try {
+          if (!(await absent(original))) throw new Error("File already exists")
+          await moveEntry(path.join(destination, name), original)
+        } catch {
+          restored = false
+        }
+      }
+
+      if (!restored) return "rollbackFailed"
+      if (cause instanceof Error && hasCode(cause, ["EPERM", "EBUSY", "EACCES"])) return "busy"
+      throw cause
+    }
+
+    return "moved"
+  }
+
+  const removeEmpty = (directory: string) =>
+    rmdir(directory).catch((error) => {
+      if (!(error instanceof Error) || !hasCode(error, ["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM", "EBUSY"])) throw error
+    })
 
   return {
+    async countConversationFiles(directory: string) {
+      return countFiles(await conversationChild(directory))
+    },
     async validateProject(directory: string) {
-      await child(directory, projects)
+      await managedChild(directory, projectsFolder)
     },
-    async countFiles(directory: string) {
-      if (!isConversationFolder(directory)) throw new Error("Expected conversation folder")
-      return count(await child(directory, loose))
+    async removeConversation(directory: string) {
+      await rm(await conversationChild(directory), { recursive: true })
     },
-    async remove(directory: string) {
-      const parent = isConversationFolder(directory) ? loose : projects
-      await rm(await child(directory, parent), { recursive: true })
+    async removeProject(directory: string) {
+      await rm(await managedChild(directory, projectsFolder), { recursive: true })
     },
-    async moveFiles(input: { source: string; project: string; title: string }) {
-      if (!isConversationFolder(input.source)) throw new Error("Expected conversation folder")
-      const source = await child(input.source, loose)
-      const project = await child(input.project, projects)
-      const total = await count(source)
-      const directory = await createFolder(project, folderName(input.title))
-      await replaceEmptyDirectory(source, directory)
-      return { directory, count: total }
+    async moveFiles({
+      source,
+      project,
+      title,
+    }: {
+      source: string
+      project: string
+      title: string
+    }): Promise<MoveFilesResult> {
+      const original = await conversationChild(source)
+      const destination = await managedChild(project, projectsFolder)
+      const count = await countFiles(original)
+      const directory = await createFolder(destination, folderName(title))
+
+      try {
+        const type = await transfer(original, directory)
+
+        if (type === "moved") return { type, directory, count }
+        await removeEmpty(directory)
+
+        return { type }
+      } catch (cause) {
+        await removeEmpty(directory)
+        throw cause
+      }
     },
-    async restoreFiles(input: { source: string; project: string; original: string }) {
-      if (!isConversationFolder(input.original)) throw new Error("Expected conversation folder")
-      const original = await childPath(input.original, loose)
-      const source = await child(input.source, await child(input.project, projects))
-      // Reserve the destination so concurrent folder creation cannot claim it.
-      await mkdir(original)
-      await replaceEmptyDirectory(source, original)
+    async finishMove({
+      source,
+      project,
+      directory,
+      keep,
+    }: {
+      source: string
+      project: string
+      directory: string
+      keep: boolean
+    }) {
+      const original = await conversationChild(source)
+      const destination = await managedChild(project, projectsFolder)
+      const staged = await directChild(directory, destination, destination)
+
+      if (keep) {
+        await removeEmpty(original)
+        return
+      }
+
+      if ((await transfer(staged, original)) !== "moved") throw new Error("Could not restore conversation files")
+      await removeEmpty(staged)
     },
-    async draftDirectory() {
-      await mkdir(loose, { recursive: true })
-      return loose
+    async draftDirectory(draftID: string) {
+      if (!/^[a-z0-9-]{1,80}$/i.test(draftID)) throw new Error("Invalid draft ID")
+
+      return createFolder(drafts, draftID)
+    },
+    async isDraftDirectory(directory: string) {
+      const parent = await realpath(drafts).catch(() => undefined)
+
+      return path.dirname(directory) === parent && /^[a-z0-9-]{1,80}(?: \(\d+\))?$/i.test(path.basename(directory))
     },
     project(title: string) {
       if (!title.trim()) throw new Error("Missing project name")
-      return createFolder(projects, folderName(title))
+
+      return allocate(projectsFolder, folderName(title))
     },
     conversation(title: string) {
       const date = today()
+
       const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
         .map((part) => String(part).padStart(2, "0"))
         .join("-")
-      return createFolder(loose, `${day} ${folderName(title)}`)
+
+      return allocate(conversationsFolder, `${day} ${folderName(title)}`)
     },
   }
 }

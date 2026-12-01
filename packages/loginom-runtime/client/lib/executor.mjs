@@ -2,7 +2,8 @@ import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,
 import {createRedactor} from './redact.mjs';
 import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
-import {readSavedPackageState} from './package-persistence.mjs';
+import {findSaveOutcome,readSavedPackageState} from './package-persistence.mjs';
+import {readSaveGraph} from './saved-package-graph.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
@@ -13,6 +14,7 @@ import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
+import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import { NODE_ADD_ONLY_MODE, validateNodeTargetRequest } from './node-contracts.mjs';
 import { describeNodeTypes } from './node-contracts.mjs';
@@ -37,6 +39,33 @@ import { configureTextImportDraft, validateTextImportRequest } from './text-impo
 import selectorCatalog from '../../executor/catalog/selectors.json' with { type: 'json' };
 
 const arrangementSelector = selectorCatalog.native_save_arrangement;
+
+const isSaveAction = key => ['package.save_as', 'package.save_checkpoint'].includes(key);
+
+// Saved graph keys percent-encode native captions for exact comparison, which
+// hides URLs and assignments from journal redaction. Mask each caption first.
+function maskSavedGraphCaptions(graph, maskText) {
+  const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
+    (key, separator, guid, caption) => separator + '@' + guid + ':'
+      + encodeURIComponent(maskText(new URLSearchParams('c=' + caption).get('c'))));
+  return { nodes: graph.nodes.map(mask),
+    ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) };
+}
+
+function maskSaveOutcomeCaptions(outcome, maskText) {
+  for (const event of outcome.trace ?? [])
+    if (event.graph) event.graph = maskSavedGraphCaptions(event.graph, maskText);
+  const output = outcome.output;
+  if (output?.expected_graph) output.expected_graph = maskSavedGraphCaptions(output.expected_graph, maskText);
+  if (output?.actual_graph) output.actual_graph = maskSavedGraphCaptions(output.actual_graph, maskText);
+}
+
+export function saveResultForDiagnostics(result, maskText) {
+  if (!findSaveOutcome(result)) return result;
+  const copy = structuredClone(result);
+  maskSaveOutcomeCaptions(findSaveOutcome(copy), maskText);
+  return copy;
+}
 
 const identifier = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' };
 const operationInspectTool = { name: 'dock_operation_inspect',
@@ -805,10 +834,8 @@ export function makeArtifactDownloadCode(options) {
   return `async (page) => (${browserArtifactDownload.toString()})(page,${JSON.stringify(options)},${observe},${act},${browserArtifactReveal.toString()})`;
 }
 
-export function rebindNodeTargetLinkEpochs(context,observed) {
-  // The native output boundary follows the diagram right extent on repaint.
-  const shape=g=>({...g,nodes:g.nodes.map(({dom_epoch,...node})=>node.type==='control.supernode_output'&&node.boundary_role==='output'&&Number.isFinite(node.position?.x)?{...node,position:{...node.position,x:0}}:node)});
-  if(!context.graph_baseline||observed?.complete!==true||JSON.stringify(shape(context.graph_baseline))!==JSON.stringify(shape(observed)))
+export function rebindNodeTargetLinkEpochs(context,observed,sameGraph=samePlacementGraph) {
+  if(!context.graph_baseline||observed?.complete!==true||!sameGraph(context.graph_baseline,observed))
     throw Error('Node target link graph changed before gesture');
   return context.nodes.map(expected=>{
     const matches=observed.nodes.filter(n=>n.ref.node_id===expected.id);
@@ -876,7 +903,7 @@ export async function readNodeTargetLinkValidation(page, context, parameters, en
   },{context,parameters,endpointsOnly});
 }
 
-function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, readLinkValidation, normalizeVariablesToTableLinkGraph, readSavedState) {
+function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, readLinkValidation, normalizeVariablesToTableLinkGraph, readSavedState, readSaveGraph, sameNodeTargetGraph) {
   const started = Date.now();
   const deadline = task.deadline_at ?? started + task.action.timeout_ms;
   const trace = [];
@@ -888,6 +915,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   let restoreViewport = null;
   let workflow = task.checkpoint?.workflow_ref ?? null;
   let loginomBuild = null;
+  let saveGraph;
   let graphBinding=task.checkpoint?.graph_binding??null;
   const record = (event, detail = {}) => trace.push({ at_ms: Date.now() - started, event, ...detail });
   const remaining = () => Math.max(0, deadline - Date.now());
@@ -903,7 +931,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // and mouse.down. Rebind only after a complete unchanged graph proof;
       // the immediate DOM guard below still rejects a race after this read.
       const context=task.node_target_context;
-      const rebound=rebindTargetEpochs(context,await readNodeTargetGraph(page,context.graph_probe));
+      const rebound=rebindTargetEpochs(context,await readNodeTargetGraph(page,context.graph_probe),sameNodeTargetGraph);
       if(JSON.stringify(rebound)!==JSON.stringify(context.nodes))record('node_target_link_dom_rebound',{before:context.nodes,after:rebound,full_graph_unchanged:true});
       context.nodes=rebound;
     }
@@ -962,7 +990,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     return encode(bindings[name], definition.parameters[name], name === 'node_label' ? graph?.nodes.map(node => node.label) : undefined);
   });
   const inspectCapabilityGraph = (target, scanOptions) => {
-    const scan = (element,{ownerPrefix,saveSnapshot})=>{
+    const scan = (element,{ownerPrefix,saveSnapshot,redraw})=>{
       const started=Date.now();let work=0;
       const charge=()=>{if(++work>250000 || Date.now()-started>500)throw new Error('Graph scan budget exceeded');};
       const visible=e=>{
@@ -982,9 +1010,22 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           .filter(t=>t && t!=='Переменные_сценария'),
         ...(linkedVariables && tids.includes(native+'Переменные_сценария')?['Переменные_сценария']:[])
       ])].sort();
-      const actionable=tids.filter(t=>{charge();const body=t.slice(native.length);return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)
-        || labels.some(label=>body===label || body===label+';Label;Label' || body===label+';Setting'
-          || body.startsWith(label+';') && /;(?:Input|Output)_[^;]+$/.test(body));});
+      const portsByLabel=new Map(labels.map(label=>[label,[]])),links=[];
+      const actionable=tids.filter(t=>{
+        charge();
+        const body=t.slice(native.length);
+        if(portsByLabel.has(body)||portsByLabel.has(body.replace(/(?:;Label;Label|;Setting)$/,'')))return true;
+        if(/^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body)){
+          links.push(t);
+          return true;
+        }
+        // Captions can contain semicolons. The final separator delimits the port.
+        if(!/;(?:Input|Output)_[^;]+$/.test(body))return false;
+        const ports=portsByLabel.get(body.slice(0,body.lastIndexOf(';')));
+        if(!ports)return false;
+        ports.push(t);
+        return true;
+      });
       const seen=new Set(),duplicates=[];for(const t of actionable){if(seen.has(t)&&!duplicates.includes(t))duplicates.push(t);seen.add(t);}
       // Name the first duplicates with owner chain, geometry and style so a
       // live refusal is diagnosable from the journal alone. Still a refusal.
@@ -1006,14 +1047,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           if(typeof label?.FRawValue!=='string'||label.parent!==node||!node.FCell||label.FCell?.parent!==node.FCell
             ||typeof node.FGuid!=='string'||!/^[A-Za-z0-9-]{1,128}$/.test(node.FGuid))continue;
           const dom=diagram.FmxGraph.view?.getState?.(node.FCell)?.shape?.node,tid=dom?.getAttribute('data-tid');
-          if(!graph.includes(dom)||!tid?.startsWith(native)||!labels.includes(tid.slice(native.length)))continue;
-          nodeKeys.push([tid.slice(native.length),'@'+node.FGuid+':'+encodeURIComponent(label.FRawValue)]);
+          const key='@'+node.FGuid+':'+encodeURIComponent(label.FRawValue);
+          if(graph.includes(dom)&&tid?.startsWith(native)&&labels.includes(tid.slice(native.length)))
+            nodeKeys.push([tid.slice(native.length),key]);
+          else if(redraw)redraw.nodeKeys.push([label.FRawValue.replace(/\s/g,'_').replace(/,/g,''),key]);
         }
       }
-      return {native_prefix:native,node_keys:nodeKeys,nodes:labels.map(label=>({label,ports:tids.filter(t=>t.startsWith(native+label+';') && /;(?:Input|Output)_[^;]+$/.test(t)).sort()})),
-        links:tids.filter(t=>{const body=t.slice(native.length);return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body);}).sort()};
+      return {native_prefix:native,node_keys:nodeKeys,nodes:labels.map(label=>({label,ports:portsByLabel.get(label).sort()})),links:links.sort()};
     };
-    const snapshot = captured => {
+    const snapshot = (captured,endpointDiagnostics) => {
       const sorted = values => [...values].sort();
       const nodeKeys=new Map(captured.node_keys);
       if(nodeKeys.size!==captured.node_keys.length)throw Error('Saved graph native node binding is ambiguous');
@@ -1022,8 +1064,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if(new Set(nodes.map(key)).size!==nodes.length)throw Error('Saved graph node keys are ambiguous');
       const mappings = new Map();
       const canonicalPorts = new Map();
-      for (const node of nodes) {
-        const rawPorts = captured.nodes.find(item=>item.label===node).ports.map(value => value.split(';Graph;')[1].slice((node+';').length));
+      for (const {label:node,ports} of captured.nodes) {
+        const rawPorts = ports.map(value => value.slice(value.lastIndexOf(';')+1));
         const groups = new Map(), mapping = new Map();
         for (const port of rawPorts) {
           const match = /^(.*)-(\d+)$/.exec(port);
@@ -1042,25 +1084,43 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // Preserve type/direction/count and ordinal, and remap each link endpoint
       // through the same bijection. A different ordinal still changes the graph.
       const canonicalLinks = captured.links.map(value => {
-        const [source, output, target, input] = value.split(';Graph;')[1].split('|');
-        const sourcePort = mappings.get(source)?.get(output), targetPort = mappings.get(target)?.get(input);
-        if (!sourcePort || !targetPort) throw new Error('Graph link endpoint is absent from its node port snapshot');
-        return `${key(source)}|${sourcePort}|${key(target)}|${targetPort}`;
+        const [source, output, target, input] = value.slice(captured.native_prefix.length).split('|');
+        const sourcePorts=mappings.get(source),targetPorts=mappings.get(target);
+        const sourcePort=sourcePorts?.get(output),targetPort=targetPorts?.get(input);
+        if (!sourcePort || !targetPort) {
+          if(!endpointDiagnostics)throw Error('Graph link endpoint is absent from its node port snapshot');
+          endpointDiagnostics.missingEndpoints=true;
+        }
+        const from=key(source),to=key(target);
+        const outputKey=sourcePort??output,inputKey=targetPort??input;
+        // Only redraw detection may use a link's names for nodes absent from the snapshot.
+        endpointDiagnostics?.comparisonLinks?.push(`${from}|${outputKey}|${to}|${inputKey}`);
+        return `${sourcePorts?from:''}|${outputKey}|${targetPorts?to:''}|${inputKey}`;
       });
       const ordered=sorted(nodes.map(key));
-      return { nodes:ordered, ports:ordered.map(node=>canonicalPorts.get(node)), links:sorted(canonicalLinks) };
+      return {graph:{nodes:ordered,ports:ordered.map(node=>canonicalPorts.get(node)),links:sorted(canonicalLinks)},
+        bound_node_keys:sorted(nodeKeys.values())};
     };
     if(scanOptions){
       const data=scan(target,scanOptions);
-      return scanOptions.saveSnapshot?{...data,snapshot:snapshot(data)}:data;
+      if(!scanOptions.saveSnapshot)return data;
+      const endpoints=scanOptions.allowIncompleteSnapshot?{missingEndpoints:false}:null;
+      const {graph,bound_node_keys}=snapshot(data,endpoints);
+      return {...data,snapshot:graph,bound_node_keys,incomplete_link_endpoints:endpoints?.missingEndpoints===true};
     }
-    const matchesSnapshot=(element,ownerPrefix,expectedGraph,nativePrefix)=>{
-      const current=scan(element,{ownerPrefix,saveSnapshot:true});
-      return (nativePrefix===null||current.native_prefix===nativePrefix)
-        &&JSON.stringify(snapshot(current))===JSON.stringify(expectedGraph);
+    const snapshotMismatch=(element,ownerPrefix,expectedGraph,nativePrefix,{allowPartialRedraw,allowIncompleteSnapshot})=>{
+      const redraw=allowPartialRedraw?{nodeKeys:[],comparisonLinks:[],missingEndpoints:false}:null;
+      const endpoints=redraw??(allowIncompleteSnapshot?{missingEndpoints:false}:null);
+      const current=scan(element,{ownerPrefix,saveSnapshot:true,redraw});
+      const {graph:actualGraph,bound_node_keys}=snapshot(current,endpoints);
+      if(!endpoints?.missingEndpoints&&(nativePrefix===null||current.native_prefix===nativePrefix)
+        &&JSON.stringify(actualGraph)===JSON.stringify(expectedGraph))return null;
+      return {graph_mismatch:{expected_graph:expectedGraph,actual_graph:actualGraph,
+        expected_native_prefix:nativePrefix,actual_native_prefix:current.native_prefix,
+        ...(endpoints?.missingEndpoints?{incomplete_link_endpoints:true}:{})},bound_node_keys,redraw};
     };
     if(target.reopen){
-      const {current,path,binding,mode,graph:expectedGraph,nativePrefix}=target.reopen;
+      const {current,path,binding,mode,graph:expectedGraph,nativePrefix,deferNavigationChange,restNormalization,allowPartialRedraw}=target.reopen;
       let {previous,nativeNodes}=target.reopen;
       const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
       if(!binding)return [];
@@ -1092,8 +1152,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if(crumbs.length<3)throw Error('Saved workflow continuation unavailable');
       const connection=app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
       if(mode==='remember'&&(!connection.Session||connection.Connected!==true))throw Error('Saved reopen session unavailable');
-      if(mode==='recover'&&(pending.packageNode!==packageNode||pending.workflowNode!==workflowNode
+      if((mode==='recover'||restNormalization)&&(pending?.packageNode!==packageNode||pending.workflowNode!==workflowNode
         ||pending.tab!==tabs[0]||pending.connection!==connection||pending.serverSession!==connection.Session
+        ||restNormalization&&connection.Connected!==true
         ||pending.records.some(p=>![...prep.receipts.values()].includes(p.record)||p.record.tab!==p.tab
           ||p.record.packageNode!==p.packageNode||p.record.request!==p.request
           ||p.record.nodeTargetWorkflowNode!==p.workflowNode)))throw Error('Saved reopen native owner changed');
@@ -1112,20 +1173,22 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           connection,serverSession:connection.Session,records:recordsBefore};
         return [];
       }
-      if(mode==='recover'){
-        try { if(!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))return null; }
-        catch { return null; }
+      try {
+        const mismatch=snapshotMismatch(graph[0],current.prefix,expectedGraph,nativePrefix,{allowPartialRedraw});
+        if(mismatch)return mismatch;
+      } catch(error) {
+        if(mode==='recover')return null;
+        throw error;
       }
-      if((mode==='rebind'||mode==='reconcile')&&!matchesSnapshot(graph[0],current.prefix,expectedGraph,nativePrefix))
-        throw Error('Saved graph changed before rebinding');
-      const rebound=[];
-      for(const prior of previous){
-        for(const {record:r} of recordsBefore.filter(p=>p.record.workflowId===prior.workflow_ref.workflow_id)){
-          const replaced=r.tab!==tabs[0]||r.packageNode!==packageNode||r.nodeTargetWorkflowNode!==workflowNode;
-          r.tab=tabs[0];r.packageNode=packageNode;r.nodeTargetWorkflowNode=workflowNode;r.crumbs=crumbs;
-          if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}}
-        rebound.push({document_id:prep.id,previous_workflow_ref:prior.workflow_ref,
-          workflow_ref:{...current,workflow_id:prior.workflow_ref.workflow_id,navigation_path:crumbs}});
+      const rebound=previous.map(prior=>({document_id:prep.id,previous_workflow_ref:prior.workflow_ref,
+        workflow_ref:{...current,workflow_id:prior.workflow_ref.workflow_id,navigation_path:crumbs}}));
+      // Publish the binding only after the refreshed navigation passes its graph check.
+      if(deferNavigationChange&&previous.some(prior=>JSON.stringify(prior.workflow_ref.navigation_path)!==JSON.stringify(crumbs)))
+        return rebound;
+      for(const {record:r} of recordsBefore){
+        const replaced=r.tab!==tabs[0]||r.packageNode!==packageNode||r.nodeTargetWorkflowNode!==workflowNode;
+        r.tab=tabs[0];r.packageNode=packageNode;r.nodeTargetWorkflowNode=workflowNode;r.crumbs=crumbs;
+        if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}
       }
       delete prep.savedPackageReopen;
       return rebound;
@@ -1179,23 +1242,29 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const path=packageNode?.PackageFileName;
     if(typeof path!=='string'||!path.trim()||('/'+path.replaceAll('\\','/')).replace(/\/+/g,'/')!==publication.path)
       throw Error('Saved destination changed while refreshing navigation');
-    if(!matchesSnapshot(graph[0],binding.prefix,publication.graph,publication.nativePrefix))
-      throw Error('Saved graph changed while refreshing navigation');
+    const mismatch=snapshotMismatch(graph[0],binding.prefix,publication.graph,publication.nativePrefix,{allowIncompleteSnapshot:true});
+    if(mismatch)return mismatch;
     for(const record of records)record.crumbs=crumbs;
     return continuations.map((value,index)=>({...value,previous_workflow_ref:previous[index].workflow_ref}));
   };
-  const ownedGraph = async (prefix, saveSnapshot = false) => {
+  const captureOwnedGraph = async (prefix, {saveSnapshot=false,allowIncompleteSnapshot=false} = {}) => {
     if(await activePrefix()!==prefix)throw new Error('Graph workflow changed');
     const containerTid=prefix+';ModelForm;cmpDiagram',container=tid('',containerTid);
     if(await container.count()!==1 || !(await container.isVisible()))throw new Error('Unique visible owned graph container is required');
     const box=await container.boundingBox(),viewport=page.viewportSize();
     if(!box || box.x+box.width<=0 || box.y+box.height<=0 || viewport && (box.x>=viewport.width || box.y>=viewport.height))throw new Error('Graph container is outside the visible viewport');
-    const data=await container.evaluate(inspectCapabilityGraph,{ownerPrefix:prefix,saveSnapshot});
+    const data=await container.evaluate(inspectCapabilityGraph,{ownerPrefix:prefix,saveSnapshot,allowIncompleteSnapshot});
     const binding={container_tid:containerTid,native_prefix:data.native_prefix};
-    if(graphBinding && (graphBinding.container_tid!==containerTid || graphBinding.native_prefix!==null && graphBinding.native_prefix!==binding.native_prefix))
-      throw new Error('Native graph binding changed after preflight');
-    graphBinding=binding;
-    return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot};
+    return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot,bound_node_keys:data.bound_node_keys,
+      incomplete_link_endpoints:data.incomplete_link_endpoints};
+  };
+  const matchesGraphBinding = binding => !graphBinding || (graphBinding.container_tid===binding.container_tid
+    && (graphBinding.native_prefix===null || graphBinding.native_prefix===binding.native_prefix));
+  const ownedGraph = async (prefix, saveSnapshot = false) => {
+    const graph=await captureOwnedGraph(prefix,{saveSnapshot});
+    if(!matchesGraphBinding(graph.binding))throw Error('Native graph binding changed after preflight');
+    graphBinding=graph.binding;
+    return graph;
   };
   const graphPrefixFor=async prefix=>{const native=(await ownedGraph(prefix)).binding.native_prefix;if(!native)throw new Error('No observed native graph namespace');return native;};
   const resolve = async (symbol, bindings = {}, options = {}) => {
@@ -1627,7 +1696,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (!Array.isArray(roots) || !roots.some(root => value === root || value.startsWith(root + '/'))) throw new Error('Package path is outside the allowed Loginom storage root');
     return value;
   };
-  const packageIdentity = async () => page.evaluate(() => {
+  const packageIdentity = async expected => page.evaluate(expected => {
     // Pinned read-only probe of cached navigation records. PackageFileName is a
     // local getter (MapTree.js:2151-2154), not a server proxy or RPC operation.
     const app = globalThis.bg?.app;
@@ -1637,6 +1706,13 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       seen.add(node);
       if (app.PackageTreeNode && node instanceof app.PackageTreeNode) {
         const path = node.PackageFileName;
+        if (expected) {
+          const preparation = globalThis.__loginomDockPreparationV1;
+          if (preparation?.document !== document || preparation.id !== expected.documentId
+            || preparation.packageStateIdentity?.id !== expected.packageId || preparation.packageStateIdentity.node !== node
+            || typeof path !== 'string' || '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') !== expected.path)
+            throw Error('Package no longer matches the confirmed Save target');
+        }
         const diagrams = [app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController?.FDiagram];
         const pending = [node], seen = new Set();
         while (pending.length) {
@@ -1658,17 +1734,125 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       node = node.ParentNode;
     }
     throw new Error('Active navigation has no verified cached package identity. Call dock_prepare with intent:"existing_workflow" and the latest runtime workflow_ref including document_id (use saved workflow_continuations after Save), then retry Save with a new operation_id. After LOGINOM_FILE_CHANGED this restores navigation only; full-source execution still requires a new download and exact scan.');
-  });
+  }, expected);
   const normalizeStoredPath = value => {
     if (typeof value !== 'string' || !value.trim()) return null;
     value = value.replaceAll('\\', '/').replace(/\/+/g, '/');
     return value.startsWith('/') ? value : '/' + value;
   };
-  const packageContinuations = (binding, publication = null) => page.evaluate(inspectCapabilityGraph,{binding,publication});
-  const bindSavedContinuations = (before, previous, mode) => page.evaluate(inspectCapabilityGraph,{reopen:{
-    previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,
-    graph:before.graph,nativePrefix:graphBinding?.native_prefix??null}});
+  const partialSavedGraph = ({graph_mismatch:mismatch,redraw}) => {
+    const {expected_graph:expected,actual_graph:actual,
+      expected_native_prefix:expectedPrefix,actual_native_prefix:actualPrefix}=mismatch;
+    if(actualPrefix===null)return expected.nodes.length>0;
+    if(actualPrefix!==expectedPrefix)return false;
+    const expectedPorts=new Map(expected.ports.map(port=>[port.node_label,port.tids]));
+    const actualPorts=new Map(actual.ports.map(port=>[port.node_label,port.tids]));
+    const aliases=new Map();
+    for(const [label,key] of redraw.nodeKeys){
+      if(!expectedPorts.has(key))continue;
+      const keys=aliases.get(label)??[];
+      keys.push(key);
+      aliases.set(label,keys);
+    }
+    // Loginom suffixes duplicate captions. Native names can only guide another read.
+    const nativeCandidates=label=>expectedPorts.has(label)?[label]
+      : aliases.get(label)??aliases.get(label.replace(/@\d+(?:-\d+)?$/,''))??[];
+    const compatibleNodes=new Map();
+    for(const [label,tids] of actualPorts){
+      const keys=nativeCandidates(label).filter(key=>tids.every(tid=>expectedPorts.get(key).includes(key+tid.slice(label.length))));
+      if(!keys.length)return false;
+      compatibleNodes.set(label,keys);
+    }
+    if(new Set([...compatibleNodes.values()].flat()).size<actualPorts.size)return false;
+    const nodeCandidates=label=>compatibleNodes.get(label)??nativeCandidates(label);
+    const countPorts=(ports,label,kind)=>(ports.get(label)??[]).filter(tid=>tid.startsWith(label+';'+kind+'[')).length;
+    const portCouldMatch=(label,key,port,expectedPort)=>{
+      if(port===expectedPort)return true;
+      const saved=/^(.+)\[(\d+)\]$/.exec(expectedPort);
+      if(!saved)return false;
+      const visible=/^(.+)\[(\d+)\]$/.exec(port);
+      if(!visible)return redraw.missingEndpoints&&/^(.*)-\d+$/.exec(port)?.[1]===saved[1];
+      if(visible[1]!==saved[1])return false;
+      // Earlier ports may still be missing from the visible ordinal sequence.
+      const shift=Number(saved[2])-Number(visible[2]);
+      return shift>=0&&shift<=countPorts(expectedPorts,key,saved[1])-countPorts(actualPorts,label,visible[1]);
+    };
+    const expectedLinks=new Map();
+    for(const link of expected.links){
+      const [source,output,target,input]=link.split('|');
+      const pair=source+'|'+target,pairs=expectedLinks.get(pair)??[];
+      pairs.push([output,input]);
+      expectedLinks.set(pair,pairs);
+    }
+    return redraw.comparisonLinks.every(link=>{
+      const [source,output,target,input]=link.split('|');
+      return nodeCandidates(source).some(from=>nodeCandidates(target).some(to=>
+        expectedLinks.get(from+'|'+to)?.some(([fromPort,toPort])=>
+          portCouldMatch(source,from,output,fromPort)&&portCouldMatch(target,to,input,toPort))));
+    });
+  };
+  const inspectSavedContinuations = async (target, redrawDeadline = 0) => {
+    let observed=await page.evaluate(inspectCapabilityGraph,target);
+    // Loginom can render only part of the diagram while its native owner and
+    // nodes still match. Each new probe rechecks those identities.
+    while(Date.now()+100<redrawDeadline&&observed?.graph_mismatch&&partialSavedGraph(observed)){
+      await wait(100);
+      ensureDeadline();
+      observed=await page.evaluate(inspectCapabilityGraph,target);
+    }
+    if(!observed?.graph_mismatch)return observed;
+    const stage=target.reopen?.mode??'publication';
+    recordSavedGraphMismatch(stage,observed.graph_mismatch,(target.reopen??target.publication)?.boundNodeKeys,observed.bound_node_keys);
+    if(stage==='recover')return null;
+    if(stage==='publication'&&observed.graph_mismatch.incomplete_link_endpoints)throw Error('Graph link endpoint is absent from its node port snapshot');
+    throw Error(stage==='publication'?'Saved graph changed while refreshing navigation':'Saved graph changed before rebinding');
+  };
+  const packageContinuations = (binding, publication = null) => inspectSavedContinuations({binding,publication});
+  const bindSavedContinuations = (before, previous, mode, {deferNavigationChange=false,redrawDeadline,restNormalization} = {}) => inspectSavedContinuations({reopen:{
+    previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,deferNavigationChange,
+    graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding?.native_prefix??null,
+    restNormalization,allowPartialRedraw:!!redrawDeadline}},redrawDeadline);
 
+  const recordSavedGraphMismatch = (stage,mismatch,expectedKeys,actualKeys) => {
+    // Share aliases across both graphs so a diagnostic retains the graph topology.
+    const aliases=new Map();
+    const diagnosticGraph=(graph,boundNodeKeys)=>{
+      const bound=new Set(boundNodeKeys);
+      const labels=new Map(graph.nodes.map(key=>{
+        if(bound.has(key))return [key,key];
+        if(!aliases.has(key))aliases.set(key,`[node ${aliases.size+1}]`);
+        return [key,aliases.get(key)];
+      }));
+      const label=key=>labels.get(key)??'[redacted]';
+      return {
+        nodes:graph.nodes.map(label),
+        ports:graph.ports.map(({node_label,tids})=>({node_label:label(node_label),
+          tids:tids.map(tid=>label(node_label)+tid.slice(node_label.length))})),
+        links:graph.links.map(link=>{
+          const [source,output,target,input]=link.split('|');
+          return `${label(source)}|${output}|${label(target)}|${input}`;
+        }),
+      };
+    };
+    record('saved_graph_mismatch',{stage,...mismatch,
+      expected_graph:diagnosticGraph(mismatch.expected_graph,expectedKeys),
+      actual_graph:diagnosticGraph(mismatch.actual_graph,actualKeys)});
+  };
+  const verifyRefreshedSavedGraph = async before => {
+    const {graph:expectedGraph,graph_bound_node_keys:expectedKeys}=before;
+    const {binding,snapshot:actualGraph,bound_node_keys:actualKeys,incomplete_link_endpoints:incomplete}=await captureOwnedGraph(workflow.prefix,
+      {saveSnapshot:true,allowIncompleteSnapshot:true});
+    const bindingMatches=matchesGraphBinding(binding);
+    if(!incomplete&&bindingMatches&&same(actualGraph,expectedGraph)){
+      graphBinding=binding;
+      return;
+    }
+    recordSavedGraphMismatch('navigation_refresh',{expected_graph:expectedGraph,actual_graph:actualGraph,
+      expected_native_prefix:graphBinding?.native_prefix??null,actual_native_prefix:binding.native_prefix,
+      ...(incomplete?{incomplete_link_endpoints:true}:{})},expectedKeys,actualKeys);
+    if(incomplete)throw Error('Graph link endpoint is absent from its node port snapshot');
+    throw Error(bindingMatches?'Saved graph changed while refreshing navigation':'Native graph binding changed after preflight');
+  };
   const refreshSavedNavigation = async current => {
     const crumbs=current.workflow_ref.navigation_path, binding=current.workflow_ref;
     const parent=crumbs.at(-2),last=crumbs.at(-1);
@@ -1723,8 +1907,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   const packageCheckpoint = async () => {
     const prefix = await ensureReady();
     const tab = await resolve('workspace.active_tab', {}, { stable: false });
-    return { workflow_ref: { ...workflow }, path: normalizedPackagePath(),
-      identity: (await tab.innerText()).trim(), package_identity: await packageIdentity(), graph: await graphSnapshot(prefix),
+    const workflow_ref={...workflow},path=normalizedPackagePath();
+    const identity=(await tab.innerText()).trim(),package_identity=await packageIdentity(task.quit_package);
+    const {snapshot:graph,bound_node_keys:graph_bound_node_keys}=await ownedGraph(prefix,true);
+    return { workflow_ref, path, identity, package_identity, graph, graph_bound_node_keys,
       continuations: await packageContinuations(workflow) };
   };
   const verifyReopenedPackage = async before => {
@@ -1818,6 +2004,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     } catch { arrangement.reason = 'arrangement_unconfirmed'; }
     record('package_arrangement', { ...arrangement, warning: true });
     const click = async (symbol, effect = false) => interact(timeout => resolve(symbol).then(item => item.click({ timeout })), effect);
+    const submit = async symbol => {
+      if (!task.quit_package) return click(symbol, true);
+      const control = await resolve(symbol);
+      await packageIdentity(task.quit_package);
+      return interact(timeout => control.click({ timeout }), true);
+    };
     transientDialog = true;
     if (!(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne' }))) await click('packages.menu');
     await click('packages.save_as');
@@ -1829,7 +2021,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (staged.package_identity.running)
       throw new Error('Cannot save the package while a process is running or its nodes are locked. No save request was sent.');
     if (!same(staged, before)) throw Error('Package changed after save preflight');
-    await click('file_dialog.confirm', true);
+    const captureSaveGraph = async () => {
+      try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
+      catch { saveGraph = null; }
+    };
+    await captureSaveGraph();
+    await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
     const expectedConflict = '"' + before.path + '" уже существует. Вы хотите заменить его?';
     const saved = await poll(async () => {
@@ -1854,7 +2051,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if ((await yes.innerText()).trim() !== 'Да' || (await noButton.innerText()).trim() !== 'Нет')
         throw new Error('Save confirmation answer labels differ');
       if (task.parameters.conflict_policy === 'replace') {
-        await click('message.yes', true);
+        await captureSaveGraph();
+        await submit('message.yes');
         record('overwrite_confirmed');
       } else {
         const no = await resolve('message.no', {}, { cardinality: 'zeroOrOne', stable: false });
@@ -1896,10 +2094,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
         await refreshSavedNavigation(continuationsAfter[0]);
         await ensureReady();
-        if(!same(await graphSnapshot(workflow.prefix),before.graph))throw Error('Saved graph changed while refreshing navigation');
+        await verifyRefreshedSavedGraph(before);
       }
       const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
-        {previous:continuationsBefore,path:before.path,graph:before.graph,nativePrefix:graphBinding.native_prefix});
+        {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
       record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
       transientDialog = false; phase = 'verified';
       record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
@@ -1968,7 +2166,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if (!binding) throw Error('REST package normalization requires its prepared session storage identity');
       const read = async (cleanDeadline, confirmationDeadline) => (await page.evaluate(readSavedState, {
         sessionId: binding.session_id, documentId: binding.document_id, account: binding.loginom_account,
-        packagePath: before.path, origin: binding.origin, loginomBuild, cleanDeadline, confirmationDeadline,
+        packagePath: before.path, origin: binding.origin, loginomBuild, cleanDeadline, confirmationDeadline, restNormalization: true,
       })).modified;
       modifiedBefore = await read();
       modifiedAfter = modifiedBefore;
@@ -1992,6 +2190,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         modifiedAfter = await read(cleanDeadline, Math.min(bindingReserveStart, cleanDeadline + 500));
       }
       if (modifiedAfter !== false) throw Error('REST_PACKAGE_NORMALIZATION_STILL_MODIFIED: package is still modified after the one additional Save; no retry was sent');
+      if (additionalSave) await ensureReady();
       ensureDeadline();
     } finally {
       record('rest_package_normalization', { path: before.path, modified_before: modifiedBefore,
@@ -2001,7 +2200,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     // Only our verified Save roundtrip may replace native objects behind an
     // issued logical workflow. Node GUID/type and complete graph checks above
     // preserve source ownership; subsequent operations still observe fresh links.
-    const continuations=await bindSavedContinuations(before,continuationsBefore,'rebind');
+    const continuations=await bindSavedContinuations(before,continuationsBefore,'rebind',
+      {restNormalization:normalizeRest,redrawDeadline:additionalSave?Math.min(deadline,Date.now()+5000):0});
     record('save_continuations_observed',{continuations,reopened:true,native_identity_verified:true});
     if(normalizeRest)record('postcondition_verified', { proof: 'rest_package_normalized', package_path: before.path });
     return keepOpen ? result('SUCCEEDED', { ...verified.output, workflow_preserved: false, save_completed: true,
@@ -2045,15 +2245,15 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (state.modified !== false)
       return result('AMBIGUOUS', {}, { code: 'SAVE_RESULT_UNVERIFIED', message: 'The package still has unsaved changes; no Save was repeated' });
     if (!same(await graphSnapshot(prefix), before.graph)) throw Error('Saved graph changed during reconciliation');
-    let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
     const reopened = workflow.tab_tid !== before.workflow_ref.tab_tid;
+    let continuations = await bindSavedContinuations(before, before.continuations, 'reconcile', {deferNavigationChange:!reopened});
     if (!reopened && continuations.some(c => !same(c.previous_workflow_ref.navigation_path, c.workflow_ref.navigation_path))) {
       // The saved caption can precede the native NavigationBar key rebuild.
       // Settle it through the same owned UI transition as ordinary Save before
       // a variable wizard returns to the graph and rebuilds those keys itself.
       await refreshSavedNavigation(continuations[0]);
       await ensureReady();
-      if (!same(await graphSnapshot(workflow.prefix), before.graph)) throw Error('Saved graph changed while refreshing navigation');
+      await verifyRefreshedSavedGraph(before);
       continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
     }
     record('save_continuations_observed', { continuations, reopened, native_identity_verified: true });
@@ -2154,6 +2354,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if (restoreViewport) await cleanup('viewport', restoreViewport);
     }
     outcome.cleanup_complete = !trace.some(entry => ['cleanup_failed', 'cleanup_deferred'].includes(entry.event));
+    if (saveGraph !== undefined && task.receipt_namespace) outcome.private_save_graph = saveGraph;
     return outcome;
   })();
 }
@@ -2162,7 +2363,11 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
   if(action.effect?.destination_policy==='session_storage'){
     const binding=options.storage_binding;
     if(!binding || !binding.document_id || !binding.loginom_account)throw Error('Session storage is not prepared');
-    options={...options,storage_destination:requireStorageDestination(parameters.path,binding.directories,'packages')};
+    const {sharedPackageDestination, ...capabilityOptions} = options;
+    const shared = action.action_key === 'package.save_as' && typeof sharedPackageDestination === 'string'
+      && sharedPackageDestination === parameters.path && sharedPackageDestination.startsWith('/common/');
+    const directories = shared ? {...binding.directories, packages:'/common'} : binding.directories;
+    options={...capabilityOptions,storage_destination:requireStorageDestination(parameters.path,directories,'packages')};
   }
   const {node_target_graph_reader:readNodeTargetGraph,...serializableOptions}=options;
   if(readNodeTargetGraph!==undefined&&(typeof readNodeTargetGraph!=='function'||!options.node_target_context))throw Error('Internal node graph reader requires a bound context');
@@ -2171,7 +2376,7 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
   const task = { action: structuredClone(action), selectors: structuredClone(allowedSelectors), parameters: structuredClone(parameters), ...structuredClone(serializableOptions), handler,
     ...(['packageSaveAs','packageSaveCheckpoint'].includes(handler) ? { arrangement_selector: structuredClone(arrangementSelector),
       normalization_selector: structuredClone(selectorCatalog.native_rest_save) } : {}) };
-  const body = `(${browserCapability.toString()})(page, ${JSON.stringify(task)}, ${readNodeTargetGraph?readNodeTargetGraph.toString():'undefined'}, ${rebindNodeTargetLinkEpochs.toString()}, ${readNodeTargetLinkValidation.toString()}, ${normalizeVariablesToTableLinkGraph.toString()}, ${readSavedPackageState.toString()})`;
+  const body = `(${browserCapability.toString()})(page, ${JSON.stringify(task)}, ${readNodeTargetGraph?readNodeTargetGraph.toString():'undefined'}, ${rebindNodeTargetLinkEpochs.toString()}, ${readNodeTargetLinkValidation.toString()}, ${normalizeVariablesToTableLinkGraph.toString()}, ${readSavedPackageState.toString()}, ${readSaveGraph.toString()}, ${readNodeTargetGraph?samePlacementGraph.toString():'undefined'})`;
   return ['apply', 'recover_link'].includes(task.mode) && task.receipt_namespace
     ? withBrowserReceipt(body, task) : `async (page) => ${body}`;
 }
@@ -2489,9 +2694,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (mutation) operation.lastReceipt.operation_id = operation.id;
     const outcome = await execute(makeCapabilityCode(operation.action, pinned.selectors, operation.parameters, {
       operation_id: operation.id, mode, checkpoint: operation.checkpoint, expected_build: targetBuild,
+      ...(['prepare', 'apply'].includes(mode) && operation.quitPackage ? { quit_package: operation.quitPackage } : {}),
       ...(saveReconciliation ? { save_receipt: operation.saveReceipt } : {}),
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
+      ...(operation.sharedPackageDestination && {sharedPackageDestination:operation.sharedPackageDestination}),
       ...receipt, ...(mutation ? { deadline_at: mode === 'apply' ? operation.deadline : now() + operation.action.timeout_ms }
         : operation.parentDeadline !== undefined ? { deadline_at: operation.deadline } : {}),
     }), { timeout: operation.parentDeadline !== undefined && ['prepare', 'apply'].includes(mode)
@@ -2503,12 +2710,36 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (outcome.operation_id !== operation.id) throw new Error('Dock capability operation identity does not match');
     if (mode !== 'prepare' && outcome.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, outcome.output, 'output');
+    retainSaveGraph(operation, outcome);
+    maskSavedGraphMismatch(outcome);
     return outcome;
   };
+  const retainSaveGraph = (operation, outcome) => {
+    if (!Object.hasOwn(outcome, 'private_save_graph')) return;
+    if (['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key))
+      operation.saveGraph = outcome.private_save_graph;
+    delete outcome.private_save_graph;
+  };
+  const maskSaveCaption = (redactor ?? createRedactor()).text;
+  const maskSavedGraphMismatch = outcome => {
+    for (const event of outcome.trace)
+      if (event.event === 'saved_graph_mismatch')
+        Object.assign(event, { expected_graph: maskSavedGraphCaptions(event.expected_graph, maskSaveCaption),
+          actual_graph: maskSavedGraphCaptions(event.actual_graph, maskSaveCaption) });
+  };
   const remember = async (operation, phase, outcome) => {
-    return onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
+    const record = { operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
-      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
+      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) };
+    if (isSaveAction(record.action_key)) {
+      // Reconciliation still sends the exact live checkpoint to the browser.
+      if (record.checkpoint?.graph) {
+        delete record.checkpoint.graph_bound_node_keys;
+        record.checkpoint.graph = maskSavedGraphCaptions(record.checkpoint.graph, maskSaveCaption);
+      }
+      if (record.outcome) maskSaveOutcomeCaptions(record.outcome, maskSaveCaption);
+    }
+    return onRecord(record);
   };
   const readReceipt = async (operation,reference=operation.lastReceipt) => {
     if (!reference) return { state: 'missing' };
@@ -2525,6 +2756,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
+      retainSaveGraph(operation, receipt);
+      maskSavedGraphMismatch(receipt);
     }
     return state;
   };
@@ -2886,11 +3119,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       await remember(operation, 'reconciled', outcome);
       operation.outcome = outcome;
       operation.cleanupConfirmed = outcome.cleanup_complete === true;
-      if ((outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') &&
-          (!operation.endProtection || operation.cleanupConfirmed)) {
-        settlePending(operation);
-        operation.outcome = outcome;
-      }
+      if (outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') settlePending(operation);
       return outcome;
     } catch (error) { return failed(operation, 'RECONCILIATION_FAILED', String(error?.message ?? error).slice(0, 1000)); }
   };
@@ -3895,6 +4124,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     },
     nodeApplyStatus:id=>sourceReads.has(id)?sourceReads.status(id):nodeJobs.status(id),
     nodeApplyWorkflow:id=>nodeJobs.workflow(id),
+    savedGraphBefore: id => operations.get(id)?.saveGraph,
+    saveNodeLabels(documentId, workflowId) {
+      const intendedLabels=new Map();
+      for(const operation of operations.values()) {
+        const {result,request}=operation.nodeApply??{};
+        const node=result?.node;
+        if(result?.status!=='SUCCEEDED'||result.cleanup_complete!==true||request?.finish==='close'
+          ||node?.document_id!==documentId||node.workflow_id!==workflowId)continue;
+        const id=node.node_id.toLowerCase();
+        if(typeof request?.target?.label==='string')intendedLabels.set(id,request.target.label);
+      }
+      return intendedLabels;
+    },
     waitNodeApply:(id,options)=>sourceReads.has(id)?sourceReads.wait(id,options):nodeJobs.wait(id,options),
     cancelNodeApply:id=>sourceReads.has(id)?sourceReads.cancel(id):nodeJobs.cancel(id),
     stopNodeApply:id=>nodeJobs.stop(id),
@@ -4672,7 +4914,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       running=true;
       try {
         if(!operation){
-          operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),
+          operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),nativeErrorRedactor:redactor,
             action:{action_key:'node.apply',capability:'node.apply',revision:request.contract_revision},
             checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline};
           if(admissionUncertainty?.child){
@@ -4892,7 +5134,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return structuredClone(operation.outcome);
       }finally{running=false;}
     },
-    async run(actionKey, parameters, { signal, operationId, deadlineAt } = {}) {
+    async run(actionKey, parameters, { signal, operationId, deadlineAt, quitPackage, sharedPackageDestination } = {}) {
       signal?.throwIfAborted();
       // Host-only ceiling: preflight and evidence writes consume the caller's
       // original budget. No new full action allowance at mutation admission.
@@ -4900,11 +5142,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         throw new Error('Action parent deadline must be a future safe integer');
       const action = find(actionKey);
       validateActionParameters(action.input_schema, parameters);
+      if (quitPackage !== undefined && (actionKey !== 'package.save_checkpoint'
+        || typeof quitPackage?.documentId !== 'string' || !quitPackage.documentId
+        || !Number.isSafeInteger(quitPackage.packageId) || quitPackage.packageId < 1 || quitPackage.path !== parameters.path))
+        throw Error('Invalid quit Save target');
       if (operationId !== undefined && (typeof operationId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(operationId))) {
         throw new Error('operation_id must be a stable identifier with at most 128 characters');
       }
       if (running) throw new Error('Another Dock action is still running');
-      const signature = fingerprint(actionKey, parameters);
+      const bindings = [quitPackage, sharedPackageDestination].filter(Boolean);
+      const signature = fingerprint(actionKey, bindings.length ? [parameters, ...bindings] : parameters);
       if (operationId && auxiliary.has(operationId)) throw new Error('Operation ID conflicts with a recovery or UI operation');
       if (operationId && operations.has(operationId) && operations.get(operationId).signature !== signature) {
         throw new Error('operation_id was already used with different parameters');
@@ -4930,6 +5177,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return structuredClone(previous.outcome);
         }
         const operation = { id: operationId ?? randomUUID(), action, signature, parameters: structuredClone(parameters),
+          ...(quitPackage ? { quitPackage: structuredClone(quitPackage) } : {}),
+          ...(sharedPackageDestination && {sharedPackageDestination}),
           ...(deadlineAt !== undefined ? {parentDeadline: deadlineAt, deadline: Math.min(deadlineAt, now() + action.timeout_ms)} : {}) };
         if (deadlineAt !== undefined && now() >= operation.deadline) throw new Error('Action parent deadline expired');
         let prepared;
@@ -4995,7 +5244,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','waitNodeApply']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','saveNodeLabels','waitNodeApply']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{

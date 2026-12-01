@@ -5,18 +5,22 @@ import {withBrowserReceipt} from './executor.mjs';
 // Loginom's own close guard remains
 // enabled: CloseAllPackages(true, false) from E2E would bypass that guard.
 export function makePackageCleanupCode(options) {
-  const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false} = options;
+  const {sessionId, documentId, account, packagePath, loginomUrl, loginomBuild, tabTid, timeoutMs = 8000, userDecision = null, alreadyClosedOperationId = null, packageIdentity = null, inputLocked = false, diagnosticDiscard = false, diagnosticReadOnly = false, diagnosticWaitForIdle = false, unsavedDraft = false} = options;
   if (![sessionId, documentId, account, tabTid].every(v => typeof v === 'string' && v.length > 0 && v.length <= 200)
       || (unsavedDraft ? packagePath !== null : typeof packagePath !== 'string' || !/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/.test(packagePath)
       || packagePath.split('/').some(p => p === '.' || p === '..')) || loginomBuild !== '7.4.2'
       || typeof unsavedDraft !== 'boolean' || unsavedDraft && (diagnosticDiscard || diagnosticReadOnly || diagnosticWaitForIdle)
+      || ![null,'clean','save','discard'].includes(userDecision) || userDecision && diagnosticDiscard
+      || alreadyClosedOperationId !== null && (!userDecision || typeof alreadyClosedOperationId !== 'string' || !alreadyClosedOperationId)
+      || packageIdentity !== null && (!userDecision || !Number.isSafeInteger(packageIdentity) || packageIdentity < 1)
+      || typeof inputLocked !== 'boolean' || inputLocked && (diagnosticDiscard || userDecision === 'discard')
       || typeof diagnosticReadOnly !== 'boolean' || typeof diagnosticDiscard !== 'boolean'
-      || typeof diagnosticWaitForIdle !== 'boolean' || diagnosticWaitForIdle && !diagnosticDiscard
+      || typeof diagnosticWaitForIdle !== 'boolean'
       || !Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 15000) throw Error('Exact isolated cleanup identity required');
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('Invalid cleanup origin');
   // Match the existing bridge cleanup call's 30000 ms budget, including dispatch.
-  return `async page=>(${closeOwnedPackage.toString()})(page,${JSON.stringify({sessionId, documentId, account, packagePath, origin:url.origin, loginomBuild, tabTid, timeoutMs, diagnosticDiscard, diagnosticReadOnly, diagnosticWaitForIdle, unsavedDraft})},${Date.now()+30000})`;
+  return `async page=>(${closeOwnedPackage.toString()})(page,${JSON.stringify({sessionId, documentId, account, packagePath, origin:url.origin, loginomBuild, tabTid, timeoutMs, userDecision, alreadyClosedOperationId, packageIdentity, inputLocked, diagnosticDiscard, diagnosticReadOnly, diagnosticWaitForIdle, unsavedDraft})},${Date.now()+30000})`;
 }
 
 // Reconcile an unsuccessful Open or new draft without promoting prepare to
@@ -138,9 +142,9 @@ export function parsePackageCleanupResult(response, expected) {
         || value.session_id !== expected.sessionId || value.document_id !== expected.documentId
         || value.account !== expected.account || value.package_path !== expected.packagePath
         || typeof value.unsaved_changes_discarded !== 'boolean'
-        || (value.unsaved_changes_discarded && expected.diagnosticDiscard !== true)) continue;
+        || (value.unsaved_changes_discarded && expected.diagnosticDiscard !== true && expected.userDecision !== 'discard')) continue;
     if (value.status === 'SUCCEEDED' && (value.package_closed !== true || value.logged_out !== true
-        || value.packages_before !== 1 || value.packages_after !== 0 || value.reason !== null)) continue;
+        || value.packages_before !== (expected.alreadyClosedOperationId ? 0 : 1) || value.packages_after !== 0 || value.reason !== null)) continue;
     return value;
   }
   throw Error('Bound package cleanup receipt missing');
@@ -229,8 +233,8 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       const prep = globalThis.__loginomDockPreparationV1;
       const identity = JSON.stringify(o);
       const previous = globalThis.__loginomDockCleanupV1;
-      if (previous && (previous.identity !== identity || previous.document !== document)) return {reason:'CLEANUP_IDENTITY_CHANGED'};
-      if (previous && previous.close_started !== false) return {reason:'CLEANUP_ALREADY_ATTEMPTED'};
+      if (previous && (previous.document !== document || previous.identity !== identity && !previous.userDecision && !o.userDecision))
+        return {reason:'CLEANUP_IDENTITY_CHANGED'};
       const ownReceipt = prep?.receipts instanceof Map && [...prep.receipts.values()].some(r => {
         try { return JSON.parse(r.request).session === o.sessionId; } catch { return false; }
       });
@@ -238,15 +242,44 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
           || prep.id !== o.documentId || !ownReceipt) return {reason:'DOCUMENT_IDENTITY_CHANGED'};
       if (m?.FServerConnection?.UserName !== o.account) return {reason:'ACCOUNT_CHANGED'};
       if (!m.FServerConnection.Connected) return {reason:'CONNECTION_DISCONNECTED'};
+      // The cancelled quit can leave this document open after a confirmed Close.
+      const replacesClosedPackage = previous?.userDecision && previous.closed === true && previous.packageNode
+        && !document.contains(previous.tab) && m.PackageNodes?.Count === 1
+        && m.PackageNodes.Items(0) !== previous.packageNode;
+      if (previous && previous.close_started !== false && !replacesClosedPackage) return {reason:'CLEANUP_ALREADY_ATTEMPTED'};
       // Retain the original native handles before any idle-wait. A replacement
       // session with the same account/package is not this cleanup's owner.
-      const state=previous??(globalThis.__loginomDockCleanupV1={identity,document,
-        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false});
-      const ownerBound=()=>state.connection===m.FServerConnection&&state.serverSession
+      const state=!replacesClosedPackage&&previous?.identity===identity?previous:{identity,document,userDecision:o.userDecision,
+        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false};
+      // Keep the earlier receipt through a rejected replacement preflight.
+      if(!replacesClosedPackage)globalThis.__loginomDockCleanupV1=state;
+      const ownerBound=()=>(globalThis.__loginomDockCleanupV1===state
+        || replacesClosedPackage&&globalThis.__loginomDockCleanupV1===previous)
+        &&state.connection===m.FServerConnection&&state.serverSession
         &&state.serverSession===m.FServerConnection.Session;
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
-      if (!o.failedOpenOperation&&[...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
+      const findBlocker = () => {
+        const element = [...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].find(visible);
+        if (!element) return null;
+        const blocker_kind = element.matches('.x-message-box') ? 'message_box' :
+          element.matches('[role="dialog"]') ? 'dialog' : 'mask';
+        return {reason:'DIALOG_OR_OPERATION_OPEN',blocker_kind};
+      };
+      if (!o.failedOpenOperation) {
+        const blocker = findBlocker();
+        if (blocker) return blocker;
+      }
+      if (o.alreadyClosedOperationId) {
+        const prepared = prep.receipts.get(o.alreadyClosedOperationId);
+        if (m.PackageNodes?.Count !== 0 || !['verified','superseded'].includes(prepared?.phase)
+          || JSON.parse(prepared.request).session !== o.sessionId || !prepared.packageNode
+          || prepared.stepSession?.connection !== state.connection || prepared.stepSession.nativeSession !== state.serverSession
+          || prepared.tab?.getAttribute('data-tid') !== o.tabTid || document.contains(prepared.tab))
+          return {reason:'ALREADY_CLOSED_OWNER_UNCONFIRMED'};
+        state.packageNode=prepared.packageNode;state.tab=prepared.tab;state.close_started=true;state.done=true;state.closed=true;state.result='absent';
+        return {started:true,packages_before:0,modified:false};
+      }
       // Absence is safe only after our OK, with the original empty inventory
       // and submitted Open still bound to these exact native session handles.
       if(o.failedOpenOperation&&state.open_error_dismiss_started&&m.PackageNodes?.Count===0) {
@@ -269,10 +302,15 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       }
       if (m.PackageNodes?.Count !== 1) return {reason:'PACKAGE_INVENTORY_CHANGED'};
       const node = m.PackageNodes.Items(0), normalized = value => typeof value === 'string' && value ? '/'+value.replaceAll('\\','/').replace(/^\/+/, '') : null;
+      if (o.packageIdentity != null && (prep.packageStateIdentity?.id !== o.packageIdentity
+        || prep.packageStateIdentity.node !== node)) return {reason:'PACKAGE_IDENTITY_CHANGED'};
       if (normalized(node.PackageFileName) !== o.packagePath || node.ReadOnly !== o.diagnosticReadOnly) return {reason:'PACKAGE_IDENTITY_CHANGED'};
       const prepared = [...prep.receipts.values()].find(r => {
-        try { return JSON.parse(r.request).session === o.sessionId && r.packageNode === node && r.tab?.getAttribute('data-tid') === o.tabTid; }
-        catch { return false; }
+        try {
+          return JSON.parse(r.request).session === o.sessionId && r.packageNode === node && r.tab?.getAttribute('data-tid') === o.tabTid
+            && (!replacesClosedPackage || ['verified','superseded'].includes(r.phase)
+              && r.stepSession?.connection === state.connection && r.stepSession.nativeSession === state.serverSession);
+        } catch { return false; }
       });
       const tabBound = () => prepared?.packageNode === node && prepared.tab?.getAttribute('data-tid') === o.tabTid && document.contains(prepared.tab);
       if (!tabBound()) return {reason:'TAB_IDENTITY_CHANGED'};
@@ -397,7 +435,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       const modified = await m.FServerConnection.Session.IsPackageModified(node.Package);
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
-      if (modified !== false && !(modified === true && o.diagnosticDiscard === true)) return {reason:'UNSAVED_CHANGES'};
+      if (modified !== false && !(modified === true && (o.diagnosticDiscard || o.userDecision === 'discard'))) return {reason:'UNSAVED_CHANGES'};
       // Recheck identity after the server read. The native BeforeClose handler
       // repeats lock/dirty checks and may show a prompt. Normal shutdown never
       // answers it; independent QA can explicitly discard its temporary views.
@@ -407,11 +445,13 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if(!openOwnerBound())return {reason:'FAILED_OPEN_OWNER_CHANGED'};
       if (o.diagnosticWaitForIdle) {
         if (Date.now() >= deadline) return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
-        if ([...document.querySelectorAll('[role="dialog"],.x-message-box,.bg-mask-message,.x-mask-msg')].some(visible)) return {reason:'DIALOG_OR_OPERATION_OPEN'};
+        const blocker = findBlocker();
+        if (blocker) return blocker;
       }
       if(Date.now()>=deadline)return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
-      state.tab=prepared.tab;state.close_started=true;
+      state.packageNode=node;state.tab=prepared.tab;state.close_started=true;
+      globalThis.__loginomDockCleanupV1=state;
       Promise.resolve().then(() => {
         if(!ownerBound())throw Error('Cleanup session changed before Close');
         return m.ClosePackage(node, false, true);
@@ -439,6 +479,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       before=ready.gesture_returned===true?{reason:'OWNED_OPEN_ERROR_CLOSING'}:
         ready.reason==='OWNED_OPEN_LOADING'?ready:await beginClose();
     }
+    const finishBlocked = () => finish('BLOCKED', before.reason, before.blocker_kind ? {blocker_kind:before.blocker_kind} : {});
     const idleDeadline = Math.min(deadline, Date.now()+timeoutMs);
     // Cold owns an isolated diagnostic session. Wait only for a blocked gate;
     // every read repeats the original guards and never dismisses a dialog.
@@ -451,13 +492,13 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       receipt.stage = 'idle_wait';
       const waitDeadline=before.reason==='RUNNING_NODES'||before.reason.startsWith('OWNED_OPEN_')?deadline:idleDeadline;
       const left = waitDeadline-Date.now();
-      if (left <= 0) return finish('BLOCKED', before.reason);
+      if (left <= 0) return finishBlocked();
       await page.waitForTimeout(Math.min(100, left));
-      if (Date.now() >= waitDeadline) return finish('BLOCKED', before.reason);
+      if (Date.now() >= waitDeadline) return finishBlocked();
       receipt.stage = 'close_request';
       before = await beginClose();
     }
-    if (!before.started) return finish('BLOCKED', before.reason);
+    if (!before.started) return finishBlocked();
     closeStarted=true;receipt.modified_before_close=before.modified;
     receipt.stage = 'close_wait';
     await page.waitForFunction(() => {
@@ -465,7 +506,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
       return state?.done || [...document.querySelectorAll('[role="dialog"],.x-message-box')].some(visible);
     }, undefined, {timeout:remaining()});
-    if (options.diagnosticDiscard === true && before.modified === true) {
+    if ((options.diagnosticDiscard || options.userDecision === 'discard') && before.modified === true) {
       receipt.stage = 'discard_prompt';
       const message = page.locator('[data-tid^="msgbox"][data-tid$="cnt;cnt;cmp"]:visible');
       const no = page.locator('[data-tid^="msgbox"][data-tid$="tlb;no"]:visible');
@@ -477,9 +518,14 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       // QA explicitly owns the temporary changes. Keep the exact account,
       // package and native node binding through the confirmation click.
       if (!await page.evaluate(o => {
-        const m = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree;
+        const app = globalThis.bg?.app, m = app?.Application?.FInstance?.FMainForm?.FMapTree;
+        const state = globalThis.__loginomDockCleanupV1, prep = globalThis.__loginomDockPreparationV1;
         const n = m?.PackageNodes?.Count === 1 && m.PackageNodes.Items(0);
-        return n && '/'+n.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '') === o.packagePath
+        const path = n?.PackageFileName ? '/'+n.PackageFileName.replaceAll('\\','/').replace(/^\/+/, '') : null;
+        return n && path === o.packagePath && location.origin === o.origin && app.Version === o.loginomBuild
+          && state?.document === document && prep?.id === o.documentId && document.contains(state.tab)
+          && state.connection === m.FServerConnection && state.serverSession === m.FServerConnection.Session
+          && [...prep.receipts.values()].some(r => r.packageNode === n && r.tab === state.tab)
           && m.FServerConnection.UserName === o.account && n.HasRunningNodes() === false;
       }, options)) return finish('BLOCKED','DIAGNOSTIC_PACKAGE_CHANGED');
       receipt.stage = 'discard_click';
@@ -502,10 +548,28 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     receipt.stage = 'tab_detach';
     await at(tabTid).waitFor({state:'detached', timeout:remaining()});
     receipt.package_closed = true;
+    const logoutClick = async tid => {
+      if (!options.inputLocked) return at(tid).click({timeout:remaining()});
+      const clicked = await at(tid).evaluate((element, {options:o, deadline}) => {
+        const app = globalThis.bg?.app, map = app?.Application?.FInstance?.FMainForm?.FMapTree;
+        const cleanup = globalThis.__loginomDockCleanupV1;
+        const connection = map?.FServerConnection;
+        const bounds = element.getBoundingClientRect();
+        if (Date.now() >= deadline || location.origin !== o.origin || app?.Version !== o.loginomBuild
+          || cleanup?.document !== document || cleanup.identity !== JSON.stringify(o) || cleanup.closed !== true
+          || cleanup.connection !== connection || !cleanup.serverSession || cleanup.serverSession !== connection?.Session
+          || connection.UserName !== o.account || connection.Connected !== true || map.PackageNodes?.Count !== 0
+          || !bounds.width || !bounds.height || getComputedStyle(element).visibility === 'hidden'
+          || element.closest('[disabled],[aria-disabled="true"],.x-item-disabled,.x-btn-disabled')) return false;
+        element.click();
+        return true;
+      }, {options, deadline}, {timeout:remaining()});
+      if (!clicked) throw Error('Logout target changed');
+    };
     receipt.stage = 'logout_menu_open';
     try {
       receipt.logout_menu_step='first_click';
-      await at('MF;cntMain;tlbMainToolbar;btnAvatar').click({timeout:remaining()});
+      await logoutClick('MF;cntMain;tlbMainToolbar;btnAvatar');
     } catch (error) {
       if (error?.name !== 'TimeoutError') throw error;
       // A timed-out click may already have opened the menu. Observe before
@@ -534,7 +598,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       if (!state?.safe) return finish('BLOCKED', 'CLEANUP_UNCONFIRMED');
       if (!state.menu) {
         receipt.logout_menu_step='retry_click';
-        await at('MF;cntMain;tlbMainToolbar;btnAvatar').click({timeout:remaining()});
+        await logoutClick('MF;cntMain;tlbMainToolbar;btnAvatar');
       }
     }
     receipt.stage = 'logout_account_readback';
@@ -553,14 +617,14 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
     }, options);
     if(logoutGuard)return finish('BLOCKED',logoutGuard);
     receipt.stage = 'logout_click';
-    await at('MF;AppMenuForm;btnLogOut').click({timeout:remaining()});
+    await logoutClick('MF;AppMenuForm;btnLogOut');
     receipt.stage = 'login_form_wait';
     await at('LoginForm;Login;edtUsername').locator('input').waitFor({state:'visible', timeout:remaining()});
     receipt.stage = 'logout_readback';
     if (await at('MF;cntMain;tlbMainToolbar;btnAvatar').isVisible()) return finish('BLOCKED', 'LOGOUT_UNCONFIRMED');
     receipt.logged_out = true;
     receipt.stage = 'complete';
-    return finish('SUCCEEDED', null, {packages_before:1, packages_after:0});
+    return finish('SUCCEEDED', null, {packages_before:before.packages_before, packages_after:0});
   } catch(error) {
     receipt.error=describeError(error,receipt.stage);
     receipt.failure_class=error?.name==='TimeoutError'?'ui_timeout':'step_failed';

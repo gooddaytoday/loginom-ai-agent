@@ -4,11 +4,11 @@ import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
-import { decide, fallback, headers, isServiceProcessAlive, probeResult, requestStop, same } from "../service-probe.js"
+import { decide, fallback, headers, isRegisteredServiceAlive, isServiceProcessAlive, probeResult, requestStop, same } from "../service-probe.js"
 import { lockRegistration } from "../service-registration-lock.js"
 
 export * from "../service.js"
-export { headers }
+export { headers, isRegisteredServiceAlive, serviceProcessStart } from "../service-probe.js"
 /** Contents of the local service registration file. */
 export type Info = typeof Info.Type
 
@@ -31,13 +31,14 @@ export const discover = Effect.fn("service.discover")(function* (options: Discov
   return found.endpoint
 })
 
-/** Recognize an authenticated compatible service bound to an expected URL, including while it starts or fails. */
+/** Recognize an authenticated compatible service, including while it starts or fails. */
 export const incumbent = Effect.fn("service.incumbent")(function* (
-  options: DiscoverOptions & { readonly url: string },
+  options: DiscoverOptions & { readonly url?: string },
 ) {
   const info = yield* read(options.file)
-  if (info === undefined || !(yield* Effect.promise(() => isServiceProcessAlive(info.pid)))) return undefined
-  const found = (yield* Effect.promise(() => probeResult({ ...info, url: options.url }))).service
+  if (info === undefined || (options.url !== undefined && options.url !== info.url)) return undefined
+  if (!(yield* Effect.promise(() => isRegisteredServiceAlive(info)))) return undefined
+  const found = (yield* Effect.promise(() => probeResult(info))).service
   if (!found?.compatible) return undefined
   if (!matchesVersion(found.version, options)) return undefined
   return { endpoint: found.endpoint, state: found.state }
@@ -131,11 +132,13 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
 export const stop = Effect.fn("service.stop")(function* (options: StopOptions = {}) {
   const info = yield* read(options.file)
   // Terminal handoff is best-effort; it must never keep the old service running.
-  yield* Effect.tryPromise(() =>
-    options.pty === "handoff" && info !== undefined
-      ? PtyHandoff.prepare(options.file ?? fallback(), info, defaultEnsureTiming.requestTimeout)
-      : PtyHandoff.clear(options.file ?? fallback()),
-  ).pipe(Effect.catch((cause) => Effect.logWarning("Failed to prepare persistent terminals for replacement", cause)))
+  const file = options.file ?? fallback()
+  yield* Effect.tryPromise(async () => {
+    if (options.pty === "handoff" && info !== undefined && (await isRegisteredServiceAlive(info)))
+      return PtyHandoff.prepare(file, info, defaultEnsureTiming.requestTimeout)
+
+    return PtyHandoff.clear(file)
+  }).pipe(Effect.catch((cause) => Effect.logWarning("Failed to prepare persistent terminals for replacement", cause)))
   if (info !== undefined) yield* terminate(info, options, ensureTiming(options))
 })
 
@@ -145,6 +148,7 @@ export const Info = Schema.Struct({
   version: Schema.optional(Schema.String),
   url: Schema.String,
   pid: Schema.Int.check(Schema.isGreaterThan(0)),
+  processStart: Schema.optional(Schema.String),
   password: Schema.optional(Schema.String),
 })
 
@@ -192,7 +196,7 @@ const terminate = Effect.fnUntraced(function* (info: Info, options: { readonly f
   if (current === undefined || !same(current, info)) return
   // Loginom AI Agent (B2.3b): ask the service to close its plugins and exit; signals are the fallback. On Windows
   // SIGTERM ends the process at once, so only the request lets plugins clean up there.
-  if (yield* Effect.promise(() => isServiceProcessAlive(info.pid))) {
+  if (yield* Effect.promise(() => isRegisteredServiceAlive(info))) {
     const exited = (yield* Effect.promise(() => requestStop(info, timing.requestTimeout)))
       ? yield* stopped(info.pid).pipe(
           Effect.retry(poll(timing, Math.ceil(timing.softStopTimeout / timing.stopPollInterval))),

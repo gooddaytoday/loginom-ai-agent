@@ -1,5 +1,6 @@
+import type { MockSession, ModelSeed } from "./mock-server"
 import { expect, type Page, type Request } from "@playwright/test"
-import type { SessionMessageInfo } from "@opencode/client/promise"
+import type { Project, SessionMessageInfo } from "@opencode/client/promise"
 import { base64Encode, checksum } from "@opencode/util/encode"
 
 // The mocked default server. Production builds connect to their own origin, so CI points this at the app.
@@ -134,7 +135,7 @@ function tabEntry(tab: TabSeed) {
   return { type: "draft", draftID: tab.draft, server: tab.server ?? SERVER, directory: tab.directory }
 }
 
-export function project(input: { id: string; directory: string; name?: string } & Record<string, unknown>) {
+export function project(input: Pick<Project, "id"> & Partial<Project> & { directory: string; worktree?: string }) {
   const { directory, ...rest } = input
 
   return {
@@ -145,15 +146,10 @@ export function project(input: { id: string; directory: string; name?: string } 
     time: { created: T0, updated: T0, active: T0 },
     sandboxes: [] as string[],
     ...rest,
-  }
+  } satisfies Project & { worktree: string }
 }
 
-export function session(
-  input: { id: string; directory: string; title?: string; projectID?: string; created?: number } & Record<
-    string,
-    unknown
-  >,
-) {
+export function session(input: MockSession & { directory: string; created?: number }) {
   const { created = T0, ...rest } = input
 
   return {
@@ -164,8 +160,6 @@ export function session(
     ...rest,
   }
 }
-
-export type ModelSeed = { id: string; name: string } & Record<string, unknown>
 
 // A connected `opencode` provider whose first model is the default.
 export function provider(...models: ModelSeed[]) {
@@ -224,4 +218,28 @@ export async function holdRoute(
   })
 
   return { requests, arrived: arrived.promise, release: () => released.resolve() }
+}
+
+/** Hold the lazy session and draft modules on reload after the session module has loaded once. */
+export async function holdSessionAndDraftModules(page: Page) {
+  const sessionAssets = new Set(
+    await page.evaluate(() => performance.getEntriesByType("resource").map((entry) => new URL(entry.name).pathname)),
+  )
+
+  // Both production modules come from route.tsx, so the first visit identifies the session's hashed chunk.
+  const routeAsset = /^\/_assets\/route-[\w-]+\.js$/
+
+  const session = await holdRoute(
+    page,
+    ({ pathname }) =>
+      pathname === "/src/session/route.tsx" || (routeAsset.test(pathname) && sessionAssets.has(pathname)),
+  )
+
+  const draft = await holdRoute(
+    page,
+    ({ pathname }) =>
+      pathname === "/src/new-session/route.tsx" || (routeAsset.test(pathname) && !sessionAssets.has(pathname)),
+  )
+
+  return { session, draft }
 }

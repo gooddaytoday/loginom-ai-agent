@@ -9,13 +9,18 @@
     "./dashboard-root": "./src/dashboard-root.ts",
     "./dashboard-link": "./src/dashboard-link.ts",
     "./cli-profile": "./src/cli-profile.ts",
+    "./network-mode": "./src/network-mode.ts",
     "./permissions": "./src/permissions.ts",
     "./skills": "./src/skills.ts",
-    "./update-signature": "./src/update-signature.ts"
+    "./update-signature": "./src/update-signature.ts",
+    "./wsl-release": "./src/wsl-release.ts"
   },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsgo --noEmit"
+  },
+  "dependencies": {
+    "jsonc-parser": "3.3.1"
   },
   "devDependencies": {
     "@tsconfig/node22": "catalog:",

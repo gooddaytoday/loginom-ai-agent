@@ -6,6 +6,7 @@ import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
 import { createEffect, createMemo, createSignal, onCleanup, Show, type Accessor, type JSX } from "solid-js"
 import { Predicate } from "effect"
+import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
 import { createAnimatedPresence } from "@/runtime/animated-presence"
 import type { ModelRef, SessionMessageAssistant, SessionMessageUser } from "@opencode/client/promise"
@@ -105,6 +106,7 @@ type MessageTimelineProps = {
   setPage?: (fn: (direction: 1 | -1) => void) => void
   reveal?: TimelineRouteReveal
   search?: JSX.Element
+  footer?: JSX.Element
 }
 
 export function MessageTimeline(props: MessageTimelineProps) {
@@ -199,6 +201,7 @@ function MessageTimelineView(
   const turnPadding = () => "px-4 md:px-6"
   const showHeader = createMemo(() => !props.hideHeader && (props.data.showHeader() || workspaceSession()))
   const messageByID = projection.messageByID
+  const [extraHeaderHeight, setExtraHeaderHeight] = createSignal(0)
 
   const virtualized = createTimelineVirtualizer({
     active: () => props.active !== false,
@@ -208,6 +211,7 @@ function MessageTimelineView(
     keepsDisclosure: props.next,
     projection,
     showHeader,
+    extraHeaderHeight,
     follow: props.follow,
     scroll: () => props.scroll,
     onResumeScroll: props.onResumeScroll,
@@ -311,7 +315,9 @@ function MessageTimelineView(
   const api = useServerSDK().api
   const history = props.session.history.messages
   const config = useSessionConfig(sessionDirectory)
-  const modelsManaged = createMemo(() => config.isSuccess && modelConnectionRestricted(config.data))
+  const [modelsManaged, setModelsManaged] = createSignal(false)
+  // A new timeline's config observer can suspend even with cached data. Keep that read off the render path.
+  createEffect(() => setModelsManaged(config.isSuccess && modelConnectionRestricted(config.data)))
 
   const modelName = (model: ModelRef | undefined) =>
     model ? (models.find({ modelID: model.id, providerID: model.providerID })?.name ?? model.id) : "—"
@@ -375,17 +381,20 @@ function MessageTimelineView(
 
         return !!model && freeModelLimits.canSend(model)
       }
+
       const candidates = createMemo(() =>
         !canContinue()
           ? []
           : models.list().flatMap((item) => {
               const model = { id: item.id, providerID: item.provider.id }
+
               if (
                 !models.visible({ modelID: model.id, providerID: model.providerID }) ||
                 sameModel(model, presentation().model) ||
                 !freeModelLimits.canSend(model)
               )
                 return []
+
               return [{ model, name: item.name }]
             }),
       )
@@ -681,7 +690,12 @@ function MessageTimelineView(
 
   return (
     <VirtualizedTimeline
-      bottomSpacer={activity(() => !activityRow())}
+      bottomSpacer={
+        <>
+          {props.footer}
+          {activity(() => !activityRow())}
+        </>
+      }
       deferred={(row) => {
         if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "part") return false
         const content = Timeline.resolveContent(messageByID().get(row.group.ref.messageID), row.group.ref.partID)
@@ -705,7 +719,30 @@ function MessageTimelineView(
       )}
       header={
         <Show when={!props.hideHeader}>
-          <SessionTitleHeader>
+          <SessionTitleHeader
+            extraHeight={extraHeaderHeight()}
+            extra={
+              <div
+                class="pointer-events-auto flow-root bg-v2-background-bg-base"
+                ref={(element) => createResizeObserver(element, ({ height }) => setExtraHeaderHeight(height))}
+              >
+                <PluginSlot
+                  at="session.header.below"
+                  input={{
+                    get session() {
+                      return props.view
+                    },
+                    get screen() {
+                      return props.screen
+                    },
+                    get active() {
+                      return props.active !== false
+                    },
+                  }}
+                />
+              </div>
+            }
+          >
             <SessionHeaderLayout
               title={title().editing ? title().draft : childTitle()}
               location={

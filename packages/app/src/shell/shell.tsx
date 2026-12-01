@@ -12,7 +12,7 @@ import { UploadToastHost } from "@/composer/attachments/uploads"
 import { useSettingsSurface } from "@/settings/surface"
 import { useSettings } from "@/settings/model"
 import { PluginServerCover } from "@/runtime/plugin/server-shell"
-import { useManagedFolders } from "@/runtime/plugin/managed-folders"
+import { useManagedNavigationConnection, useShellNavigation } from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { COMMAND_SEARCH_ID, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -35,7 +35,8 @@ export const sidebarToggleCommand = { id: "sidebar.toggle", keybind: "mod+shift+
 
 export default function Layout(props: ParentProps) {
   const platform = usePlatform()
-  const folders = useManagedFolders()
+  const navigation = useShellNavigation()
+  const managedConnection = useManagedNavigationConnection()
   const settings = useSettingsSurface()
   const preferences = useSettings()
   const command = useCommand()
@@ -60,7 +61,7 @@ export default function Layout(props: ParentProps) {
     tabsPanel: undefined,
   })
 
-  const verticalTabs = () => (!!folders() || preferences.appearance.tabLayout() !== "horizontal") && !mobile()
+  const verticalTabs = () => (!!managedConnection() || preferences.appearance.tabLayout() !== "horizontal") && !mobile()
 
   const organizedSidebar = () =>
     preferences.appearance.tabLayout() === "vertical" && preferences.general.sidebarOrganize() !== "list"
@@ -161,7 +162,7 @@ export default function Layout(props: ParentProps) {
       ? [
           {
             ...sidebarToggleCommand,
-            keybind: folders() ? "mod+b" : sidebarToggleCommand.keybind,
+            keybind: (managedConnection() && navigation()?.value.sidebarShortcut) ?? sidebarToggleCommand.keybind,
             title: language.t("command.sidebar.toggle"),
             category: language.t("command.category.view"),
             onSelect: toggleSidebar,
@@ -317,6 +318,9 @@ export default function Layout(props: ParentProps) {
               : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
           }}
         >
+          <div class="flex w-full shrink-0 justify-end px-3 pt-1 empty:hidden">
+            <PluginSlot at="window.header.end" input={{}} />
+          </div>
           <PluginServerCover>
             <Suspense>{props.children}</Suspense>
           </PluginServerCover>

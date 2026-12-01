@@ -25,6 +25,7 @@ export type Launch = {
   packageFolder?: string
   packageQuery?: string
   packageUpload?: UploadInput
+  packagePath?: string
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -159,7 +160,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
 
 // One browser child per generation/chat; knowledge has one child per generation.
 // Both use the same private transport and acknowledged cleanup contract.
-export async function supervise(input: Launch, signal?: AbortSignal) {
+export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: (value: unknown) => void) {
   if (!isAbsolute(input.resources)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const picker = input.packageFolder !== undefined
   if (picker && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
@@ -172,18 +173,19 @@ export async function supervise(input: Launch, signal?: AbortSignal) {
   // Browser validation follows the separate local Help check in Host.
   const runtime = await superviseProcess(
     { ...input, diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, protocol: 1 },
+    { ...input, packageBrowserProfile, environment: undefined, protocol: 1, ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
     picker || input.validationLogout ? shortLoginShutdownTimeout - runtimeExitTimeout
       : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? 45_000 : 15_000,
     pickerProfiles,
+    onWindow,
   )
   const ready = runtime.ready
   if (
     input.packageFolder !== undefined
-      ? !((input.packageUpload ? "uploaded" : "listings") in ready)
+      ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
       : input.validation
         ? !("checked" in ready) || ready.checked !== true
         : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
@@ -227,6 +229,7 @@ async function superviseProcess(
   signal?: AbortSignal,
   closeTimeout = 5000,
   pickerProfiles: readonly string[] = [],
+  onWindow?: (value: unknown) => void,
 ) {
   signal?.throwIfAborted()
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
@@ -262,7 +265,12 @@ async function superviseProcess(
   child.on("exit", fail)
   child.on("error", fail)
   child.on("message", async (message) => {
-    if (!message || typeof message !== "object" || !("id" in message) || typeof message.id !== "string") return
+    if (!message || typeof message !== "object") return
+    if ("windowSnapshot" in message) {
+      onWindow?.(message.windowSnapshot)
+      return
+    }
+    if (!("id" in message) || typeof message.id !== "string") return
     const request = pending.get(message.id)
     if (!request) return
     if ("progress" in message) {

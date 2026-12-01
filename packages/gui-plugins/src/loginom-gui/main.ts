@@ -7,10 +7,11 @@ import { dirname, join } from "node:path"
 import { productChannel, productSlug } from "@loginom-ai-agent/product"
 import type { Embed, Plugin } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
-import { app, screen, session, WebContentsView, type BrowserWindow, type Rectangle } from "electron"
+import { app, dialog, screen, session, WebContentsView, type BrowserWindow, type Rectangle } from "electron"
 import { DashboardPreview, Focus, LoginomWindow, type WindowFeedback } from "./contract"
 import { ManagedFolders } from "./folders"
 import { managedFolders } from "./folders-main"
+import { addProjectSource, projectSources, readProjectInstructions, saveProjectInstructions } from "./project-content"
 import { chromiumBounds, equal } from "./layout"
 import { windowFeedback, windowPlacement } from "./window-placement"
 import { Placement, requestWindow } from "./window-request"
@@ -174,14 +175,17 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
       else tracked.set(window.id, session === false ? false : chatKey(session))
     },
     show(input, caller): typeof WindowFeedback.Type | Promise<typeof WindowFeedback.Type> {
-      const { sessionID, location } = input
+      const { sessionID, location, identity } = input
+
+      if (input.fromSessionID !== undefined && !identity) return { focus: "no-window" }
+      const request = { sessionID, location, identity }
       const endpoint = ctx.serverEndpoints.get("sidecar")
       const window = ctx.windows.get(caller.window)
-      const chat = chatKey(sessionID)
+      const chat = chatKey(input.fromSessionID ?? sessionID)
 
       if (!endpoint?.sameMachine || !window || tracked.get(window.id) !== chat) return { focus: "no-window" }
       const pending = showing.get(window)
-      const target = JSON.stringify([sessionID, location.directory, location.workspaceID])
+      const target = JSON.stringify([sessionID, location.directory, location.workspaceID, identity])
 
       if (pending) return pending.target === target ? pending.result : { focus: "manual" }
 
@@ -197,7 +201,7 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
                 requestWindow(
                   endpoint,
                   "place",
-                  { ...input, bounds: toChromium(plan.browser, plan.target) },
+                  { ...request, bounds: toChromium(plan.browser, plan.target) },
                   Placement,
                   caller.signal,
                 ),
@@ -205,7 +209,10 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
             })
           : "layout-unavailable"
 
-        const focus = (await requestWindow(endpoint, "show", input, Focus, caller.signal)) ?? "manual"
+        if (window.isDestroyed() || caller.signal.aborted || tracked.get(window.id) !== chat)
+          return windowFeedback("no-window", layout)
+
+        const focus = (await requestWindow(endpoint, "show", request, Focus, caller.signal)) ?? "manual"
 
         return windowFeedback(focus, layout)
       })().finally(() => showing.delete(window))
@@ -219,7 +226,24 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
 
 const setup: Plugin.MainSetup = (ctx) => {
   setupWindow(ctx)
-  ctx.provide(ManagedFolders, managedFolders(app.getPath("documents")))
+  ctx.provide(ManagedFolders, {
+    ...managedFolders(app.getPath("documents"), app.getPath("userData")),
+    projectSources,
+    readProjectInstructions,
+    saveProjectInstructions,
+    async addProjectSource(directory, caller) {
+      const window = ctx.windows.get(caller.window)
+
+      if (!window) return
+
+      const result = await dialog.showOpenDialog(window, { properties: ["openFile"] })
+      caller.signal.throwIfAborted()
+      const file = result.filePaths[0]
+
+      if (file) await addProjectSource(directory, file)
+    },
+  })
+
   const views = new Map<number, Embed>()
   const partition = "loginom-dashboard-preview"
   const previewSession = session.fromPartition(partition)

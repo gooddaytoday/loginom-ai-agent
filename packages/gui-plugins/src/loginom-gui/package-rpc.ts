@@ -2,9 +2,14 @@ import { Definition } from "@loginom-ai-agent/loginom-agent/package-list"
 import type { Package as ServerPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import type { ServerRef } from "@opencode/plugin/gui"
+import { Effect, Schema } from "effect"
 import type { PackageConnectionIdentity } from "./contract"
+import { startupWait, statusPollDelay } from "./machine"
 import type { Package, Listing } from "./package-model"
-import { loginomLocation, type LoginomServer } from "./server"
+import { profileDirectory } from "./profile-service"
+
+const isRpcUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
 
 function toPackage(item: typeof ServerPackage.Type, folder: string): Package {
   return { name: item.name, path: item.path, modified: item.modifiedAt, size: item.sizeBytes, folder }
@@ -14,22 +19,40 @@ export function samePackageConnection(left: PackageConnectionIdentity, right: Pa
   return left.server === right.server && left.key === right.key && left.generation === right.generation
 }
 
-export async function packageConnection(server: LoginomServer, signal: AbortSignal) {
-  const location = await loginomLocation(server, signal)
+export async function packageConnection(server: ServerRef, signal: AbortSignal) {
+  const startup = AbortSignal.any([signal, AbortSignal.timeout(startupWait)])
+  const requestSignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(12_000)])
+  const directory = await profileDirectory(server, requestSignal(startup))
+
+  if (!directory) throw Error("Loginom location unavailable")
+
+  const location = { directory }
   const { client } = server
+  const settings = client.rpc(ConnectionSettingsRpc)
 
   const status = async (signal: AbortSignal) => {
-    const result = await client.rpc(ConnectionSettingsRpc).status({}, { location, signal })
+    while (true) {
+      signal.throwIfAborted()
 
-    if (!result.ok || "state" in result || (result.value.failed && result.value.state !== "ready"))
-      throw Error("Loginom status unavailable")
+      try {
+        const result = await settings.status({}, { location, signal: requestSignal(signal) })
 
-    return result.value
+        if (!result.ok) throw Error("Loginom status unavailable")
+
+        if ("value" in result) return result.value
+      } catch (error) {
+        if (!isRpcUnavailable(error)) throw error
+      }
+
+      await Effect.runPromise(Effect.sleep(statusPollDelay), { signal })
+    }
   }
 
-  const connection = await status(signal)
+  const connection = await status(startup)
 
-  if (connection.state !== "ready") return
+  const ready = (value: typeof connection) => value.state === "ready" && !value.browserFailed && !value.recoveryPending
+
+  if (!ready(connection)) return
   const { generation } = connection
 
   const identify = (value: typeof connection): PackageConnectionIdentity => ({
@@ -46,7 +69,7 @@ export async function packageConnection(server: LoginomServer, signal: AbortSign
     verify: async (signal: AbortSignal) => {
       const current = await status(signal)
 
-      return current.state === "ready" && samePackageConnection(identify(current), identity)
+      return ready(current) && samePackageConnection(identify(current), identity)
     },
     list: async (folder: string, signal: AbortSignal): Promise<Listing> => {
       const result = await rpc.list({ folder, generation }, { location, signal })

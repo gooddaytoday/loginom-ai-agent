@@ -1,274 +1,299 @@
+import { createKeyed } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { createSignal, For, Show, type JSX } from "solid-js"
+import type { SidebarActionEvent, SidebarActionState } from "./machine"
 import type { SidebarConversation, SidebarProject, SidebarText } from "./sidebar"
+import { projectPin, sessionPin } from "./sidebar-pins"
+import { fileCountKey } from "./sidebar-text"
 
 export type SidebarActions = {
-  pins: readonly string[]
-  onPin(id: string): void
-  canManageProject(directory: string): boolean
-  onProjectSettings(directory: string): void
-  onRename(id: string, title: string): Promise<boolean>
-  onMove(id: string, target?: { directory: string } | { name: string }): Promise<string | undefined>
-  onCountFiles(id: string): Promise<number | undefined>
-  onDeleteConversation(id: string, files: boolean): Promise<boolean>
-  onDeleteProject(directory: string): Promise<boolean>
+  state(): SidebarActionState
+  movedProject(): { directory: string } | undefined
+  dispatch(event: SidebarActionEvent): void
+  pinned(id: string): boolean
+  togglePin(id: string): void
+  openSettings(directory: string): void
+  canManage(directory: string): boolean
+  confirmText(key: "confirmProject" | "confirmConversation", name: string): string
+  locale(): string
+  filesLabel(key: ReturnType<typeof fileCountKey>, count: number): string
 }
 
-export const projectPin = (directory: string) => `project:${directory}`
-export const sessionPin = (id: string) => `session:${id}`
+const menuTrigger =
+  "grid size-7 shrink-0 place-items-center rounded-md hover:bg-v2-overlay-simple-overlay-hover opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-[expanded]:opacity-100 [@media(hover:none)]:opacity-100"
 
-type Prompt =
-  | { kind: "rename" | "new" | "deleteConversation"; id: string; title: string }
-  | { kind: "deleteProject"; directory: string; title: string }
+function ActionsMenu(props: { label: string; children: JSX.Element; reset?: () => void }) {
+  return (
+    <Menu
+      placement="bottom-end"
+      onOpenChange={(open) => {
+        if (!open) props.reset?.()
+      }}
+    >
+      <Menu.Trigger class={menuTrigger} aria-label={props.label}>
+        <Icon name="outline-dots" size="small" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content class="min-w-44 max-h-[60dvh] max-w-60 overflow-y-auto">{props.children}</Menu.Content>
+      </Menu.Portal>
+    </Menu>
+  )
+}
 
-export function createSidebarActions(
-  props: SidebarActions & {
-    projects: readonly SidebarProject[]
-    text: SidebarText
-  },
-  openProject: (directory: string) => void,
-) {
-  const [prompt, setPrompt] = createSignal<Prompt>()
-  const [busy, setBusy] = createSignal(false)
-  const [count, setCount] = createSignal<number>()
-  let dialog: HTMLDialogElement | undefined
-
-  function ask(next: Prompt) {
-    setCount(undefined)
-    setPrompt(next)
-    dialog?.showModal()
-    if (next.kind === "deleteConversation")
-      void props.onCountFiles(next.id).then((value) => {
-        if (prompt() === next) setCount(value)
-      })
-  }
-
-  async function move(id: string, target?: Parameters<SidebarActions["onMove"]>[1]) {
-    const directory = await props.onMove(id, target)
-    if (target && directory) openProject(directory)
-    return directory !== undefined
-  }
-
-  async function submit(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
-    event.preventDefault()
-    const value = prompt()
-    if (!value || busy()) return
-    const data = new FormData(event.currentTarget)
-    const title = String(data.get("title") ?? "").trim()
-    if ((value.kind === "rename" || value.kind === "new") && !title) return
-    setBusy(true)
-    try {
-      let ok: boolean
-      switch (value.kind) {
-        case "rename":
-          ok = await props.onRename(value.id, title)
-          break
-        case "new":
-          ok = await move(value.id, { name: title })
-          break
-        case "deleteProject":
-          ok = await props.onDeleteProject(value.directory)
-          break
-        case "deleteConversation":
-          ok = await props.onDeleteConversation(value.id, data.has("files"))
-          break
-      }
-      if (ok) dialog?.close()
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function ActionsMenu(menu: { title: string; children: JSX.Element; onClose?: () => void }) {
-    return (
-      <Menu
-        placement="bottom-end"
-        onOpenChange={(open) => {
-          if (!open) menu.onClose?.()
-        }}
-      >
-        <Menu.Trigger
-          class="grid size-7 shrink-0 place-items-center rounded-md hover:bg-v2-overlay-simple-overlay-hover [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-[expanded]:opacity-100"
-          aria-label={`${props.text("actions")} — ${menu.title}`}
-        >
-          <Icon name="outline-dots" size="small" />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Content class="min-w-44 max-h-[60dvh] max-w-60 overflow-y-auto">{menu.children}</Menu.Content>
-        </Menu.Portal>
-      </Menu>
-    )
-  }
-
-  const pin = (id: string) => (
-    <Menu.Item onSelect={() => props.onPin(id)}>
-      <Icon name={props.pins.includes(id) ? "check-small" : "plus"} size="small" />
-      {props.text(props.pins.includes(id) ? "unpin" : "pin")}
+function PinItem(props: { id: string; actions: SidebarActions; text: SidebarText }) {
+  return (
+    <Menu.Item onSelect={() => props.actions.togglePin(props.id)}>
+      <Icon name={props.actions.pinned(props.id) ? "check-small" : "plus"} size="small" />
+      {props.text(props.actions.pinned(props.id) ? "unpin" : "pin")}
     </Menu.Item>
   )
+}
 
-  function ConversationMenu(row: { item: SidebarConversation; project?: SidebarProject }) {
-    const [choosing, setChoosing] = createSignal(false)
-    let back: HTMLElement | undefined
-    let choose: HTMLElement | undefined
+export function ConversationMenu(props: {
+  item: SidebarConversation
+  project?: SidebarProject
+  projects: readonly SidebarProject[]
+  actions: SidebarActions
+  text: SidebarText
+}) {
+  const [choosing, setChoosing] = createSignal(false)
+  let back: HTMLElement | undefined
+  let choose: HTMLElement | undefined
 
-    const showTargets = (open: boolean) => {
-      setChoosing(open)
-      queueMicrotask(() => (open ? back : choose)?.focus())
-    }
-    return (
-      <ActionsMenu title={row.item.title} onClose={() => setChoosing(false)}>
-        <Show
-          when={!choosing()}
-          fallback={
-            <>
-              <Menu.Item
-                ref={(element: HTMLElement) => (back = element)}
-                closeOnSelect={false}
-                onSelect={() => showTargets(false)}
-              >
-                <Icon name="chevron-left" size="small" />
-                {props.text("back")}
-              </Menu.Item>
-              <For
-                each={props.projects.filter(
-                  (project) =>
-                    project.directory !== row.project?.directory && props.canManageProject(project.directory),
-                )}
-              >
-                {(project) => (
-                  <Menu.Item onSelect={() => void move(row.item.id, { directory: project.directory })}>
-                    <Icon name="folder" size="small" />
-                    <span class="truncate">{project.title}</span>
-                  </Menu.Item>
-                )}
-              </For>
-              <Menu.Item onSelect={() => ask({ kind: "new", id: row.item.id, title: row.item.title })}>
-                <Icon name="folder-add-left" size="small" />
-                {props.text("moveNew")}
-              </Menu.Item>
-            </>
-          }
-        >
-          <Menu.Item onSelect={() => ask({ kind: "rename", id: row.item.id, title: row.item.title })}>
-            <Icon name="edit" size="small" />
-            {props.text("rename")}
-          </Menu.Item>
-          {pin(sessionPin(row.item.id))}
-          <Menu.Item
-            closeOnSelect={false}
-            disabled={row.item.activity !== "idle"}
-            ref={(element: HTMLElement) => (choose = element)}
-            onSelect={() => showTargets(true)}
-          >
-            <Icon name="folder" size="small" />
-            {props.text("move")}
-          </Menu.Item>
-          <Show when={row.project}>
-            <Menu.Item disabled={row.item.activity !== "idle"} onSelect={() => void move(row.item.id)}>
-              <Icon name="close" size="small" />
-              {props.text("detach")}
+  function showTargets(open: boolean) {
+    setChoosing(open)
+    queueMicrotask(() => (open ? back : choose)?.focus())
+  }
+
+  const disabled = () => props.item.activity !== "idle" || props.actions.state().type !== "closed"
+
+  return (
+    <ActionsMenu label={`${props.text("actions")} — ${props.item.title}`} reset={() => setChoosing(false)}>
+      <Show
+        when={!choosing()}
+        fallback={
+          <>
+            <Menu.Item ref={(el: HTMLElement) => (back = el)} closeOnSelect={false} onSelect={() => showTargets(false)}>
+              <Icon name="chevron-left" size="small" />
+              {props.text("actionBack")}
             </Menu.Item>
-          </Show>
-          <Menu.Item
-            class="!text-v2-state-fg-danger"
-            onSelect={() => ask({ kind: "deleteConversation", id: row.item.id, title: row.item.title })}
-          >
-            <Icon name="trash" size="small" />
-            {props.text("deleteConversation")}
-          </Menu.Item>
-        </Show>
-      </ActionsMenu>
-    )
-  }
-
-  function ProjectMenu(row: { project: SidebarProject }) {
-    return (
-      <ActionsMenu title={row.project.title}>
-        {pin(projectPin(row.project.directory))}
-        <Menu.Item onSelect={() => props.onProjectSettings(row.project.directory)}>
-          <Icon name="settings-gear" size="small" />
-          {props.text("projectSettings")}
-        </Menu.Item>
-        <Show when={props.canManageProject(row.project.directory)}>
-          <Menu.Item
-            class="!text-v2-state-fg-danger"
-            onSelect={() => ask({ kind: "deleteProject", directory: row.project.directory, title: row.project.title })}
-          >
-            <Icon name="trash" size="small" />
-            {props.text("deleteProject")}
-          </Menu.Item>
-        </Show>
-      </ActionsMenu>
-    )
-  }
-
-  function ActionDialog() {
-    const title = () => {
-      const kind = prompt()?.kind
-      return props.text(kind === "new" ? "moveNew" : (kind ?? "actions"))
-    }
-    return (
-      <dialog
-        ref={dialog}
-        aria-label={title()}
-        class="m-auto w-[min(26rem,calc(100%-2rem))] rounded-lg bg-v2-background-bg-base p-4 text-v2-text-text-base shadow-lg backdrop:bg-black/40"
-        onClose={() => setPrompt(undefined)}
-        onCancel={(event) => {
-          if (busy()) event.preventDefault()
-        }}
-      >
-        <Show when={prompt()} keyed>
-          {(value) => {
-            const deleting = value.kind === "deleteConversation" || value.kind === "deleteProject"
-            const title = props.text(value.kind === "new" ? "moveNew" : value.kind)
-            return (
-              <form onSubmit={submit} class="flex flex-col gap-3">
-                <h2 class="font-medium">{title}</h2>
-                <Show
-                  when={deleting}
-                  fallback={
-                    <input
-                      name="title"
-                      required
-                      autofocus
-                      maxLength={120}
-                      disabled={busy()}
-                      value={value.kind === "rename" ? value.title : ""}
-                      aria-label={value.kind === "rename" ? title : props.text("projectName")}
-                      class="rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
-                    />
+            <For
+              each={props.projects.filter(
+                (item) => item.id !== props.project?.id && props.actions.canManage(item.directory),
+              )}
+            >
+              {(project) => (
+                <Menu.Item
+                  onSelect={() =>
+                    props.actions.dispatch({
+                      type: "run",
+                      action: { type: "move", id: props.item.id, target: { type: "project", id: project.id } },
+                    })
                   }
                 >
-                  <p>
-                    {props
-                      .text(value.kind === "deleteProject" ? "confirmProject" : "confirmConversation")
-                      .replace("{{name}}", () => value.title)}
-                  </p>
-                  <Show when={count() !== undefined}>
-                    <label class="flex items-center gap-2">
-                      <input type="checkbox" name="files" disabled={busy()} />
-                      {props.text("deleteFiles").replace("{{count}}", String(count()))}
-                    </label>
-                  </Show>
-                </Show>
-                <div class="flex justify-end gap-2">
-                  <Button type="button" variant="ghost" disabled={busy()} onClick={() => dialog?.close()}>
-                    {props.text("cancelProject")}
-                  </Button>
-                  <Button type="submit" variant={deleting ? "danger" : "contrast"} disabled={busy()}>
-                    {deleting ? title : props.text(value.kind === "new" ? "createProject" : "save")}
-                  </Button>
-                </div>
-              </form>
-            )
-          }}
+                  <Icon name="folder" size="small" />
+                  <span class="truncate">{project.title}</span>
+                </Menu.Item>
+              )}
+            </For>
+            <Menu.Item
+              onSelect={() =>
+                props.actions.dispatch({
+                  type: "ask",
+                  prompt: { type: "moveNew", id: props.item.id, title: props.item.title },
+                })
+              }
+            >
+              <Icon name="folder-add-left" size="small" />
+              {props.text("moveNew")}
+            </Menu.Item>
+          </>
+        }
+      >
+        <Menu.Item
+          onSelect={() =>
+            props.actions.dispatch({
+              type: "ask",
+              prompt: { type: "rename", id: props.item.id, title: props.item.title },
+            })
+          }
+        >
+          <Icon name="edit" size="small" />
+          {props.text("rename")}
+        </Menu.Item>
+        <PinItem id={sessionPin(props.item.id)} actions={props.actions} text={props.text} />
+        <Menu.Item
+          ref={(el: HTMLElement) => (choose = el)}
+          closeOnSelect={false}
+          disabled={disabled()}
+          onSelect={() => showTargets(true)}
+        >
+          <Icon name="folder" size="small" />
+          {props.text("move")}
+        </Menu.Item>
+        <Show when={props.project}>
+          <Menu.Item
+            disabled={disabled()}
+            onSelect={() =>
+              props.actions.dispatch({
+                type: "run",
+                action: { type: "move", id: props.item.id, target: { type: "loose" } },
+              })
+            }
+          >
+            <Icon name="close" size="small" />
+            {props.text("detach")}
+          </Menu.Item>
         </Show>
-      </dialog>
-    )
-  }
+        <Menu.Item
+          class="!text-v2-state-fg-danger"
+          onSelect={() =>
+            props.actions.dispatch({
+              type: "ask",
+              prompt: { type: "deleteConversation", id: props.item.id, title: props.item.title },
+            })
+          }
+        >
+          <Icon name="trash" size="small" />
+          {props.text("deleteConversation")}
+        </Menu.Item>
+      </Show>
+    </ActionsMenu>
+  )
+}
 
-  return { ConversationMenu, ProjectMenu, ActionDialog }
+export function ProjectMenu(props: { project: SidebarProject; actions: SidebarActions; text: SidebarText }) {
+  return (
+    <ActionsMenu label={`${props.text("actions")} — ${props.project.title}`}>
+      <PinItem id={projectPin(props.project.directory)} actions={props.actions} text={props.text} />
+      <Menu.Item onSelect={() => props.actions.openSettings(props.project.directory)}>
+        <Icon name="settings-gear" size="small" />
+        {props.text("projectSettings")}
+      </Menu.Item>
+      <Show when={props.actions.canManage(props.project.directory)}>
+        <Menu.Item
+          class="!text-v2-state-fg-danger"
+          onSelect={() =>
+            props.actions.dispatch({
+              type: "ask",
+              prompt: { type: "deleteProject", id: props.project.id, title: props.project.title },
+            })
+          }
+        >
+          <Icon name="trash" size="small" />
+          {props.text("deleteProject")}
+        </Menu.Item>
+      </Show>
+    </ActionsMenu>
+  )
+}
+
+export function SidebarActionDialog(props: { actions: SidebarActions; text: SidebarText }) {
+  let dialog: HTMLDialogElement | undefined
+  const view = () => {
+    const state = props.actions.state()
+    return "dialog" in state ? state.dialog : undefined
+  }
+  const blocked = () => props.actions.state().type !== "editing"
+
+  createKeyed(
+    () => !!view(),
+    () =>
+      queueMicrotask(() => {
+        if (view() && dialog?.isConnected && !dialog.open) dialog.showModal()
+      }),
+    {
+      otherwise: () => {
+        if (dialog?.open) dialog.close()
+      },
+    },
+  )
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={props.text(view()?.prompt.type ?? "actions")}
+      class="m-auto w-[min(26rem,calc(100%-2rem))] rounded-lg bg-v2-background-bg-base p-4 text-v2-text-text-base shadow-lg backdrop:bg-black/40"
+      onCancel={(event) => {
+        event.preventDefault()
+        props.actions.dispatch({ type: "cancel" })
+      }}
+    >
+      <Show when={view()?.prompt} keyed>
+        {(prompt) => {
+          const deleting = prompt.type === "deleteProject" || prompt.type === "deleteConversation"
+          const title = props.text(prompt.type)
+          const count = () => view()?.count
+          const issue = () => view()?.issue
+
+          return (
+            <form
+              class="flex flex-col gap-3"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const data = new FormData(event.currentTarget)
+                props.actions.dispatch({
+                  type: "submit",
+                  value: String(data.get("title") ?? ""),
+                  files: data.has("files"),
+                })
+              }}
+            >
+              <h2 class="font-medium">{title}</h2>
+              <Show
+                when={deleting}
+                fallback={
+                  <input
+                    name="title"
+                    required
+                    autofocus
+                    maxLength={120}
+                    disabled={blocked()}
+                    value={prompt.type === "rename" ? prompt.title : ""}
+                    aria-label={prompt.type === "rename" ? title : props.text("projectName")}
+                    class="rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
+                  />
+                }
+              >
+                <p>
+                  {props.actions.confirmText(
+                    prompt.type === "deleteProject" ? "confirmProject" : "confirmConversation",
+                    prompt.title,
+                  )}
+                </p>
+                <Show when={count() !== undefined}>
+                  <label class="flex items-center gap-2">
+                    <input type="checkbox" name="files" disabled={blocked()} />
+                    {props.actions.filesLabel(fileCountKey(props.actions.locale(), count() ?? 0), count() ?? 0)}
+                  </label>
+                </Show>
+              </Show>
+              <Show when={issue()}>
+                {(message) => (
+                  <p role="alert" class="text-v2-state-fg-danger">
+                    {props.text(message())}
+                  </p>
+                )}
+              </Show>
+              <div class="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={props.actions.state().type === "working"}
+                  onClick={() => props.actions.dispatch({ type: "cancel" })}
+                >
+                  {props.text("cancelProject")}
+                </Button>
+                <Button type="submit" variant={deleting ? "danger" : "contrast"} disabled={blocked()}>
+                  {deleting ? title : props.text(prompt.type === "moveNew" ? "createProject" : "save")}
+                </Button>
+              </div>
+            </form>
+          )
+        }}
+      </Show>
+    </dialog>
+  )
 }

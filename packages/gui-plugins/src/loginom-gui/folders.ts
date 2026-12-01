@@ -2,52 +2,101 @@ import { Schema } from "effect"
 import { Ipc } from "@opencode/plugin/gui"
 
 export const workspaceFolder = "Loginom AI Agent"
+
 export const conversationsFolder = "Без проекта"
+
+export const projectsFolder = "Проекты"
+
+const moveFilesInput = Schema.Struct({ source: Schema.String, project: Schema.String, title: Schema.String })
+const finishMoveInput = Schema.Struct({
+  source: Schema.String,
+  project: Schema.String,
+  directory: Schema.String,
+  keep: Schema.Boolean,
+})
+
+function managedFolderName(directory: string, folder: string) {
+  const parts = directory.split(/[\\/]+/).filter(Boolean)
+  const windows = /^[a-z]:[/\\]/i.test(directory) || directory.startsWith("//") || directory.startsWith("\\\\")
+  const normalize = (part: string | undefined) => (windows ? part?.toLowerCase() : part)
+
+  if (normalize(parts.at(-3)) !== normalize(workspaceFolder) || normalize(parts.at(-2)) !== normalize(folder)) return
+
+  return parts.at(-1)
+}
+
+export function isManagedProject(directory: string) {
+  return managedFolderName(directory, projectsFolder) !== undefined
+}
+
+export function isManagedConversation(directory: string) {
+  return /^\d{4}-\d{2}-\d{2} .+/.test(managedFolderName(directory, conversationsFolder) ?? "")
+}
+
+const MoveFilesResult = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("moved"), directory: Schema.String, count: Schema.Number }),
+  Schema.Struct({ type: Schema.Literals(["busy", "rollbackFailed"]) }),
+])
+export type MoveFilesResult = typeof MoveFilesResult.Type
 
 export const ManagedFolders = Ipc.define({
   id: "loginom-gui.folders",
   methods: {
-    draftDirectory: { output: Schema.String },
+    draftDirectory: { input: Schema.String, output: Schema.String },
+    isDraftDirectory: { input: Schema.String, output: Schema.Boolean },
     project: { input: Schema.String, output: Schema.String },
     conversation: { input: Schema.String, output: Schema.String },
-    validateProject: { input: Schema.String, output: Schema.Void },
-    countFiles: { input: Schema.String, output: Schema.Number },
-    remove: { input: Schema.String, output: Schema.Void },
-    moveFiles: {
-      input: Schema.Struct({ source: Schema.String, project: Schema.String, title: Schema.String }),
-      output: Schema.Struct({ directory: Schema.String, count: Schema.Number }),
-    },
-    restoreFiles: {
-      input: Schema.Struct({ source: Schema.String, project: Schema.String, original: Schema.String }),
+    projectSources: { input: Schema.String, output: Schema.Array(Schema.String) },
+    addProjectSource: { input: Schema.String, output: Schema.Void },
+    readProjectInstructions: { input: Schema.String, output: Schema.String },
+    saveProjectInstructions: {
+      input: Schema.Struct({ directory: Schema.String, text: Schema.String }),
       output: Schema.Void,
     },
+    countConversationFiles: { input: Schema.String, output: Schema.Number },
+    validateProject: { input: Schema.String, output: Schema.Void },
+    removeConversation: { input: Schema.String, output: Schema.Void },
+    removeProject: { input: Schema.String, output: Schema.Void },
+    moveFiles: {
+      input: moveFilesInput,
+      output: MoveFilesResult,
+    },
+    finishMove: { input: finishMoveInput, output: Schema.Void },
   },
 })
 
-function parts(directory: string) {
-  return directory.split(/[\\/]+/).filter(Boolean)
-}
+export async function allocateManagedFolder(
+  pending: Promise<string>,
+  use: (directory: string) => Promise<void>,
+  forget: (directory: string) => Promise<boolean>,
+) {
+  const directory = await pending
 
-export function isConversationDraft(directory: string) {
-  const segments = parts(directory)
-  return segments.at(-2) === workspaceFolder && segments.at(-1) === conversationsFolder
-}
+  const finish = async (keep: boolean) => {
+    if (!keep) await forget(directory)
+  }
 
-export function isConversationFolder(directory: string) {
-  const segments = parts(directory)
-  return (
-    segments.at(-3) === workspaceFolder &&
-    segments.at(-2) === conversationsFolder &&
-    /^\d{4}-\d{2}-\d{2} .+/.test(segments.at(-1) ?? "")
-  )
+  try {
+    await use(directory)
+
+    return { directory, finish }
+  } catch (error) {
+    await finish(false).catch(() => undefined)
+    throw error
+  }
 }
 
 export function conversationTitle(prompt: string, fallback: string) {
   const line = prompt.trim().split(/\r?\n/, 1)[0] ?? ""
+
   return [...(line.replace(/\s+/g, " ") || fallback)].slice(0, 60).join("").trimEnd()
 }
 
-export function isManagedProject(directory: string) {
-  const segments = parts(directory)
-  return segments.at(-3) === workspaceFolder && segments.at(-2) === "Проекты"
+export function availableProjectName(requested: string, existing: readonly string[]) {
+  const names = new Set(existing.map((name) => name.normalize().toLowerCase()))
+  let name = requested
+
+  for (let index = 2; names.has(name.normalize().toLowerCase()); index++) name = `${requested} (${index})`
+
+  return name
 }

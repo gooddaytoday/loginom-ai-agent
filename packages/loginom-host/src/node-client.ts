@@ -47,7 +47,12 @@ export async function launchNodeHost(
 ) {
   if (![input.node, input.entry, input.root, input.resources].every(isAbsolute))
     throw new NodeHostStartupError(new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED"), true)
-  const environment = runtimeEnvironment(input.environment ?? process.env)
+  const source = input.environment ?? process.env
+  const environment = runtimeEnvironment(source)
+  if (process.platform === "linux" && source.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop") {
+    environment.LOGINOM_AI_AGENT_SERVICE_IDENTITY = "desktop"
+    environment.PATH = source.PATH
+  }
   const child = (() => {
     try {
       return fork(input.entry, [], {
@@ -127,7 +132,7 @@ export async function launchNodeHost(
   const client = transport(port)
   let guardedLoginUsed = false
   function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
-    if (method === "packages.list" || method === "packages.upload" || method === "connection.settings.check") guardedLoginUsed = true
+    if (method === "packages.list" || method === "packages.upload" || method === "packages.schema" || method === "connection.settings.check") guardedLoginUsed = true
     return client.request(method, input, timeout, undefined, undefined, signal)
   }
   function waitForExit(timeout: number) {

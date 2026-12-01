@@ -2,6 +2,7 @@ import {
   BrowserPID,
   PlacementStatus,
   WindowBounds,
+  WindowChat,
   WindowStatus,
 } from "@loginom-ai-agent/loginom-host/browser-window"
 import { Location, Rpc, type Plugin } from "@opencode/plugin/effect"
@@ -9,7 +10,11 @@ import { SessionID } from "@opencode/schema/session-id"
 import { Effect, Schema } from "effect"
 import { ServiceHost } from "./host"
 
-const Target = Schema.Struct({ sessionID: SessionID.check(Schema.isMaxLength(256)), location: Location.Ref })
+const Target = Schema.Struct({
+  ...WindowChat.fields,
+  sessionID: SessionID.check(Schema.isMaxLength(256)),
+  location: Location.Ref,
+})
 const Placement = Schema.Struct({ ...Target.fields, bounds: WindowBounds })
 const errors = { invalid_session: Schema.Struct({}) }
 const WorkspaceUnavailable = Schema.Literal("workspace-unavailable")
@@ -23,8 +28,8 @@ const windowRpc = Rpc.define({
   events: {},
 })
 
-async function showWindow(sessionID: string): Promise<typeof WindowStatus.Type> {
-  const result = await ServiceHost.windowRequest("window.show", { sessionID })
+async function showWindow(target: WindowChat): Promise<typeof WindowStatus.Type> {
+  const result = await ServiceHost.windowRequest("window.show", target)
   if (process.platform === "win32" && Schema.is(BrowserPID)(result)) {
     const owned = await import("./foreground-windows")
       .then(({ foregroundChromium }) => foregroundChromium(result.pid))
@@ -57,7 +62,7 @@ export function registerWindowRpc(ctx: Pick<Plugin.Context, "location" | "sessio
             call.error("invalid_session", "The conversation is unavailable in this location", {}),
           )
         const result = yield* Effect.promise(() =>
-          ServiceHost.windowRequest("window.place", { sessionID: input.sessionID, bounds: input.bounds }),
+          ServiceHost.windowRequest("window.place", { sessionID: input.sessionID, bounds: input.bounds, identity: input.identity }),
         )
         return Schema.is(PlacementStatus)(result) ? result : "no-window"
       }),
@@ -69,7 +74,7 @@ export function registerWindowRpc(ctx: Pick<Plugin.Context, "location" | "sessio
           return yield* Effect.fail(
             call.error("invalid_session", "The conversation is unavailable in this location", {}),
           )
-        return yield* Effect.promise(() => showWindow(input.sessionID))
+        return yield* Effect.promise(() => showWindow({ sessionID: input.sessionID, identity: input.identity }))
       }),
   })
 }
