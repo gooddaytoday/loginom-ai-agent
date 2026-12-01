@@ -1494,8 +1494,8 @@ test(action+' REST normalization observes '+redraw+' redraw'+(changed?' with a n
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const redraw of ['linked-port','guid-shape','session-change','ordinal-gap','duplicate-guid-shape',
- ...(action==='package.save_checkpoint'?['linked-port-stalled','linked-port-foreign','guid-shape-stalled','ordinal-wrong','duplicate-guid-shapes']:[])])
+for(const redraw of ['linked-port','linked-node','guid-shape','session-change','ordinal-gap','duplicate-guid-shape',
+ ...(action==='package.save_checkpoint'?['linked-port-stalled','linked-port-foreign','linked-node-stalled','guid-shape-stalled','ordinal-wrong','duplicate-guid-shapes']:[])])
 test(action+' REST Save redraw proof: '+redraw,async()=>{
  const page=await restSavePage([true,false]),diagram=page.model.FDiagram;
  const {receipts}=page.context.__loginomDockPreparationV1,original=receipts.get('prepared');
@@ -1505,15 +1505,16 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
  const {tab,packageNode,nodeTargetWorkflowNode}=original;
  const duplicate=redraw.startsWith('duplicate-guid');
  const ordinal=redraw.startsWith('ordinal');
+ const linkedNode=redraw.startsWith('linked-node');
  if(duplicate){
   page.nodes[0].label='Data@0-0';
   page.nodes[1].label='Data@0-1';
  }
  if(ordinal)page.nodes[1].ports.push('Input_Data-1');
  const link=page.nodes[0].label+'|Output_Data-0|'+page.nodes[1].label+'|Input_Data-'+(ordinal?1:0);
- if(redraw.startsWith('linked-port')||ordinal||duplicate)page.edges=[link];
+ if(redraw.startsWith('linked-port')||linkedNode||ordinal||duplicate)page.edges=[link];
  let missingShape=false;
- if(redraw.includes('guid-shape')){
+ if(linkedNode||redraw.includes('guid-shape')){
   diagram.FNodes.FCollection.slice(0,2).forEach((node,index)=>{
    node.FCell={index};
    node.FLabel={FRawValue:duplicate?'Data':page.nodes[index].label,parent:node,FCell:{parent:node.FCell}};
@@ -1530,6 +1531,7 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
    const graph=diagram.FmxGraph.container,children=graph.children;
    const source=page.prefix+';Graph;Источник';
    if(redraw.startsWith('linked-port'))graph.children=children.filter(e=>e.tid!==source+';Output_Data-0');
+   if(linkedNode)graph.children=children.filter(e=>e.tid!==source&&!e.tid.startsWith(source+';'));
    if(redraw==='ordinal-gap')graph.children=children.filter(e=>e.tid!==page.prefix+';Graph;Приёмник;Input_Data-0');
    if(redraw==='ordinal-wrong')graph.children=children.map(e=>e.tid===page.prefix+';Graph;'+link
     ?{...e,tid:e.tid.replace(/-1$/,'-0')}:e);
@@ -1568,6 +1570,10 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
    if(redraw.startsWith('linked-port')){
     assert.equal(mismatch.incomplete_link_endpoints,true);
     assert.equal(mismatch.actual_graph.links[0],`Источник|Output_${foreign?'Var':'Data'}-0|Приёмник|Input_Data[0]`);
+   }
+   else if(linkedNode){
+    assert.equal(mismatch.incomplete_link_endpoints,true);
+    assert.deepEqual(mismatch.actual_graph.links,['[redacted]|Output_Data-0|@rest:'+encodeURIComponent('Приёмник')+'|Input_Data[0]']);
    }
    else if(redraw==='ordinal-wrong'){
     assert.ok(mismatch.actual_graph.links[0].endsWith('Input_Data[0]'));
@@ -2137,12 +2143,19 @@ test('keep-open Save records both graphs on navigation return with changed '+cha
 });
 
 const privateGraphCaption='https://example.invalid/data?token=fixture-caption-token-4821';
+const fixtureBearer='fixture-bearer-8135';
+const bearerCaption='Bearer '+fixtureBearer;
 for(const [kind,caption] of [
  ['token',privateGraphCaption],['plain','Клиенты'],['missing port',privateGraphCaption],['recovered receipt',privateGraphCaption],
+ ['visible bearer',bearerCaption],['missing source',bearerCaption],['missing target',bearerCaption],
 ])
 test('keep-open Save journals a navigation return mismatch with a masked native caption: '+kind,async t=>{
  const {page}=await continuationPage();
  const missingPort=kind==='missing port',recoverReceipt=kind==='recovered receipt';
+ const missingSource=kind==='missing source',missingNode=missingSource||kind==='missing target';
+ const incomplete=missingPort||missingNode;
+ // Loginom converts spaces in the caption to underscores in graph TIDs.
+ const captionTid=caption.replaceAll(' ','_');
  const receipt=page.context.__loginomDockPreparationV1.receipts.get('prepared');
  const originalCrumbs=page.elements().filter(e=>['save_crumb','save_nav_parent'].includes(e.kind))
   .map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent}));
@@ -2164,9 +2177,14 @@ test('keep-open Save journals a navigation return mismatch with a masked native 
  const returnToWorkflow=page.afterDoubleClick;
  page.afterDoubleClick=async()=>{
   await returnToWorkflow();
+  if(missingNode){
+   page.edges.push(missingSource?captionTid+'|Output_Data-0|Приёмник|Input_Data-0'
+    :'Источник|Output_Data-0|'+captionTid+'|Input_Data-0');
+   return;
+  }
   // The GUID-bound node appears only after Save, so no earlier evidence names it.
-  page.addNode(caption,256,256,missingPort?[]:['Output_Data-0']);
-  page.edges.push(caption+'|Output_Data-0|Приёмник|Input_Data-0');
+  page.addNode(captionTid,256,256,missingPort?[]:['Output_Data-0']);
+  page.edges.push(captionTid+'|Output_Data-0|Приёмник|Input_Data-0');
   const diagram=page.model.FDiagram,graph=diagram.FmxGraph.container;
   graph.children=page.elements().find(element=>element.symbol==='workflow.graph').children;
   for(const child of graph.children)child.parentElement=graph;
@@ -2175,7 +2193,7 @@ test('keep-open Save journals a navigation return mismatch with a masked native 
   diagram.FNodes={FCollection:[node]};
   // Each graph read renders a fresh container; resolve the shape in the current one.
   diagram.FmxGraph.view.getState=()=>({shape:{node:diagram.FmxGraph.container.children
-   .find(element=>element.tid===page.prefix+';Graph;'+caption)}});
+   .find(element=>element.tid===page.prefix+';Graph;'+captionTid)}});
  };
  const saved=await engine.run('package.save_checkpoint',{path:'/user/data/packages/caption-trace.lgp',conflict_policy:'fail'},{operationId:'caption-save'});
  assert.equal(saved.status,'AMBIGUOUS',JSON.stringify(saved));
@@ -2185,10 +2203,13 @@ test('keep-open Save journals a navigation return mismatch with a masked native 
   assert.equal(saved.error.code,'BROWSER_CALL_UNCERTAIN');
   await engine.inspect({operationId:'caption-save'});
  }else{
-  assert.equal(saved.error.message,missingPort?'Graph link endpoint is absent from its node port snapshot'
+  assert.equal(saved.error.message,incomplete?'Graph link endpoint is absent from its node port snapshot'
    :'Saved graph changed while refreshing navigation');
  }
  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ const secret=caption===bearerCaption?fixtureBearer:'fixture-caption-token-4821';
+ assert.deepEqual({trace:JSON.stringify(saved.trace).includes(secret),journal:journal.includes(secret)},
+  {trace:false,journal:false},'Save must not disclose the caption credential');
  const journaled=journal.trim().split('\n').map(line=>JSON.parse(line))
   .find(entry=>entry.phase===(recoverReceipt?'receipt_recovered':'completed'));
  assert.equal(journaled?.outcome.status,'AMBIGUOUS');
@@ -2202,16 +2223,21 @@ test('keep-open Save journals a navigation return mismatch with a masked native 
     {node_label:'Приёмник',tids:['Приёмник;Input_Add','Приёмник;Input_Data[0]']}],
    links:[],
   });
-  assert.equal(mismatch.incomplete_link_endpoints??false,missingPort);
+  assert.equal(mismatch.incomplete_link_endpoints??false,incomplete);
+  if(missingNode){
+   assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,links:[missingSource
+    ?'[redacted]|Output_Data-0|Приёмник|Input_Data[0]'
+    :'Источник|Output_Data[0]|[redacted]|Input_Data-0']});
+   continue;
+  }
   const key=mismatch.actual_graph.nodes.find(node=>node.startsWith('@caption-guid:'));
   assert.ok(key,JSON.stringify(mismatch.actual_graph));
   assert.deepEqual(mismatch.actual_graph.ports.find(port=>port.node_label===key).tids,missingPort?[]:[key+';Output_Data[0]']);
   assert.deepEqual(mismatch.actual_graph.links,[key+(missingPort?'|Output_Data-0':'|Output_Data[0]')+'|Приёмник|Input_Data[0]']);
   if(kind==='plain')assert.equal(key,'@caption-guid:'+encodeURIComponent(caption));
+  else if(kind==='visible bearer')assert.equal(decodeURIComponent(key.slice('@caption-guid:'.length)),'[redacted]');
   else assert.equal(new URL(decodeURIComponent(key.slice('@caption-guid:'.length))).searchParams.get('token'),'[redacted]');
  }
- assert.equal(journal.includes('fixture-caption-token-4821'),false);
- assert.equal(JSON.stringify(saved.trace).includes('fixture-caption-token-4821'),false);
 });
 
 test('keep-open Save does not publish breadcrumbs if the graph changes at publication',async()=>{

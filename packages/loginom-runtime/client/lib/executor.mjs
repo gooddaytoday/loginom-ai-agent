@@ -1047,12 +1047,17 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // through the same bijection. A different ordinal still changes the graph.
       const canonicalLinks = captured.links.map(value => {
         const [source, output, target, input] = value.split(';Graph;')[1].split('|');
-        const sourcePort = mappings.get(source)?.get(output), targetPort = mappings.get(target)?.get(input);
+        const sourcePorts=mappings.get(source),targetPorts=mappings.get(target);
+        const sourcePort=sourcePorts?.get(output),targetPort=targetPorts?.get(input);
         if (!sourcePort || !targetPort) {
           if(!endpointDiagnostics)throw Error('Graph link endpoint is absent from its node port snapshot');
           endpointDiagnostics.missingEndpoints=true;
         }
-        return `${key(source)}|${sourcePort??output}|${key(target)}|${targetPort??input}`;
+        const from=key(source),to=key(target);
+        const outputKey=sourcePort??output,inputKey=targetPort??input;
+        // Only redraw detection may use a link's names for nodes absent from the snapshot.
+        endpointDiagnostics?.comparisonLinks?.push(`${from}|${outputKey}|${to}|${inputKey}`);
+        return `${sourcePorts?from:'[redacted]'}|${outputKey}|${targetPorts?to:'[redacted]'}|${inputKey}`;
       });
       const ordered=sorted(nodes.map(key));
       return { nodes:ordered, ports:ordered.map(node=>canonicalPorts.get(node)), links:sorted(canonicalLinks) };
@@ -1065,7 +1070,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return {...data,snapshot:graph,incomplete_link_endpoints:endpoints?.missingEndpoints===true};
     }
     const snapshotMismatch=(element,ownerPrefix,expectedGraph,nativePrefix,allowPartialRedraw)=>{
-      const redraw=allowPartialRedraw?{nodeKeys:[],missingEndpoints:false}:null;
+      const redraw=allowPartialRedraw?{nodeKeys:[],comparisonLinks:[],missingEndpoints:false}:null;
       const current=scan(element,{ownerPrefix,saveSnapshot:true,redraw});
       const actualGraph=snapshot(current,redraw);
       if(!redraw?.missingEndpoints&&(nativePrefix===null||current.native_prefix===nativePrefix)
@@ -1732,7 +1737,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       pairs.push([output,input]);
       expectedLinks.set(pair,pairs);
     }
-    return actual.links.every(link=>{
+    return redraw.comparisonLinks.every(link=>{
       const [source,output,target,input]=link.split('|');
       return nodeCandidates(source).some(from=>nodeCandidates(target).some(to=>
         expectedLinks.get(from+'|'+to)?.some(([fromPort,toPort])=>
