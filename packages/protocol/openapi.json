@@ -886,6 +886,20 @@
             "required": false
           },
           {
+            "name": "experimental.sortBy",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["created"]
+                }
+              ],
+              "description": "Sort by creation time instead of last update. Experimental: may change without compatibility guarantees."
+            },
+            "required": false
+          },
+          {
             "name": "search",
             "in": "query",
             "schema": {
@@ -1053,11 +1067,18 @@
             }
           },
           "404": {
-            "description": "SessionNotFoundError",
+            "description": "SessionNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -1297,11 +1318,18 @@
             }
           },
           "404": {
-            "description": "SessionNotFoundError",
+            "description": "SessionNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -9288,6 +9316,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Respond to a pending permission request owned by a session.",
@@ -9305,6 +9343,17 @@
                     "anyOf": [
                       {
                         "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "notice": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 2000
                       },
                       {
                         "type": "null"
@@ -10248,6 +10297,7 @@
                     "session.renamed",
                     "session.metadata.updated",
                     "session.permissions",
+                    "session.permission.replied",
                     "session.viewed",
                     "session.archived",
                     "session.unarchived",
@@ -10360,6 +10410,7 @@
                           "session.renamed",
                           "session.metadata.updated",
                           "session.permissions",
+                          "session.permission.replied",
                           "session.viewed",
                           "session.archived",
                           "session.unarchived",
@@ -13627,6 +13678,175 @@
         },
         "description": "List active and unconsumed background jobs, optionally filtered by owning session, descendants, or kind. Experimental: may change without compatibility guarantees.",
         "summary": "List background jobs"
+      }
+    },
+    "/api/experimental/project": {
+      "get": {
+        "tags": ["persistentPty"],
+        "operationId": "experimental.project.list",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Project"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "List known projects including hidden projects. Experimental: may change without compatibility guarantees.",
+        "summary": "List projects including hidden projects"
+      },
+      "post": {
+        "tags": ["persistentPty"],
+        "operationId": "experimental.project.register",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Register a directory with display metadata. Experimental: may change without compatibility guarantees.",
+        "summary": "Register project",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Project.RegisterInput"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/project/{projectID}": {
+      "delete": {
+        "tags": ["persistentPty"],
+        "operationId": "experimental.project.forget",
+        "parameters": [
+          {
+            "name": "projectID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Project.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "includeVisible",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false
+          },
+          {
+            "name": "emptyDirectory",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AbsolutePath"
+            },
+            "required": false
+          },
+          {
+            "name": "expectedCreatedAt",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "The project's time.created in milliseconds. Required with emptyDirectory."
+            },
+            "required": false
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Forget a hidden project with no directory or sessions. An exact emptyDirectory and matching expectedCreatedAt also permit removing an empty directory and its non-VCS project record together. A stale generation changes nothing. Set includeVisible=true to include non-VCS visible projects. Experimental: may change without compatibility guarantees.",
+        "summary": "Forget a project without sessions"
       }
     },
     "/api/shell": {
@@ -21745,6 +21965,15 @@
           "name": {
             "type": "string"
           },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "hidden": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
           "icon": {
             "$ref": "#/components/schemas/Project.Icon"
           },
@@ -21790,6 +22019,28 @@
             "type": "string"
           }
         },
+        "additionalProperties": false
+      },
+      "Project.RegisterInput": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "name": {
+            "type": "string"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "hidden": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": ["directory"],
         "additionalProperties": false
       },
       "Project.Time": {
@@ -23074,6 +23325,9 @@
           },
           {
             "$ref": "#/components/schemas/session.permissions"
+          },
+          {
+            "$ref": "#/components/schemas/session.permission.replied"
           },
           {
             "$ref": "#/components/schemas/session.viewed"
@@ -25626,6 +25880,9 @@
             "$ref": "#/components/schemas/session.permissions"
           },
           {
+            "$ref": "#/components/schemas/session.permission.replied"
+          },
+          {
             "$ref": "#/components/schemas/session.viewed"
           },
           {
@@ -27313,6 +27570,15 @@
               "name": {
                 "type": "string"
               },
+              "experimental": {
+                "type": "object",
+                "properties": {
+                  "hidden": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
               "icon": {
                 "$ref": "#/components/schemas/Project.Icon"
               },
@@ -28862,6 +29128,61 @@
               }
             },
             "required": ["sessionID", "location", "projectID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.permission.replied": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.permission.replied"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "requestID": {
+                "$ref": "#/components/schemas/Permission.ID"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": ["sessionID", "requestID", "description"],
             "additionalProperties": false
           }
         },

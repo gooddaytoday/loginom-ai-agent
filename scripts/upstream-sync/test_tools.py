@@ -728,6 +728,14 @@ class CatalogCheckPending(CatalogCase):
             {"against": self.upstream, "entries": [{"id": "CAT-01", "paths": ["a.txt"]}, *extra]}))
         self.fx.write("docs/upstream-sync/catalog.md", "".join(f"## {e} x\n" for e in ["CAT-01", *(x["id"] for x in extra)]))
 
+    def test_duplicate_ids_in_catalog_and_document_are_rejected(self):
+        self.seed()
+        self.entries({"id": "CAT-01", "paths": ["b.txt"]})
+        code, out = self.check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("duplicate ids in catalog.json: CAT-01", out)
+        self.assertIn("duplicate ids in catalog.md: CAT-01", out)
+
     def test_an_entry_without_files_is_stale_unless_it_is_pending(self):
         self.seed()
         self.entries({"id": "CAT-02", "paths": ["b.txt"]})

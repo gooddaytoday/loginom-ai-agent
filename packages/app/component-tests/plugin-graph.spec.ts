@@ -26,7 +26,7 @@ story("built-ins: each activates without each other built-in", async ({ page }) 
     const composition: readonly Entry[] = builtins
     const definitions = composition.filter((definition) => !definition.os)
     const builtinIDs = new Set(definitions.map((definition) => definition.id))
-    const rows = ["", ...definitions.map((definition) => definition.id)]
+    const rows = ["", ...builtinIDs]
     const results = []
 
     for (const disabled of rows) {

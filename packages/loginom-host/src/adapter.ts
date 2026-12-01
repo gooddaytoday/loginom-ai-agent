@@ -1,4 +1,4 @@
-import type { InputFile } from "./inputs"
+import { PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference, ReferenceSnapshot } from "./file-reference"
 export * as LoginomHost from "./adapter"
 
@@ -107,6 +107,13 @@ export async function acquire(session: string) {
     async admit(userMessage: string, files: InputFile[]) {
       return queued(() => connection.request("admit", { run, userMessage, files }, undefined, observe))
     },
+    async packageUploadTarget() {
+      return queued(async () =>
+        Schema.decodeUnknownSync(PackageUploadTarget)(
+          await connection.request("packageUploadTarget", { run }, undefined, observe),
+        ),
+      )
+    },
     // Private backend API: never advertise grants or OS paths as MCP arguments.
     async reserveReference(userMessage: string, name: string, snapshot: ReferenceSnapshot): Promise<FileReference> {
       return queued(async () => {
@@ -142,7 +149,7 @@ export async function acquire(session: string) {
       userMessage: string,
       signal?: AbortSignal,
       admissions?: { userMessage: string; files: InputFile[] }[],
-      packageInput?: { admissionID: string; file: InputFile },
+      packageInput?: { admissionID: string; file: InputFile; target: PackageUploadTarget },
       scanReceipt?: { profile_id: string; records: number; sha256: string; bytes: number; identity: unknown; basis: "backend_exact_scan" },
       progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },

@@ -438,19 +438,20 @@ const layer = Layer.effect(
         const data = yield* store.list({ ...filter, limit: input.limit ?? DefaultListLimit })
         const first = data[0]
         const last = data.at(-1)
+        const sortBy = filter["experimental.sortBy"] === "created" ? "created" : "updated"
         return {
           data,
           cursor: {
             previous: first
               ? ListCursor.make({
                   ...filter,
-                  anchor: { id: first.id, time: DateTime.toEpochMillis(first.time.updated), direction: "previous" },
+                  anchor: { id: first.id, time: DateTime.toEpochMillis(first.time[sortBy]), direction: "previous" },
                 })
               : undefined,
             next: last
               ? ListCursor.make({
                   ...filter,
-                  anchor: { id: last.id, time: DateTime.toEpochMillis(last.time.updated), direction: "next" },
+                  anchor: { id: last.id, time: DateTime.toEpochMillis(last.time[sortBy]), direction: "next" },
                 })
               : undefined,
           },
