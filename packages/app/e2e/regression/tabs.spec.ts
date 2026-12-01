@@ -1,3 +1,4 @@
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { expect, test, type Page } from "@playwright/test"
 import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
@@ -2988,6 +2989,7 @@ test("the inbox waits for initial requests and orders attention by waiting age r
 })
 
 test("an inactive tab shows attention once auto-accept gives up on its permission", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const reply = await mockGaveUpPermission(page, "horizontal")
   await page.goto(sessionHref(a.id))
   const tab = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
@@ -3005,6 +3007,7 @@ test("an inactive tab shows attention once auto-accept gives up on its permissio
 })
 
 test("the inbox moves a session to Needs attention once auto-accept gives up on its permission", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const reply = await mockGaveUpPermission(page, "inbox")
   await page.goto(sessionHref(a.id))
 
