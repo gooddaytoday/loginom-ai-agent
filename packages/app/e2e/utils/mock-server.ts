@@ -243,7 +243,7 @@ export interface MockServerConfig {
   sessionStatus?: Resolvable<Record<string, { type: string }>>
   inbox?: Resolvable<MockResponse<"sessionInbox">["data"]>
   onPrompt?: (input: { sessionID: string; body: Schema.JsonObject }) => void
-  onSynthetic?: (input: { sessionID: string; body: Schema.Json }) => Schema.Json
+  onSynthetic?: (input: { sessionID: string; body: Schema.Json }) => MockResponse<"sessionSynthetic">["data"]
   onCompact?: (input: { sessionID: string; body: Schema.JsonObject }) => void
   // POST /api/session/:id/fork creates `<id>_fork` in the same directory. The hook may hold the request, or return an
   // answer to replace the response.
