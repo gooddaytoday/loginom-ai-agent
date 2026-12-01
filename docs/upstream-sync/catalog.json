@@ -399,14 +399,15 @@
       "paths": [
         "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/screen.tsx",
         "packages/app/src/new-session/view.tsx", "packages/app/src/composer/composer.tsx",
-        "packages/app/src/composer/editor/editor.tsx",
+        "packages/app/src/composer/editor/editor.tsx", "packages/app/src/session/preparing-composer.tsx",
         "packages/app/src/shell/tabs/schema.ts", "packages/app/src/shell/tabs/tabs.test.ts",
         "packages/app/e2e/regression/new-session.spec.ts",
         "packages/app/e2e/utils/app-direction.html", "packages/app/e2e/utils/app-direction.fixture.tsx",
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff."
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation.",
+        "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation."
       }
     },
     {
@@ -424,7 +425,8 @@
       "paths": [
         "packages/ui/src/icons/catalog.ts", "packages/plugin/src/gui/icon-name.ts", "packages/app/e2e/regression/tabs.spec.ts",
         "packages/app/e2e/regression/settings.spec.ts", "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
-        "packages/app/e2e/utils/loginom-settings.ts",
+        "packages/app/e2e/utils/loginom-settings.ts", "packages/app/e2e/utils/page-plugin-builtins.ts",
+        "packages/app/e2e/regression/composer.spec.ts",
         "packages/app/src/composer/composer.tsx", "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
         "packages/app/src/shell/shell.tsx",
         "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
@@ -437,7 +439,10 @@
       ],
       "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2595: the package picker waits for RPC registration and cold Host startup at desktop and narrow widths.",
+        "packages/app/e2e/utils/page-plugin-builtins.ts": "LAB-2763: Loginom composer slots and the connection chip's header fallback are opt-in only in app e2e; production is unchanged.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2595: the package picker waits for RPC registration and cold Host startup at desktop and narrow widths. LAB-2763: opt into the connection chip and composer package card; verify keyboard focus on the chip.",
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2763: opt Loginom package actions into composer slots.",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2763: opt the Loginom package picker scenario into composer slots.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2595: the first package request can check connection readiness during the Host handshake; ordinary requests keep answering."
       }
     },
