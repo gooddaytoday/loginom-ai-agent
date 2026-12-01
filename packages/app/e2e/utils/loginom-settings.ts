@@ -90,13 +90,15 @@ export async function openNetworkSettings(
   },
 ) {
   const directory = "/repo"
+
   let port: NonNullable<Status["port"]> = {
     current: 28288,
     saved: input.fallback ? 28289 : 28288,
     maximum: 32767,
     editable: true,
-    ...(input.fallback ? { fallback: 28289 } : {}),
   }
+
+  if (input.fallback) port = { ...port, fallback: port.saved }
 
   const workspace = await mockWorkspace(page, {
     name: "Локальный проект",
@@ -108,9 +110,11 @@ export async function openNetworkSettings(
     async onRpc(request) {
       if (request.rpcID !== "loginom.network") return
       expect(request.directory).toBe(directory)
+
       if (request.method === "status") {
         return { output: { proxy: serviceProxyStatus(proxyEnvironments[input.proxy]), port } satisfies Status }
       }
+
       if (request.method !== "savePort" || !Schema.is(PortRequest)(request.body)) return
 
       const saved = request.body.input.port
