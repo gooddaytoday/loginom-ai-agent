@@ -4015,9 +4015,11 @@ for (const width of [1280, 390]) {
     const unrelated = "prt_queued_loginom_step"
     const savedWithoutOperationId = width === 390
     const tool = savedWithoutOperationId ? "loginom_dock_action_run" : "loginom_dock_node_apply"
+
     const args = savedWithoutOperationId
       ? { action_key: "package.save_checkpoint", parameters: {} }
       : { operation_id: receipts.busyStart.operationId }
+
     const busy = savedWithoutOperationId
       ? { ...receipts.busyStart, invocation: { turn: assistantID, call: active } }
       : receipts.busyStart
@@ -4057,6 +4059,53 @@ for (const width of [1280, 390]) {
     await page.screenshot({ path: testInfo.outputPath(`loginom-protected-entry-${width}.png`), animations: "disabled" })
   })
 
+  test(`Loginom restores the warning after an ambiguous Save at ${width}px`, async ({ page }, testInfo) => {
+    const callID = "prt_ambiguous_save"
+    const otherCallID = "prt_ambiguous_save_other_window"
+    const tool = "loginom_dock_action_run"
+    const args = { action_key: "package.save_checkpoint", parameters: {} }
+    const metadata = receipts.ambiguousSave
+    const receipt = metadata.loginom
+    let busy = { ...receipt.busy, invocation: { turn: assistantID, call: callID } }
+    const otherWindow = { ...receipt.busy, windowId: receipts.busyStart.windowId }
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.work" && method === "busy") return { output: { busy } }
+      },
+      messages: [
+        userMessage([userText("Сохрани пакет.")]),
+        assistantMessage([
+          toolPart(callID, tool, "error", args, { metadata }),
+          toolPart(otherCallID, tool, "error", args, {
+            metadata: { ...metadata, loginom: { ...receipt, busy: otherWindow } },
+          }),
+        ]),
+      ],
+    })
+
+    const standardError = { name: /^Шаг Loginom/ }
+    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const step = page.locator(`[data-timeline-part-id="${callID}"]`)
+    const otherStep = page.locator(`[data-timeline-part-id="${otherCallID}"]`)
+
+    await expect(step).toBeVisible()
+    await expect(otherStep.getByRole("button", standardError)).toBeVisible()
+    await expect(page.getByText("Агент работает в окне", { exact: true }).first()).toBeVisible()
+    await expect(step.locator(warning)).toBeVisible()
+    await expect(step.getByText("Не удалось сохранить пакет в Loginom", { exact: true })).toBeVisible()
+    await expect(otherStep.locator(warning)).toHaveCount(0)
+    await expect(warning).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-ambiguous-save-entry-${width}.png`), animations: "disabled" })
+
+    busy = { ...busy, active: false }
+    await expect(warning).toHaveCount(0)
+    await expect(step.getByRole("button", standardError)).toBeVisible()
+  })
+
   test(`Loginom keeps a protected operation visible after pending at ${width}px`, async ({ page }, testInfo) => {
     const now = receipts.waitingRecently.lastReplyAt + 10_000
     const tool = "loginom_dock_node_apply"
@@ -4076,6 +4125,7 @@ for (const width of [1280, 390]) {
         if (request.rpcID !== "loginom.work" || request.method !== "busy") return
 
         reads.push({ body: request.body, directory: request.directory, unavailable })
+
         return unavailable ? { unavailable: true } : { output: { busy } }
       },
       messages,
@@ -4198,9 +4248,11 @@ for (const width of [1280, 390]) {
       settings: { newTimeline: width === 1280 },
       onRpc(request) {
         if (request.rpcID !== "loginom.work" || request.method !== "busy") return
+
         if (!unavailable) return { output: { busy: receipts.busyStart } }
 
         failedReads++
+
         return { unavailable: true }
       },
       messages: [

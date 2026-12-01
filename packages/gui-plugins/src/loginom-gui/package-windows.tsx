@@ -119,7 +119,9 @@ function observe(session: MountedSession, busy: () => boolean) {
       setState((previous) => (previous.type === "loading" ? previous : updatePackage(previous, undefined, Date.now())))
       return
     }
+
     const snapshot = await readSnapshot(session.id, request(lifetime.signal))
+
     if (lifetime.signal.aborted) return
 
     setState((previous) => updatePackage(previous, snapshot, Date.now()))

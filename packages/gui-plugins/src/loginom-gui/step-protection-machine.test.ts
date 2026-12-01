@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { transition } from "./step-protection-machine"
 
 const session = "sales"
+
 const busy = {
   version: 1,
   windowId: "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",

@@ -96,12 +96,14 @@ test("uses the confirmed error code and short reason without inferring a retry l
 
 test("only a verified native failure supplies a workflow node reference", () => {
   const node = { document_id: "sales", workflow_id: "main", node_id: "{fc94c88b-6b37-451b-9d57-a9378122d8a3}" }
+
   const error = {
     code: "NODE_EXECUTION_FAILED",
     message: "Ошибка чтения",
     source: "loginom",
     node,
   }
+
   const failure = (attribution: "verified_node" | "after_launch") =>
     nativeFailure(
       Option.getOrUndefined(decodeFacts({ ...settled, status: "FAILED", error: { ...error, attribution } })),

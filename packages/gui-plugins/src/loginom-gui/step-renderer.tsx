@@ -32,6 +32,7 @@ export function registerSteps(
   protection: ReturnType<typeof createStepProtection>,
 ) {
   const timeline = builtinContext(ctx).timeline
+  const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
 
   function isProtected(call: ToolRendererProps["call"]) {
     const row = protection.row()
@@ -88,11 +89,12 @@ export function registerSteps(
     },
     separate: true,
     matches: (status, metadata, stopped) =>
-      (status === "running" && protection.row()?.metadata === metadata) ||
+      isProtectedMetadata(metadata) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((stopped || status === "running" || status === "streaming") &&
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
-    handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
+    handlesFailure: (metadata) =>
+      isProtectedMetadata(metadata) || Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
     render: (props) => <Step {...props} selection={selection} showProtection={isProtected(props.call)} />,
   })
 }

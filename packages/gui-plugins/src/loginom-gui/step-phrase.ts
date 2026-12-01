@@ -1,5 +1,5 @@
 import { LoginomEvidence, LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Function, Option, Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "./index"
 
@@ -17,12 +17,15 @@ const { v, operationId, state, status, kind, node, attempt, error, ports, files,
 
 // C3.12 adds a reference within a verified native error, separately from the receipt's display node.
 const nodeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
+
 const guid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+
 const NativeNode = Schema.Struct({
   document_id: nodeIdentity,
   workflow_id: nodeIdentity,
   node_id: Schema.String.check(Schema.isPattern(new RegExp(`^(?:\\{${guid}\\}|${guid})$`, "i"))),
 })
+
 const displayError = Schema.Struct({
   ...error.schema.members[0].fields,
   node: displayField(Schema.optional(NativeNode)),
@@ -59,11 +62,11 @@ const Progress = Schema.Struct({
 })
 
 // The live progress producer also sends the busy field before a terminal receipt exists.
-const decodeBusySnapshot = Schema.decodeUnknownOption(Schema.Struct({ busy }))
-
-export function busySnapshot(metadata: unknown) {
-  return Option.getOrUndefined(decodeBusySnapshot(metadata))?.busy
-}
+export const busySnapshot = Function.flow(
+  Schema.decodeUnknownOption(Schema.Struct({ busy })),
+  Option.getOrUndefined,
+  (metadata) => metadata?.busy,
+)
 
 export const decodeFacts = Schema.decodeUnknownOption(Receipt)
 
@@ -73,9 +76,9 @@ type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
 
 const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
 
-export function decodeTableRead(value: unknown) {
-  return Option.filter(decodeEvidence(value), (fact) => fact.kind === "tableRead")
-}
+export const decodeTableRead = Function.flow(decodeEvidence, (evidence) =>
+  Option.filter(evidence, (fact) => fact.kind === "tableRead"),
+)
 
 function savedPath(facts?: Facts) {
   for (const item of facts?.evidence ?? []) {
@@ -185,6 +188,7 @@ export function failureReason(copy: Copy, facts?: Facts) {
   const error = facts?.error
 
   if (error?.code === "NODE_GRAPH_CONFLICT") return copy.t("failure.graphConflict")
+
   if (error?.source === "host") return hostFailureTitle(copy, error.code)
 
   const message = error?.message.trim().split(/\r?\n/, 1)[0]?.trim()

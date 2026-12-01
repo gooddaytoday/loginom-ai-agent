@@ -73,9 +73,10 @@ export function createStepProtection(session: () => MountedSession | undefined) 
         if (data.sessionID !== id) return
 
         const busy = busySnapshot(data.metadata?.loginom)
-        const ended = busy?.active === false && observeBusy(busy)
 
-        if (ended || data.metadata?.loginomPending === true) void refresh()
+        if (busy?.active === false) observeBusy(busy)
+
+        if (busy || data.metadata?.loginomPending === true) void refresh()
       }
 
       // Each event arrives here even when a batch leaves the transcript with only the final tool state.
@@ -129,15 +130,15 @@ export function createStepProtection(session: () => MountedSession | undefined) 
 
         const state = part.state
 
-        if (state.status !== "running" && state.status !== "completed") continue
+        if (state.status === "streaming") continue
 
         const metadata = state.metadata
 
-        if (!metadata || (state.status === "completed" && metadata.loginomPending !== true)) continue
+        if (!metadata) continue
 
         const busy = busySnapshot(metadata.loginom)
 
-        // Running history keeps the submitted operation ID when the ephemeral progress metadata is absent.
+        // A terminal receipt can still describe active protection. Only running calls can omit the receipt.
         const matches = busy
           ? busy.active && busy.windowId === protectedOperation.windowId && busy.operationId === protectedOperation.operationId
           : state.status === "running" &&
