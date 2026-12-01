@@ -5181,7 +5181,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(receipt&&await nodePortOutputCleanupConfirmed(nodeOutputPages(),receipt))nodeOutputCleanupUnconfirmed=undefined;
       return nodeOutputCleanupUnconfirmed===undefined;
     },
-    hasUnsettledWork:()=>!!(nodeOutputCleanupUnconfirmed||storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
+    hasUnsettledWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     deliverArtifact:(request,options)=>delivery.deliver(request,options),
     deliverPackageArtifact:(request,options)=>delivery.deliver(request,{...options,packageUpload:true}),
     resumeArtifactDelivery:(request,options)=>delivery.resume(request,options),

@@ -521,8 +521,7 @@ async function handle(message) {
         if (message.input?.generation !== state.owner.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
         if (message.input.origin !== state.owner.origin) throw Error("DASHBOARD_ORIGIN_MISMATCH")
       }
-      if (state.bridge.hasUnconfirmedNodeOutputCleanup()) throw sampleCleanupUnconfirmed
-      if (state.controller || state.nodeOutput) throw Error("LOGINOM_REQUEST_INVALID")
+      if (state.controller) throw Error("LOGINOM_REQUEST_INVALID")
       const controller = new AbortController()
       state.controller = controller
       const cancellation = { close: undefined }
@@ -532,6 +531,7 @@ async function handle(message) {
       }
       controller.signal.addEventListener("abort", cancel, { once: true })
       try {
+        await yieldNodeOutput()
         const result = await dashboardStorage(state.browser, message.input, message.operation, controller.signal)
         send({ id: message.id, result })
       } catch (error) {
@@ -645,13 +645,17 @@ async function handle(message) {
         send({ id: message.id, result: "owner_lost" })
         return
       }
-      if (state.controller || state.nodeOutput || state.bridge.hasUnconfirmedNodeOutputCleanup()) {
+      if (state.controller || state.nodeOutput) {
         send({ id: message.id, result: { state: "busy", retryAvailable: false } })
         return
       }
       const controller = new AbortController()
       state.controller = controller
       try {
+        if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup()) {
+          send({ id: message.id, result: { state: "busy", retryAvailable: false } })
+          return
+        }
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])
         send({ id: message.id, result: await state.bridge.checkStepState(message.input.operationId, signal) })
       } finally {

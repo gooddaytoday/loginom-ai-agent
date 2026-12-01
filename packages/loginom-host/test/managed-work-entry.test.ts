@@ -187,7 +187,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         server: { connect: async () => {} }, close: async () => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
-        hasActiveWork: () => work().activeWork, hasUnsettledWork: () => cleanupUnconfirmed || work().unsettledWork,
+        hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
         hasReadCleanupPending: () => work().readCleanupPending === true,
         graphSnapshot: async () => work().graph ?? null,
         hasUnconfirmedNodeOutputCleanup: () => cleanupUnconfirmed,
@@ -587,15 +587,34 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await uncertainSample).toBeNull()
     expect(await runtime.request("write-outcome.prepare", { name: "fixture", arguments: {} })
       .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
-    expect(await runtime.request("work")).toMatchObject({ unsettledWork: true, dispatching: false })
+    // An unfinished sample read is its own signal, not unsettled write recovery.
+    expect(await runtime.request("work")).toMatchObject({ unsettledWork: false, dispatching: false })
     expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
     expect(await runtime.request("packageSchema")).toBeNull()
+    expect(await runtime.request("dashboardPublish", {}).catch((error: unknown) => error))
+      .toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    expect(await runtime.request("checkStepState", { operationId: "sample-gate" }))
+      .toEqual({ state: "busy", retryAvailable: false })
     await Bun.write(lateSampleCleanup, "")
+    // A late release unblocks dashboard writes without a Dock call.
+    expect(await runtime.request("dashboardPublish", {}).catch((error: unknown) => error))
+      .toMatchObject({ message: "DASHBOARD_INPUT_INVALID" })
     expect(await runtime.request("write-outcome.prepare", { name: "dock_node_wait", arguments: {} }))
       .toEqual({ effect: "read" })
     expect(await runtime.request("call", { name: "fixture", arguments: { afterSample: true } }))
       .toMatchObject({ result: { content: [{ type: "text", text: "new turn ran" }] }, recoveryPending: false })
     expect(await runtime.request("work")).toMatchObject({ unsettledWork: false, dispatching: false })
+    await rm(lateSampleCleanup)
+    const secondSample = runtime.request("nodeOutput", { ...nodeOutputRequest, portGuid: "uncertain-port" })
+    expect(await runtime.request("call", { name: "fixture", arguments: { afterSample: true } })
+      .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    expect(await secondSample).toBeNull()
+    expect(await runtime.request("checkStepState", { operationId: "sample-gate" }))
+      .toEqual({ state: "busy", retryAvailable: false })
+    await Bun.write(lateSampleCleanup, "")
+    // The write-outcome check rechecks the release instead of a stale flag.
+    expect(await runtime.request("checkStepState", { operationId: "sample-gate" }))
+      .toEqual({ state: "unavailable", retryAvailable: false })
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })

@@ -115,6 +115,10 @@ test('sample refuses a changed document or disconnected session without restorin
  assert.equal(await runtime.readNodeOutput(receipt),null);
  assert.equal(opens,3);
  assert.equal(runtime.hasUnconfirmedNodeOutputCleanup(),true);
+ // A lost sample reply is its own signal: it never becomes unsettled write
+ // work, so replies do not report recoveryPending and Host settles writes.
+ assert.equal(runtime.hasUnsettledWork(),false);
+ assert.equal(runtime.hasActiveWork(),false);
  assert.equal(await runtime.recheckNodeOutputCleanup(),false);
 });
 
