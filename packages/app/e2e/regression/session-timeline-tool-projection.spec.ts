@@ -321,3 +321,47 @@ for (const mode of ["detailed", "compact"] as const) {
     else await expect(details).toBeVisible()
   })
 }
+
+test("shows the omitted manual edits count only once in the detailed timeline", async ({ page }) => {
+  const before = {
+    document: "sales-package",
+    workflow: "sales",
+    nodes: Array.from({ length: 23 }, (_, index) => ({
+      guid: `removed-${index}`,
+      label: `Фильтр ${index}`,
+      type: "filter",
+      position: { x: 0, y: index },
+    })),
+    links: [],
+  }
+
+  const next = graphSteps()
+  next("chat", "previous-turn", 1).settle(before)
+  const manualEdits = next("chat", "current-turn", 1).edits({ ...before, nodes: [] })
+
+  if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+  const loginom = wireJson(
+    decodeLoginomMetadata(undefined, {
+      toolCallId: "edit-step",
+      host: { manualEdits, verificationStale: true },
+      operation: { operationId: "edit-step", state: "settled" },
+    }),
+  )
+
+  const id = "prt_omitted_manual_edits"
+
+  const timeline = await setupTimeline(page, {
+    locale: "ru",
+    settings: { timelineDetail: timelinePresets[1].value },
+    messages: [
+      userMessage(),
+      assistantMessage([toolPart(id, "loginom_dock_action_execute", "completed", {}, { metadata: { loginom } })]),
+    ],
+  })
+
+  await timeline.waitForPart(id)
+  const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
+  await expect(row.getByText("ещё 3 правки", { exact: true })).toBeVisible()
+  await expect(row.getByText(/ещё 3 правки|Не показано ручных правок · 3/)).toHaveCount(1)
+})

@@ -63,15 +63,6 @@ test("falls back for an older receipt and distinguishes pending work", () => {
   )
 })
 
-test("step details display the omitted manual edits even when every edit was omitted", () => {
-  const details = (omitted: number) =>
-    stepDetails(russianCopy(), Option.getOrUndefined(decodeFacts({ ...settled, manualEdits: { edits: [], omitted } })))
-
-  expect(details(2)).toEqual(["Не показано ручных правок · 2"])
-  expect(details(0)).toEqual([])
-  expect(details(-1)).toEqual([])
-})
-
 test("uses the confirmed error code and short reason without inferring a retry limit", () => {
   const facts = Option.getOrUndefined(
     decodeFacts({
