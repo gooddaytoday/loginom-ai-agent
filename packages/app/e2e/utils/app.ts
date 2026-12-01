@@ -1,5 +1,6 @@
+import type { MockSession, ModelSeed } from "./mock-server"
 import { expect, type Page, type Request } from "@playwright/test"
-import type { SessionMessageInfo } from "@opencode/client/promise"
+import type { Project, SessionMessageInfo } from "@opencode/client/promise"
 import { base64Encode, checksum } from "@opencode/util/encode"
 import { Option, Schema } from "effect"
 
@@ -135,7 +136,7 @@ function tabEntry(tab: TabSeed) {
   return { type: "draft", draftID: tab.draft, server: tab.server ?? SERVER, directory: tab.directory }
 }
 
-export function project(input: { id: string; directory: string; name?: string } & Record<string, unknown>) {
+export function project(input: Pick<Project, "id"> & Partial<Project> & { directory: string; worktree?: string }) {
   const { directory, ...rest } = input
 
   return {
@@ -146,15 +147,10 @@ export function project(input: { id: string; directory: string; name?: string } 
     time: { created: T0, updated: T0, active: T0 },
     sandboxes: [] as string[],
     ...rest,
-  }
+  } satisfies Project & { worktree: string }
 }
 
-export function session(
-  input: { id: string; directory: string; title?: string; projectID?: string; created?: number } & Record<
-    string,
-    unknown
-  >,
-) {
+export function session(input: MockSession & { directory: string; created?: number }) {
   const { created = T0, ...rest } = input
 
   return {
@@ -165,8 +161,6 @@ export function session(
     ...rest,
   }
 }
-
-export type ModelSeed = { id: string; name: string } & Record<string, unknown>
 
 // A connected `opencode` provider whose first model is the default.
 export function provider(...models: ModelSeed[]) {
