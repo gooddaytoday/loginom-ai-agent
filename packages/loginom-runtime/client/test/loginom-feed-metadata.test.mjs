@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import {win32} from 'node:path';
 import test from 'node:test';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {nativeErrorKnownValue, nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses,
+  nativeErrorRedactionFailures} from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
@@ -261,14 +264,71 @@ test('exports use only verified runtime files, never local paths or server desti
 
 test('node errors retain native attribution and mask credentials without changing model text', () => {
   const tool = 'dock_node_wait';
-  const failure = {code:'NODE_EXECUTION_FAILED', message:'Ошибка: credential-example', native:{source:'loginom_error_toast'}};
+  const message = 'Ошибка: credential-example; Password=fixture several words;UID=reader';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
   const reply = nodeResultReply(receipt({status:'FAILED', failure, ports:[port([[cell('irrelevant')]])]}), {userProfile:true, tool});
   const before = reply.content[0].text;
   const metadata = loginomFeedMetadata(reply, {tool, facts, knownSecrets:['credential-example']});
-  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]', source:'loginom', attribution:'verified_node'});
+  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:'Ошибка: [redacted]; Password= [redacted];UID=reader',
+    source:'loginom', attribution:'verified_node',node:ref});
   assert.equal(metadata.ports, undefined);
   assert.ok(before.includes('credential-example'));
   assert.equal(reply.content[0].text, before);
+});
+
+for (const [message, expected] of [
+  ['ODBC: pWd={sample-first;sample-second,sample-third}}sample-last};UID=reader', 'ODBC: [redacted];UID=reader'],
+  ['ODBC: PWD={sample-first}};sample-last', 'ODBC: [redacted]'],
+  ['ODBC: pWd=sample phrase, second part;UID=reader\r\nPWD=sample tail with spaces\nNext line',
+    'ODBC: [redacted];UID=reader\r\n[redacted]\nNext line'],
+  ['Driver: Password=fixture several words;UID=reader\r\nPASSWORD=fixture last words\nNext line',
+    'Driver: Password= [redacted];UID=reader\r\nPASSWORD= [redacted]\nNext line'],
+  ['Driver: Password={fixture part;other part}}tail};UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture part;escaped \\" quote and tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail";UID=reader', 'Driver: Password= [redacted];UID=reader'],
+  ["Driver: PWD='fixture single'';masked tail';UID=reader", 'Driver: [redacted];UID=reader'],
+  ['Driver: Password="fixture double"";masked tail\\\nNext line', 'Driver: Password= [redacted]'],
+  [`Файлы «${win32.join('C:\\', 'Users', 'Example Name', 'input.csv')}» и “${win32.join('D:\\', 'Users', 'Second Name', 'output.csv')}” недоступны`,
+    'Файлы «[путь скрыт]» и “[путь скрыт]” недоступны'],
+]) test(`v1 metadata sanitizes native diagnostics: ${expected}`, () => {
+  const tool = 'dock_node_wait';
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'native_group_error_details', message}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  const metadata = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+  assert.equal(metadata.error.message, expected);
+  assert.equal(metadata.error.attribution, 'after_launch');
+  assert.equal(metadata.error.node, undefined);
+});
+
+for (const [label, message, expected] of nativeErrorRedactionCases) test('v1 redacts native diagnostic: '+label, () => {
+  const tool = 'dock_node_wait';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  const metadata = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+  assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:expected, source:'loginom', attribution:'verified_node', node:ref});
+});
+
+const verifiedNativeError = message => {
+  const tool = 'dock_node_wait';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  return withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool, knownSecrets:[nativeErrorKnownValue]})})._meta.loginom;
+};
+
+for (const [name, variants] of Object.entries(nativeErrorRedactionClasses))
+  test(`v1 hides every ${name} variant of a native diagnostic and keeps the text around it`, () => {
+    const failures = nativeErrorRedactionFailures(variants, variant => {
+      const metadata = verifiedNativeError(variant.message);
+      return metadata.error.message + '\n' + JSON.stringify(metadata);
+    });
+    assert.deepEqual(failures.slice(0, 5), [], `${failures.length} of ${variants.length} variants failed`);
+  });
+
+test('v1 keeps ordinary native diagnostics, captions and bare file names unchanged', () => {
+  assert.deepEqual(nativeErrorPlainTexts.map(message => verifiedNativeError(message).error.message), nativeErrorPlainTexts);
 });
 
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {

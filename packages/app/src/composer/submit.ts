@@ -4,10 +4,13 @@ import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "s
 import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
 import { isCommentItem, type ContextItem, type ImageAttachmentPart, type Prompt } from "./state"
+import { durableNote } from "./schema"
 import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt } from "./prompt-parts"
 import type {
   ComposerAdapter,
   ComposerDelivery,
+  ComposerQueue,
+  ComposerQueueEdit,
   ComposerSelection,
   ComposerSession,
   ComposerSubmissionHandle,
@@ -16,6 +19,7 @@ import { buildPromptRequest, commentMentions, noteComment, quoteComment } from "
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { setCursorPosition } from "./editor/dom"
 import { blobDataUrl, resolveBlobUrl } from "@/runtime/persistence/drafts"
+import { pinPromptMedia } from "./media"
 import type { ModelSelection } from "@/providers/models/selection"
 import {
   composerSubmitTarget,
@@ -30,6 +34,7 @@ import {
   type SubmitSnapshot,
 } from "./machine"
 import { retryFingerprint } from "./retry"
+import type { ComposerStateTarget } from "./submission-state"
 import {
   SERVER_PROMPT_STATUS,
   transitionPromptStatus,
@@ -57,7 +62,13 @@ type ComposerSubmitInput = {
   closePopover: () => void
   delivery?: (alternate: boolean) => ComposerDelivery
   queueFirst?: (inboxID: string) => void
+  recovery?: ComposerQueue["recovery"]
   clientCommand?: (text: string) => (() => void | Promise<void>) | undefined
+  checkNote?: (
+    note: Extract<ContextItem, { type: "note" }>,
+    session: ComposerSession | undefined,
+    signal: AbortSignal,
+  ) => Promise<string | undefined>
   notify: {
     missingSelection: () => void
     unqueueable: () => void
@@ -74,6 +85,7 @@ type ComposerSubmitInput = {
 // The submit lifecycle is `transitionComposerSubmit`; this runs its effects and turns their results into events.
 export function createComposerSubmit(input: ComposerSubmitInput) {
   const [state, setState] = createSignal(createComposerSubmitState())
+  const noteChecks = new AbortController()
 
   const dispatch = (event: ComposerSubmitEvent) => {
     const result = transitionComposerSubmit(state(), event)
@@ -83,6 +95,15 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
 
   const run = (effect: ComposerSubmitEffect) => {
     if (effect.type === "done") return effect.done(effect.sent)
+
+    if (effect.type === "edit.check") {
+      void effect.check().then(
+        (sent) => dispatch({ type: "run.settled", attempt: effect.attempt, sent }),
+        () => dispatch({ type: "run.settled", attempt: effect.attempt, sent: false }),
+      )
+
+      return
+    }
 
     if (effect.type === "notify.missing-selection") return input.notify.missingSelection()
 
@@ -168,8 +189,7 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
     }
 
     if (effect.type === "session.start") {
-      input.adapter.beforeSubmit?.()
-      void startSession(input, effect.value, {
+      void startSession(input, effect.value, noteChecks.signal, {
         target: () => composerSubmitTarget(state(), effect.attempt) ?? effect.target,
         retarget: (target, options) =>
           dispatch({
@@ -216,7 +236,7 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
     }
 
     if (effect.type === "handoff") {
-      const prompt = effect.sendFirst ? dispatchPrompt(input, effect.session, effect.value) : undefined
+      const prompt = effect.sendFirst ? dispatchPrompt(input, effect.session, effect.value, effect.sources) : undefined
 
       void effect.ready
         .then(() => effect.complete?.())
@@ -256,7 +276,10 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
       )
   })
 
-  onCleanup(() => dispatch({ type: "unmounted" }))
+  onCleanup(() => {
+    noteChecks.abort()
+    dispatch({ type: "unmounted" })
+  })
 
   return {
     state,
@@ -270,6 +293,24 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
           done: () => resolve(),
         }),
       )
+    },
+    checkEdit(edit: ComposerQueueEdit) {
+      const adapter = input.adapter
+
+      if (adapter.kind !== "active-session") return
+
+      const session = adapter.session()
+      const signal = noteChecks.signal
+      const unchanged = draftUnchanged(input, adapter.state, session, signal)
+      const isCurrent = () => edit.isCurrent() && unchanged()
+
+      dispatch({
+        type: "edit.check",
+        check: () => checkDraftNotes(input, edit.notes, session, signal, isCurrent),
+        done: (accepted) => {
+          if (accepted && isCurrent()) edit.confirm()
+        },
+      })
     },
     submitQuote(key: string, comment: string) {
       const adapter = input.adapter
@@ -363,11 +404,67 @@ async function runClientCommand(input: ComposerSubmitInput, prompt: Prompt, run:
   await run()
 }
 
+function draftUnchanged(
+  input: ComposerSubmitInput,
+  target: ComposerStateTarget,
+  session: ComposerSession | undefined,
+  signal: AbortSignal,
+) {
+  const draft = () => JSON.stringify([target.current(), target.context.items(), target.mode.current()])
+  const original = draft()
+  const directory = session?.directory
+
+  return () =>
+    !signal.aborted &&
+    (input.adapter.kind !== "active-session" || directory === input.adapter.session().directory) &&
+    draft() === original
+}
+
+async function checkDraftNotes(
+  input: ComposerSubmitInput,
+  notes: readonly Extract<ContextItem, { type: "note" }>[],
+  session: ComposerSession | undefined,
+  signal: AbortSignal,
+  isCurrent: () => boolean,
+) {
+  if (!input.checkNote || !isCurrent()) return false
+
+  for (const note of notes) {
+    const message = await input.checkNote(note, session, signal)
+
+    if (!isCurrent()) return false
+
+    if (message) {
+      input.notify.failed("prompt", new Error(message))
+
+      return false
+    }
+  }
+
+  return true
+}
+
 async function startSession(
   input: ComposerSubmitInput,
   submission: ComposerSubmission,
+  signal: AbortSignal,
   handle: ComposerSubmissionHandle,
 ) {
+  const active = input.adapter.kind === "active-session" ? input.adapter.session() : undefined
+
+  const notes =
+    submission.mode === "normal"
+      ? submission.context.filter((item) => item.type === "note").filter((item) => item.data !== undefined)
+      : []
+
+  if (notes.length) {
+    const unchanged = draftUnchanged(input, handle.target(), active, signal)
+
+    if (!(await checkDraftNotes(input, notes, active, signal, unchanged))) return
+  }
+
+  input.adapter.beforeSubmit?.()
+
   // Images restored from a draft or history carry ids only; the optimistic message shows their URLs.
   const images = await Promise.all(
     submission.images.map(async (image) => ({
@@ -376,8 +473,14 @@ async function startSession(
     })),
   )
 
-  if (input.adapter.kind === "active-session")
-    return { images, session: input.adapter.session(), cleanupReady: Promise.resolve(), complete: undefined }
+  if (notes.length && signal.aborted) return
+
+  if (input.adapter.kind === "active-session") {
+    const session = notes.length ? active : input.adapter.session()
+
+    return session && { images, session, cleanupReady: Promise.resolve(), complete: undefined }
+  }
+
   const started = await input.adapter.start(submission.selection, handle, handoffMessage({ ...submission, images }))
 
   return started && { ...started, images }
@@ -535,7 +638,12 @@ function currentSelection(input: ComposerSubmitInput): ComposerSelection | undef
   }
 }
 
-function dispatchPrompt(input: ComposerSubmitInput, session: ComposerSession, value: ComposerSubmission): PromptSend {
+function dispatchPrompt(
+  input: ComposerSubmitInput,
+  session: ComposerSession,
+  value: ComposerSubmission,
+  sources: CapturedDraft["sources"] = [],
+): PromptSend {
   // A steer appears in the timeline before the composer clears; queued prompts appear in the queue on admission.
   if (value.delivery === "steer")
     session.handoff.set({
@@ -555,7 +663,9 @@ function dispatchPrompt(input: ComposerSubmitInput, session: ComposerSession, va
 
   updateStatus(session, { type: "dispatched", id: value.id, working })
 
-  const sending = sendPrompt(session, value, input.adapter.controls().model.selection.trackSessionCommit).then(
+  const track = input.adapter.controls().model.selection.trackSessionCommit
+
+  const sending = sendPrompt(session, value, track, input.recovery, sources).then(
     () => ({ ok: true as const }),
     (error) => ({ ok: false as const, error }),
   )
@@ -575,7 +685,15 @@ function dispatchPrompt(input: ComposerSubmitInput, session: ComposerSession, va
     // The composer settles after clearing its captured draft; a quote settles before removing only its context.
     settled: (restore) =>
       sending.then((result) => {
-        const admitted = result.ok || failSubmission(input, session, "prompt", result.error, restore, value.id)
+        const restoreFailedSend = () => {
+          const restored = restore()
+
+          if (restored) input.recovery?.discard(value.id)
+
+          return restored
+        }
+
+        const admitted = result.ok || failSubmission(input, session, "prompt", result.error, restoreFailedSend, value.id)
 
         if (!admitted) return false
 
@@ -667,6 +785,7 @@ function restoreDraft(
           subtitle: item.subtitle,
           icon: item.icon,
           subject: item.subject,
+          data: item.data,
           href: item.href,
           live: item.live,
           comment: item.comment,
@@ -783,8 +902,20 @@ async function sendPrompt(
   session: ComposerSession,
   value: ComposerSubmission,
   track: ModelSelection["trackSessionCommit"] | undefined,
+  recovery: ComposerQueue["recovery"] | undefined,
+  sources: CapturedDraft["sources"],
 ) {
   const request = await buildSubmissionRequest(session, value)
+
+  const saved =
+    recovery && value.context.some((item) => item.type === "note" && item.data !== undefined)
+      ? {
+          id: value.id,
+          prompt: await pinPromptMedia(value.prompt),
+          context: value.context.map(({ key, ...item }) => (item.type === "note" ? durableNote(item) : item)),
+          sources,
+        }
+      : undefined
 
   // Switching agent or model reconfigures the session immediately, and with it
   // the remainder of a running turn. A steer targets that turn, so its
@@ -830,6 +961,9 @@ async function sendPrompt(
     },
     prepare: staged ? undefined : () => (committed ??= commit()),
   }
+
+  // Delivery can reject a prompt as soon as the server admits it.
+  if (saved) recovery?.save(saved)
 
   await session.data.session.prompt(admission).catch(() => session.data.session.prompt(admission))
   session.data.session.acceptSend(session.id)

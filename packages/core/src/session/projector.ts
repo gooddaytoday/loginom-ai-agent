@@ -1061,6 +1061,7 @@ const layer = Layer.effectDiscard(
         id: event.data.inboxID,
         sessionID: event.data.sessionID,
         payload: event.data.payload,
+        delivery: event.data.delivery,
       }),
     )
     yield* bus.project(SessionEvent.InboxDeliveryChanged, (event) =>
@@ -1086,6 +1087,7 @@ const layer = Layer.effectDiscard(
       }),
     )
     yield* bus.project(SessionEvent.Synthetic, (event) => run(db, event))
+    yield* bus.project(SessionEvent.PermissionReplied, (event) => run(db, event))
     yield* bus.project(SessionEvent.Skill.Activated, (event) => run(db, event))
     yield* bus.project(SessionEvent.Shell.Started, (event) => run(db, event))
     yield* bus.project(SessionEvent.Shell.Ended, (event) => run(db, event))

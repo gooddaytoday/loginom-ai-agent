@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { PackageSchema, readFinding, type Snapshot } from "./contract"
-import { transition, type Request, type State } from "./schema-machine"
+import { transition, type Request, type State } from "./machine"
 
 const packageGuid = "28978996-a242-4ee9-9070-36c1cc0a4908"
 
@@ -31,8 +31,6 @@ test("a finding opens its nested saved workflow, not an identically labelled nod
   )
 
   expect(finding).toEqual({ text: "Check the input", packageGuid, nodeGuids: [nodeGuid] })
-
-  if (!finding) throw Error("Expected a finding")
   const target: Request = { ...request, finding }
   const loading = transition({ status: "closed" }, { type: "open", request: target })
 

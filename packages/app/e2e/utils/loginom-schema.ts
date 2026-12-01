@@ -34,7 +34,7 @@ const root = {
       ports: [port(50, "input", 0, "Входной источник данных"), port(51, "output", 0, "Набор данных")],
       grouping_fields: [
         { field: "Регион", role: "group", functions: null },
-        { field: "Выручка", role: "measure", functions: "gdSum" },
+        { field: "Выручка", role: "measure", functions: "gdSum, gdMin, gdMax, gdAvg" },
       ],
     },
     {
@@ -47,6 +47,7 @@ const root = {
         { ...port(33, "input", 1, "Управляющие переменные"), guid: "455b65c3-0587-3a9c-b47e-9b0d285bff3c" },
         port(30, "output", 0, "Набор данных"),
       ],
+      text_import: { file_or_url: "sales.csv", column_separator: ";" },
     },
     {
       guid: id(4),
@@ -89,7 +90,7 @@ const root = {
   ],
 }
 
-const saved = {
+export const savedPackageFixture = {
   source: "saved",
   scope: "package",
   complete: true,
@@ -152,13 +153,14 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
     pageMessages: pageMessagesFrom({ [sessionID]: source === "saved" ? messages : messages.slice(0, 1) }),
     onRpc: ({ rpcID, method, body }) => {
       if (rpcID !== "loginom.package" || method !== "schema") return
+
       const requested = JSON.stringify(body)
 
       if (requested === JSON.stringify({ input: { sessionID, source: "saved" } }))
-        return { output: { snapshot: saved } }
+        return { output: { snapshot: savedPackageFixture } }
 
       if (requested === JSON.stringify({ input: { sessionID } })) {
-        return { output: { snapshot: source === "window" ? windowSnapshot : saved } }
+        return { output: { snapshot: source === "window" ? windowSnapshot : savedPackageFixture } }
       }
 
       return { output: { snapshot: null } }
@@ -261,7 +263,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
               : root.submodels,
           }
 
-          return { output: { snapshot: { ...saved, workflows: [workflow], target: binding } } }
+          return { output: { snapshot: { ...savedPackageFixture, workflows: [workflow], target: binding } } }
         }
 
         if (current || step) return { output: { snapshot } }
@@ -312,4 +314,9 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
       copyFromOtherPackage = true
     },
   }
+}
+
+export async function openConversationDiagram(page: Page) {
+  await page.getByRole("button", { name: "Schema", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Схема разговора" }).click()
 }

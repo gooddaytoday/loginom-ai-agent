@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test"
-import { openLoginomNodeConversation } from "../utils/loginom-schema"
+import { openConversationDiagram, openLoginomNodeConversation } from "../utils/loginom-schema"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
@@ -50,7 +50,7 @@ test("opens the saved submodel from a step after returning to the parent workflo
   await openLoginomNodeConversation(page, { packageState: "saved", graph: "parent" })
   const graph = page.getByRole("region", { name: "Схема пакета", exact: true })
   const node = graph.getByRole("button", { name: "Внутренняя проверка", exact: true })
-  await page.getByRole("button", { name: "Схема пакета", exact: true }).click()
+  await openConversationDiagram(page)
   await expect(node).toHaveAttribute("aria-pressed", "false")
   await page.getByRole("button", { name: "Вернуться к разговору" }).click()
 
@@ -99,7 +99,7 @@ test("explains why schema and path are unavailable in an explicit workspace", as
   await expect(copyPath).toBeDisabled()
   await page.keyboard.press("Escape")
 
-  await page.getByRole("button", { name: "Схема пакета", exact: true }).click()
+  await openConversationDiagram(page)
   await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible()
   await expect(page.getByText("Для этого разговора нет доступной схемы пакета.")).toHaveCount(0)
   await page.getByRole("button", { name: "Вернуться к разговору" }).click()

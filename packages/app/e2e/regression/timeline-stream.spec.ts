@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
+import { Schema } from "effect"
 import { readFile } from "node:fs/promises"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
@@ -11,7 +12,6 @@ import {
   savedGraphMessage,
 } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
-import { Schema } from "effect"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
@@ -46,10 +46,6 @@ import {
 } from "../utils/timeline"
 
 const detailed = timelinePresets[2].value
-
-const saveEvidence = Schema.decodeUnknownSync(
-  Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number])))),
-)(receipts.save.evidence)
 
 const user = { id: "msg_user", type: "user", text: "Run it", time: { created: 1 } } satisfies SessionMessageInfo
 
@@ -1534,7 +1530,7 @@ test.describe("compaction", () => {
       sessionStatus: { [sessionID]: { type: "busy" } },
     })
 
-    await timeline.send(compactionStarted({ sessionID, reason: "manual", recent: "" }))
+    await timeline.send(compactionStarted({ sessionID, reason: "manual" }))
     const compaction = page.locator('[data-component="session-compaction-message"]')
     await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
     await expect(compaction.getByRole("status").getByLabel("Compacting", { exact: true })).toBeVisible()
@@ -1565,7 +1561,6 @@ test.describe("compaction", () => {
         sessionID,
         reason: "manual",
         text: "## Checkpoint\n\nFinal implementation details.",
-        recent: "",
       }),
     )
     await expect(compaction).toContainText("Final implementation details.")
@@ -1655,7 +1650,7 @@ test.describe("compaction", () => {
 
       for (const [index, name] of names.entries()) {
         const outcome = outcomes[name]
-        await timeline.send(compactionStarted({ sessionID, reason: outcome.reason, recent: "" }))
+        await timeline.send(compactionStarted({ sessionID, reason: outcome.reason }))
         await timeline.send(compactionDelta({ sessionID, text: outcome.partial }))
         await expect(compactions).toHaveCount(index + 1)
         const compaction = compactions.nth(index)
@@ -3344,8 +3339,8 @@ function pauseExitAnimations(locator: Locator) {
   return locator.evaluateHandle((element) => {
     const animations: Animation[] = []
 
-    const pause = (event: AnimationEvent) => {
-      if (event.target !== element || event.animationName !== "exit") return
+    const pause = (event: Event) => {
+      if (!(event instanceof AnimationEvent) || event.target !== element || event.animationName !== "exit") return
 
       animations.push(...element.getAnimations())
       animations.forEach((animation) => animation.pause())
@@ -3422,25 +3417,32 @@ function summaryDiff(index: number) {
   }
 }
 
+const decodeToolMetadata = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.MutableJson))
+
 test("delivers the persisted Save comparison and host fields to the Loginom timeline", async ({ page }) => {
   const packagePath = "/user/ABC-анализ.lgp"
   const operationId = "save"
   const nodeId = "770a65bc-5ea0-47f2-80f8-ab900e5e43c2"
+
   const bytes = await readFile(
     new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
   )
+
   const before = { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] }
   const { graphs } = await readSavedPackageFacts({ file: { fileExists: true, bytes }, before })
   const graph = await compareSavedPackageGraph({ bytes, graphs, before })
   const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
+
   const save = {
     action_key: "package.save_checkpoint",
     operation_id: operationId,
     status: "SUCCEEDED",
     output: { package_ref: { path: packagePath } },
   }
+
   const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
   const packageAccess = { kind: "writable", packagePath }
+
   const raw = withSavedPackageGraph(
     {
       content: [{ type: "text", text: savedGraphMessage(report) }],
@@ -3450,13 +3452,16 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     report,
     (value: string) => value,
   )
+
   const receipt = { operationId, state: "settled", status: save.status } as const
   const { _meta } = withLoginomMetadata(raw, { receipt })
+
   const loginom = decodeLoginomMetadata(_meta?.loginom, {
     toolCallId: operationId,
     host: _meta?.loginomFields,
     agent: { kind: "save", evidence: [{ kind: "saved", path: packagePath }] },
   })
+
   expect(loginom).toMatchObject({
     v: 1,
     operationId,
@@ -3479,7 +3484,7 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
       userMessage(),
       assistantMessage([
         toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, {
-          metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(loginom) },
+          metadata: decodeToolMetadata({ loginom }),
         }),
       ]),
     ],
@@ -3521,7 +3526,7 @@ for (const width of [1280, 390]) {
               "completed",
               {},
               {
-                metadata: { loginom: { ...receipts.save, evidence: saveEvidence } },
+                metadata: decodeToolMetadata({ loginom: receipts.save }),
               },
             ),
             toolPart(
@@ -3646,6 +3651,10 @@ for (const width of [1280, 390]) {
 }
 
 test("Loginom shows aborted steps as stopped and preserves tool failures", async ({ page }, testInfo) => {
+  const upload = {
+    operationId: "stopped:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
+  }
+
   await setupTimeline(page, {
     locale: "ru",
     viewport: { width: 1280, height: 900 },
@@ -3680,6 +3689,20 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
             },
           },
           {
+            id: "stopped-after-upload",
+            type: "tool",
+            name: "loginom_dock_prepare",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { intent: "open_package", local_package_path: "Demo.lgp" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginom: {
+                v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload,
+              } },
+            },
+          },
+          {
             id: "failed-with-cancellation-message",
             type: "tool",
             name: "loginom_dock_node_wait",
@@ -3701,10 +3724,12 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 })
 
-    for (const id of ["stopped-with-receipt", "stopped-during-progress"]) {
+    for (const id of ["stopped-with-receipt", "stopped-during-progress", "stopped-after-upload"]) {
       const step = page.locator(`[data-timeline-part-id="${id}"]`)
       await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
     }
+
+    await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
 
     await expect(failure).toContainText(
       "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
@@ -4018,3 +4043,151 @@ test.describe("Loginom node output review", () => {
     })
   }
 })
+
+for (const width of [1280, 390]) {
+  test(`Loginom shows exactly one verified upload at ${width}px`, async ({ page }, testInfo) => {
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_delivery", "loginom_dock_artifact_deliver", "completed", {}, { metadata: { loginomPending: true } }),
+          textPart("prt_delivery_pending", "Жду подтверждения передачи."),
+        ], { completed: false }),
+      ],
+    })
+
+    const name = "loginom_dock_artifact_delivery_status"
+
+    const upload = {
+      operationId: "transfer:upload", name: "sales#2025.csv", folder: "/user", destination: "/user/sales_2025.csv",
+      runtimeId: "11111111-1111-4111-8111-111111111111",
+    }
+
+    const metadata = {
+      loginom: { v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload },
+    }
+
+    const phrase = page.getByText("Загрузил «sales#2025.csv» в /user", { exact: true })
+    await expect(page.getByText("Жду подтверждения передачи.", { exact: true })).toBeVisible()
+    await expect(phrase).toHaveCount(0)
+    await timeline.send(partUpdated(toolPart("prt_verified_status", name, "error", {}, {
+      error: "USER_RESPONSE_BUDGET",
+      metadata: { isError: true, loginom: { ...metadata.loginom, upload: { ...upload, issue: "response_budget" } } },
+    })))
+    await expect(phrase).toBeVisible()
+
+    await timeline.send(partUpdated(toolPart("prt_repeat_status", name, "completed", {}, { metadata })))
+    await timeline.send(partUpdated(toolPart("prt_distinct_status", name, "completed", {}, {
+      metadata: { loginom: { ...metadata.loginom,
+        upload: { ...upload, runtimeId: "22222222-2222-4222-8222-222222222222", name: "north.tsv", destination: "/user/north.tsv" } } },
+    })))
+    await expect(page.getByText("Загрузил «north.tsv» в /user", { exact: true })).toBeVisible()
+    await expect(phrase).toHaveCount(1)
+
+    const again = { ...upload, runtimeId: "33333333-3333-4333-8333-333333333333" }
+
+    for (const id of ["prt_same_destination", "prt_repeated_same_destination"]) {
+      await timeline.send(partUpdated(toolPart(id, name, "completed", {}, {
+        metadata: { loginom: { ...metadata.loginom, upload: again } },
+      })))
+    }
+
+    await expect(phrase).toHaveCount(2)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-upload-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom keeps an upload when messages reuse a tool call ID at ${width}px`, async ({ page }, testInfo) => {
+    const file = (operationId: string, name: string) => ({
+      v: 1,
+      kind: "upload",
+      state: "settled",
+      status: "SUCCEEDED",
+      operationId,
+      upload: { operationId, name, folder: "/user", destination: `/user/${name}` },
+    })
+
+    const sales = file("sales:upload", "sales.csv")
+    const north = file("north:upload", "north.tsv")
+    const uploads = [sales, sales, north]
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      sessionMessages: [
+        userMessage(),
+        ...uploads.map((loginom, index) =>
+          assistantMessage([
+            toolPart("call_0", "loginom_dock_artifact_delivery_status", "completed", {}, {
+              metadata: { generation: 1, loginom },
+            }),
+          ], { id: `msg_upload_${index}`, created: 1700000001000 + index * 2_000 }),
+        ),
+      ],
+    })
+
+    for (const name of ["sales.csv", "north.tsv"]) {
+      const receipt = page.getByText(`Загрузил «${name}» в /user`, { exact: true })
+      await expect(receipt).toHaveCount(1)
+      await expect(receipt).toBeVisible()
+    }
+
+    await page.screenshot({ path: testInfo.outputPath(`loginom-reused-call-id-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom preserves companion results for verified uploads at ${width}px`, async ({ page }, testInfo) => {
+    const packageUpload = {
+      operationId: "package:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
+    }
+
+    const dataUpload = {
+      operationId: "data:upload", name: "sales.csv", folder: "/user", destination: "/user/sales.csv",
+    }
+
+    const settled = { v: 1, state: "settled", status: "SUCCEEDED" }
+
+    const read = {
+      ...settled, operationId: "node:read", kind: "read", upload: dataUpload,
+      node: { guid: "sales", label: "Sales", type: "transform.filter_data" },
+    }
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_data_read", "loginom_dock_node_read", "completed", {}, { metadata: { loginom: read } }),
+          toolPart("prt_data_status", "loginom_dock_artifact_delivery_status", "completed", {}, {
+            metadata: { loginom: { ...settled, operationId: dataUpload.operationId, kind: "upload", upload: dataUpload } },
+          }),
+          toolPart("prt_package_open", "loginom_dock_prepare", "error", {}, {
+            error: "LOCAL_PACKAGE_OPEN_UNCONFIRMED",
+            metadata: { isError: true, loginom: {
+              ...settled, operationId: packageUpload.operationId, kind: "upload",
+              upload: { ...packageUpload, issue: "open_unconfirmed" },
+            } },
+          }),
+          toolPart("prt_data_other_read", "loginom_dock_node_read", "completed", {}, {
+            metadata: { loginom: { ...read, operationId: "other:read", node: { ...read.node, guid: "other", label: "Other" } } },
+          }),
+        ]),
+      ],
+    })
+    await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
+    await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()
+    await expect(page.getByText("Прочитал результат узла «Other»", { exact: true })).toBeVisible()
+    const upload = page.getByText("Загрузил «sales.csv» в /user", { exact: true })
+    await expect(upload).toBeVisible()
+    await expect(upload).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-upload-companion-${width}.png`), animations: "disabled" })
+  })
+}

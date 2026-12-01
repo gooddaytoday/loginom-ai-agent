@@ -1,10 +1,14 @@
-import type { Finding, Snapshot, StepNode, Workflow } from "./contract"
+import type { Finding, SessionSnapshot, Snapshot, StepNode, Workflow } from "./contract"
 
-export type Request = { sessionID: string; serverID: string; directory: string } & (
+export type SessionRequest = { sessionID: string; serverID: string; directory: string } & (
   | { finding: Finding; node?: never }
   | { node: StepNode; finding?: never }
   | { finding?: never; node?: never }
 )
+
+export type StoredRequest = { serverID: string; path: string; generation: number }
+
+export type Request = SessionRequest | StoredRequest | { file: File }
 
 export type State =
   | { status: "closed" }
@@ -12,9 +16,11 @@ export type State =
   | { status: "missing"; request: Request; reason: "unavailable" | "otherSnapshot" | "saveRequired" | "removed" | "workspaceUnavailable" }
   | { status: "ready"; request: Request; snapshot: Snapshot; path: readonly Workflow[]; selected?: number }
 
+export type LoadResult = Omit<SessionSnapshot, "reason"> & { reason?: SessionSnapshot["reason"] | "workspaceUnavailable" }
+
 export type Event =
   | { type: "open"; request: Request }
-  | { type: "loaded"; request: Request; snapshot: Snapshot | null; reason?: "saveRequired" | "workspaceUnavailable" }
+  | ({ type: "loaded"; request: Request } & LoadResult)
   | { type: "failed"; request: Request }
   | { type: "close" }
   | { type: "module"; workflow: Workflow }
@@ -50,17 +56,20 @@ export function transition(state: State, event: Event): State {
       if (state.status !== "loading" || state.request !== event.request) return state
       const snapshot = event.snapshot
       const { request } = state
-      const { finding, node } = request
+      const session = "sessionID" in request ? request : undefined
+      const { finding, node } = session ?? {}
 
       if (event.reason === "workspaceUnavailable") return { status: "missing", request, reason: event.reason }
 
       if (node) {
         if (!snapshot) return { status: "missing", request, reason: event.reason ?? "unavailable" }
 
-        if (snapshot.source === "saved") {
-          if (snapshot.target?.document_id !== node.document_id || snapshot.target.workflow_id !== node.workflow_id)
-            return { status: "missing", request, reason: "otherSnapshot" }
+        const owner = snapshot.source === "window" ? snapshot.workflow : snapshot.target
 
+        if (owner?.document_id !== node.document_id || owner.workflow_id !== node.workflow_id)
+          return { status: "missing", request, reason: "otherSnapshot" }
+
+        if (snapshot.source === "saved") {
           const [match, duplicate] = findNodes(snapshot.workflows, node.node_id)
 
           if (!match) return { status: "missing", request, reason: "removed" }
@@ -70,26 +79,22 @@ export function transition(state: State, event: Event): State {
           return { status: "ready", request, snapshot, ...match }
         }
 
-        if (
-          snapshot.workflow.document_id !== node.document_id ||
-          snapshot.workflow.workflow_id !== node.workflow_id
-        ) {
-          return { status: "missing", request, reason: "otherSnapshot" }
-        }
+        const nodes = snapshot.workflow.nodes
+        const selected = nodes.findIndex((entry) => entry.guid === node.node_id)
 
-        const index = snapshot.workflow.nodes.findIndex((candidate) => candidate.guid === node.node_id)
+        if (selected < 0) return { status: "missing", request, reason: "removed" }
 
-        if (index < 0) return { status: "missing", request, reason: "removed" }
-
-        if (snapshot.workflow.nodes.findLastIndex((candidate) => candidate.guid === node.node_id) !== index)
+        if (nodes.findLastIndex((entry) => entry.guid === node.node_id) !== selected)
           return { status: "missing", request, reason: "unavailable" }
 
-        return { status: "ready", request, snapshot, path: [], selected: index }
+        return { status: "ready", request, snapshot, path: [], selected }
       }
 
       if (!snapshot || (finding && (snapshot.source !== "saved" || snapshot.package.guid !== finding.packageGuid))) {
         return { ...state, status: "empty" }
       }
+
+      if (!session && snapshot.source !== "saved") return { ...state, status: "empty" }
 
       if (snapshot.source === "saved" && finding) {
         for (const guid of finding.nodeGuids) {

@@ -171,6 +171,26 @@ uses a selector as `title` and its localized annotation label as `subtitle`; a c
 These display fields do not change `subject`. Both survive draft storage, sent-message metadata and restoration.
 Only the process-bound `live` reference is dropped when a stored draft or sent message is restored.
 
+A built-in can call `builtinContext(ctx).screen.attachNote(note)` with durable `data` and register a
+`ComposerNoteHandler` from `@opencode/plugin/gui/builtin`. The host sets the note's `origin` to the calling built-in.
+The handler renders the draft chip and checks its data against the receiving session before sending. A rejection or
+unavailable handler blocks sending and leaves the draft in the composer, including when confirming a queued edit.
+The model receives `subject`. The handler's data stays in the draft and message metadata.
+
+Use `BuiltinContract` for actions that access these built-in capabilities across plugin boundaries. The host
+reserves `<plugin>.builtin.<name>` IDs for built-in providers and consumers, including when requested with `Contract`.
+
+When a note action starts outside the conversation, `builtinContext(ctx).tabs.open` can focus the existing session
+and reveal an optional `messageID`. Wait for the matching mounted session before writing to its composer.
+With focus, `onUnavailable` reports a terminal route failure or an open that timed out. Match that result to the
+request that started it so a later visit cannot attach a canceled note. The public composer accepts ordinary notes
+and the public tab API focuses sessions.
+
+When a note depends on state that can change while a prompt waits in the durable inbox, the server must check it
+again at delivery. The Loginom product check reads the current package in the receiving session's Location.
+The optional `deliveryWarning` method translates a server cancellation code the built-in recognizes. The app shows
+a generic send warning when no handler supplies a translation.
+
 ### Quoting selected content
 
 Attach a `type: "quote"` part with a `commentID`, then call `screen.composer.focus(commentID, { anchor })` to open its
@@ -213,10 +233,14 @@ the rendering props. A renderer can provide `handlesFailure(metadata)` to render
 facts it understands. The host keeps the standard error card for other failures. In a turn, `props.call` carries the user
 message, assistant message and original tool call IDs for a disclosure or a read tied to the recorded call.
 
-`builtinContext(ctx).timeline` reads and sets the app's saved Compact and Detailed presets. A built-in can use
-`BuiltinSlot` at `session.header.mobile` to put a control beside the session location on narrow screens.
-The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to built-in plugins.
-`builtinContext(ctx).layout.openPage(id)` opens a page registered by that same built-in.
+Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
+`session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
+compact or detailed preset. A renderer can also contribute `project(calls)` for the
+settled calls that match it in the current session. Return edits keyed by the supplied projection
+keys, which address each call within its message. An edit can omit a redundant display row or add
+display metadata. The app preserves the original transcript and displays it normally
+when the renderer is unavailable. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
@@ -349,6 +373,13 @@ to the displayed repository or worktree instead of adding a second menu item.
 
 ### Built-in only
 
+`ShellNavigation` replaces the local Desktop sidecar's conversation navigation. Register it with
+`ctx.add(ShellNavigation, navigation)` from `@opencode/plugin/gui/builtin`; the host rejects external registrations.
+Its render input supplies live inventories, on-demand project history, and navigation actions. A cancelled project
+creation can forget its metadata after removing the newly allocated empty folder. The draft policy chooses
+an empty private directory when the user is not in a project, honors the host's timeout signal, and discards that
+directory when a draft is closed or promoted. An explicit project directory is never removed by the policy.
+
 `@opencode/plugin/gui/builtin` holds what only the built-ins use. It is never published and is not in the modules a plugin bundle may require; a public SDK module never imports it.
 
 `BuiltinProviderSetup` contributes a form to the Connect Provider dialog. The host checks the contributing plugin's built-in identity at registration and rejects third-party bundles even if they recreate the registry token. The form receives the Location fixed when the dialog opens. `preferFirst` can use the host's event subscription, which survives server-stream reconnects; unsubscribe when the dialog's signal aborts.
@@ -367,7 +398,7 @@ to the displayed repository or worktree instead of adding a second menu item.
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
 | `builtinCatalog(catalog)`, `BuiltinCatalog`             | Locales other than English as loaders, loaded when the user picks the locale                   |
 
-Registry tokens that extend a public registry share its id, so the host reads every item through it. The window host reserves `Page`, `QuestionRenderer`, `ToolRenderer` and the `session.header.mobile` slot for built-in plugins. It exposes the timeline presets and `layout.openPage` on built-in window contexts. A question renderer matches form metadata in its owning plugin. The underlying form remains usable in clients without the custom renderer. A plugin bundle's catalog holds every locale inline, and the host rejects a bundle whose catalog has a loader.
+Registry tokens that extend a public registry share its id, so the host reads every item through it. The host accepts `Page` and `QuestionRenderer` registrations only from built-in plugins. A question renderer matches form metadata in its owning plugin. The underlying form remains usable in clients without the custom renderer. The host builds every context with the built-in members; `builtinContext` and `builtinMainContext` only type them. A plugin bundle's catalog holds every locale inline, and the host rejects a bundle whose catalog has a loader.
 
 ```ts
 i18n: builtinCatalog({ en, de: () => import("./i18n/de") }),

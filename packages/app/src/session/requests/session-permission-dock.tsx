@@ -10,29 +10,36 @@ const decodeToolInput = Schema.decodeUnknownOption(Schema.Record(Schema.String, 
 
 const isString = Schema.is(Schema.String)
 
+export function permissionToolDescription(action: string, t: ReturnType<typeof useLanguage>["t"]) {
+  const key = `settings.permissions.tool.${action === "shell" ? "bash" : action}.description`
+  // SAFETY: an action without a curated description returns the key itself.
+  const value = t(key as Parameters<typeof t>[0])
+
+  return value === key ? undefined : value
+}
+
 export function SessionPermissionDock(props: {
   request: PermissionRequest
   responding: boolean
-  onDecide: (response: "once" | "always" | "reject") => void
+  onDecide: (response: "once" | "reject") => void
 }) {
   const language = useLanguage()
 
-  const toolDescription = () => {
-    const key = `settings.permissions.tool.${props.request.action}.description`
-    // SAFETY: an action without a curated description returns the key itself, which the check below detects.
-    const value = language.t(key as Parameters<typeof language.t>[0])
+  const toolDescription = () => permissionToolDescription(props.request.action, language.t)
 
-    if (value === key) return ""
-
-    return value
+  const input = () => Option.getOrUndefined(decodeToolInput(props.request.metadata?.input))
+  const inputLabel = (key: string) => {
+    if (key === "file") return language.t("ui.permission.inputFile")
+    if (key === "destination") return language.t("ui.permission.inputDestination")
+    return key
   }
-
-  const input = () =>
-    Option.match(decodeToolInput(props.request.metadata?.input), {
-      onNone: () => [],
-      onSome: (value) =>
-        Object.entries(value).map(([key, item]) => `${key}: ${isString(item) ? item : JSON.stringify(item)}`),
-    })
+  const inputLines = () => Object.entries(input() ?? {}).map(
+    ([key, item]) => `${inputLabel(key)}: ${isString(item) ? item : JSON.stringify(item)}`,
+  )
+  const resources = () => {
+    const inputValues = Object.values(input() ?? {})
+    return props.request.resources.filter((resource) => !inputValues.includes(resource))
+  }
 
   return (
     <DockPrompt
@@ -51,14 +58,6 @@ export function SessionPermissionDock(props: {
           <div data-slot="permission-footer-actions">
             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
               {language.t("ui.permission.deny")}
-            </Button>
-            <Button
-              variant="neutral"
-              size="normal"
-              onClick={() => props.onDecide("always")}
-              disabled={props.responding}
-            >
-              {language.t("ui.permission.allowAlways")}
             </Button>
             <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
               {language.t("ui.permission.allowOnce")}
@@ -83,21 +82,21 @@ export function SessionPermissionDock(props: {
         )}
       </Show>
 
-      <Show when={input().length > 0}>
+      <Show when={inputLines().length > 0}>
         <div data-slot="permission-row">
           <span data-slot="permission-spacer" aria-hidden="true" />
           {/* Scrolls rather than truncates: the user approves these arguments, so all of them must be reachable */}
           <div data-slot="permission-input" data-scrollable>
-            <For each={input()}>{(line) => <code class="text-text-weak break-all">{line}</code>}</For>
+            <For each={inputLines()}>{(line) => <code class="text-text-weak break-all">{line}</code>}</For>
           </div>
         </div>
       </Show>
 
-      <Show when={props.request.resources.length > 0}>
+      <Show when={resources().length > 0}>
         <div data-slot="permission-row">
           <span data-slot="permission-spacer" aria-hidden="true" />
           <div data-slot="permission-patterns">
-            <For each={props.request.resources}>
+            <For each={resources()}>
               {(pattern) => <code class="text-text-base break-all">{pattern}</code>}
             </For>
           </div>

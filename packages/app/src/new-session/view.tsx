@@ -33,6 +33,7 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { useSettings } from "@/settings/model"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { usePluginHost } from "@/runtime/plugin/host"
+import { useNavigationProjectPage } from "@/runtime/plugin/navigation"
 import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import type { NewSessionWorkspaceController } from "./workspace/controller"
 import {
@@ -69,6 +70,7 @@ export function NewSessionView(props: {
   project: PromptProjectController
   workspace: NewSessionWorkspaceController
   location: ReturnType<typeof useNewSessionLocationDialog>
+  projectPageDirectory?: string
   insertPrompt: (text: string, origin: string) => void
   onStarted: (listener: (origin: string | undefined) => void) => () => void
 }) {
@@ -80,8 +82,9 @@ export function NewSessionView(props: {
 
   const settings = useSettings()
   const host = usePluginHost()
+  const projectPage = useNavigationProjectPage(() => props.projectPageDirectory)
   const contributed = (at: BuiltinSlot["at"]) => host.items(BuiltinSlot).some((item) => item.value.at === at)
-  const scrollable = () => contributed("session.new.below")
+  const scrollable = () => !!props.projectPageDirectory || contributed("session.new.below")
   const projectInToolbar = () => contributed("session.new.composer.project")
   const placeholder = { render: () => <PluginSlot at="session.new.composer.placeholder" input={{}} /> }
 
@@ -111,6 +114,27 @@ export function NewSessionView(props: {
 
   let panel!: HTMLDivElement
 
+  const prompt = (projectPlaceholder?: string) => (
+    <div class="relative z-10">
+      <Composer
+        model={props.composer}
+        suggestionViewport={() => (scrollable() ? panel : undefined)}
+        placeholder={
+          projectPlaceholder
+            ? { render: () => projectPlaceholder }
+            : contributed("session.new.composer.placeholder")
+              ? placeholder
+              : undefined
+        }
+        toolbar={
+          <Show when={!projectPlaceholder && projectInToolbar() && props.project.selected()}>
+            {(project) => <NewSessionProjectPicker project={project()} onClick={() => location()} toolbar />}
+          </Show>
+        }
+      />
+    </div>
+  )
+
   return (
     <div class="@container relative flex flex-col min-h-0 h-full flex-1">
       <div
@@ -124,68 +148,59 @@ export function NewSessionView(props: {
           active={props.composer.state.drag === "active"}
           input={props.composer.model.selection.current()?.capabilities.input}
         />
-        <div
-          class="absolute inset-x-0 top-[25.375%] flex justify-center px-6"
-          classList={{ "@max-xl:top-[8%] pb-6": scrollable() }}
-        >
-          <div class={NEW_SESSION_CONTENT_WIDTH}>
-            <PluginSlot
-              at="session.new.heading"
-              input={{}}
-              fallback={
-                <NewSessionWordmark
-                  ref={setLogo}
-                  state={wordmark}
-                  onEvent={dispatchWordmark}
-                  play
-                  sound={settings.sounds.interfaceEnabled}
-                />
-              }
-            />
-            <div class="mt-8 flex flex-col gap-3">
-              <div data-slot="new-session-composer" class="flex flex-col gap-1">
-                <div class="relative z-10">
-                  <Composer
-                    model={props.composer}
-                    suggestionViewport={() => (scrollable() ? panel : undefined)}
-                    placeholder={contributed("session.new.composer.placeholder") ? placeholder : undefined}
-                    toolbar={
-                      <Show when={projectInToolbar() && props.project.selected()}>
-                        {(project) => <NewSessionProjectPicker project={project()} onClick={() => location()} toolbar />}
-                      </Show>
-                    }
-                  />
-                </div>
-                <Show when={props.project.selected()}>
-                  {(project) => (
-                    <NewSessionLocation
-                      project={project()}
-                      workspace={props.workspace.bar.visible() ? props.workspace.selection.value() : "main"}
-                      root={props.workspace.project.root()}
-                      checkout={props.workspace.bar.checkout()}
-                      branch={props.workspace.bar.branch()}
-                      onboarding={onboardingVisible()}
-                      onProject={projectInToolbar() ? undefined : () => location()}
-                      onOpen={
-                        project().id && project().vcs === "git" ? () => location(project(), "worktrees") : undefined
-                      }
-                      onBase={
-                        project().id && project().vcs === "git" ? () => location(project(), "branches") : undefined
-                      }
-                    />
-                  )}
-                </Show>
-              </div>
-              <Show when={props.project.empty()}>
-                <PromptProjectAddButton controller={props.project} />
-              </Show>
+        {projectPage(prompt, () => (
+          <div
+            class="absolute inset-x-0 top-[25.375%] flex justify-center px-6"
+            classList={{ "@max-xl:top-[8%] pb-6": scrollable() }}
+          >
+            <div class={NEW_SESSION_CONTENT_WIDTH}>
               <PluginSlot
-                at="session.new.below"
-                input={{ insertPrompt: props.insertPrompt, onStarted: props.onStarted }}
+                at="session.new.heading"
+                input={{}}
+                fallback={
+                  <NewSessionWordmark
+                    ref={setLogo}
+                    state={wordmark}
+                    onEvent={dispatchWordmark}
+                    play
+                    sound={settings.sounds.interfaceEnabled}
+                  />
+                }
               />
+              <div class="mt-8 flex flex-col gap-3">
+                <div data-slot="new-session-composer" class="flex flex-col gap-1">
+                  {prompt()}
+                  <Show when={props.project.selected()}>
+                    {(project) => (
+                      <NewSessionLocation
+                        project={project()}
+                        workspace={props.workspace.bar.visible() ? props.workspace.selection.value() : "main"}
+                        root={props.workspace.project.root()}
+                        checkout={props.workspace.bar.checkout()}
+                        branch={props.workspace.bar.branch()}
+                        onboarding={onboardingVisible()}
+                        onProject={projectInToolbar() ? undefined : () => location()}
+                        onOpen={
+                          project().id && project().vcs === "git" ? () => location(project(), "worktrees") : undefined
+                        }
+                        onBase={
+                          project().id && project().vcs === "git" ? () => location(project(), "branches") : undefined
+                        }
+                      />
+                    )}
+                  </Show>
+                </div>
+                <Show when={props.project.empty()}>
+                  <PromptProjectAddButton controller={props.project} />
+                </Show>
+                <PluginSlot
+                  at="session.new.below"
+                  input={{ insertPrompt: props.insertPrompt, onStarted: props.onStarted }}
+                />
+              </div>
             </div>
           </div>
-        </div>
+        ))}
         <Show when={selectPinBoard(wordmark(), logo())}>
           {(board) => (
             <NewSessionPinBoard

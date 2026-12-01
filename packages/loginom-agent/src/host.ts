@@ -13,15 +13,17 @@ import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-schema"
+import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
-import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
 
@@ -35,6 +37,7 @@ export type Connection = {
 type Started = {
   readonly directory: string
   readonly network?: NetworkMode.Mode
+  readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
@@ -70,6 +73,7 @@ const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExce
  */
 export async function start(input: {
   data: string
+  networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
@@ -97,6 +101,7 @@ export async function start(input: {
   const current: Started = {
     directory,
     network: input.network,
+    networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
@@ -207,6 +212,8 @@ export async function checkStepState(input: typeof StepCheckRequest.Type): Promi
     .catch(() => ({ state: "unavailable", retryAvailable: false }))
 }
 
+export const networkSettings = () => state.current?.networkSettings
+
 export const connectionSettings = {
   request,
   startup() {
@@ -254,6 +261,19 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   if (view.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
   if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return request("packages.upload", input, 145_000, signal)
+}
+
+export async function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const view = await connectionView()
+  if (view.generation !== input.generation) return null
+  if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  const snapshot = await request("packages.schema", input, 145_000, signal)
+  signal.throwIfAborted()
+  const after = await connectionView()
+  if (after.generation !== input.generation) return null
+  if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  return snapshot
 }
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {

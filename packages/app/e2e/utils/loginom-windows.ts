@@ -2,10 +2,13 @@ import type { Page } from "@playwright/test"
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { Predicate } from "effect"
 import { pageMessagesFrom, seed, SERVER, sessionHref, T0 } from "./app"
+import type { MockServerConfig } from "./mock-server"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
 const path = "/demo/Продажи.lgp"
+
 const peerPath = "/demo/Импорт.lgp"
+
 const currentWindow = {
   sessionID: fixture.targetID,
   generation: 7,
@@ -13,11 +16,30 @@ const currentWindow = {
   state: "open",
   openedAt: T0,
 }
+
 const otherWindow = {
   ...currentWindow,
   sessionID: fixture.sourceID,
   package: null,
   state: "minimized",
+}
+
+export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ rpcID, method }) => {
+  if (rpcID === "loginom.package-state" && method === "snapshot")
+    return {
+      output: {
+        open: false,
+        path: null,
+        modified: null,
+        modifiedDetectedAt: null,
+        lastSave: null,
+        staleForSeconds: null,
+      },
+    }
+
+  if (rpcID === "loginom.work" && method === "busy") return { output: { busy: null } }
+
+  if (rpcID === "loginom.windows" && method === "list") return { output: [] }
 }
 
 export async function openLoginomWindowFixture(
@@ -30,10 +52,12 @@ export async function openLoginomWindowFixture(
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
+
   let windows = [
     currentWindow,
     options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
   ]
+
   let busy = false
   let busyUnavailable = false
   let unavailable = false
@@ -76,6 +100,7 @@ export async function openLoginomWindowFixture(
           body.input.sessionID === fixture.sourceID
         ) {
           peerSnapshotRequests.push({ directory, body })
+
           return {
             output: {
               open: true,
@@ -87,30 +112,39 @@ export async function openLoginomWindowFixture(
             },
           }
         }
+
         snapshotRequests.push({ directory, body })
-        return unavailable
-          ? {
-              output: {
-                open: null,
-                path: null,
-                modified: null,
-                modifiedDetectedAt: null,
-                lastSave: null,
-                staleForSeconds: null,
-              },
-            }
-          : {
-              output: {
-                open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null,
-                ...(options.canCopy && !busy && (open || lastSave) ? { copy: {
-                  document_id: "package-doc",
-                  workflow_id: "package-workflow",
-                  path: packagePath,
-                  lastSave: modified !== false,
-                } } : {}),
-              },
-            }
+
+        if (unavailable) {
+          return {
+            output: {
+              open: null,
+              path: null,
+              modified: null,
+              modifiedDetectedAt: null,
+              lastSave: null,
+              staleForSeconds: null,
+            },
+          }
+        }
+
+        const output = { open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null }
+
+        if (!options.canCopy || busy || (!open && !lastSave)) return { output }
+
+        return {
+          output: {
+            ...output,
+            copy: {
+              document_id: "package-doc",
+              workflow_id: "package-workflow",
+              path: packagePath,
+              lastSave: modified !== false,
+            },
+          },
+        }
       }
+
       if (rpcID === "loginom.work" && method === "busy")
         return busyUnavailable
           ? { unavailable: true }
@@ -121,12 +155,16 @@ export async function openLoginomWindowFixture(
                   : null,
               },
             }
+
       if (rpcID === "loginom.package-access" && method === "recheck") {
         accessRequests.push(body)
+
         if (accessRequests.length <= (options.accessFailures ?? 0))
           return { output: { packagePath: path, kind: "unavailable" } }
+
         return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
       }
+
       if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
     },
   })

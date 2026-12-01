@@ -38,7 +38,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks."
     },
     {
       "id": "CAT-02",
@@ -50,7 +50,10 @@
         "packages/desktop/electron-builder.config.ts", "packages/desktop/electron-builder.config.test.ts",
         "packages/cli/bin/**", "strobe.json"
       ],
-      "note": "Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT."
+      "note": "Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
+      "notes": {
+        "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob."
+      }
     },
     {
       "id": "CAT-30",
@@ -58,7 +61,7 @@
       "paths": ["packages/gui-plugins/README.md", "packages/gui-plugins/src/wsl/**",
         "packages/gui-plugins/src/loginom-gui/wsl-*.ts", "packages/gui-plugins/src/wsl-*.ts",
         "packages/gui-plugins/src/update-feed.ts", "packages/gui-plugins/src/update-proxy.ts", "packages/gui-plugins/src/update-request.ts", "packages/gui-plugins/src/shell-escape.ts",
-        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*", "packages/app/e2e/assets.d.ts"]
+        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"]
     },
     {
       "id": "CAT-03",
@@ -79,7 +82,40 @@
         "packages/cli/test/updater-install.test.ts"
       ]
     },
-    { "id": "CAT-05", "title": "Session, tools, attachments, permissions, server", "paths": ["packages/server/test/loginom-package-docs.test.ts"], "pending": "B2.5, B2.6, B2.9" },
+    {
+      "id": "CAT-05",
+      "title": "Session, tools, attachments, permissions, server",
+      "paths": [
+        "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
+        "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
+        "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
+        "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
+        "packages/server/src/handlers/permission.ts", "packages/server/test/loginom-permissions.test.ts",
+        "packages/server/test/loginom-package-docs.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/client/src/solid/data.ts",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/plugin/src/effect/permission.ts", "packages/plugin/src/promise/permission.ts", "packages/plugin/src/permission.ts",
+        "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
+      ],
+      "notes": {
+        "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",
+        "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions.",
+        "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
+      }
+    },
+    {
+      "id": "CAT-32",
+      "title": "Explicit one-time permission requests (C3.23)",
+      "paths": [
+        "packages/app/src/session/requests/auto-approve.ts", "packages/app/src/session/requests/auto-approve-machine.ts",
+        "packages/app/src/session/requests/model.ts"
+      ],
+      "notes": {
+        "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31): terminal requests require explicit approval. C3.23: requests marked requireUserDecision also remain available for manual review.",
+        "packages/app/src/session/requests/model.ts": "C3.23: honor the same manual-review policy when finding the pending request."
+      }
+    },
     {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
@@ -104,9 +140,9 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates.",
-        "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin.",
-        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures.",
+        "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
+        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types.",
         "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
       }
     },
@@ -115,7 +151,6 @@
       "title": "Skills and commands",
       "paths": [
         "packages/core/src/session/skill.ts", "packages/protocol/src/groups/session.ts", "packages/server/src/handlers/session.ts",
-        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
         "packages/core/test/session-skill.test.ts", "packages/core/test/session-owned.test.ts"
       ]
     },
@@ -128,7 +163,8 @@
         "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-schema.test.ts",
         "packages/server/test/loginom-package-variables-scope.test.ts",
         "packages/server/test/loginom-host-lease.test.ts",
-        "packages/cli/src/server-process.ts", "packages/cli/src/network-mode.ts", "packages/cli/test/network-mode.test.ts",
+        "packages/cli/src/network-mode.ts", "packages/cli/test/network-mode.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/fixture/loginom-dock-host.ts",
         "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
@@ -143,14 +179,16 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
+        "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
         "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location.",
         "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
-        "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin."
+        "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures.",
+        "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
     { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": [], "pending": "B2.7" },
@@ -194,14 +232,18 @@
         "packages/ui/src/i18n/en.ts", "packages/ui/src/i18n/ru.ts",
         "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/mock-api.ts",
         "packages/app/e2e/utils/mock-server.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/src/composer/editor/editor.tsx": "LAB-2621: read history mode on resize without creating an unowned Solid computation."
+      }
     },
     {
       "id": "CAT-13",
       "title": "Product storage root and own background service (U5)",
       "note": "C5.4: Desktop initialization starts the fork's proxy detection; background-service.ts consumes its environment at spawn. LAB-2276: Service discovery and stop distinguish an unreaped Linux process from a live service. Registration publication and conditional removal serialize through the same per-registration filesystem lock.",
       "paths": [
-        "packages/util/src/global.ts", "packages/client/src/service-probe.ts", "packages/cli/src/services/service-config.ts",
+        "packages/util/src/global.ts", "packages/client/src/service-probe.ts", "packages/client/src/service.ts",
+        "packages/cli/src/services/service-config.ts",
         "packages/desktop/src/main/service/sidecar-probe.ts", "packages/desktop/src/main/service/background-service.ts",
         "packages/desktop/src/main/lifecycle/desktop-initialization.ts",
         "packages/desktop/src/main/native/logging.ts", "packages/core/src/config/discovery.ts",
@@ -227,10 +269,15 @@
         "packages/session-ui/src/timeline-next/tools/assistant-content.tsx",
         "packages/session-ui/src/message/current-message.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx",
+        "packages/app/e2e/regression/session-request-docks.spec.ts",
+        "packages/app/src/session/composer/session-composer-region.tsx",
+        "packages/app/src/session/requests/session-permission-dock.tsx",
+        "packages/app/e2e/regression/multi-server.spec.ts",
+        "packages/app/e2e/regression/tabs.spec.ts",
+        "packages/stories/mocks/app/context/server-current.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
         "packages/app/src/runtime/plugin/render.tsx",
         "packages/app/src/session/route.tsx",
-        "packages/app/src/session/screen.tsx",
         "packages/app/src/session/session-identity-header.tsx",
         "packages/app/src/session/timeline/cache.ts",
         "packages/app/src/session/timeline/controller.tsx",
@@ -256,23 +303,25 @@
         "packages/app/src/session/screen.tsx",
         "packages/app/src/session/timeline/tool-renderers.tsx",
         "packages/app/component-tests/tool-renderer.fixture.tsx",
+        "packages/app/component-tests/plugin-tool-renderer.spec.ts",
         "packages/app/component-tests/plugin-host.spec.ts",
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",
         "packages/app/e2e/regression/timeline-stream.spec.ts",
-        "packages/app/e2e/regression/loginom-node-links.spec.ts",
-        "packages/app/e2e/tsconfig.json",
-        "packages/app/e2e/utils/loginom-schema.ts"
+        "packages/app/e2e/regression/loginom-node-links.spec.ts"
       ],
       "notes": {
-        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
+        "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",
+        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching. C3.23: built-in renderer projection uses the supplied message-scoped keys.",
         "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",
         "packages/session-ui/src/context/data.tsx": "LAB-2394: carry the stopped flag through renderer lookup and separation.",
         "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2394: forward the timeline's stopped flag to renderer lookup.",
         "packages/session-ui/src/timeline-next/tools/tool-display.tsx": "LAB-2394: use the stopped flag declared in shared tool props.",
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
-        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching.",
-        "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message.",
+        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call.",
+        "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types.",
+        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test.",
+        "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
     },
@@ -294,13 +343,44 @@
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/e2e/regression/composer.spec.ts",
         "packages/app/e2e/regression/tabs.spec.ts"
+      ],
+      "notes": {
+        "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed.",
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type."
+      }
+    },
+    {
+      "id": "CAT-31",
+      "title": "Conversation folders and Desktop navigation (C1.4a)",
+      "paths": [
+        "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/session-create-outcome.ts",
+        "packages/app/src/new-session/screen.tsx", "packages/app/src/new-session/view.tsx",
+        "packages/app/src/shell/tabs/schema.ts",
+        "packages/app/src/runtime/server/sync.tsx",
+        "packages/app/src/runtime/plugin/forget-workspace.ts", "packages/server/test/project.test.ts",
+        "packages/app/src/runtime/plugin/navigation.tsx", "packages/app/src/shell/tabs/tabs.tsx",
+        "packages/app/src/home/sessions/controller.tsx", "packages/app/src/home/sessions/index.ts",
+        "packages/app/src/home/sessions/records.ts", "packages/app/src/home/sessions/records.test.ts",
+        "packages/app/src/shell/shell.tsx", "packages/app/src/shell/titlebar/titlebar.tsx",
+        "packages/app/src/shell/mobile-drawer.tsx", "packages/app/src/shell/mobile-drawer.css",
+        "packages/app/src/shell/titlebar/tab-nav.tsx", "packages/app/component-tests/conversation-sidebar.spec.ts",
+        "packages/app/component-tests/plugin-host.spec.ts",
+        "packages/app/src/shell/titlebar/recently-closed-tabs-menu.tsx",
+        "packages/app/src/shell/sidebar-peek.ts", "packages/app/src/shell/sidebar-toggle.tsx",
+        "packages/app/component-tests/plugin-graph.spec.ts",
+        "packages/app/src/session/session-identity-header.tsx", "packages/app/e2e/regression/session-header.spec.ts",
+        "packages/app/component-tests/mobile-drawer.spec.ts", "packages/app/component-tests/mobile-drawer.fixture.tsx",
+        "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
+        "packages/app/e2e/utils/page-plugin-builtins.ts",
+        "packages/gui-plugins/src/loginom-gui/**"
       ]
     },
     {
       "id": "CAT-21",
       "title": "Built-in plugin top-level pages",
       "paths": [
-        "packages/gui-plugins/src/browser/panel.fixture.tsx",
         "packages/app/src/shell/routes/routes.tsx", "packages/app/src/shell/state/layout.tsx",
         "packages/app/src/shell/state/layout.test.ts", "packages/app/vite.config.ts",
         "packages/plugin/src/gui/host-apis.ts",
@@ -321,14 +401,45 @@
         "packages/app/e2e/regression/new-session.spec.ts",
         "packages/app/e2e/utils/app-direction.html", "packages/app/e2e/utils/app-direction.fixture.tsx",
         "packages/app/e2e/utils/direction.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff."
+      }
     },
     {
       "id": "CAT-17",
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host."
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
+      }
+    },
+    {
+      "id": "CAT-27",
+      "title": "Loginom connection card, composer status, and guarded session continuation",
+      "paths": [
+        "packages/ui/src/icons/catalog.ts", "packages/plugin/src/gui/icon-name.ts", "packages/app/e2e/regression/tabs.spec.ts",
+        "packages/app/e2e/regression/settings.spec.ts", "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
+        "packages/app/e2e/utils/loginom-settings.ts", "packages/app/e2e/utils/page-plugin-builtins.ts",
+        "packages/app/e2e/regression/composer.spec.ts",
+        "packages/app/src/composer/composer.tsx", "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
+        "packages/app/src/shell/shell.tsx",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/core/src/session/error.ts", "packages/core/src/session/inbox.ts", "packages/core/src/session/session.ts",
+        "packages/plugin/src/gui/builtin.ts", "packages/session-ui/src/tools/tool-renderer.tsx",
+        "packages/protocol/openapi.json", "packages/protocol/src/groups/session.ts",
+        "packages/server/src/handlers/session.ts", "packages/server/test/session-admit-location.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/loginom-host-lease.test.ts"
+      ],
+      "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
+      "notes": {
+        "packages/app/e2e/utils/page-plugin-builtins.ts": "LAB-2763: Loginom composer slots and the connection chip's header fallback are opt-in only in app e2e; production is unchanged.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2595: the package picker waits for RPC registration and cold Host startup at desktop and narrow widths. LAB-2763: opt into the connection chip and composer package card; verify keyboard focus on the chip.",
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2763: opt Loginom package actions into composer slots.",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2763: opt the Loginom package picker scenario into composer slots.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2595: the first package request can check connection readiness during the Host handshake; ordinary requests keep answering."
       }
     },
     {
@@ -368,6 +479,22 @@
       "notes": {
         "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn.",
         "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn."
+      }
+    },
+    {
+      "id": "CAT-26",
+      "title": "Loginom network settings (C2.8)",
+      "paths": [
+        "packages/cli/src/server-process.ts", "packages/cli/src/services/network-settings.ts",
+        "packages/cli/test/network-mode.test.ts", "packages/cli/test/fixture/network-fallback.ts",
+        "packages/cli/test/fixture/service-bind.ts",
+        "packages/gui-plugins/src/loginom-gui/network.tsx",
+        "packages/gui-plugins/src/loginom-gui/network/**", "packages/loginom-host/src/network-settings-rpc.ts",
+        "packages/loginom-host/src/system-proxy/service-status.ts",
+        "packages/app/e2e/utils/settings-network.fixture.tsx", "packages/app/e2e/utils/settings-network.html"
+      ],
+      "notes": {
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host."
       }
     },
     {
@@ -419,6 +546,44 @@
       }
     },
     {
+      "id": "CAT-33",
+      "title": "Structured composer notes and return to the originating message (C3 Г4)",
+      "paths": [
+        "packages/plugin/src/gui/builtin.ts",
+        "packages/app/src/runtime/plugin/host.tsx", "packages/app/src/runtime/plugin/host-apis.tsx",
+        "packages/app/src/runtime/plugin/mounted-session.ts",
+        "packages/app/src/composer/editor/editor.tsx", "packages/app/src/composer/machine.ts",
+        "packages/app/src/composer/adapter.ts",
+        "packages/app/src/composer/model.ts", "packages/app/src/composer/request.ts", "packages/app/src/composer/prompt.ts",
+        "packages/app/src/composer/schema.ts", "packages/app/src/composer/schema.test.ts", "packages/app/src/composer/submit.ts",
+        "packages/app/src/composer/comment-note.ts", "packages/app/src/session/composer/queue-machine.ts",
+        "packages/app/src/session/composer/queue-machine.test.ts", "packages/app/src/session/composer/queue.ts",
+        "packages/app/src/session/composer/queue-recovery.ts", "packages/app/src/session/composer/controller.ts",
+        "packages/app/src/shell/notifications/notification.tsx", "packages/app/src/shell/tabs/tabs.tsx",
+        "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/cursor.ts",
+        "packages/core/src/plugin/product.ts", "packages/core/src/session/inbox.ts",
+        "packages/core/src/session/runner/llm.ts", "packages/core/test/session-runner.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/src/handlers/rpc.ts",
+        "packages/server/src/handlers/persistent-pty.ts", "packages/protocol/src/groups/experimental.ts",
+        "packages/schema/src/session-event.ts", "packages/protocol/openapi.json",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/client/test/promise.test.ts",
+        "packages/gui-plugins/README.md", "packages/gui-plugins/AGENTS.md",
+        "packages/app/component-tests/plugin-host.spec.ts", "packages/app/component-tests/plugin-host.fixture.tsx",
+        "packages/app/e2e/regression/composer.spec.ts", "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/windows-menu.fixture.tsx"
+      ],
+      "notes": {
+        "packages/app/src/composer/submit.ts": "Saves the captured context and quote coordinates of structured prompts before admission for local recovery.",
+        "packages/app/src/session/composer/queue.ts": "Restores rejected context, including unmentioned files retained by a queue edit, without replacing existing draft comments or structured notes.",
+        "packages/app/src/composer/prompt.ts": "Reuses transcript context extraction for the payload of a queued edit.",
+        "packages/protocol/src/groups/session.ts": "Adds optional delivery on inbox.edit (CAT-25).",
+        "packages/protocol/src/api.ts": "Wires existing session Location middleware into experimental.rpc.session.call.",
+        "packages/core/src/session/session.ts": "Commits edited contents and optional steer together, then wakes on steer (CAT-25).",
+        "packages/core/src/session/projector.ts": "Projects edited contents and delivery together (CAT-25).",
+        "packages/client/src/solid/data.ts": "Applies the edit and its delivery mode together (CAT-25)."
+      }
+    },
+    {
       "id": "CAT-10",
       "title": "Web app, UI kit, session UI and Loginom localization",
       "paths": [
@@ -426,10 +591,44 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form.",
+        "packages/app/src/new-session/route.tsx": "LAB-2648: read the draft ID from the shell route during lazy navigation so a stale query lookup cannot redirect a valid draft to Home.",
+        "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds.",
+        "packages/app/e2e/tsconfig.json": "LAB-2656: check Playwright configs and load the app and Vite declarations for browser code reached by e2e fixtures. Vite also supplies the inline asset declaration previously kept in e2e/assets.d.ts.",
+        "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
+        "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing.",
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
+        "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol.",
+        "packages/app/e2e/regression/session-panel-scrollbar.spec.ts": "LAB-2620: remove an unused chat panel locator.",
+        "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form. LAB-2521: retry after unlocking Secret Service and enter a replacement password if the key is missing. LAB-2620: type the activity fixture and handle an optional Web Locks name.",
+        "packages/gui-plugins/src/loginom-gui/machine.ts": "LAB-2521: keep connection settings editable when a Secret Service key is lost, distinguish a keyring failure from a Loginom service outage, and reread the profile only on explicit Retry.",
+        "packages/gui-plugins/src/loginom-gui/page.tsx": "LAB-2521: forward explicit Retry to the settings RPC and allow for the keyring lookup deadline.",
+        "packages/gui-plugins/src/loginom-gui/i18n/en.ts": "LAB-2521: give separate instructions for a missing profile key and an unavailable keyring.",
+        "packages/gui-plugins/src/loginom-gui/i18n/ru.ts": "LAB-2521: give separate instructions for a missing profile key and an unavailable keyring.",
+        "packages/app/perf/question.bench.ts": "LAB-2676: Build a typed non-empty array of benchmark form fields.",
+        "packages/app/perf/fixtures/timeline.ts": "LAB-2676: Share the protocol diff response type with performance fixtures.",
+        "packages/app/e2e/utils/loginom-settings.ts": "LAB-2676: Check the built-in plugin fixture against the client plugin type.",
+        "packages/app/e2e/utils/document-package.ts": "LAB-2676: Use complete model, session, and context responses in the documentation fixture.",
+        "packages/app/e2e/utils/console.ts": "LAB-2676: Check the Console gateway config and its saved OAuth integration.",
+        "packages/app/e2e/utils/app.ts": "LAB-2676: Type the shared project, session, and model seeds.",
+        "packages/app/e2e/user-story/model-selection-flow.spec.ts": "LAB-2676: Type the mutable project inventory.",
+        "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload.",
+        "packages/app/e2e/regression/session-websearch-dock.spec.ts": "LAB-2676: Check the non-empty web-search form fields.",
+        "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary.",
+        "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2676: Check the elicitation forms against the client form type.",
+        "packages/app/e2e/regression/mcp-workspace-toggle.spec.ts": "LAB-2676: Supply labeled OAuth methods and valid MCP statuses.",
+        "packages/app/e2e/regression/home.spec.ts": "LAB-2676: Use typed project inventory seeds.",
         "packages/app/src/providers/connect/dialog.tsx": "C2.6: pass the reconnecting server event stream to built-in provider setup priority.",
         "packages/app/src/runtime/i18n/ru.ts": "C2.6 (В-90): Russian label for the remaining providers group.",
-        "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10."
+        "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10.",
+        "packages/app/e2e/regression/menu-scrollbars.spec.ts": "LAB-2621: exercise the overflowing list through the Search action moved in PR #1461.",
+        "packages/app/e2e/regression/mobile-plugins.spec.ts": "LAB-2621: account for the read-only Loginom RPCs from PR #1533 while still checking that staging a comment sends no write.",
+        "packages/app/e2e/regression/mobile-timeline-scroll.spec.ts": "LAB-2621: wait for the timeline to reveal its rows, hit-test below the package-state strip from PR #1533, and release a resting touch.",
+        "packages/app/e2e/regression/multi-server.spec.ts": "LAB-2621: wait for the routed transcript request before advancing the resolution timeout.",
+        "packages/app/e2e/utils/command-palette.ts": "LAB-2621: serve idle Loginom package, busy and window reads introduced by PR #1533.",
+        "packages/app/src/runtime/plugin/stores.ts": "LAB-2621: keep the session-store observer under the plugin owner during preparation.",
+        "packages/app/src/session/composer/go-limit-tray.tsx": "LAB-2621: dismiss the Go limit tray when the chosen model changes.",
+        "packages/app/src/shell/titlebar/tab-strip.tsx": "LAB-2621: read the active tab on hover without creating an unowned Solid computation.",
+        "packages/app/vite.js": "LAB-2621: serve the markdown worker's KaTeX dependency without triggering a cold dev-server reload."
       }
     },
     {
@@ -446,6 +645,15 @@
       }
     },
     { "id": "CAT-11", "title": "Terminal UI", "paths": ["packages/tui/**"] },
-    { "id": "CAT-12", "title": "Core identity and shared packages", "paths": ["packages/**"] }
+    {
+      "id": "CAT-12",
+      "title": "Core identity and shared packages",
+      "paths": [
+        "packages/core/src/project.ts", "packages/core/src/project/sql.ts", "packages/core/src/database/migration/*_project-visibility.ts",
+        "packages/schema/src/project.ts", "packages/protocol/src/groups/project.ts", "packages/protocol/src/groups/experimental.ts",
+        "packages/server/src/handlers/persistent-pty.ts", "packages/server/src/handlers/session.ts",
+        "packages/client/src/solid/data.ts", "packages/**"
+      ]
+    }
   ]
 }

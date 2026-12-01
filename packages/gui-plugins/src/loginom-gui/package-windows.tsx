@@ -18,10 +18,15 @@ import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
 
 const decodeSnapshot = Schema.decodeUnknownSync(PackageSnapshot)
+
 const decodeBusy = Schema.decodeUnknownSync(BusySnapshot)
+
 const decodeAccess = Schema.decodeUnknownSync(PackageAccess)
+
 const decodeWindows = Schema.decodeUnknownSync(WindowList)
+
 const pollDelay = 2_000
+
 const accessRetryDelays = [0, 2_000, 4_000]
 
 function observe(session: MountedSession) {
@@ -36,6 +41,7 @@ function observe(session: MountedSession) {
   const [state, setState] = createSignal(initial)
   const [busy, setBusy] = createSignal(false)
   const target = { sessionID: session.id }
+
   const request = (signal: AbortSignal, sessionID = session.id, location = session.location) => ({
     location,
     headers: { "x-opencode-session": sessionID },
@@ -44,14 +50,18 @@ function observe(session: MountedSession) {
 
   const freshPath = () => {
     const current = state()
+
     if (current.type === "fresh" && current.snapshot.open) return current.snapshot.path
   }
+
   const access = createLatest(freshPath, async (packagePath, signal) => {
     const input = { ...target, packagePath }
+
     if (!Schema.is(PackageRecheck)(input)) return
 
     for (const delay of accessRetryDelays) {
       if (delay) await Effect.runPromise(Effect.sleep(delay), { signal })
+
       if (signal.aborted || lifetime.signal.aborted || !session.location || freshPath() !== packagePath) return
 
       const result = await session.server.client
@@ -59,6 +69,7 @@ function observe(session: MountedSession) {
         .recheck(input, request(signal))
         .then(decodeAccess)
         .catch(() => undefined)
+
       if (result?.packagePath === packagePath && result.kind !== "unavailable") return result
     }
   })
@@ -66,6 +77,7 @@ function observe(session: MountedSession) {
   async function locationFor(sessionID: string, signal: AbortSignal) {
     if (sessionID === session.id) return session.location
     const cached = session.server.data.session.get(sessionID)
+
     return (cached ?? (await session.server.client.session.get({ sessionID }, { signal }).catch(() => undefined)))
       ?.location
   }
@@ -96,10 +108,12 @@ function observe(session: MountedSession) {
     () => (session.location && session.server.connected ? revision() : undefined),
     (_revision, signal) => list(signal),
   )
+
   createKeyed(
     () => listed.latest,
     (entries) => {
       const data = session.server.data.session
+
       for (const entry of entries)
         if (!data.get(entry.sessionID)) void data.sync(entry.sessionID).catch(() => undefined)
     },
@@ -118,13 +132,17 @@ function observe(session: MountedSession) {
 
   async function poll() {
     const location = session.location
+
     if (!location || !session.server.connected) {
       setState((previous) => (previous.type === "loading" ? previous : updatePackage(previous, undefined, Date.now())))
+
       return
     }
+
     const client = session.server.client
 
     const options = request(lifetime.signal)
+
     const [snapshot, work] = await Promise.all([
       readSnapshot(session.id, options),
       client
@@ -133,10 +151,12 @@ function observe(session: MountedSession) {
         .then(decodeBusy)
         .catch(() => undefined),
     ])
+
     if (lifetime.signal.aborted) return
 
     batch(() => {
       setState((previous) => updatePackage(previous, snapshot, Date.now()))
+
       if (work) setBusy(work.busy?.active === true)
     })
   }
@@ -146,6 +166,7 @@ function observe(session: MountedSession) {
       if (!lifetime.signal.aborted) timer = setTimeout(tick, pollDelay)
     })
   }
+
   tick()
 
   return {
@@ -157,11 +178,14 @@ function observe(session: MountedSession) {
 
       const options = request(signal)
       const snapshot = await readSnapshot(session.id, options)
+
       if (!options.signal.aborted && snapshot?.staleForSeconds === null) return snapshot.copy
     },
     readOnly() {
       const current = access.latest
+
       if (access.loading || access.error || !current || current.packagePath !== freshPath()) return false
+
       return (
         current.kind === "read_only" ||
         current.kind === "other_conversation" ||
@@ -171,13 +195,16 @@ function observe(session: MountedSession) {
     windows: () => listed.latest,
     async peerSaveStatus(window: ListedWindow, signal: AbortSignal) {
       if (!window.package) return
+
       const location = await locationFor(
         window.sessionID,
         AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(8_000)]),
       )
+
       if (!location || signal.aborted || lifetime.signal.aborted) return
 
       const snapshot = await readSnapshot(window.sessionID, request(signal, window.sessionID, location))
+
       if (snapshot?.open && snapshot.staleForSeconds === null && snapshot.path === window.package.path)
         return savedState(snapshot)
     },
@@ -185,9 +212,11 @@ function observe(session: MountedSession) {
       const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8_000)])
       const location = await locationFor(window.sessionID, signal)
       const input = windowTarget({ id: window.sessionID, pending: false, location })
+
       if (!input) return
 
       const latest = await list(signal)
+
       if (
         !latest?.some(
           (entry) =>
@@ -197,6 +226,7 @@ function observe(session: MountedSession) {
         )
       ) {
         refresh((value) => value + 1)
+
         return
       }
 
@@ -217,6 +247,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
   createKeyed(
     () => {
       const session = ctx.sessions.current()
+
       if (session && !session.pending) return session
     },
     (session) => setObservation(observe(session)),
@@ -225,6 +256,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
 
   function data(input: { session: MountedSession; active?: boolean }) {
     const current = observation()
+
     if (input.active !== false && current?.visit === input.session.visit) return current
   }
 
@@ -237,37 +269,51 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
     render(input) {
       const current = () => data(input)
       const status = () => current()?.state()
+
       const window = () =>
         current()
           ?.windows()
           ?.find((item) => item.sessionID === input.session.id)
+
       const snapshot = () => {
         const value = status()
+
         if (value && "snapshot" in value) return value.snapshot
       }
+
       const saved = () => {
         const value = snapshot()
+
         if (value) return lastSave(value)
       }
+
       const stale = () => {
         const value = status()
+
         if (value?.type === "stale") return value
       }
+
       const [copying, setCopying] = createSignal(false)
+
       const confirmedCopy = () => {
         const value = status()
+
         if (value?.type === "fresh" && !current()?.busy()) return value.snapshot.copy
       }
+
       const path = () => confirmedCopy()?.path ?? (snapshot() ? snapshot()?.path : window()?.package?.path)
 
       async function copyPath() {
         const observer = current()
         const shown = confirmedCopy()
+
         if (!observer || !shown || copying()) return
 
         setCopying(true)
+
         try {
           const fresh = await observer.readCopy(ctx.signal)
+
           if (current() !== observer || observer.signal.aborted || ctx.signal.aborted) return
 
           if (fresh && !observer.busy() && samePackage(fresh, shown)) await copyText(ctx, fresh.path)
@@ -280,7 +326,9 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
       const name = () => {
         const value = snapshot()
         const entry = window()?.package
+
         if (!value) return entry?.name || (entry?.path ? getFilename(entry.path) : undefined)
+
         if (value.open)
           return (
             (entry?.path === value.path && entry.name) ||
@@ -352,9 +400,11 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
     async function show(window: ListedWindow) {
       const observer = current()
       const bridge = ipc()
+
       if (!observer || !canShow() || bridge.status !== "active") return
 
       const target = await observer.targetFor(window)
+
       if (observer.signal.aborted) return
 
       const result = target
@@ -362,6 +412,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
             .show(target, { signal: observer.signal })
             .catch((): typeof WindowFeedback.Type => ({ focus: "manual" }))
         : { focus: "no-window" as const }
+
       if (!observer.signal.aborted) showWindowFeedback(ctx, result)
     }
 
@@ -394,16 +445,20 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                             const status = await observer
                               .peerSaveStatus(window, controller.signal)
                               .catch(() => undefined)
+
                             if (controller.signal.aborted || observer.signal.aborted) return
                             setPeerStatus(status)
                             timer = setTimeout(poll, pollDelay)
                           }
+
                           void poll()
                         },
                       )
+
                       const ownSnapshot = () => {
                         if (!window.package || window.sessionID !== input.session.id) return
                         const value = current()?.state()
+
                         if (
                           value &&
                           "snapshot" in value &&
@@ -412,10 +467,13 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
                         )
                           return value
                       }
+
                       const status = () => {
                         if (!window.package) return
                         const own = ownSnapshot()
+
                         if (own) return own.type === "stale" ? "package.stale" : savedState(own.snapshot)
+
                         return peerStatus() ?? "package.unknown"
                       }
 
