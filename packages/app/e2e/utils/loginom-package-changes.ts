@@ -47,6 +47,7 @@ type Case = "changes" | "setting" | "large-setting" | "oversize-setting" | "hidd
 type CopyOutcome =
   | { kind: "draft" | "discarded" }
   | { kind: "pending"; action: "save-version" | "discard" }
+  | { kind: "pending"; action: "undo-save"; path: string }
   | { kind: "saved"; path: string; name: string; fingerprint: string }
   | { kind: "replaced"; path: string; backupPath: string }
   | { kind: "restored"; path: string }
