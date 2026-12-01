@@ -36,8 +36,14 @@ test("the first confirming turn keeps the artifact; a recreated runtime can reus
   const next = { ...receipt, artifact_id: "recreated-runtime-artifact" }
   expect(reopened.record(sessionID, repeated, next)).toBe("recorded")
   expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [next] })
+  const fork = Session.ID.create()
+  reopened.inherit(fork, [receipt])
   reopened.remove(sessionID)
   expect(reopened.turn({ sessionID, messageID: first })).toBeUndefined()
+  const afterDeletion = exportReceipts(temp.directory)
+  expect(afterDeletion.original(fork, copied)).toEqual(receipt)
+  afterDeletion.remove(fork)
+  expect(afterDeletion.original(fork, copied)).toBeUndefined()
 })
 
 test("the first confirmation keeps its turn when the journal refuses it, recovers, or refuses a repeat", async () => {

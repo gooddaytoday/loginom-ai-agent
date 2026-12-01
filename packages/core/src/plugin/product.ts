@@ -16,6 +16,7 @@ import createLoginomAgent, {
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
@@ -88,7 +89,23 @@ export const plugins: readonly InternalPlugin[] = [
               Effect.orElseSucceed(() => false),
             ),
           )
-        const product = createLoginomAgent(ownsSession, policy.terminalDisabled)
+        async function* copiedAssistants(sessionID: Session.ID) {
+          const limit = 64
+          let after: SessionMessage.ID | undefined
+          while (true) {
+            const messages = await Effect.runPromise(sessions.messagesWithRefs({
+              sessionID,
+              type: "assistant",
+              order: "asc",
+              limit,
+              cursor: after ? { id: after, direction: "next" } : undefined,
+            }))
+            yield messages
+            after = messages.at(-1)?.id
+            if (messages.length < limit || !after) return
+          }
+        }
+        const product = createLoginomAgent(ownsSession, policy.terminalDisabled, copiedAssistants)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service

@@ -34,9 +34,10 @@ const confirmed = new Map<string, Map<string, Confirmation>>()
 export function exportSummary(
   messages: readonly SessionMessage.Info[] | undefined,
   files: readonly (typeof ExportRecord.Type)[],
+  missingDestination = false,
 ) {
   const known = new Set(files.map((file) => file.artifact_id))
-  const incomplete = !messages || messages.some((message) =>
+  const incomplete = missingDestination || !messages || messages.some((message) =>
     message.type === "assistant" && message.content.some((part) => {
       if (part.type !== "tool" || part.state.status !== "completed") return false
       const missing = part.state.metadata?.[missingExportReceipt]
@@ -58,6 +59,18 @@ export function exportRecord(file: typeof ExportMetadata.Type): typeof ExportRec
   }
 }
 
+export function* copiedExports(messages: readonly SessionMessage.MediaInfo[]) {
+  for (const message of messages) {
+    if (message.type !== "assistant") continue
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.state.status !== "completed" || !part.name.startsWith("loginom_dock_")) continue
+      const metadata = decodeLoginomMetadata(part.state.metadata?.loginom)
+      const file = metadata?.state === "settled" ? metadata.export : undefined
+      if (file) yield { file: exportRecord(file), omitted: metadata?.omitted?.["export.destination"] !== undefined }
+    }
+  }
+}
+
 export async function copiedExportTurn(
   messages: readonly SessionMessage.Info[],
   promptID: SessionMessage.ID,
@@ -66,20 +79,18 @@ export async function copiedExportTurn(
   const prompt = messages[0]
   if (prompt?.type !== "user" || prompt.id !== promptID) return
   const files = new Map<string, typeof ExportRecord.Type>()
-  for (const message of messages.slice(1)) {
-    if (message.type !== "assistant") continue
-    for (const part of message.content) {
-      if (part.type !== "tool" || part.state.status !== "completed" || !part.name.startsWith("loginom_dock_")) continue
-      const metadata = decodeLoginomMetadata(part.state.metadata?.loginom)
-      const file = metadata?.state === "settled" ? metadata.export : undefined
-      if (!file || files.has(file.artifactId)) continue
-      const copy = exportRecord(file)
-      const receipt = metadata?.omitted?.["export.destination"] ? await original(copy) : copy
-      if (!receipt) return
-      files.set(file.artifactId, receipt)
+  const missing = new Set<string>()
+  for (const { file, omitted } of copiedExports(messages)) {
+    if (files.has(file.artifact_id)) continue
+    const receipt = omitted ? await original(file) : file
+    if (receipt) {
+      files.set(file.artifact_id, receipt)
+      missing.delete(file.artifact_id)
+    } else {
+      missing.add(file.artifact_id)
     }
   }
-  return { files: [...files.values()] }
+  return exportSummary(messages, [...files.values()], missing.size > 0)
 }
 
 const turnInput = Schema.Struct({ sessionID: Session.ID, messageID: SessionMessage.ID })
@@ -115,6 +126,9 @@ export function exportReceipts(directory: string) {
           UNIQUE (session, artifact), FOREIGN KEY (session, message) REFERENCES turns ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS export_artifacts_turn ON export_artifacts (session, message);
+        CREATE TABLE IF NOT EXISTS inherited_artifacts (
+          session TEXT NOT NULL, artifact TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY (session, artifact)
+        );
       `)
       return database
     } catch (error) {
@@ -183,12 +197,28 @@ export function exportReceipts(directory: string) {
       if (!existsSync(path)) return undefined
       return bestEffort("original", () => {
         using database = new Database(path, { readonly: true })
-        const row = database.query<{ receipt: string }, [string, string]>(
+        const parameters = [sessionID, copied.artifact_id] as const
+        const own = database.query<{ receipt: string }, [string, string]>(
           "SELECT receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
-        ).get(sessionID, copied.artifact_id)
+        ).get(...parameters)
+        const row = own ?? (database.query("SELECT 1 FROM sqlite_master WHERE name = 'inherited_artifacts'").get()
+          ? database.query<{ receipt: string }, [string, string]>(
+              "SELECT receipt FROM inherited_artifacts WHERE session = ? AND artifact = ?",
+            ).get(...parameters)
+          : undefined)
         if (!row) return
         const receipt = storedReceipt(row.receipt)
         return isDeepStrictEqual(receipt, { ...copied, destination: receipt.destination }) ? receipt : undefined
+      })
+    },
+    inherit(sessionID: string, files: readonly (typeof ExportRecord.Type)[]) {
+      if (files.length === 0) return
+      bestEffort("inherit", () => {
+        using database = open()
+        const insert = database.query("INSERT OR IGNORE INTO inherited_artifacts VALUES (?, ?, ?)")
+        database.transaction(() => {
+          for (const file of files) insert.run(sessionID, file.artifact_id, JSON.stringify(file))
+        })()
       })
     },
     remove(sessionID: string) {
@@ -196,7 +226,10 @@ export function exportReceipts(directory: string) {
       if (!existsSync(path)) return
       bestEffort("remove", () => {
         using database = open()
-        database.run("DELETE FROM turns WHERE session = ?", [sessionID])
+        database.transaction(() => {
+          database.run("DELETE FROM turns WHERE session = ?", [sessionID])
+          database.run("DELETE FROM inherited_artifacts WHERE session = ?", [sessionID])
+        })()
       })
     },
   }

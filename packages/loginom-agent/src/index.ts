@@ -23,6 +23,7 @@ import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
@@ -37,7 +38,7 @@ import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
 import { discardDocumentation, prepareDocumentation } from "./documentation-run"
-import { copiedExportTurn, exportReceipts, exportReceiptsRpc, exportSummary } from "./export-receipts"
+import { copiedExports, copiedExportTurn, exportReceipts, exportReceiptsRpc, exportSummary } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
@@ -174,7 +175,11 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   )
 }
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDisabled: boolean) => Plugin.define({
+export default (
+  ownsSession: (sessionID: string) => Promise<boolean>,
+  terminalDisabled: boolean,
+  copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
+) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
     const readInstructions = async () => {
@@ -329,6 +334,14 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDi
       .update(JSON.stringify([ctx.location.directory, ctx.location.workspaceID]))
       .digest("hex")
     const receipts = exportReceipts(join(Global.Path.data, "loginom", "export-receipts", receiptScope))
+    const ancestorReceipt = async (parent: string, file: Parameters<typeof receipts.original>[1]) => {
+      let ancestor: string | undefined = parent
+      while (ancestor && await ownsSession(ancestor).catch(() => false)) {
+        const original = receipts.original(ancestor, file)
+        if (original) return original
+        ancestor = (await ctx.session.get({ sessionID: ancestor }).catch(() => undefined))?.fork?.sessionID
+      }
+    }
 
     // Browser recovery (G4), 0.4 `turnLifecycle.endTurn`: when the session would go idle while an attempt still holds the
     // Loginom page, one reminder per attempt keeps the same execution working. A synthetic message is not a prompt, so the
@@ -665,7 +678,21 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDi
       }
       repeats.reset(event.sessionID)
     })
-    await ctx.session.hook("fork", (event) => binding.fork(event.sessionID))
+    await ctx.session.hook("fork", async ({ sessionID }) => {
+      await binding.fork(sessionID)
+      const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
+      if (!parent) return
+      // Copy only destinations omitted from steps that the fork actually received, including compacted history.
+      for await (const messages of copiedAssistants(sessionID)) {
+        const full = []
+        for (const { file, omitted } of copiedExports(messages)) {
+          if (!omitted) continue
+          const original = await ancestorReceipt(parent, file)
+          if (original) full.push(original)
+        }
+        receipts.inherit(sessionID, full)
+      }
+    })
 
     await ctx.rpc.register(appVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ownsSession),
@@ -685,14 +712,14 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDi
         const parent = session?.fork?.sessionID
         if (parent) {
           const copy = await copiedExportTurn(messages, input.messageID, async (file) => {
-            let ancestor: string | undefined = parent
-            while (ancestor && await ownsSession(ancestor).catch(() => false)) {
-              const original = receipts.original(ancestor, file)
-              if (original) return original
-              ancestor = (await ctx.session.get({ sessionID: ancestor }).catch(() => undefined))?.fork?.sessionID
-            }
+            const own = receipts.original(input.sessionID, file)
+            if (own) return own
+            // A fork made with an older journal can adopt its full receipt on the first successful read.
+            const original = await ancestorReceipt(parent, file)
+            if (original) receipts.inherit(input.sessionID, [original])
+            return original
           })
-          if (copy) return exportSummary(messages, copy.files)
+          if (copy) return copy
         } else {
           const summary = exportSummary(messages, [])
           if (summary.incomplete) return summary

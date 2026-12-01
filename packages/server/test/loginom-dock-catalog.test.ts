@@ -774,6 +774,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           status: 200,
           body: { output: { files: summaries[2] } },
         })
+        const cut = yield* test.sessions.fork({ sessionID: id, before: calls[5].messageID })
+        const cutPrompts = yield* test.sessions.messages({ sessionID: cut.id, order: "asc", type: "user" })
         const other = yield* test.create("another conversation")
         expect((yield* turn(messages[0].id, other)).body).toMatchObject({ type: "not_found" })
 
@@ -806,12 +808,16 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           body: { output: { files: [expected("journal-busy")] } },
         })
 
+        const journalBackup = path.join(journal, "journal-backup")
         yield* Effect.promise(async () => {
-          const root = path.join(journal, "loginom", "export-receipts")
-          await fs.rename(root, path.join(journal, "journal-backup"))
-          await fs.writeFile(root, "not a directory")
+          await fs.rename(journalRoot, journalBackup)
+          await fs.writeFile(journalRoot, "not a directory")
         })
-        expect((yield* turn(copied[2].id, forked.id)).body).toMatchObject({ type: "not_found" })
+        expect(yield* turn(copied[2].id, forked.id)).toEqual({
+          status: 200, body: { output: { files: [expected("second")], incomplete: true } },
+        })
+        const unjournaled = yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
+        const unjournaledPrompts = yield* test.sessions.messages({ sessionID: unjournaled.id, order: "asc", type: "user" })
         yield* test.wizard(id, script(call("apply", "journal-unavailable"), call("status", "journal-unavailable")))
         const [unavailable, unavailableRepeat] = (yield* test.calls(id)).slice(-2)
         expect(unavailable?.state).toMatchObject({
@@ -829,6 +835,39 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         })
         yield* test.prompt(id, script({ text: "chat is still working" }))
         expect((yield* test.answers(id)).at(-1)).toEqual({ text: "chat is still working", finish: "stop" })
+        yield* Effect.promise(async () => {
+          await fs.unlink(journalRoot)
+          await fs.rename(journalBackup, journalRoot)
+        })
+        expect(yield* turn(unjournaledPrompts[2].id, unjournaled.id)).toEqual({
+          status: 200, body: { output: { files: summaries[2] } },
+        })
+
+        const removeSource = (sessionID: Session.ID) =>
+          test.sessions.remove(sessionID).pipe(Effect.andThen(until(() =>
+            Effect.sync(() => {
+              using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { readonly: true })
+              return database.query("SELECT 1 FROM turns WHERE session = ?").get(sessionID) ? undefined : true
+            }),
+          )))
+        yield* removeSource(id)
+        for (const [index, files] of summaries.entries()) {
+          expect(yield* turn(copied[index].id, forked.id)).toEqual({ status: 200, body: { output: { files } } })
+        }
+        expect(yield* turn(cutPrompts[2].id, cut.id)).toEqual({
+          status: 200, body: { output: { files: [expected("second")] } },
+        })
+        expect(yield* turn(unjournaledPrompts[2].id, unjournaled.id)).toEqual({
+          status: 200, body: { output: { files: summaries[2] } },
+        })
+        const afterDeletion = yield* test.sessions.fork({ sessionID: forked.id })
+        const afterDeletionPrompts = yield* test.sessions.messages({ sessionID: afterDeletion.id, order: "asc", type: "user" })
+        yield* removeSource(forked.id)
+        for (const [session, prompts] of [[nested, nestedPrompts], [afterDeletion, afterDeletionPrompts]] as const) {
+          expect(yield* turn(prompts[2].id, session.id)).toEqual({
+            status: 200, body: { output: { files: summaries[2] } },
+          })
+        }
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
