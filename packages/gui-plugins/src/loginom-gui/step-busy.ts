@@ -16,6 +16,7 @@ export function createStepProtection(session: () => MountedSession | undefined) 
   createKeyed(
     () => {
       const current = session()
+
       if (current && !current.pending) return current
     },
     ({ key, id, server, directory }) => {
@@ -70,8 +71,10 @@ export function createStepProtection(session: () => MountedSession | undefined) 
         if (data.sessionID !== id) return
 
         const busy = busySnapshot(data.metadata.loginom)
+
         if (busy && observeBusy(busy)) void refresh()
       })
+
       const success = server.data.on("session.tool.success", settled)
       const failure = server.data.on("session.tool.failed", settled)
 
@@ -90,25 +93,32 @@ export function createStepProtection(session: () => MountedSession | undefined) 
   return createMemo(() => {
     const current = session()
     const active = protection()
+
     if (!active || current?.key !== active.session) return
 
     // A follow-up wait may report the same operation as the earlier pending row. Show it on the latest step.
     const messages = current.server.data.session.message.list(current.id)
+
     for (let index = messages.length - 1; index >= 0; index--) {
       const message = messages[index]
+
       if (message?.type !== "assistant") continue
 
       for (let row = message.content.length - 1; row >= 0; row--) {
         const part = message.content[row]
+
         if (part?.type !== "tool" || !part.name.startsWith("loginom_")) continue
 
         const state = part.state
+
         if (state.status !== "running" && state.status !== "completed") continue
 
         const metadata = state.metadata
+
         if (!metadata || (state.status === "completed" && metadata.loginomPending !== true)) continue
 
         const busy = busySnapshot(metadata.loginom)
+
         if (busy?.active && busy.windowId === active.windowId && busy.operationId === active.operationId)
           return metadata
       }

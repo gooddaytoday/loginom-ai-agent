@@ -18,6 +18,8 @@ export function observeProtection(current: Protection | undefined, { session, so
   const sameOperation = sameSession && busy?.windowId === current.windowId && busy.operationId === current.operationId
 
   if (busy?.active) return sameOperation ? current : { session, windowId: busy.windowId, operationId: busy.operationId }
+
   if (sameSession && (source === "rpc" || sameOperation)) return
+
   return current
 }
