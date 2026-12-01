@@ -161,7 +161,7 @@ test('MCP application refusals remain typed normal content and the same connecti
     assert.equal(evidence.failure.message,'Safe failure');
     assert.equal(evidence.failure.native.message,
       'Driver: Password= [redacted];UID=reader\nPASSWORD= [redacted]\nPassword= [redacted];UID=reader\n[redacted];UID=reader');
-    assert.equal(evidence.native_processes.processes[0].error_details,'Console: [redacted]; [URL скрыт]');
+    assert.equal(evidence.native_processes.processes[0].error_details,'Console: [redacted]; https://example.test');
     assert.equal(evidence.native_processes.processes[1].error_details,'[сообщение скрыто]');
     assert.equal(evidence.native_processes.processes[2].error_details,'ODBC: [redacted];UID=reader');
     assert.equal(evidence.native_processes.processes[3].error_details,'ODBC: [redacted];UID=reader\n[redacted]');
@@ -171,7 +171,7 @@ test('MCP application refusals remain typed normal content and the same connecti
       (variant,index)=>recorded[nativeErrorRedactionCases.length+index]);
     assert.deepEqual(classFailures.slice(0,5),[],`${classFailures.length} of ${classVariants.length} JSONL variants failed`);
     assert.deepEqual(recorded.slice(nativeErrorRedactionCases.length+classVariants.length),nativeErrorPlainTexts);
-    assert.doesNotMatch(journal,/qz7(?:left|right|file|host|path|user|known)/);
+    assert.doesNotMatch(journal,/qz7(?:left|right|path|user|known)/);
     // The procedure compares the journal copy of a sanitized failure with the
     // failure itself; any rewrite turns a verified failure into NODE_APPLY_STOPPED.
     const sanitize=createRedactor([nativeErrorKnownValue],{sanitizeNativeErrors:true}).nativeText;
@@ -186,7 +186,7 @@ test('MCP application refusals remain typed normal content and the same connecti
     const changed=acknowledged.failures.filter((failure,index)=>JSON.stringify(failure)!==JSON.stringify(sanitizedFailures[index]));
     assert.deepEqual(changed.slice(0,3),[],`${changed.length} of ${sanitizedFailures.length} sanitized failures changed in the journal`);
     assert.equal(evidence.outcome.output.ui.dialogs[0].error_toast.message,
-      'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
+      'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]\\input.csv» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
     assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);
     assert.doesNotMatch(journal,/fixture (?:several|last)|several words|last words/);
     assert.doesNotMatch(journal,/fixture (?:double|single)|masked (?:double|single) tail/);

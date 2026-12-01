@@ -9,11 +9,11 @@ export const nativeDriverAddressCases = [
   ['IPv6 address', `Host=[2001:db8::17]:5432;Password=${driverPassword};Username=reader`,
     'Host=[2001:db8::17]:5432;Password= [redacted];Username=reader'],
   ['URL in an address field', `Server=postgres://qz7user:qz7urlsecret@fixture.example.test;Password=${driverPassword};UID=reader`,
-    'Server=[URL скрыт];UID=reader'],
+    'Server=postgres://fixture.example.test;UID=reader', undefined, ['postgres://','fixture.example.test']],
   ['quoted URL with a semicolon in an address field', 'Server="postgres://qz7user:qz7left;param=qz7right@fixture.example.test";UID=reader',
-    'Server="[URL скрыт]'],
+    'Server="postgres://fixture.example.test', undefined, ['postgres://','fixture.example.test']],
   ['quoted URL before separate connection metadata', 'Server="postgres://qz7user:qz7left;param=qz7right@fixture.example.test"; UID=reader',
-    'Server="[URL скрыт]"; UID=reader'],
+    'Server="postgres://fixture.example.test"; UID=reader', undefined, ['postgres://','fixture.example.test']],
   ['credential field inside a quoted address', 'Data Source="Authorization=qz7left";UID=reader',
     'Data Source="Authorization= [redacted]";UID=reader'],
 ];
@@ -23,7 +23,8 @@ export const nativeRedactionRegressionCases = [
     '[redacted];Database=sales', ['qz7fixtureleft', 'qz7fixtureright']],
   ['Windows Data Source path spanning a semicolon',
     `Не удалось открыть файл Data Source=${win32.join('C:\\','Users','qz7fixtureleft;qz7fixtureright','database.accdb')}`,
-    'Не удалось открыть файл Data Source=[путь скрыт]', ['qz7fixtureleft', 'qz7fixtureright', 'database.accdb']],
+    'Не удалось открыть файл Data Source=[путь скрыт]\\database.accdb',
+    ['qz7fixtureleft', 'qz7fixtureright'], ['\\database.accdb']],
 ];
 
 export const nativeJsonKeyRegressionNames = ['clientKey','sshKey','storageKey','licenseKey'];
@@ -36,7 +37,7 @@ export const nativeFieldBoundaryCases = [
 ];
 
 export const nativeProtectedTailCases = [
-  ['base mask covers an unrecognized driver property', 'Server=https://fixture.test;auth:'+boundaryValue+';UID=reader', [boundaryValue]],
+  ['base mask covers an unrecognized driver property', 'Server=https://fixture.test;auth:'+boundaryValue+';UID=reader', [boundaryValue], undefined, ['https://fixture.test']],
   ['base mask covers a compact JSON tail', JSON.stringify({clientKey:boundaryValue,auth:boundaryValue,status:403}), [boundaryValue]],
   ['base mask covers a tail beyond quoted Oracle userinfo',
     'CONNECT reader/"fixture /private/path@ other"@//fixture:1521/db auth:'+boundaryValue, [boundaryValue]],
@@ -51,7 +52,7 @@ export const nativeIntervalRegressionCases = [
   ...['Data Source','Server'].map(key => [
     'URL token with a semicolon in '+key,
     key+'=https://fixture.test/?token=qz7intervalstart;uid=qz7intervaltail',
-    ['qz7intervalstart','qz7intervaltail'],
+    ['qz7intervalstart','qz7intervaltail'], undefined, ['https://fixture.test'],
   ]),
   nativeJsonAuthLastCase,
 ];
@@ -69,26 +70,26 @@ export const nativeErrorRedactionCases = [
   ['LAB-2483 escaped quote before semicolon', String.raw`Password="fixture legacy\";masked legacy tail";UID=reader`, 'Password= [redacted];UID=reader'],
   ['LAB-2483 apostrophe in quoted Windows profile',
     `Error opening '${win32.join('C:\\','Users',"Fixture's Profile",'masked-tail.txt')}'`,
-    "Error opening '[путь скрыт]'"],
+    "Error opening '[путь скрыт]\\masked-tail.txt'"],
   ['LAB-2483 apostrophe in quoted Unix profile',
     `Error opening '${posix.join('/','home',"Fixture's Profile",'masked-tail.txt')}'`,
-    "Error opening '[путь скрыт]'"],
+    "Error opening '[путь скрыт]/masked-tail.txt'"],
   ['LAB-2483 semicolon in unquoted Windows profile',
     `Error opening ${win32.join('C:\\','Users','Fixture;Profile','masked-tail.txt')}\nNext diagnostic`,
-    'Error opening [путь скрыт]\nNext diagnostic'],
+    'Error opening [путь скрыт]\\masked-tail.txt\nNext diagnostic'],
   ['LAB-2492 apostrophe in a token of a double-quoted URL',
-    `Запрос "https://example.test/api?token=fixture'masked-tail&page=2" отклонён`, 'Запрос "[URL скрыт]" отклонён'],
+    `Запрос "https://example.test/api?token=fixture'masked-tail&page=2" отклонён`, 'Запрос "https://example.test" отклонён'],
   ['LAB-2492 Windows profile in typographic single quotes',
     `Нет доступа к ‘${win32.join('C:\\','Users','Fixture Profile','masked-tail.txt')}’ в узле «Импорт CSV»`,
-    'Нет доступа к ‘[путь скрыт]’ в узле «Импорт CSV»'],
+    'Нет доступа к ‘[путь скрыт]\\masked-tail.txt’ в узле «Импорт CSV»'],
   ['LAB-2492 text between two paths in the same quotes',
     `Копирование "${win32.join('C:\\','Users','Fixture','input.csv')}" в "${win32.join('D:\\','Data','output.csv')}" не выполнено`,
-    'Копирование "[путь скрыт]" в "[путь скрыт]" не выполнено'],
+    'Копирование "[путь скрыт]\\input.csv" в "[путь скрыт]\\output.csv" не выполнено'],
   ['caption after a quoted path', `Файл "${win32.join('C:\\','Users','Fixture','input.csv')}" не найден (узел "Импорт")`,
-    'Файл "[путь скрыт]" не найден (узел "Импорт")'],
+    'Файл "[путь скрыт]\\input.csv" не найден (узел "Импорт")'],
   ['ambiguous apostrophe before punctuation inside a quoted path',
-    `'${win32.join('C:\\','Users',"Teachers' Notes",'report (1)')}'.`, "'[путь скрыт]'."],
-  ['URL next to diagnostic punctuation', 'Request ...https://example.test/x refused', 'Request ...[URL скрыт] refused'],
+    `'${win32.join('C:\\','Users',"Teachers' Notes",'report (1)')}'.`, "'[путь скрыт]\\report (1)'."],
+  ['URL next to diagnostic punctuation', 'Request ...https://example.test/x refused', 'Request ...https://example.test refused'],
   ['driver quoted password after a port', 'Server=fixture.example.test:5432;Password="qz7left:middle@fixture qz7right";UID=reader',
     'Server=fixture.example.test:5432;Password= [redacted];UID=reader'],
   ['driver braced password after a port', 'Server=fixture.example.test:5432;PWD={qz7left:middle@fixture qz7right};UID=reader',
@@ -147,7 +148,7 @@ const positions = [
   ['end', (value, kind) => ({message: `Узел «Импорт CSV»: ошибка ${kind[1]}${value}${kind[2]}`,
     before: ['Узел «Импорт CSV»: ошибка'], after: []})],
   ['punctuation', (value, kind) => ({message: `Узел «Импорт CSV»: ошибка (${kind[1]}${value}${kind[2]}), повторите запуск.`,
-    before: ['Узел «Импорт CSV»: ошибка ('], after: ['повторите запуск.'], bracketed: true})],
+    before: ['Узел «Импорт CSV»: ошибка ('], after: ['повторите запуск.']})],
   ['same quotes', (value, kind) => {
     const [open, close] = kind[1] ? [kind[1], kind[2]] : ['«', '»'];
     return {message: `Узел ${open}Импорт CSV${close} не прочитал ${kind[1]}${value}${kind[2]}; узел ${open}Экспорт XLSX${close} ждёт`,
@@ -155,14 +156,14 @@ const positions = [
   }],
 ];
 
-const variants = (name, shapes, {allowed = () => true, keepsAfter = () => true}) =>
+const variants = (name, shapes, {allowed = () => true, visible = () => []}) =>
   shapes.flatMap(([shapeName, shape, secrets]) => kinds.flatMap(kind => characters(kind)
     .filter(([, character]) => allowed(kind, character))
     .flatMap(([characterName, character]) => positions.map(([positionName, position]) => {
       const placed = position(shape(character), kind);
       return {label: `${name}: ${shapeName}, ${kind[0]}, ${characterName}, ${positionName}`,
         message: placed.message + next, secrets,
-        keep: [...placed.before, ...keepsAfter(kind, placed) ? placed.after : [], next.trim()]};
+        keep: [...placed.before, ...placed.after, next.trim()], visible:visible(placed.message)};
     }))));
 
 const sides = ['qz7left', 'qz7right'];
@@ -172,21 +173,21 @@ const privateKeyWithField = [
 ].join('\n');
 const urlShapes = [
   ['query token', character => `https://qz7host.example.test/qz7path?mode=full&token=qz7left${character}qz7right&page=2`,
-    ['qz7host', 'qz7path', ...sides]],
+    ['qz7path', ...sides]],
   ['user info', character => `https://qz7user:qz7left${character}qz7right@qz7host.example.test/qz7path`,
-    ['qz7user', 'qz7host', 'qz7path', ...sides]],
+    ['qz7user', 'qz7path', ...sides]],
   ['fragment token', character => `https://qz7host.example.test/callback#access_token=qz7left${character}qz7right&state=1`,
-    ['qz7host', ...sides]],
+    sides],
   ['database URL', character => `postgres://qz7user:qz7left${character}qz7right@qz7host.example.test:5432/sales`,
-    ['qz7user', 'qz7host', ...sides]],
+    ['qz7user', ...sides]],
   ['JSON-escaped URL', character => `https:\\/\\/qz7host.example.test\\/qz7path?token=qz7left${character}qz7right`,
-    ['qz7host', 'qz7path', ...sides]],
+    ['qz7path', ...sides]],
 ];
 const queryShapes = [
   ['relative query', character => `api/v1/data?token=qz7left${character}qz7right&page=2`, sides],
   ['bare fragment', character => `callback#access_token=qz7left${character}qz7right&state=1`, sides],
 ];
-const profile = ['qz7left', 'qz7right', 'qz7file'];
+const profile = ['qz7left', 'qz7right'];
 const pathShapes = [
   ['Windows drive', character => win32.join('C:\\', 'Users', `qz7left${character}qz7right`, 'AppData', 'qz7file.csv'), profile],
   ['mixed separators', character => ['C:', 'Users', `qz7left${character}qz7right`, 'Documents', 'qz7file.csv']
@@ -201,14 +202,13 @@ const pathShapes = [
 const hasSpace = (kind, character) => /\s/.test(character);
 
 export const nativeErrorRedactionClasses = {
-  // A URL with any scheme is hidden whole: up to whitespace, or inside quotes up
-  // to the matching closer, whatever quotes, `;` or `&` its parameters contain.
-  url: variants('URL', urlShapes, {allowed: (kind, character) => kind[1] || !hasSpace(kind, character)}),
+  // The URL fixtures expose only their fixed scheme and authority.
+  url: variants('URL', urlShapes, {allowed: (kind, character) => kind[1] || !hasSpace(kind, character),
+    visible: message => [message.match(/(?:https|postgres):(?:\\?\/){2}/)[0], message.match(/qz7host\.example\.test(?::5432)?/)[0]]}),
   // A query parameter without a scheme ends at `&`, `#`, whitespace or the line end.
   query: variants('query', queryShapes, {allowed: (kind, character) => !/[\s&#]/.test(character)}),
-  // An absolute path runs to its matching closer inside quotes or brackets and
-  // to the end of the line without them.
-  path: variants('path', pathShapes, {keepsAfter: (kind, placed) => kind[1] || placed.bracketed}),
+  // The path fixtures have a fixed basename, followed only by diagnostic text.
+  path: variants('path', pathShapes, {visible: message => [message.slice(message.indexOf('qz7file.csv') - 1)]}),
   field: fieldVariants(),
   driver: driverVariants(),
   assignments: [

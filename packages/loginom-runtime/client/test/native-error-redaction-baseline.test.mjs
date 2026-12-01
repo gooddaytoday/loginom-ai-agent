@@ -11,8 +11,8 @@ import {nativeErrorKnownValue,nativeErrorRedactionCases,nativeErrorRedactionClas
   nativeProtectedTailCases,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 const snapshotPath = new URL('./support/native-error-redaction-baseline.json',import.meta.url);
-const exactProbes = nativeErrorRedactionCases.flatMap(([label,message,,secrets = message.match(/qz7\w+/g)]) =>
-  secrets ? [{label,message,secrets}] : []);
+const exactProbes = nativeErrorRedactionCases.flatMap(([label,message,,secrets = message.match(/qz7\w+/g),visible]) =>
+  secrets ? [{label,message,secrets,visible}] : []);
 const driverAddresses = ['', 'Server=tcp:fixture.test,1433;', 'Host=one.test:5432,two.test:6432;', 'Host=[2001:db8::17]:5432;'];
 const driverKeys = ['PWD:', 'pwd: ', 'PWD=', 'Password='];
 const compositeProbes = driverAddresses.flatMap(address => driverKeys.flatMap(key =>
@@ -36,10 +36,10 @@ function keyProbes(key) {
 }
 const makeProbes = names => [...Object.values(nativeErrorRedactionClasses).flat(),...exactProbes,...compositeProbes,
   ...[...nativeFieldBoundaryCases,...nativeProtectedTailCases,...nativeIntervalRegressionCases]
-    .map(([label,message,secrets,keep])=>({label,message,secrets,keep})),
+    .map(([label,message,secrets,keep,visible])=>({label,message,secrets,keep,visible})),
   ...[...new Set([...nativeJsonKeyRegressionNames,...names])].flatMap(keyProbes)]
-  .map(({label,message,secrets,keep})=>({label,message,secrets:secrets.filter(secret=>message.includes(secret)),
-    keep:typeof keep === 'string' ? keep : undefined}));
+  .map(({label,message,secrets,keep,visible})=>({label,message,secrets:secrets.filter(secret=>message.includes(secret)),
+    visible:[...(typeof keep === 'string' ? [keep] : []), ...(visible ?? [])]}));
 const corpusHash = probes => createHash('sha256').update(JSON.stringify(probes)).digest('hex');
 const leaked = (probe,result) => probe.secrets.filter(secret=>result.includes(secret));
 
@@ -82,14 +82,13 @@ if (process.argv[2] === '--snapshot') {
   const probes = makeProbes(names);
   const protectedProbes = Buffer.from(probes.map(probe=>Number(probe.secrets.length>0 && !leaked(probe,redact(probe.message)).length)));
   const trace = await baseCoverage(source,nativeErrorKnownValue);
-  const coverage = Buffer.concat(probes.map(({message,keep}) => {
+  const coverage = Buffer.concat(probes.map(({message,secrets,visible}) => {
     const bitmap = trace(message);
-    if (keep) {
-      // The review explicitly keeps the ordinary column label and identifier.
-      // All following positions, including the neighbor, still use the base.
-      const start = message.indexOf(keep);
-      assert.ok(start >= 0);
-      bitmap.fill(0,start,start + keep.length);
+    for (const fragment of visible) {
+      // Keep the baseline at every position outside the explicit fixture exceptions.
+      const start = message.indexOf(fragment);
+      assert.ok(start >= 0 && !secrets.some(secret=>fragment.includes(secret)));
+      bitmap.fill(0,start,start + fragment.length);
     }
     return bitmap;
   }));
@@ -139,19 +138,93 @@ if (process.argv[2] === '--snapshot') {
     assert.deepEqual(gaps,[],uncovered+' base-masked source positions became visible');
   });
 
+  const ranges = ({nativeIntervals}, message) => nativeIntervals(message).map(({start,end})=>[start,end]);
+
+  test('native file paths mask the directory and keep the last component with its separator',()=>{
+    const redact = createRedactor();
+    for (const [prefix, directory, tail] of [
+      ['Open "', String.raw`C:\data\Private Folder`, String.raw`\sales.csv" failed`],
+      ['Open «', '/srv/Private Folder', '/sales.csv» failed'],
+      ['Open ', '', '/sales.csv failed'],
+      ['Open ', String.raw`\\server\share\folder`, String.raw`\sales.csv failed`],
+      ['Open ', 'file:///C:/data/Private', '/sales.csv failed'],
+    ]) {
+      const message = prefix + directory + tail;
+      // The leading slash of a root-level file is itself the absolute path.
+      const end = prefix.length + directory.length + Number(!directory);
+      assert.deepEqual(ranges(redact,message),[[prefix.length,end]]);
+      const expected = prefix+'[путь скрыт]'+tail;
+      assert.equal(redact.nativeText(message),expected);
+      assert.equal(redact.nativeText(expected),expected);
+    }
+  });
+
+  test('native URLs keep the scheme, host and port and mask source ranges on both sides',()=>{
+    const redact = createRedactor();
+    for (const [scheme, userInfo, host, rest] of [
+      ['https://','reader:synthetic@','report.test:8443','/private?view=full#details'],
+      ['postgres://','reader@','[2001:db8::17]:5432','/private'],
+      ['https://','','report.test.:8443','/private'],
+      [String.raw`https:\/\/`,'','report.test',String.raw`\/private?view=full#details`],
+      ['https://','','report.test','?view=full#details'],
+      ['https://','','report.test','#details'],
+      ['https://','','report.test',''],
+    ]) {
+      const prefix = 'Request "' + scheme;
+      const authorityEnd = prefix.length + userInfo.length + host.length;
+      const message = prefix+userInfo+host+rest+'" refused';
+      const expectedRanges = [...userInfo ? [[prefix.length,prefix.length + userInfo.length]] : [],
+        ...rest ? [[authorityEnd,authorityEnd + rest.length]] : []];
+      assert.deepEqual(ranges(redact,message),expectedRanges);
+      const expected = prefix+host+'" refused';
+      assert.equal(redact.nativeText(message),expected);
+      assert.equal(redact.nativeText(expected),expected);
+    }
+  });
+
+  test('unquoted paths stop at the adjacent diagnostic separator or space',()=>{
+    const redact = createRedactor();
+    const prefix = 'Open ', directory = '/srv/private';
+    for (const next of [' failed with EACCES', ',EACCES', ';errno=13', '|EACCES', ': EACCES', ') failed']) {
+      const message = prefix+directory+'/sales.csv'+next;
+      assert.deepEqual(ranges(redact,message),[[prefix.length,prefix.length + directory.length]]);
+      assert.equal(redact.nativeText(message),prefix+'[путь скрыт]/sales.csv'+next);
+    }
+  });
+
+  test('filename and host visibility never displaces a known secret or a base credential mask',()=>{
+    const secret = 'fixture-secret';
+    const redact = createRedactor([secret]);
+    const file = 'Open /private/folder/'+secret;
+    assert.deepEqual(ranges(redact,file),[[5,20],[21,file.length]]);
+    assert.equal(redact.nativeText(file),'Open [путь скрыт]/[redacted]');
+    const url = 'Get https://user:pass@'+secret+'/private';
+    assert.deepEqual(ranges(redact,url),[[12,url.length]]);
+    assert.equal(redact.nativeText(url),'Get https://[redacted]');
+    assert.equal(redact.nativeText(redact.nativeText(url)),'Get https://[redacted]');
+    const providerKey = 'sk-' + 'syntheticvalueabcdef';
+    for (const message of ['Open /private/folder/'+providerKey, 'Get https://'+providerKey+'.test/private'])
+      assert.doesNotMatch(redact.nativeText(message),new RegExp(providerKey));
+    const field = 'Password="/private/'+secret+'"';
+    assert.deepEqual(ranges(redact,field),[[9,field.length]]);
+    assert.equal(redact.nativeText(field),'Password= [redacted]');
+    const short = createRedactor(['db']);
+    const shortUrl = 'Get https://db/private';
+    assert.deepEqual(ranges(short,shortUrl),[[0,shortUrl.length]]);
+    assert.equal(short.nativeText(shortUrl),'[сообщение скрыто]');
+  });
+
   test('compact JSON keeps the base mask and adds auth coverage in either field order',()=>{
-    const {nativeIntervals} = createRedactor();
-    const ranges = message => nativeIntervals(message).map(({start,end})=>[start,end]);
+    const redact = createRedactor();
     const [,authLast,,visible] = nativeJsonAuthLastCase;
     const [,authFirst] = nativeJsonAuthFirstCase;
     // Outside the visible identifier pair, the base masks from that pair through the closing brace.
-    assert.deepEqual(ranges(authLast),[[authLast.indexOf(visible) + visible.length,authLast.length]]);
-    assert.deepEqual(ranges(authFirst),[[authFirst.indexOf(':') + 1,authFirst.indexOf(',')],[authFirst.length - 1,authFirst.length]]);
+    assert.deepEqual(ranges(redact,authLast),[[authLast.indexOf(visible) + visible.length,authLast.length]]);
+    assert.deepEqual(ranges(redact,authFirst),[[authFirst.indexOf(':') + 1,authFirst.indexOf(',')],[authFirst.length - 1,authFirst.length]]);
   });
 
   test('compact JSON masks the closing brace outside a nested relational object',()=>{
     const message = JSON.stringify({auth:'qz7intervalauth',meta:{PrimaryKey:'ID'}});
-    const ranges = createRedactor().nativeIntervals(message).map(({start,end})=>[start,end]);
-    assert.deepEqual(ranges,[[8,25],[52,53]]);
+    assert.deepEqual(ranges(createRedactor(),message),[[8,25],[52,53]]);
   });
 }
