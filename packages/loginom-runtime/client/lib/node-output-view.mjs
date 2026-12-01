@@ -31,7 +31,7 @@ export function sensitiveOutputColumn(column) {
 }
 
 export function redactOutputRows(rows,schema,redactor) {
- const cleaned=redactor.redact(rows,{preserveJsonText:true});
+ const cleaned=redactor.redact(rows,{preserveJsonText:true,preserveUrls:true});
  if(!Array.isArray(cleaned))return null;
  const sensitive=schema.map(sensitiveOutputColumn);
  return cleaned.map((row,rowIndex)=>row.map((cell,columnIndex)=>{
