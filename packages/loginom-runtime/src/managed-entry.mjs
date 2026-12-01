@@ -1,3 +1,6 @@
+import { packageCopyJournal } from "./package-copy-source.mjs"
+import { packageCopyStorage } from './package-copy-storage.mjs'
+import { PackageCopyError } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
@@ -182,6 +185,9 @@ async function handle(message) {
         throw Error("LOGINOM_START_INVALID")
       if (input.packageUpload !== undefined && (!packageReader || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packagePath !== undefined && (!packageReader || input.packageQuery !== undefined || input.packageUpload !== undefined
+          || !packageReader.isPackageFolder(input.packagePath) || !input.packagePath.startsWith(input.packageFolder + "/")
+          || !/\.lgp$/i.test(input.packagePath))) throw Error("LOGINOM_START_INVALID")
       if (packageReader && (!packageReader.isPackageFolder(input.packageFolder) || input.validation === true
           || acceptanceCleanupPackage || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
       if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"
@@ -245,6 +251,15 @@ async function handle(message) {
       }
       if (packageReader) {
         const owner = { origin: new URL(input.connection.url).origin, username: input.connection.username }
+        if (input.packagePath !== undefined) {
+          const packageBytes = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
+            readAuthenticated: (page, readDeadline) => packageReader.readStoredPackage(page, {
+              ...owner, path: input.packagePath, signal: state.startupController.signal, deadline: readDeadline,
+            }),
+          })
+          send({ id: message.id, result: { packageBytes, protocol: 1, generation: input.generation } })
+          return
+        }
         if (input.packageUpload) {
           const uploaded = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.uploadPackage(page, {
@@ -338,6 +353,11 @@ async function handle(message) {
       state.windowPage ??= authenticated.page
       state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
+        packageCopy: {
+          file: packageCopyJournal(input.stateDir, input.connection, input.chat),
+          root: state.uploadDirectory,
+          storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
+        },
         browserSecrets: knownSecrets,
         protectOperation: state.protectedOperation.begin,
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
@@ -487,6 +507,26 @@ async function handle(message) {
     if (state.placingWindow && (message.operation === "call" || message.operation.startsWith("dashboard"))) {
       await state.placingWindow
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
+    }
+    if (message.operation === "packageCopy") {
+      const { action, ...input } = message.input ?? {}
+      if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+        throw Error("LOGINOM_REQUEST_INVALID")
+      if (state.controller) throw Error("LOGINOM_CALL_BUSY")
+      const controller = new AbortController()
+      state.controller = controller
+      try {
+        if (state.placingWindow) await state.placingWindow
+        if (controller.signal.aborted || state.closing) throw new PackageCopyError("not_applied")
+        const output = await state.bridge.packageCopy(action, input, controller.signal)
+        send({ id:message.id, result:{ output } })
+      } catch (error) {
+        send({ id:message.id, result:{ failure:error instanceof PackageCopyError
+          ? {code:error.code, data:error.data} : {code:"state_check_required", data:{}} } })
+      } finally {
+        state.controller = undefined
+      }
+      return
     }
     if (message.operation === "write-outcome.prepare") {
       if (state.controller && !state.schemaRead) throw Error("LOGINOM_CALL_BUSY")

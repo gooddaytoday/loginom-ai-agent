@@ -13,6 +13,7 @@ import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/error
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import { uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
+import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
@@ -30,6 +31,7 @@ import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { manualEditNotice } from "./manual-edits"
+import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
@@ -253,6 +255,9 @@ export async function dockTools(input: {
             resolve(directory, args.local_package_path),
         )
     }
+    const editCopy = name === "dock_prepare" && args.copy_for_edit === true
+    if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
+      throw Error("copy_for_edit requires open_package with a server package_path")
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     const packagePermission = packagePath
       ? await (async () => {
@@ -300,13 +305,19 @@ export async function dockTools(input: {
       ...(typeof targetPath === "string" ? { path: targetPath } : {}),
       ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
     }
+    const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
+    const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
     await input.files.ask(call, {
-      action: key,
+      action: permission?.action ?? key,
       resources: [resource],
-      save: uploadTarget ? [] : ["*"],
-      metadata: uploadTarget
-        ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
-        : { loginom: details },
+      save: permission || uploadTarget ? [] : ["*"],
+      metadata: {
+        ...(conversation && { approvalScope: "conversation" }),
+        ...(uploadTarget
+          ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
+          : { loginom: details }),
+        ...(editCopy && copyQuestion(String(args.package_path))),
+      },
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })

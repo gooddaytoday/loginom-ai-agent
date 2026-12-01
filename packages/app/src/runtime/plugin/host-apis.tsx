@@ -63,7 +63,7 @@ import { terminalFontFamily, useSettings } from "@/settings/model"
 import { useSettingsSurface } from "@/settings/surface"
 import { formatKeybindParts, useCommand } from "@/shell/commands/command"
 import { createMediaQuery } from "@solid-primitives/media"
-import { useIsRouting, useLocation, useNavigate } from "@solidjs/router"
+import { useIsRouting, useLocation } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   createHostApiAttachState,
@@ -91,6 +91,7 @@ import {
 } from "./host-layout-machine"
 import { usePluginHost, type HostApiFactories } from "./host"
 import { createLocatedWrites } from "./located"
+import { usePluginPageNavigation } from "./pages"
 import { createSessionPanelMenu } from "./panel-menu"
 import type { Region } from "./panels"
 import {
@@ -129,7 +130,7 @@ type Attached = {
   mode: Accessor<"light" | "dark">
   routing: Accessor<boolean>
   path: Accessor<string>
-  page: (plugin: string, id: string) => void
+  page: (plugin: string, id: string, query?: URLSearchParams) => void
   keybind: (command: string) => readonly string[]
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
@@ -380,7 +381,7 @@ export function createHostApis() {
     router: (plugin) => ({
       routing: () => current()?.routing() ?? false,
       path: () => current()?.path() ?? "",
-      openPage: (id) => write((value) => value.page(plugin, id)),
+      openPage: (id, query) => write((value) => value.page(plugin, id, query)),
     }),
     keybinds: () => ({
       keybind: (command) => current()?.keybind(command) ?? [],
@@ -548,7 +549,7 @@ export function createPluginAttachment(apis: HostApis) {
   const host = usePluginHost()
   const command = useCommand()
   const location = useLocation()
-  const navigate = useNavigate()
+  const pages = usePluginPageNavigation()
   const platform = usePlatform()
   const theme = useTheme()
   const menu = createSessionPanelMenu()
@@ -1263,7 +1264,7 @@ export function createPluginAttachment(apis: HostApis) {
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
     routing: useIsRouting(),
     path: () => `${location.pathname}${location.search}`,
-    page: (plugin, id) => navigate(`/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`),
+    page: pages.openPage,
     keybind: command.keybindParts,
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),
