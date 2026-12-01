@@ -414,14 +414,14 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(
-    HttpApiEndpoint.get("sessionTree", "/api/session/:sessionID/tree", {
+    HttpApiEndpoint.get("sessionTree", "/api/experimental/session/:sessionID/tree", {
       params: SessionParams,
       success: Schema.Struct({ sessionIDs: Schema.Array(Schema.String) }),
       error: MockNotFound.pipe(HttpApiSchema.status(404)),
     }),
   )
   .add(
-    HttpApiEndpoint.delete("sessionRemoveTree", "/api/session/:sessionID/tree", {
+    HttpApiEndpoint.delete("sessionRemoveTree", "/api/experimental/session/:sessionID/tree", {
       params: SessionParams,
       payload: Schema.Struct({ confirmedSessionIDs: Schema.Array(Schema.String) }),
       success: NoContent,

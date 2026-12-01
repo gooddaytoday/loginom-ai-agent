@@ -1726,10 +1726,10 @@
         }
       }
     },
-    "/api/session/{sessionID}/tree": {
+    "/api/experimental/session/{sessionID}/tree": {
       "get": {
         "tags": ["session"],
-        "operationId": "session.tree",
+        "operationId": "experimental.session.tree.get",
         "parameters": [
           {
             "name": "sessionID",
@@ -1793,12 +1793,12 @@
             }
           }
         },
-        "description": "List all sessions that a cascade delete would remove, including the root and archived descendants.",
+        "description": "Experimental: may change without compatibility guarantees.",
         "summary": "Get session tree IDs"
       },
       "delete": {
         "tags": ["session"],
-        "operationId": "session.removeTree",
+        "operationId": "experimental.session.tree.remove",
         "parameters": [
           {
             "name": "sessionID",
@@ -1855,7 +1855,7 @@
             }
           }
         },
-        "description": "Delete a session and its descendants only if their IDs exactly match the confirmed set.",
+        "description": "Experimental: may change without compatibility guarantees.",
         "summary": "Delete a checked session tree",
         "requestBody": {
           "content": {

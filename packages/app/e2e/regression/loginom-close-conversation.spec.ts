@@ -16,6 +16,8 @@ const path = "/user/sales.lgp"
 
 const target = (id: string) => `package:${id}`
 
+const treePath = (sessionID: string) => `/api/experimental/session/${sessionID}/tree`
+
 const packageRPC = "/api/rpc/loginom.package-state"
 
 type CloseFixtureSession = ReturnType<typeof session> & { parentID?: string; time: { archived?: number } }
@@ -84,7 +86,11 @@ async function openConversation(
     if (request.method() === "POST" && pathname.startsWith(packageRPC) && !request.headers()["x-opencode-session"])
       packageRequests.push(pathname)
 
-    if (request.method() === "DELETE" && pathname.startsWith("/api/session/")) removeRequests.push(pathname)
+    if (
+      request.method() === "DELETE" &&
+      (pathname.startsWith("/api/session/") || pathname.startsWith("/api/experimental/session/"))
+    )
+      removeRequests.push(pathname)
   })
 
   await page.route(
@@ -304,7 +310,7 @@ for (const action of ["close", "delete"] as const) {
     await expect(tab(page)).toHaveCount(0)
     await expect(dialog(page)).toBeHidden()
 
-    if (action === "delete") expect(fixture.removeRequests).toEqual([`/api/session/${conversation.id}/tree`])
+    if (action === "delete") expect(fixture.removeRequests).toEqual([treePath(conversation.id)])
     else {
       await page.goto(sessionHref(conversation.id))
       await expect(page.getByText("Вы сохранили «package-new.lgp» перед закрытием")).toBeVisible()
@@ -583,7 +589,7 @@ for (const entry of ["timeline", "Home"] as const) {
     } else {
       await expect(tab(page)).toHaveCount(0)
       expect(fixture.closedSessions).toEqual([conversation.id, child.id, grandchild.id])
-      expect(fixture.removeRequests).toEqual([`/api/session/${conversation.id}/tree`])
+      expect(fixture.removeRequests).toEqual([treePath(conversation.id)])
     }
   })
 }
@@ -622,7 +628,7 @@ for (const phase of ["snapshot", "discard"] as const) {
     if (!root) throw new Error("Missing fixture conversation")
 
     const deleted = page.waitForResponse(
-      (response) => response.request().method() === "DELETE" && response.url().includes(`/api/session/${root.id}`),
+      (response) => response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(root.id),
     )
 
     try {
@@ -663,7 +669,7 @@ test("a V2 server without Loginom deletes a conversation with the original API",
   page.on("request", (request) => {
     const { pathname } = new URL(request.url())
 
-    if (pathname === `/api/session/${conversation.id}/tree`) checkedRequests.push(pathname)
+    if (pathname === treePath(conversation.id)) checkedRequests.push(pathname)
   })
 
   await confirmDelete(page)
@@ -677,9 +683,7 @@ test("a V2 server without Loginom deletes a conversation with the original API",
 test("a server without checked deletion keeps the package and conversation open", async ({ page }) => {
   const fixture = await openConversation(page, "dirty", "saved", false, { checkedDeletion: false })
 
-  const result = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === `/api/session/${conversation.id}/tree`,
-  )
+  const result = page.waitForResponse((response) => new URL(response.url()).pathname === treePath(conversation.id))
 
   await confirmDelete(page)
 
@@ -707,9 +711,7 @@ test("a cold Loginom registration cannot use the original delete API", async ({ 
     },
   })
 
-  const result = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === `/api/session/${conversation.id}/tree`,
-  )
+  const result = page.waitForResponse((response) => new URL(response.url()).pathname === treePath(conversation.id))
 
   await page.getByRole("button", { name: "Дополнительные опции", exact: true }).click()
   await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()

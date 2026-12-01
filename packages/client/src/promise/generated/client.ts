@@ -27,10 +27,6 @@ import type {
   SessionGetOutput,
   SessionRemoveInput,
   SessionRemoveOutput,
-  SessionTreeInput,
-  SessionTreeOutput,
-  SessionRemoveTreeInput,
-  SessionRemoveTreeOutput,
   SessionForkInput,
   SessionForkOutput,
   SessionSwitchAgentInput,
@@ -97,6 +93,10 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionTreeGetInput,
+  ExperimentalSessionTreeGetOutput,
+  ExperimentalSessionTreeRemoveInput,
+  ExperimentalSessionTreeRemoveOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -683,29 +683,6 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
-      tree: (input: SessionTreeInput, requestOptions?: RequestOptions) =>
-        request<SessionTreeOutput>(
-          {
-            method: "GET",
-            path: `/api/session/${encodeURIComponent(input.sessionID)}/tree`,
-            successStatus: 200,
-            declaredStatuses: [400, 401, 404],
-            empty: false,
-          },
-          requestOptions,
-        ),
-      removeTree: (input: SessionRemoveTreeInput, requestOptions?: RequestOptions) =>
-        request<SessionRemoveTreeOutput>(
-          {
-            method: "DELETE",
-            path: `/api/session/${encodeURIComponent(input.sessionID)}/tree`,
-            body: { confirmedSessionIDs: input["confirmedSessionIDs"] },
-            successStatus: 204,
-            declaredStatuses: [400, 401, 404, 409],
-            empty: true,
-          },
-          requestOptions,
-        ),
       fork: (input: SessionForkInput, requestOptions?: RequestOptions) =>
         request<{ readonly data: SessionForkOutput }>(
           {
@@ -1144,6 +1121,31 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        tree: {
+          get: (input: ExperimentalSessionTreeGetInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalSessionTreeGetOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/tree`,
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          remove: (input: ExperimentalSessionTreeRemoveInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalSessionTreeRemoveOutput>(
+              {
+                method: "DELETE",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/tree`,
+                body: { confirmedSessionIDs: input["confirmedSessionIDs"] },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404, 409],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
         skill: (input: ExperimentalSessionSkillInput, requestOptions?: RequestOptions) =>
           request<ExperimentalSessionSkillOutput>(
             {

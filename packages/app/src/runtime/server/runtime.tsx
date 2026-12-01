@@ -435,7 +435,7 @@ function createServerController(
           if (!confirmedSessionIDs) return api.session.remove({ sessionID })
 
           try {
-            await api.session.removeTree({ sessionID, confirmedSessionIDs })
+            await api.experimental.session.tree.remove({ sessionID, confirmedSessionIDs })
           } catch (error) {
             if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
             throw error
@@ -448,7 +448,7 @@ function createServerController(
         if (!(await beforeSessionClose.requiresTree(target, request.signal))) return beginCommit() ? remove() : false
 
         if (request.signal.aborted || sdk.api !== api) return false
-        const { sessionIDs } = await api.session.tree({ sessionID }, request)
+        const { sessionIDs } = await api.experimental.session.tree.get({ sessionID }, request)
 
         if (request.signal.aborted || sdk.api !== api) return false
 
@@ -457,7 +457,7 @@ function createServerController(
           {
             ...options,
             async validateBeforeActions(signal) {
-              const latest = await api.session.tree({ sessionID }, { signal })
+              const latest = await api.experimental.session.tree.get({ sessionID }, { signal })
               const current = new Set(latest.sessionIDs)
 
               if (signal.aborted || sdk.api !== api) return false

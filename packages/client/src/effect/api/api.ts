@@ -175,19 +175,6 @@ export type SessionRemoveInput = { readonly sessionID: Session.ID }
 export type SessionRemoveOutput = void
 export type SessionRemoveOperation<E = never> = (input: SessionRemoveInput) => Effect.Effect<SessionRemoveOutput, E>
 
-export type SessionTreeInput = { readonly sessionID: Session.ID }
-export type SessionTreeOutput = { readonly sessionIDs: ReadonlyArray<Session.ID> }
-export type SessionTreeOperation<E = never> = (input: SessionTreeInput) => Effect.Effect<SessionTreeOutput, E>
-
-export type SessionRemoveTreeInput = {
-  readonly sessionID: Session.ID
-  readonly confirmedSessionIDs: ReadonlyArray<Session.ID>
-}
-export type SessionRemoveTreeOutput = void
-export type SessionRemoveTreeOperation<E = never> = (
-  input: SessionRemoveTreeInput,
-) => Effect.Effect<SessionRemoveTreeOutput, E>
-
 export type SessionForkInput = { readonly sessionID: Session.ID; readonly before?: SessionMessage.ID | undefined }
 export type SessionForkOutput = Session.Info
 export type SessionForkOperation<E = never> = (input: SessionForkInput) => Effect.Effect<SessionForkOutput, E>
@@ -443,8 +430,6 @@ export interface SessionApi<E = never> {
   readonly active: SessionActiveOperation<E>
   readonly get: SessionGetOperation<E>
   readonly remove: SessionRemoveOperation<E>
-  readonly tree: SessionTreeOperation<E>
-  readonly removeTree: SessionRemoveTreeOperation<E>
   readonly fork: SessionForkOperation<E>
   readonly switchAgent: SessionSwitchAgentOperation<E>
   readonly switchModel: SessionSwitchModelOperation<E>
@@ -601,6 +586,21 @@ export type ExperimentalSessionExportOutput = {
 export type ExperimentalSessionExportOperation<E = never> = (
   input: ExperimentalSessionExportInput,
 ) => Effect.Effect<ExperimentalSessionExportOutput, E>
+
+export type ExperimentalSessionTreeGetInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionTreeGetOutput = { readonly sessionIDs: ReadonlyArray<Session.ID> }
+export type ExperimentalSessionTreeGetOperation<E = never> = (
+  input: ExperimentalSessionTreeGetInput,
+) => Effect.Effect<ExperimentalSessionTreeGetOutput, E>
+
+export type ExperimentalSessionTreeRemoveInput = {
+  readonly sessionID: Session.ID
+  readonly confirmedSessionIDs: ReadonlyArray<Session.ID>
+}
+export type ExperimentalSessionTreeRemoveOutput = void
+export type ExperimentalSessionTreeRemoveOperation<E = never> = (
+  input: ExperimentalSessionTreeRemoveInput,
+) => Effect.Effect<ExperimentalSessionTreeRemoveOutput, E>
 
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: Session.ID
@@ -1492,6 +1492,10 @@ export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
+  readonly tree: {
+    readonly get: ExperimentalSessionTreeGetOperation<E>
+    readonly remove: ExperimentalSessionTreeRemoveOperation<E>
+  }
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly instructions: {

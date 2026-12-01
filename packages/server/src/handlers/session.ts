@@ -190,7 +190,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
-        "session.tree",
+        "experimental.session.tree.get",
         Effect.fn(function* (ctx) {
           const sessionIDs = yield* session
             .treeIDs(ctx.params.sessionID)
@@ -199,7 +199,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
-        "session.removeTree",
+        "experimental.session.tree.remove",
         Effect.fn(function* (ctx) {
           const sessionID = ctx.params.sessionID
           yield* session.removeTree({ sessionID, confirmedSessionIDs: ctx.payload.confirmedSessionIDs }).pipe(

@@ -98,7 +98,7 @@ it.live("checked DELETE rejects changed trees and removes exactly the confirmed 
     )
     expect(nested.data.map((item) => item.id)).toEqual([grandchild])
 
-    const url = `/api/session/${root}/tree`
+    const url = `/api/experimental/session/${root}/tree`
     const { sessionIDs: confirmedSessionIDs } = Schema.decodeUnknownSync(
       Schema.Struct({ sessionIDs: Schema.Array(Schema.String) }),
     )(yield* request(url, "GET"))

@@ -33,10 +33,6 @@ import type {
   SessionGetOutput,
   SessionRemoveInput,
   SessionRemoveOutput,
-  SessionTreeInput,
-  SessionTreeOutput,
-  SessionRemoveTreeInput,
-  SessionRemoveTreeOutput,
   SessionForkInput,
   SessionForkOutput,
   SessionSwitchAgentInput,
@@ -103,6 +99,10 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionTreeGetInput,
+  ExperimentalSessionTreeGetOutput,
+  ExperimentalSessionTreeRemoveInput,
+  ExperimentalSessionTreeRemoveOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -491,19 +491,6 @@ const EndpointSessionRemove = (raw: RawClient["server.session"]) => (input: Sess
     raw["session.remove"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
-const EndpointSessionTree = (raw: RawClient["server.session"]) => (input: SessionTreeInput) =>
-  preserveEffect<SessionTreeOutput>()(
-    raw["session.tree"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointSessionRemoveTree = (raw: RawClient["server.session"]) => (input: SessionRemoveTreeInput) =>
-  preserveEffect<SessionRemoveTreeOutput>()(
-    raw["session.removeTree"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { confirmedSessionIDs: input["confirmedSessionIDs"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
 const EndpointSessionFork = (raw: RawClient["server.session"]) => (input: SessionForkInput) =>
   preserveEffect<SessionForkOutput>()(
     raw["session.fork"]({ params: { sessionID: input["sessionID"] }, payload: { before: input["before"] } }).pipe(
@@ -788,8 +775,6 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   active: EndpointSessionActive(raw),
   get: EndpointSessionGet(raw),
   remove: EndpointSessionRemove(raw),
-  tree: EndpointSessionTree(raw),
-  removeTree: EndpointSessionRemoveTree(raw),
   fork: EndpointSessionFork(raw),
   switchAgent: EndpointSessionSwitchAgent(raw),
   switchModel: EndpointSessionSwitchModel(raw),
@@ -865,6 +850,23 @@ const EndpointExperimentalSessionExport =
       ),
     )
 
+const EndpointExperimentalSessionTreeGet =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionTreeGetInput) =>
+    preserveEffect<ExperimentalSessionTreeGetOutput>()(
+      raw["experimental.session.tree.get"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalSessionTreeRemove =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionTreeRemoveInput) =>
+    preserveEffect<ExperimentalSessionTreeRemoveOutput>()(
+      raw["experimental.session.tree.remove"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { confirmedSessionIDs: input["confirmedSessionIDs"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (input: ExperimentalSessionSkillInput) =>
   preserveEffect<ExperimentalSessionSkillOutput>()(
     raw["session.skill"]({
@@ -921,6 +923,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
+  tree: { get: EndpointExperimentalSessionTreeGet(raw), remove: EndpointExperimentalSessionTreeRemove(raw) },
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
   instructions: {

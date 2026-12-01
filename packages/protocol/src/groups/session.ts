@@ -261,29 +261,29 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
-      HttpApiEndpoint.get("session.tree", "/api/session/:sessionID/tree", {
+      HttpApiEndpoint.get("experimental.session.tree.get", "/api/experimental/session/:sessionID/tree", {
         params: { sessionID: Session.ID },
         success: Schema.Struct({ sessionIDs: Schema.Array(Session.ID) }),
         error: SessionNotFoundError,
       }).annotateMerge(
         OpenApi.annotations({
-          identifier: "session.tree",
+          identifier: "experimental.session.tree.get",
           summary: "Get session tree IDs",
-          description: "List all sessions that a cascade delete would remove, including the root and archived descendants.",
+          description: "Experimental: may change without compatibility guarantees.",
         }),
       ),
     )
     .add(
-      HttpApiEndpoint.delete("session.removeTree", "/api/session/:sessionID/tree", {
+      HttpApiEndpoint.delete("experimental.session.tree.remove", "/api/experimental/session/:sessionID/tree", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ confirmedSessionIDs: Schema.Array(Session.ID) }),
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, ConflictError],
       }).annotateMerge(
         OpenApi.annotations({
-          identifier: "session.removeTree",
+          identifier: "experimental.session.tree.remove",
           summary: "Delete a checked session tree",
-          description: "Delete a session and its descendants only if their IDs exactly match the confirmed set.",
+          description: "Experimental: may change without compatibility guarantees.",
         }),
       ),
     )
