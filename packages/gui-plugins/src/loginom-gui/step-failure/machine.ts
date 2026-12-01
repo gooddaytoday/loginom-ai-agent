@@ -99,8 +99,7 @@ function recoverTurn(
     kind: "read",
   }
 
-  if (read && readFailure)
-    sources.set(readFailure.id, { failure: readFailure, messageID: read.messageID, call: read.call })
+  if (read && readFailure) sources.set(readFailure.id, { ...read, failure: readFailure })
 
   const failure = write ?? readFailure
   const current = failure ? { failure } : undefined
@@ -117,7 +116,7 @@ function recoverTurn(
     return { current, missing: { callID: source, messageID, before: user.time.created } }
   }
 
-  const matched = attempts.findLast((attempt) => sameStep(origin.call, attempt.call))
+  const matched = attempts.findLast((attempt) => sameStep(origin, attempt))
   const result = matched?.result
 
   if (result && succeeded(result)) {
@@ -126,7 +125,7 @@ function recoverTurn(
     return { confirmed: result.id, current }
   }
 
-  if (failure?.kind === "write" || (read && !sameStep(origin.call, read.call))) return { current }
+  if (failure?.kind === "write" || (read && !sameStep(origin, read))) return { current }
 
   const restored = matched && failedRead(matched) && isRead(origin.call) && !isPoll(origin.call.name)
 

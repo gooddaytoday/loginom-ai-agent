@@ -103,7 +103,8 @@ test('table reread uses only its confirmed Save continuation through the browser
  for(const [snapshot,tool] of [[started,'dock_node_read'],[result,'dock_node_wait']]){
   const reply=nodeResultReply(snapshot,{userProfile:true,tool});
   const receipt=loginomFeedMetadata(reply,{tool,facts:runtime.nodeFeedFacts('reread')});
-  assert.deepEqual(withLoginomMetadata(reply,{receipt})._meta.loginom.readSelection,{ports:[0],variablePorts:[]});
+  const outputs={ports:[0],variablePorts:[]};
+  assert.deepEqual(withLoginomMetadata(reply,{receipt})._meta.loginom.readSelection,{...outputs,defaults:outputs});
  }
  assert.equal(executes-initialExecutes,fault||execution==='existing'?0:1);assert.deepEqual(f.clicks,[]);
  assert.deepEqual(request.workflow_ref,old,'the completed source keeps its original immutable request');

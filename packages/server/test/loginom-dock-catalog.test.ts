@@ -617,6 +617,82 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     )
   }
 
+  for (const scenario of ["competing rejection", "receiptless timeout"]) {
+    it.live(
+      `two failures of a Loginom read stop the turn after a ${scenario}`,
+      () =>
+        Effect.gen(function* () {
+          const read = tool("dock_node_read", {
+            operation_id: { type: "string" },
+            source_operation_id: { type: "string" },
+            read: { type: "object", properties: { ports: { type: "array", items: { type: "integer" } } } },
+          })
+          const wait = tool("dock_node_wait", { operation_id: { type: "string" } })
+          const timedOut = scenario === "receiptless timeout"
+          const host = scriptedHost({
+            catalog: () => [read, wait],
+            call(input) {
+              const { operation_id: id } = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(
+                input.args,
+              )
+              if (id === "read-1" && timedOut) throw Error("LOGINOM_RUNTIME_TIMEOUT")
+              const rejected = id === "read-b"
+              const operationId = rejected ? "read-2" : id
+              const state = input.name === wait.name ? "settled" : "running"
+              const status = state === "settled" ? "FAILED" : undefined
+              const phase = rejected ? "request_rejected" : "read"
+              const outputs = { ports: [0], variablePorts: [] }
+              return {
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      operation_id: operationId,
+                      state,
+                      status,
+                      phase,
+                      request_rejected: rejected,
+                    }),
+                  },
+                ],
+                _meta: {
+                  loginom: {
+                    v: 1,
+                    operationId,
+                    state,
+                    status,
+                    phase,
+                    kind: "read",
+                    attempt: rejected ? undefined : 1,
+                    readSelection: timedOut && state === "running" ? undefined : { ...outputs, defaults: outputs },
+                  },
+                },
+              }
+            },
+          })
+          const test = yield* boot(host)
+          const id = yield* test.create(scenario)
+          const start = (operation: string, source = "orders", ports?: number[]) => ({
+            tool: "loginom_dock_node_read",
+            input: { operation_id: operation, source_operation_id: source, ...(ports && { read: { ports } }) },
+          })
+          const poll = (operation: string) => ({ tool: "loginom_dock_node_wait", input: { operation_id: operation } })
+          const steps = timedOut
+            ? [start("read-1"), start("read-2", "orders", [0]), poll("read-2")]
+            : [start("read-1"), poll("read-1"), start("read-2"), start("read-b", "inventory"), poll("read-2")]
+          yield* test.wizard(id, script(...steps, start("read-3")))
+
+          expect({
+            modelRequests: (yield* test.requests(id)).length,
+            hostCalls: host.requests("call").length,
+          }).toEqual({ modelRequests: steps.length, hostCalls: steps.length })
+          const errors = (yield* test.calls(id)).filter((call) => call.state.status === "error")
+          expect(errors).toHaveLength(2)
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
+  }
+
   it.live(
     "two failures of one Loginom read stop the turn with implicit and explicit ports and parallel results",
     () =>
@@ -636,9 +712,11 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                 read: Schema.optional(Schema.Struct({ ports: Schema.Array(Schema.Int) })),
               }),
             )(input.args)
+            if (args.operation_id === "timeout-wide") throw Error("LOGINOM_RUNTIME_TIMEOUT")
             const status = args.operation_id.startsWith("failed-") ? "FAILED" : "SUCCEEDED"
             const receipt = { operation_id: args.operation_id, state: "settled", status }
-            const ports = args.read?.ports ?? (args.source_operation_id === "wide" ? [0, 1] : [0])
+            const defaults = { ports: args.source_operation_id === "wide" ? [0, 1] : [0], variablePorts: [] }
+            const ports = args.read?.ports ?? defaults.ports
             return {
               content: [{ type: "text", text: JSON.stringify(receipt) }],
               _meta: {
@@ -648,7 +726,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                   state: "settled",
                   status,
                   kind: "read",
-                  readSelection: { ports, variablePorts: [] },
+                  readSelection: { ports, variablePorts: [], defaults },
                 },
               },
             }
@@ -699,7 +777,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const subset = yield* test.create("different output selections")
         yield* test.wizard(
           subset,
-          script(call("failed-all", "wide"), call("failed-subset", "wide", [0]), { text: "different outputs" }),
+          script(call("timeout-wide", "wide"), call("failed-subset", "wide", [0]), { text: "different outputs" }),
         )
         expect(yield* test.requests(subset)).toHaveLength(3)
         expect((yield* test.answers(subset)).at(-1)?.text).toBe("different outputs")

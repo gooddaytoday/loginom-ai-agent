@@ -6,7 +6,7 @@ import {readSavedPackageState} from './package-persistence.mjs';
 import {readSaveGraph} from './saved-package-graph.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
-import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
+import {planNodeRead,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
 import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
@@ -3878,7 +3878,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!['source','context'].includes(args.kind)){
         if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
         if(sourceReads.has(args.operation_id))throw Error('Operation ID belongs to a JavaScript read');
-        const read=buildNodeReadRequest(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
+        const {request:read,defaults}=planNodeRead(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
         // Completed node receipts retain their original navigation. Follow our
         // verified Save chain, including a native-identity-verified reopen.
         for(const save of operations.values()){
@@ -3898,7 +3898,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             read.workflow_ref=structuredClone(next);
           }
         }
-        return nodeJobs.start(read);
+        return nodeJobs.start(read,{readDefaults:defaults});
       }
       if(!sourceReads.has(args.operation_id)
         &&(operations.has(args.operation_id)||auxiliary.has(args.operation_id)||nodeJobs.has(args.operation_id)))

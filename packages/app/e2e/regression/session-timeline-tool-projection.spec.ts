@@ -526,6 +526,82 @@ test("Loginom: counts distinct terminal failures of the same asynchronous read",
   await page.screenshot({ path: testInfo.outputPath("step-failed-390.png"), animations: "disabled" })
 })
 
+for (const scenario of ["competing rejection", "receiptless timeout"]) {
+  test(`Loginom: offers the original read after a ${scenario}`, async ({ page }, testInfo) => {
+    const outputs = { ports: [0], variablePorts: [] }
+    const readSelection = { ...outputs, defaults: outputs }
+    const read = { source_operation_id: "orders" }
+
+    const receipt = (operationId: string, state: "running" | "settled") => ({
+      v: 1,
+      operationId,
+      state,
+      kind: "read",
+      attempt: 1,
+      readSelection,
+      ...(state === "settled" && { status: "FAILED" }),
+    })
+
+    const timedOut = scenario === "receiptless timeout"
+
+    const first = toolPart(
+      "prt_source_first",
+      readTool,
+      "error",
+      { ...read, operation_id: "first" },
+      timedOut ? { error: "LOGINOM_RUNTIME_TIMEOUT" } : { metadata: { loginom: receipt("first", "settled") } },
+    )
+
+    const second = toolPart(
+      "prt_source_second",
+      readTool,
+      "completed",
+      { ...read, operation_id: "second", read: { ports: [0] } },
+      { metadata: { loginom: receipt("second", "running"), loginomPending: true } },
+    )
+
+    const competing = toolPart(
+      "prt_source_competing",
+      readTool,
+      "completed",
+      { source_operation_id: "inventory", operation_id: "competing" },
+      { metadata: { loginom: { ...receipt("second", "running"), phase: "request_rejected" }, loginomPending: true } },
+    )
+
+    const settled = toolPart(
+      "prt_source_settled",
+      "loginom_dock_node_wait",
+      "error",
+      { operation_id: "second" },
+      { metadata: { loginom: receipt("second", "settled") } },
+    )
+
+    const requested = Promise.withResolvers<string>()
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width: 1280, height: 860 },
+      tabs: [sessionID],
+      messages: [
+        userMessage(),
+        assistantMessage(timedOut ? [first, second, settled] : [first, second, competing, settled]),
+      ],
+      onRpc: ({ rpcID, method }) =>
+        rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
+      onPrompt: ({ body }) => requested.resolve(decodeRetry(body).metadata.loginomRetry),
+    })
+
+    await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
+    const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+    await expect(retry).toBeEnabled()
+    await page.screenshot({ path: testInfo.outputPath("step-failed-1280.png"), animations: "disabled" })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(retry).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath("step-failed-390.png"), animations: "disabled" })
+    await retry.click()
+    expect(await requested.promise).toBe("prt_source_second")
+  })
+}
+
 test("Loginom: an unknown write survives unrelated success and the next user message", async ({ page }) => {
   const operationId = "execute-unknown"
 

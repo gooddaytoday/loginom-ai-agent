@@ -10,16 +10,22 @@ type StepTool = Pick<SessionMessage.AssistantTool, "type" | "id" | "name"> & {
 type StepMessage<Tool extends StepTool> =
   | { type: "assistant"; id: string; content: readonly (Tool | { type: "reasoning" | "text" })[] }
   | { type: Exclude<SessionMessage.Info["type"], "assistant"> }
-type ReadSelection = LoginomMetadata["readSelection"]
+type ReadSelection = NonNullable<LoginomMetadata["readSelection"]>
 
 type Identity = { id: string; messageID: string; tool: string }
 export type WriteFailure = Identity & { kind: "write"; operationId: string; step?: typeof Step.Type }
 export type Failure = (Identity & { kind: "read" }) | WriteFailure
-export type OriginCall<Tool extends StepTool> = { messageID: string; call: Tool }
+export type OriginCall<Tool extends StepTool> = { messageID: string; call: Tool; result?: Tool }
 export type Attempt<Tool extends StepTool = StepTool> = OriginCall<Tool> & { result: Tool }
 
 const decode = Schema.decodeUnknownOption(LoginomMetadata)
 const operationId = Schema.decodeUnknownOption(StepOperationId)
+const readInput = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ports: Schema.optional(Schema.Array(Schema.Int)),
+    variable_ports: Schema.optional(Schema.Array(Schema.Int)),
+  }),
+)
 
 export function stepFacts(value: unknown) {
   return Option.getOrUndefined(decode(value))
@@ -99,37 +105,45 @@ function stepInput(
   )
 }
 
-export function sameStep(original: StepTool, candidate: StepTool) {
-  if (
-    original.name !== candidate.name ||
-    original.state.status === "streaming" ||
-    candidate.state.status === "streaming"
-  )
-    return false
+function defaultedSelection(input: Record<string, unknown>, defaults: ReadSelection["defaults"]) {
+  if (!defaults) return
 
-  const before = facts(original)
-  const after = facts(candidate)
-  const input = original.state.input
+  const read = Option.getOrUndefined(readInput(input.read === undefined ? {} : input.read))
+  if (read) return { ports: read.ports ?? defaults.ports, variablePorts: read.variable_ports ?? defaults.variablePorts }
+}
+
+export function sameStep(original: OriginCall<StepTool>, candidate: OriginCall<StepTool>) {
+  const call = original.call
+  const next = candidate.call
+  if (call.name !== next.name || call.state.status === "streaming" || next.state.status === "streaming") return false
+
+  const before = facts(call)
+  const after = facts(next)
+  const input = call.state.input
 
   if (before?.node && after?.node && before.node.guid !== after.node.guid) return false
 
   if (before?.kind && after?.kind && before.kind !== after.kind) return false
 
-  if (
-    requestedPhase(input, original.name) === undefined &&
-    before?.phase &&
-    after?.phase &&
-    before.phase !== after.phase
-  )
+  if (requestedPhase(input, call.name) === undefined && before?.phase && after?.phase && before.phase !== after.phase)
     return false
 
   const nodeKnown = !!(before?.node && after?.node)
-  const resolved = original.name === "loginom_dock_node_read" && before?.readSelection && after?.readSelection
+  if (call.name === "loginom_dock_node_read") {
+    const first = (original.result && facts(original.result)?.readSelection) ?? before?.readSelection
+    const second = (candidate.result && facts(candidate.result)?.readSelection) ?? after?.readSelection
+    const sameSource =
+      typeof input.source_operation_id === "string" &&
+      input.source_operation_id === next.state.input.source_operation_id
+    // Default ports describe the retained source operation, even when one read produced no receipt.
+    const left = first ?? (sameSource ? defaultedSelection(input, second?.defaults) : undefined)
+    const right = second ?? (sameSource ? defaultedSelection(next.state.input, first?.defaults) : undefined)
 
-  return (
-    stepInput(input, original.name, nodeKnown, resolved ? before.readSelection : undefined) ===
-    stepInput(candidate.state.input, candidate.name, nodeKnown, resolved ? after.readSelection : undefined)
-  )
+    if (left && right)
+      return stepInput(input, call.name, nodeKnown, left) === stepInput(next.state.input, next.name, nodeKnown, right)
+  }
+
+  return stepInput(input, call.name, nodeKnown) === stepInput(next.state.input, next.name, nodeKnown)
 }
 
 export function isPoll(name: string) {
@@ -155,6 +169,19 @@ export function attemptsIn<Tool extends StepTool>(
 
       const value = facts(part)
       const current = { messageID: message.id, call: part, result: part }
+      const requested = part.state.status === "streaming" ? undefined : part.state.input.operation_id
+
+      // Rejections can point at the active operation so the model can wait on it.
+      if (
+        value?.phase === "request_rejected" ||
+        (value &&
+          (part.name === "loginom_dock_node_read" || isPoll(part.name)) &&
+          typeof requested === "string" &&
+          requested !== value.operationId)
+      ) {
+        if (writeFailure(current)) attempts.push(current)
+        continue
+      }
 
       if (isPoll(part.name)) {
         if (value?.state !== "settled") continue
@@ -167,7 +194,7 @@ export function attemptsIn<Tool extends StepTool>(
 
         if (attempt) attempt.result = part
         else if (origin && !isRead(origin.call)) attempts.push({ ...origin, result: part })
-        else if (!origin && writeFailure(current)) attempts.push(current)
+        else if (!origin) attempts.push(current)
       } else {
         attempts.push(current)
 
@@ -268,7 +295,7 @@ export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<T
     const selection = call.name === "loginom_dock_node_read" ? "omit" : undefined
     const key = call.name + ":" + stepInput(call.state.input, call.name, true, selection)
     const prior = byTarget.get(key) ?? []
-    const index = prior.findLastIndex((previous) => sameStep(previous.call, call))
+    const index = prior.findLastIndex((previous) => sameStep(previous, attempt))
     const previous = prior[index]
     if (previous) {
       repeated.delete(previous)

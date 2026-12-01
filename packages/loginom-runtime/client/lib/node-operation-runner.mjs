@@ -16,8 +16,9 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
  const snapshot=job=>structuredClone({operation_id:job.id,attempt:job.attempt,state:job.state,
   cancel_requested:job.controller.signal.aborted,server_stop_requested:job.stopController.signal.aborted,
   progress:progress(job.id),outcome:job.outcome??null,error:job.error??null});
- const launch=(request,signature,attempt,resume,previous,scanReceipt=previous?.scanReceipt)=>{
-  const job={id:request.operation_id,request:structuredClone(request),scanReceipt:structuredClone(scanReceipt),signature,attempt,state:'running',controller:new AbortController(),stopController:new AbortController()};
+ const launch=(request,signature,attempt,resume,previous,{scanReceipt=previous?.scanReceipt,readDefaults=previous?.readDefaults}={})=>{
+  const job={id:request.operation_id,request:structuredClone(request),scanReceipt:structuredClone(scanReceipt),
+   readDefaults:structuredClone(readDefaults),signature,attempt,state:'running',controller:new AbortController(),stopController:new AbortController()};
   const step=job.step=createStepState('waiting',request.target?.type);
   jobs.set(job.id,job);
   followStepProgress(step);
@@ -44,9 +45,10 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
    return request&&{kind:'node',execute:request.finish==='execute',tableRead:!!request.read?.ports?.length};
   },
   readSelection(id){
-   const request=jobs.get(id)?.request;
+   const job=jobs.get(id),request=job?.request;
    if(request?.mode===NODE_READ_MODE)
-    return {ports:[...request.read.ports],variablePorts:[...(request.read.variable_ports??[])]};
+    return {ports:[...request.read.ports],variablePorts:[...(request.read.variable_ports??[])],
+     ...(job.readDefaults&&{defaults:structuredClone(job.readDefaults)})};
   },
   workflow(id){
    const request=jobs.get(id)?.request;
@@ -56,7 +58,7 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
   get active(){const job=[...jobs.values()].find(job=>job.state==='running');return job?snapshot(job):null;},
   get unsettled(){return [...jobs.values()].some(job=>job.state==='running'||job.outcome?.status==='AMBIGUOUS'
     ||job.outcome?.effect_possible===true&&job.outcome?.cleanup_complete!==true);},
-  start(request,{resume=false,scanReceipt}={}) {
+  start(request,{resume=false,scanReceipt,readDefaults}={}) {
    if(closing)throw Error('Node operation runner is closing');
    request=structuredClone(request);checkId(request.operation_id);
    if(resume&&Object.keys(request).length===1)request=structuredClone(find(request.operation_id).request);
@@ -75,7 +77,7 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
    }
    if(resume)throw Error('Cannot resume an unknown node operation');
    if([...jobs.values()].some(job=>job.state==='running'))throw Error('Another node operation is running');
-   return launch(request,signature,1,false,undefined,scanReceipt);
+   return launch(request,signature,1,false,undefined,{scanReceipt,readDefaults});
   },
   // A verified runtime release replaces the retained AMBIGUOUS outcome of a
   // settled job. It never starts work or touches a running job.

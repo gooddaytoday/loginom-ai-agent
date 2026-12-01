@@ -147,6 +147,7 @@ const identity = Schema.Struct({
   operationId: id,
   state: Schema.Literals(["running", "settled"]),
 })
+const readOutputs = Schema.Struct({ ports: Schema.Array(count), variablePorts: Schema.Array(count) })
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save"]),
   busy: Busy,
@@ -157,7 +158,7 @@ const extensionFields = {
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
   verificationRequest,
-  readSelection: Schema.Struct({ ports: Schema.Array(count), variablePorts: Schema.Array(count) }),
+  readSelection: Schema.Struct({ ...readOutputs.fields, defaults: Schema.optional(readOutputs) }),
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
