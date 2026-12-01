@@ -10,6 +10,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import en from "@/runtime/i18n/en"
 import { useLanguage } from "@/runtime/i18n/language"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { canAutoApproveRequest } from "@/session/requests/auto-approve-machine"
 import { Persist, persisted, removePersisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { playSoundById } from "@/shell/notifications/sound"
@@ -19,7 +20,6 @@ import { findSessionTab, sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { useServer } from "@/runtime/server/current"
 import { queueRecoveryRequests } from "@/session/composer/queue-recovery"
 import type { ComposerState } from "@/composer/persistence"
-import { canAutoApprove } from "@/session/requests/auto-approve-machine"
 import {
   INITIAL_LEGACY_MIGRATION_STATE,
   INITIAL_VIEW_REPORT_STATE,
@@ -437,17 +437,11 @@ export function createServerNotificationState(input: {
 
       if (kind !== "permission") return input.data.session.form.list(sessionID)?.find((form) => form.id === requestID)
 
-      const request = input.data.session.permission.list(sessionID)?.find((request) => request.id === requestID)
+      const autoApprove = settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))
 
-      if (!request) return
-
-      if (
-        canAutoApprove(request.action) &&
-        settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))
+      return input.data.session.permission.list(sessionID)?.find((request) =>
+        request.id === requestID && !(autoApprove && canAutoApproveRequest(request)),
       )
-        return
-
-      return request
     }
 
     if (!pending()) return

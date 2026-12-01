@@ -10,8 +10,6 @@ export function conversationScope(request: Pick<PermissionRequest, "action" | "r
     case "loginom_dock_action_run":
     case "dashboard_publish":
       return "scopeSave"
-    case "loginom_dock_prepare":
-      return request.resources.every((resource) => resource === "local_package") ? "scopeSave" : undefined
     case "loginom_dock_node_apply":
       return request.resources.every((resource) => resource.startsWith("exports.")) ? "scopeExport" : undefined
     case "webfetch":
@@ -21,6 +19,7 @@ export function conversationScope(request: Pick<PermissionRequest, "action" | "r
 }
 
 const productDescriptions = {
+  loginom_dock_artifact_deliver: "permissionUploadData",
   loginom_file_admit: "permissionRead",
   loginom_file_profile: "permissionRead",
   loginom_file_scan: "permissionRead",
@@ -32,7 +31,13 @@ const productDescriptions = {
 
 const coreActions: readonly string[] = ["read", "glob", "grep", "edit", "external_directory", "webfetch", "websearch"]
 
+export function isPackageUpload(request: Pick<PermissionRequest, "action" | "resources">) {
+  return request.action === "loginom_dock_prepare" && request.resources.length === 1 && request.resources[0] === "local_package"
+}
+
 export function permissionDescription(request: Pick<PermissionRequest, "action" | "resources">) {
+  if (isPackageUpload(request)) return "permissionUploadData"
+
   if (Object.hasOwn(productDescriptions, request.action)) {
     // SAFETY: The own-key check above rules out inherited and missing properties.
     return productDescriptions[request.action as keyof typeof productDescriptions]

@@ -1,7 +1,7 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
-import type { FormAnswer, FormInfo } from "@opencode/client/promise"
+import type { FormAnswer, FormInfo, JsonValue, SessionMessageAssistantTool } from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
@@ -199,6 +199,14 @@ export interface ToolRendererProps {
   readonly onOpenChange?: (open: boolean) => void
 }
 
+/** A settled call and its display address in the conversation. */
+export interface ToolProjectionCall {
+  /** Opaque display key for this call in its containing message. */
+  readonly key: string
+  /** Original tool entry from the transcript. */
+  readonly call: SessionMessageAssistantTool
+}
+
 /** A built-in plugin's renderer for one tool it owns. */
 export interface ToolRenderer {
   /**
@@ -208,6 +216,13 @@ export interface ToolRenderer {
   readonly tool: string
   /** A display title. Use a getter for a localized title. */
   readonly title: string
+  /**
+   * Changes the timeline presentation of calls selected by this renderer. Unlisted calls keep their original rows.
+   * A null entry omits the row, while an object adds display-only metadata. The transcript stays intact.
+   * Return edits keyed by the supplied projection keys. Tool call IDs can repeat in different messages.
+   * @param calls - The renderer's settled calls in transcript order, within the current session.
+   */
+  project?(calls: readonly ToolProjectionCall[]): ReadonlyMap<string, Record<string, JsonValue> | null>
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
   /**
