@@ -345,6 +345,7 @@ function scriptedWindow(restore, timing, { lose, mode, act, after } = {}) {
   let geometryWrites = 0
   let overwritten = false
   let finalSeen = false
+  let actedInRestoringCall = false
   const lost = () => mode === "never" ? new Promise(() => {}) : Promise.reject(Error("reply lost"))
   const pause = ms => ms && new Promise(resolve => setTimeout(resolve, ms))
   const sample = async isLost => {
@@ -357,6 +358,7 @@ function scriptedWindow(restore, timing, { lose, mode, act, after } = {}) {
     if (!isLost && act && !action && !geometryWrites && normal && sameRect(bounds, final) && ++normalSamples === after) {
       bounds = act(bounds)
       action = "pending"
+      actedInRestoringCall = calls === restoringCall
     }
     return isLost ? lost() : reply
   }
@@ -402,7 +404,10 @@ function scriptedWindow(restore, timing, { lose, mode, act, after } = {}) {
       return results
     },
     // Without a delivered sample of the final geometry, a later request cannot tell the restore from a manual change.
-    outcome: () => ({ geometryWrites, overwritten, acted: action !== undefined, unseen: !finalSeen && !sameRect(final, maximized), restoringCall }),
+    outcome: () => ({
+      geometryWrites, overwritten, acted: action !== undefined, actedInRestoringCall, restoringCall,
+      unseen: !finalSeen && !sameRect(final, maximized),
+    }),
   }
 }
 
@@ -425,15 +430,15 @@ test("a resize after the old size was reported for several samples is never over
   keepEventLoopAlive(t)
   const window = scriptedWindow(restores["unchanged size"], timings["no delay"], { act: manualResize, after: 4 })
   assert.deepEqual(await window.run(), ["layout-unavailable", "layout-unavailable", "layout-unavailable", "layout-unavailable"])
-  assert.deepEqual(window.outcome(), { geometryWrites: 0, overwritten: false, acted: true, unseen: false, restoringCall: 1 })
+  assert.deepEqual(window.outcome(), { geometryWrites: 0, overwritten: false, acted: true, actedInRestoringCall: true, restoringCall: 1, unseen: false })
   const late = scriptedWindow(restores["unchanged size"], timings["acknowledgement after 700 ms"], { act: manualResize, after: 20 })
   assert.deepEqual(await late.run(), ["moved"])
-  assert.deepEqual(late.outcome(), { geometryWrites: 0, overwritten: false, acted: true, unseen: false, restoringCall: 1 })
+  assert.deepEqual(late.outcome(), { geometryWrites: 0, overwritten: false, acted: true, actedInRestoringCall: true, restoringCall: 1, unseen: false })
 })
 
 test("one lost reply or a late restore neither blocks placement nor overwrites an observed change", async t => {
   keepEventLoopAlive(t)
-  const actions = [[], [manualMove, 1], [manualResize, 4]]
+  const actions = [[], [manualMove, 1], [manualResize, 3], [manualResize, 4]]
   const cells = Object.keys(restores).flatMap(restore => Object.keys(timings).flatMap(timing =>
     ["target", ...Array.from({ length: 11 }, (_, lose) => lose)].flatMap(lose => ["never", "reject"].flatMap(mode =>
       actions.map(([act, after]) => ({ restore, timing, lose, mode, act, after }))))))
@@ -447,7 +452,10 @@ test("one lost reply or a late restore neither blocks placement nor overwrites a
       const outcome = window.outcome()
       const name = `${cell.restore}, ${cell.timing}, reply ${cell.lose} ${cell.mode}, ${cell.act?.name ?? "quiet"} ${cell.after ?? ""}: ` +
         `${results.join(" → ")}, ${outcome.geometryWrites} geometry writes`
-      if (outcome.overwritten) failures.push(`${name}, observed change overwritten`)
+      // A resize within the first samples at the old size looks exactly like the window manager restoring the size.
+      const resizeLikeRestore = cell.act === manualResize && cell.after <= 3 && outcome.actedInRestoringCall &&
+        restores[cell.restore].normal.width === maximized.width && restores[cell.restore].normal.height === maximized.height
+      if (outcome.overwritten && !resizeLikeRestore) failures.push(`${name}, observed change overwritten`)
       if (outcome.acted) continue
       if (results.includes("moved") || outcome.geometryWrites > 1) failures.push(name)
       // Placed at the latest by the request after the one that sent the restore.

@@ -187,8 +187,8 @@ async function awaitRestore(readBounds, observation, reply, onRestore, signal) {
     let candidate = observation.candidate;
     if (candidate && sameGeometry(observed, candidate.bounds)) candidate.samples++;
     else if (candidate) {
-      const step = gap !== 'request' && candidate.oldSize && candidate.samples <= restoreStepSamples &&
-        !sameDimensions(observed, before);
+      // Only the request that sent the restore can see the window manager apply the restored size.
+      const step = reply && candidate.oldSize && candidate.samples <= restoreStepSamples && !sameDimensions(observed, before);
       if (!step) return committed ? 'moved' : 'layout-unavailable';
       candidate = undefined;
     }
