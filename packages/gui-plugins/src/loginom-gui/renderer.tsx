@@ -357,6 +357,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(SettingsPage, {
     id: "network",
+    group: "work",
+    order: 60,
     icon: "globe",
     get title() {
       return ctx.t("network.title")

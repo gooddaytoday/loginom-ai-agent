@@ -71,7 +71,10 @@ test("network settings fit a 390 px window and show the default port fallback", 
   await page.setViewportSize({ width: 390, height: 1000 })
   const screen = await openNetworkSettings(page, { proxy: "system", fallback: true })
   await screen.getByRole("button", { name: /^(Предпочтения|Общие)$/ }).click()
-  await page.getByRole("menuitemradio", { name: "Сеть", exact: true }).click()
+  await page
+    .getByRole("group", { name: "Работа", exact: true })
+    .getByRole("menuitemradio", { name: "Сеть", exact: true })
+    .click()
   await expect(screen.getByText("Системный · настройки Windows")).toBeVisible()
   await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
   await expect(
@@ -748,7 +751,7 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
   await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, "grouped-settings": "1" })}`)
   const settings = page.getByTestId("settings-screen")
   const tabs = settings.getByRole("tab")
-  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения"]
+  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения", "Сеть"]
   const application = ["Общие", "Горячие клавиши", "Справка", "Диагностика", "Внешний вид", "Уведомления", "Сервер"]
 
   await expect(settings.getByText("Работа", { exact: true })).toBeVisible()
