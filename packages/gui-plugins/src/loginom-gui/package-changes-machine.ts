@@ -1,3 +1,5 @@
+import type { CopyStatus } from "@loginom-ai-agent/loginom-host/package-copy"
+
 export type Outcome =
   | { kind: "draft" }
   | { kind: "saved"; path: string; name: string; fingerprint?: string }
@@ -13,6 +15,7 @@ export type Outcome =
   | { kind: "pendingRestore"; backupPath: string }
 
 export type Replacement = { sourcePath: string; fingerprint: string }
+type Status = typeof CopyStatus.Type
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
 export type State = { outcome: Outcome; openFailed?: boolean } & (
@@ -31,6 +34,23 @@ type Event =
   | { kind: "opened"; ok: boolean }
 
 export const initial: State = { kind: "loading", outcome: { kind: "unavailable" } }
+
+// A write whose reply was lost is reloaded as `pending` with the parameters of its exact retry.
+export function loadedOutcome(status: Status): Outcome {
+  if (status.kind !== "pending") return status
+  switch (status.action) {
+    case "discard":
+      return { kind: "pendingDiscard", recorded: true }
+    case "save-version":
+      return { kind: "pendingSave" }
+    case "undo-save":
+      return { kind: "pendingUndo", path: status.path }
+    case "replace-original":
+      return { kind: "pendingReplace", selection: { sourcePath: status.sourcePath, fingerprint: status.fingerprint } }
+    case "restore-previous":
+      return { kind: "pendingRestore", backupPath: status.backupPath }
+  }
+}
 
 export function canRecover(outcome: Outcome, action?: Action) {
   return (outcome.kind === "pendingSave" && action === "checkSave") ||

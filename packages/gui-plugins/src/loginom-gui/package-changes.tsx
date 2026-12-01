@@ -4,7 +4,7 @@ import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
-import { canRecover, initial, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
+import { canRecover, initial, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { comparisonRows, type PackageChanges } from "./package-changes-data"
 import {
   decodeEmpty,
@@ -37,15 +37,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         signal: controller.signal, location: { directory: owner.directory },
       })
       if (controller.signal.aborted) return
-      const known = decodeStatus(reply)
-      const loaded: Outcome = known.kind !== "pending" ? known
-        : known.action === "discard" ? { kind: "pendingDiscard", recorded: true }
-        : known.action === "undo-save" ? { kind: "pendingUndo", path: known.path }
-        : known.action === "replace-original"
-          ? { kind: "pendingReplace", selection: { sourcePath: known.sourcePath, fingerprint: known.fingerprint } }
-        : known.action === "restore-previous" ? { kind: "pendingRestore", backupPath: known.backupPath }
-        : { kind: "pendingSave" }
-      send({ kind: "loaded", outcome: loaded })
+      send({ kind: "loaded", outcome: loadedOutcome(decodeStatus(reply)) })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
     }
