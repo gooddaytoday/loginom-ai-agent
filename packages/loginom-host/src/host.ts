@@ -355,10 +355,12 @@ export async function createLoginomHost(options: {
   type Runtime = Awaited<ReturnType<typeof supervise>>
   const decodeWindow = Schema.decodeUnknownOption(Schema.NullOr(WindowSnapshot))
   const readyRuntimes = new WeakMap<Promise<Runtime>, Runtime>()
+  const exitedRuntimes = new WeakSet<Runtime>()
   function retain(generation: { connection: ActiveConnection; children: Map<string, Promise<Runtime>> }, chat: string, child: Promise<Runtime>) {
     const tracked = child.then((runtime) => {
       const closing: { requested: boolean; promise?: Promise<void> } = { requested: false }
       void runtime.exited.then(() => {
+        exitedRuntimes.add(ready)
         if (options.closeSavedPackageOnShutdown === true && !closing.requested) shutdown.failed = true
         if (generation.children.get(chat) !== tracked) return
         lost.add(chat)
@@ -678,7 +680,7 @@ export async function createLoginomHost(options: {
     if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
     if (new URL(current.connection.url).origin !== request.origin) throw new Error("DASHBOARD_ORIGIN_MISMATCH")
     const chat = randomUUID()
-    const lease = service.acquire(chat)
+    const lease = packageQuit ? undefined : service.acquire(chat)
     if (!lease) throw new Error("LOGINOM_CONNECTION_NOT_READY")
     try {
       if (lease.generation !== request.generation) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -766,7 +768,7 @@ export async function createLoginomHost(options: {
         ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path }
         : { packageFolder: "/user", packageUpload: input }
     const chat = randomUUID()
-    const lease = service.acquire(chat)
+    const lease = packageQuit ? undefined : service.acquire(chat)
     if (!lease) {
       const status = await service.api.status()
       if (status.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -785,7 +787,64 @@ export async function createLoginomHost(options: {
     }
   }
   const recoveries = new Map<string, NonNullable<ReturnType<typeof service.acquire>>>()
+  const packageChild = (generation: number, chat: string) => {
+    const owner = generations.get(generation)
+    const child = owner?.children.get(chat)
+    return owner && child ? { owner, child } : undefined
+  }
+  const chatKey = (sessionID: string) => createHash("sha256").update(sessionID).digest("hex")
+  const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+  type PackageQuit = {
+    attempt: string
+    children: Set<Runtime>
+    expiry: ReturnType<typeof globalThis.setTimeout>
+    cancelled: boolean
+    releasing?: Promise<boolean>
+  }
+  let packageQuit: PackageQuit | undefined
+  let closingPackages = false
+  function releasePackageQuit(attempt: string): Promise<boolean> {
+    const lock = packageQuit
+    if (!lock) return Promise.resolve(true)
+    if (lock.attempt !== attempt || closingPackages) return Promise.resolve(false)
+    if (lock.releasing) return lock.releasing
+    lock.cancelled = true
+    globalThis.clearTimeout(lock.expiry)
+    lock.releasing = Promise.all([...lock.children].map(async (child) => {
+      if (exitedRuntimes.has(child) || await child.request("releasePackageQuit", attempt, 4000).catch(() => false) === true
+        || exitedRuntimes.has(child))
+        lock.children.delete(child)
+    }))
+      .then(() => {
+        if (!lock.children.size) {
+          if (packageQuit === lock) packageQuit = undefined
+          return true
+        }
+        if (!closingPackages) {
+          lock.expiry = globalThis.setTimeout(() => { void releasePackageQuit(attempt) }, 1000)
+          lock.expiry.unref()
+        }
+        return false
+      })
+      .finally(() => { lock.releasing = undefined })
+    return lock.releasing
+  }
+  async function conversationPackageState(sessionID: string, inventory = false) {
+    const chat = chatKey(sessionID)
+    const { generation } = await service.api.status()
+    if (lost.has(chat) || stale.has(chat)) return null
+    const target = packageChild(generation, chat)
+    if (!target) return [...generations.values()].some((entry) => entry.children.has(chat)) ? null : emptyPackageState
+    const ready = readyRuntimes.get(target.child)
+    if (!ready) return null
+    const result = await ready.request("packageState", inventory ? { inventory: true } : undefined, 5000).catch(() => null)
+    if ((await service.api.status()).generation !== generation || target.owner.children.get(chat) !== target.child
+        || lost.has(chat) || stale.has(chat)) return null
+    return result
+  }
   function beginClose() {
+    closingPackages = true
+    if (packageQuit) globalThis.clearTimeout(packageQuit.expiry)
     windows.closing = true
     service.beginClose()
     resourceController.abort()
@@ -834,6 +893,32 @@ export async function createLoginomHost(options: {
 
   return {
     ...service,
+    acquire(...args: Parameters<typeof service.acquire>) {
+      if (!packageQuit) return service.acquire(...args)
+    },
+    async preparePackageQuit(attempt: string) {
+      if (packageQuit || closingPackages) return false
+      const expiry = globalThis.setTimeout(() => { void releasePackageQuit(attempt) }, 120_000)
+      expiry.unref()
+      const lock: PackageQuit = { attempt, children: new Set(), expiry, cancelled: false }
+      packageQuit = lock
+      const leases = service.updateWorkState()
+      const tracked = [...generations.values()].flatMap((entry) => [...entry.children.values()])
+      if (!leases.activeWork && !leases.unsettledWork && !lost.size && !stale.size && !packageOperations.size && !dashboardOperations.size) {
+        const ready = tracked.map((child) => readyRuntimes.get(child))
+        if (ready.every((child) => child !== undefined)) {
+          for (const child of ready) {
+            lock.children.add(child)
+          }
+          const results = await Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false)))
+          if (packageQuit === lock && !lock.cancelled && !lost.size && !stale.size && results.every((result) => result === true))
+            return true
+        }
+      }
+      await releasePackageQuit(attempt)
+      return false
+    },
+    releasePackageQuit,
     beginClose,
     async updateWorkState() {
       if (lost.size || stale.size || startupCleanup.failed || shutdown.failed)
@@ -1028,7 +1113,7 @@ export async function createLoginomHost(options: {
     async readSavedWriteTarget(entry: WriteRecord): Promise<typeof SavedCopyReadback.Type> {
       const path = entry.baseline.packagePath
       if (!path) return "unavailable"
-      const lease = service.acquire(randomUUID())
+      const lease = packageQuit ? undefined : service.acquire(randomUUID())
       if (!lease) return "unavailable"
       const chat = createHash("sha256").update(randomUUID()).digest("hex")
       try {
@@ -1108,21 +1193,36 @@ export async function createLoginomHost(options: {
     async inputs(generation: number, chat: string, userMessage: string, files: InputFile[]) {
       return inputs.admit(`${generation}:${chat}`, userMessage, files, uploadDirectory(generation))
     },
-    async packageState(sessionID: string) {
-      const chat = createHash("sha256").update(sessionID).digest("hex")
+    packageState: (sessionID: string) => conversationPackageState(sessionID),
+    async packageInventory(sessionIDs: readonly string[]) {
+      const chats = new Set([...generations.values()].flatMap((entry) => [...entry.children.keys()]))
+      for (const chat of lost) chats.add(chat)
+      for (const chat of stale) chats.add(chat)
+      return Promise.all(sessionIDs.filter((sessionID) => chats.has(chatKey(sessionID))).map(async (sessionID) => ({
+        sessionID,
+        state: await conversationPackageState(sessionID, true),
+      })))
+    },
+    async packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+      if (input.decision === "discard" && !input.targetId) return { status: "blocked" }
+      const chat = chatKey(input.sessionID)
       const { generation } = await service.api.status()
-      if (lost.has(chat) || stale.has(chat)) return null
-      const child = generations.get(generation)?.children.get(chat)
-      if (!child) {
-        if ([...generations.values()].some((entry) => entry.children.has(chat))) return null
-        return { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+      const target = packageChild(generation, chat)
+      const refused = { status: input.decision === "save" ? "not_attempted" : "blocked" }
+      if (packageQuit) return refused
+      if (!target) return input.close && (await conversationPackageState(input.sessionID)) === emptyPackageState
+        ? { status: "closed" } : refused
+      if (lost.has(chat) || stale.has(chat)) return refused
+      const child = readyRuntimes.get(target.child)
+      if (!child) return refused
+      if ((await service.api.status()).generation !== generation || target.owner.children.get(chat) !== target.child
+          || lost.has(chat) || stale.has(chat)) return refused
+      const result = await child.request("packageAction", { path: input.path, decision: input.decision, close: input.close, targetId: input.targetId }, input.close ? 85000 : 55000)
+      if (input.close && result && typeof result === "object" && "status" in result && result.status === "closed") {
+        await child.close()
+        if (target.owner.children.get(chat) === target.child) target.owner.children.delete(chat)
+        if (!target.owner.children.has(chat)) lost.delete(chat)
       }
-      const ready = readyRuntimes.get(child)
-      if (!ready) return null
-      const result = await ready.request("packageState", undefined, 5000).catch(() => null)
-      if ((await service.api.status()).generation !== generation || generations.get(generation)?.children.get(chat) !== child
-        || lost.has(chat) || stale.has(chat))
-        return null
       return result
     },
     hasRuntime(generation: number, chat: string) {
@@ -1236,6 +1336,7 @@ export async function createLoginomHost(options: {
       sessionID?: string,
       startup?: { deadline: number; signal: AbortSignal },
     ) {
+      if (packageQuit) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
       const current = generations.get(generation)
       if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
       const previous = current.children.get(chat)

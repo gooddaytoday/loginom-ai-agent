@@ -45,9 +45,10 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
+import { PackageActionReply, packageStateRpc } from "./package-state-contract"
+import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
-import { packageStateRpc } from "./package-state-contract"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import { registerPackageSchema } from "./package-schema"
 import {
@@ -163,9 +164,25 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   )
 }
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly: boolean) => Plugin.define({
+type PackageConversation = {
+  id: string
+  title?: string
+  location: { directory: string; workspaceID?: string }
+}
+
+export default (
+  readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
+  deviceOnly: boolean,
+) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
+    const packageConversation = async (sessionID: string, workspaceID: string | undefined = ctx.location.workspaceID) => {
+      if (ctx.location.workspaceID !== undefined && workspaceID !== ctx.location.workspaceID) return
+      const session = await readSession(sessionID)
+      return session?.location.directory === ctx.location.directory
+        && session.location.workspaceID === workspaceID ? session : undefined
+    }
+    const ownsSession = async (sessionID: string) => (await packageConversation(sessionID)) !== undefined
     const readInstructions = async () => {
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
@@ -863,12 +880,73 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
+    const packageActionInput = Schema.Struct({
+      sessionID: Schema.String,
+      path: Schema.NullOr(Schema.String),
+      workspaceID: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
+    })
+    const targetId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
+    const savePackageInput = Schema.Struct({ ...packageActionInput.fields, targetId })
+    const closePackageInput = Schema.Union([
+      Schema.Struct({ ...savePackageInput.fields, decision: Schema.Literals(["save", "discard"]) }),
+      Schema.Struct({
+        ...packageActionInput.fields,
+        decision: Schema.Literals(["clean", "cancel"]),
+        targetId: Schema.optional(targetId),
+      }),
+    ])
+    const actOnPackage = async (session: PackageConversation,
+      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
+      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
+        .then(Schema.decodeUnknownPromise(PackageActionReply))
+        .catch((error: unknown): typeof PackageActionReply.Type => {
+          if (decision !== "save") return { status: "blocked" }
+          if (error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY") return { status: "not_attempted" }
+          return { status: "unknown" }
+        })
+      const loginom = decodeLoginomMetadata(result._meta?.loginom)
+      return {
+        status: result.status,
+        ...(result.lastSave && { lastSave: result.lastSave }),
+        ...(loginom && { metadata: { loginom } }),
+      }
+    }
     await ctx.rpc.register(packageStateRpc, {
       snapshot: async ({ sessionID }, call) => {
         if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
         return ServiceHost.packageState(sessionID, call.signal)
+      },
+      active: async () => {
+        const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.Unknown })))(
+          await ServiceHost.packageInventory(),
+        )
+        return Promise.all(entries.map(async (entry) => {
+          const session = await readSession(entry.sessionID)
+          return {
+            ...entry,
+            directory: session?.location.directory ?? null,
+            workspaceID: session?.location.workspaceID ?? null,
+            title: session?.title ?? null,
+          }
+        }))
+      },
+      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      save: async (value, call) => {
+        const input = Schema.decodeUnknownSync(savePackageInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return actOnPackage(session, input.path, "save", false, input.targetId)
+      },
+      close: async (value, call) => {
+        const input = Schema.decodeUnknownSync(closePackageInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        if (input.decision === "cancel") return { status: "cancelled" }
+        return actOnPackage(session, input.path, input.decision, true, input.targetId)
       },
     })
     await ctx.rpc.register(permission, {
