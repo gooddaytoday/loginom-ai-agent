@@ -42,6 +42,8 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const ctx = usePlugin<typeof definition>()
   const request = props.request
   const scope = conversationScope(request)
+  const copying = scope === "scopeCopy"
+  const copyQuestion = copying ? request.message : undefined
   const lifetime = new AbortController()
   const lifetimeSignal = AbortSignal.any([ctx.signal, lifetime.signal])
 
@@ -72,7 +74,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const operation =
     conflictPolicy === "replace"
       ? ctx.t("permissionReplace")
-      : (props.description ?? ctx.t(permissionDescription(request) ?? "permissionAction"))
+      : ((copying ? undefined : props.description) ?? ctx.t(permissionDescription(request) ?? "permissionAction"))
 
   const consequence =
     conflictPolicy === "replace"
@@ -204,13 +206,13 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       kind="permission"
       header={
         <>
-          <strong class="block px-3 py-2 text-sm">{ctx.t("permissionTitle", { action: description })}</strong>
+          <strong class="block px-3 py-2 text-sm">{copyQuestion || ctx.t("permissionTitle", { action: description })}</strong>
           <Show when={upload}>
             {(target) => (
               <p class="m-0 px-3 text-sm break-all">{ctx.t("permissionUploadFolder", { folder: target().folder })}</p>
             )}
           </Show>
-          <Show when={request.message}>
+          <Show when={!copyQuestion && request.message}>
             <p class="m-0 max-h-[12vh] overflow-auto px-3 text-sm" data-scrollable>
               {request.message}
             </p>

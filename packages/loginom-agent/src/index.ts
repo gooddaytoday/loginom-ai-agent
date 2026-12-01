@@ -21,6 +21,7 @@ import {
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { isCopyQuestion } from "@loginom-ai-agent/product/permissions"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
@@ -56,7 +57,6 @@ import {
   deniedKinds,
   deniedKindsText,
   isDecline,
-  isCopyQuestion,
   kinds,
   ownRead,
   policyDenied,

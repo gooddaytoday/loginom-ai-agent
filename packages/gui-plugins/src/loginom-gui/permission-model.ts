@@ -1,13 +1,16 @@
-import { settingRules } from "@loginom-ai-agent/product/permissions"
+import { isCopyQuestion, settingRules } from "@loginom-ai-agent/product/permissions"
 import type { PermissionRequest } from "@opencode/client/promise"
 
-export function conversationScope(request: Pick<PermissionRequest, "action" | "resources">) {
+type Request = Pick<PermissionRequest, "action" | "resources" | "metadata">
+
+export function conversationScope(request: Request) {
   if (settingRules("read").some((rule) => rule.action === request.action)) return "scopeRead"
 
   switch (request.action) {
     case "edit":
       return "scopeWrite"
     case "loginom_dock_action_run":
+      return isCopyQuestion(request.metadata) ? "scopeCopy" : "scopeSave"
     case "dashboard_publish":
       return "scopeSave"
     case "loginom_dock_prepare":
@@ -32,13 +35,15 @@ const productDescriptions = {
 
 const coreActions: readonly string[] = ["read", "glob", "grep", "edit", "external_directory", "webfetch", "websearch"]
 
-export function permissionDescription(request: Pick<PermissionRequest, "action" | "resources">) {
+export function permissionDescription(request: Request) {
   if (Object.hasOwn(productDescriptions, request.action)) {
     // SAFETY: The own-key check above rules out inherited and missing properties.
     return productDescriptions[request.action as keyof typeof productDescriptions]
   }
 
   switch (conversationScope(request)) {
+    case "scopeCopy":
+      return "permissionCopy"
     case "scopeSave":
       return "permissionSave"
     case "scopeExport":

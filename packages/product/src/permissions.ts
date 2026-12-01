@@ -13,6 +13,12 @@ type Rule = { readonly action: string; readonly resource: string; readonly effec
 type Entry = Rule & { readonly kind: Kind }
 type Match = (input: string, pattern: string) => boolean
 
+export const copyPermissionMetadata = { loginomCopy: true } as const
+
+export function isCopyQuestion(metadata: Readonly<Record<string, unknown>> | undefined) {
+  return metadata?.loginomCopy === copyPermissionMetadata.loginomCopy
+}
+
 export const permissionTable: readonly Entry[] = [
   ...[
     "read",
