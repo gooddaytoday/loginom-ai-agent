@@ -839,7 +839,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined
           const packageAccess = Schema.is(PackageRecheck)(candidate)
-            ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
+            ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
           const body = result.result
           if ((packageAccess || manualEdits) && body && typeof body === "object") {
@@ -860,9 +860,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               },
             }
             reply({ id: data.id, result: enriched }, lease.generation)
-          } else {
-            reply({ id: data.id, result: body }, lease.generation)
+            return
           }
+          reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)
