@@ -5,8 +5,8 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses, nativeErrorRedactionFailures}
-  from './support/native-error-redaction-cases.mjs';
+import {nativeErrorKnownValue, nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses,
+  nativeErrorRedactionFailures} from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
@@ -298,7 +298,7 @@ const verifiedNativeError = message => {
   const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
   const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
   const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
-  return withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+  return withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool, knownSecrets:[nativeErrorKnownValue]})})._meta.loginom;
 };
 
 for (const [name, variants] of Object.entries(nativeErrorRedactionClasses))

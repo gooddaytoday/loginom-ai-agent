@@ -30,7 +30,12 @@ export const nativeErrorRedactionCases = [
     'Копирование "[путь скрыт]" в "[путь скрыт]" не выполнено'],
   ['caption after a quoted path', `Файл "${win32.join('C:\\','Users','Fixture','input.csv')}" не найден (узел "Импорт")`,
     'Файл "[путь скрыт]" не найден (узел "Импорт")'],
+  ['ambiguous apostrophe before punctuation inside a quoted path',
+    `'${win32.join('C:\\','Users',"Teachers' Notes",'report (1)')}'.`, "'[путь скрыт]'."],
 ];
+
+// Both outputs know this value, as they know the connection password.
+export const nativeErrorKnownValue = 'qz7known';
 
 // Ordinary diagnostics the model needs must pass unchanged.
 export const nativeErrorPlainTexts = [
@@ -128,6 +133,13 @@ export const nativeErrorRedactionClasses = {
   field: fieldVariants(),
   driver: driverVariants(),
 };
+// A known value at the start, middle or end of a secret must not end it early.
+nativeErrorRedactionClasses.known = Object.values(nativeErrorRedactionClasses).flat()
+  .filter(variant => /, (?:apostrophe|ampersand|semicolon|own closer and space), /.test(variant.label))
+  .flatMap(variant => [['prefix', 'qz7left', nativeErrorKnownValue], ['middle', 'qz7left', `qz7left-${nativeErrorKnownValue}`],
+    ['suffix', 'qz7right', nativeErrorKnownValue]].map(([placement, from, to]) => ({...variant,
+    label: `${variant.label}, known value as ${placement}`, message: variant.message.replaceAll(from, to),
+    secrets: [...variant.secrets, nativeErrorKnownValue]})));
 
 // A sensitive key's value runs to whitespace, or through its closing quote.
 function fieldVariants() {

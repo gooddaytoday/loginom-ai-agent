@@ -14,8 +14,8 @@ import * as workspace from '../../lib/workspace.mjs';
 import { Page, nodeParameters } from './executor-fixture.mjs';
 import { createBundledSkillFixture } from './bundled-skill-fixture.mjs';
 import { createActionCatalogFixture } from './action-catalog-fixture.mjs';
-import {nativeErrorPlainTexts,nativeErrorRedactionCases,nativeErrorRedactionClasses,nativeErrorRedactionFailures}
-  from './native-error-redaction-cases.mjs';
+import {nativeErrorKnownValue,nativeErrorPlainTexts,nativeErrorRedactionCases,nativeErrorRedactionClasses,
+  nativeErrorRedactionFailures} from './native-error-redaction-cases.mjs';
 import {createActionRuntime,executorTools,makeArtifactUploadCode,makeNativeOutputDownloadCode,makeArtifactDownloadCode,
   rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult} from '../../lib/executor.mjs';
 
@@ -131,7 +131,7 @@ test('MCP application refusals remain typed normal content and the same connecti
     const admitted=await session.artifactStore.admit({sourcePath,name:'sales.csv',bytes:3,
       sha256:createHash('sha256').update('abc').digest('hex')});
     const connectionValue='fixture-journal-connection-value',shortValue='~z';
-    const starting = createBridge(config, session, {browserSecrets:[connectionValue,shortValue],
+    const starting = createBridge(config, session, {browserSecrets:[connectionValue,shortValue,nativeErrorKnownValue],
       startup: { onFailure: (error, detail) => diagnostics.push({ error, ...detail }) } });
     if (fault?.endsWith('-two') || fault?.includes('semantic')) {
       await assert.rejects(starting, /TLS EOF|invalid catalog/);
@@ -172,7 +172,7 @@ test('MCP application refusals remain typed normal content and the same connecti
       (variant,index)=>recorded[nativeErrorRedactionCases.length+index]);
     assert.deepEqual(classFailures.slice(0,5),[],`${classFailures.length} of ${classVariants.length} JSONL variants failed`);
     assert.deepEqual(recorded.slice(nativeErrorRedactionCases.length+classVariants.length),nativeErrorPlainTexts);
-    assert.doesNotMatch(journal,/qz7(?:left|right|file|host|path|user)/);
+    assert.doesNotMatch(journal,/qz7(?:left|right|file|host|path|user|known)/);
     assert.equal(evidence.outcome.output.ui.dialogs[0].error_toast.message,
       'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
     assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);

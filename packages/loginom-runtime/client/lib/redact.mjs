@@ -18,6 +18,9 @@ const otherDriverValue = /\{(?:[^}]|}})*(?:}(?!})|$)|[^;\r\n]*/y;
 const closers = {'"': '"', "'": "'", '`': '`', '‘': '’', '‚': '’‘', '‛': '’', '“': '”', '„': '“”', '‟': '”', '«': '»',
   '‹': '›', '’': '’', '”': '”', '»': '«', '(': ')', '[': ']', '{': '}', '<': '>'};
 const textQuotes = '"\'`‘‚‛“„‟«‹’”»';
+// Private-use stand-in for a known value during the native pass; it is part of
+// any value or path around it and becomes the marker afterwards.
+const knownMark = '';
 const pathRoot = String.raw`(?<![\p{L}\p{N}_.~$%@\\/-])(?:file:(?:\\?\/)+|[a-z]:[\\/]|(?<!:)[\\/]{2}[^\s\\/]|\\(?:users|documents and settings)[\\/]|\/[^\s\\/]+\/|~[\p{L}\p{N}_.-]*\/)`;
 const nativeKey = String.raw`(?<![?&#\p{L}\p{N}_])(?:[a-z][a-z0-9_]*(?:key|token|secret|password)|api[_-]?key|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|token|secret|sessionid|signature)(?![\p{L}\p{N}_])["']?\s*[:=]\s*|(?:пароль|токен|секретный ключ)\s*[:=]\s*`;
 const nativeSpan = new RegExp([
@@ -147,8 +150,9 @@ function pathEnd(raw, start, rootEnd) {
 }
 
 // A secret value runs to `stop`; a quoted one also through its closer, and an
-// unclosed one to the end of its line. A value already masked by this pass ends
-// at its marker, so text sanitized twice keeps the same punctuation.
+// unclosed one to the end of its line. A value that arrived already masked ends
+// at its marker, so text sanitized twice keeps the same punctuation; known values
+// replaced in this call carry `knownMark` instead and never end a value early.
 function valueEnd(raw, start, stop) {
   if (raw.startsWith(marker, start)) return start + marker.length;
   const end = lineEnd(raw, start), plain = firstMatch(raw, start, end, stop);
@@ -183,9 +187,10 @@ function balancedTail(raw, opener, from, bound) {
     const opens = char === opener, closes = close.includes(char);
     if (!opens && !closes || inWord(raw, index)) continue;
     // A symmetric quote opens after a non-word before text and closes after text.
+    // An ambiguous one, such as `)'.`, counts as a closer: the farther boundary wins.
     const openLike = opens && (!closes || !wordChar(raw[index - 1]) && /\S/.test(raw[index + 1] ?? ' '));
     const closeLike = closes && (!opens || /\S/.test(raw[index - 1] ?? ' ') && !wordChar(raw[index + 1]));
-    if (openLike && (!closeLike || !depth)) depth++;
+    if (openLike && !closeLike) depth++;
     else if (depth) depth--;
     else return false;
   }
@@ -197,11 +202,11 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   // Exact known values go first, before any pattern can split one of them.
-  function replaceKnown(raw) {
+  function replaceKnown(raw, replacement = marker) {
     let value = raw;
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
-        value = value.replaceAll(variant, marker);
+        value = value.replaceAll(variant, replacement);
       }
     }
     return value;
@@ -233,7 +238,7 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     if(shortKnown.some(value=>raw.includes(value)||raw.includes(encodeURIComponent(value))||raw.includes(JSON.stringify(value).slice(1,-1))))
       return '[сообщение скрыто]';
     // maskNative already covers URLs, queries, driver passwords and key fields.
-    return tokens(maskNative(replaceKnown(raw)))
+    return tokens(maskNative(replaceKnown(raw, knownMark)).replaceAll(knownMark, marker))
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[секрет скрыт]')
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'')
       .trim().slice(0,1000)||'[сообщение скрыто]';
