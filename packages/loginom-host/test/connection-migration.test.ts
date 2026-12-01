@@ -815,6 +815,35 @@ test.skipIf(process.platform !== "linux")("Desktop: damaged active settings do n
   }
 })
 
+for (const sealedPending of [false, true]) {
+  test.skipIf(process.platform !== "linux")(`Desktop: a lost key does not activate a legacy plaintext generation (sealed handoff: ${sealedPending})`, async () => {
+    const f = await desktopSecretFixture()
+    try {
+      await f.store.stage(original)
+      await f.store.activate(original.generation)
+      await f.removeKey()
+      const legacy = connectionStore(f.directory, cliCredentials("linux"))
+      const pending = { ...original, generation: 2, revision: 2 }
+      await legacy.stage(pending)
+      if (sealedPending) await f.store.savePending(pending, original.generation)
+      if (!sealedPending) await legacy.savePending(pending)
+      await legacy.deferPending(pending)
+      const active = join(f.directory, "connection.json")
+      const protectedRecord = await readFile(active, "utf8")
+      const vault = await readdir(f.vault)
+
+      const service = await f.start()
+      expect(await service.api.status()).toMatchObject({
+        generation: 0, state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING",
+      })
+      expect(await readFile(active, "utf8")).toBe(protectedRecord)
+      expect(await readdir(f.vault)).toEqual(vault)
+    } finally {
+      await f.close()
+    }
+  })
+}
+
 test.skipIf(process.platform !== "linux")("Desktop: a lost Secret Service key permits a new encrypted save even after a failed activation", async () => {
   const f = await desktopSecretFixture()
   const replacement = "replacement-password"

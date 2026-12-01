@@ -90,7 +90,8 @@ export async function connectionService(
       const profile = { active, missingKey, latest }
       const keyFailure = missingKey ? credentialKeyMissing : undefined
       const activeGeneration = active?.generation ?? missingKey?.generation ?? 0
-      const saved = await store.pendingForStartup(activeGeneration).catch(() => "unavailable" as const)
+      const saved = await store.pendingForStartup(activeGeneration, missingKey !== undefined)
+        .catch(() => "unavailable" as const)
       if (saved === "unavailable") return { ...profile, failure: keyFailure ?? "LOGINOM_PENDING_RESUME_FAILED" }
       if (saved && "interruptedGeneration" in saved) {
         const notApplied = saved.interruptedGeneration > activeGeneration
@@ -252,7 +253,8 @@ export async function connectionService(
     }
   }
   async function failPending(candidate: ActiveConnection, failure: string) {
-    const { pendingNotice, cleanupFailure } = await discardPending(state.active?.generation ?? state.missingKey?.generation ?? 0)
+    const activeGeneration = state.active?.generation ?? state.missingKey?.generation ?? 0
+    const { pendingNotice, cleanupFailure } = await discardPending(activeGeneration)
     state.failure = failure
     state.cleanupFailure = cleanupFailure
     state.pendingNotice = pendingNotice

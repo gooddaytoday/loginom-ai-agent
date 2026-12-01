@@ -38,6 +38,10 @@ const decodeDiscard = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ activeGeneration: Schema.Number, id: Schema.optionalKey(Schema.String) })),
 )
 
+function usesSecretService(record: ConnectionRecord) {
+  return "protection" in record.secrets && record.secrets.protection === "secret-service"
+}
+
 // Only the owning host accesses this directory; it is outside renderer stores.
 export function connectionStore(directory: string, codec: CredentialCodec = credentials(process.platform)) {
   const activePath = join(directory, "connection.json")
@@ -274,8 +278,7 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
     } catch (error) {
       if (
         !codec.retireDesktopSecrets ||
-        !("protection" in record.secrets) ||
-        record.secrets.protection !== "secret-service" ||
+        !usesSecretService(record) ||
         !(error instanceof Error) ||
         (error.message !== "LOGINOM_CREDENTIAL_KEY_MISSING" &&
           !(record.secretServiceKeyLost && error.message === "LOGINOM_CREDENTIAL_FORMAT_INVALID"))
@@ -326,10 +329,15 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       const record = await read(pendingPath)
       return record && decodeRecord(record)
     },
-    async pendingForStartup(activeGeneration: number) {
+    async pendingForStartup(activeGeneration: number, requireSecretService = false) {
       const record = await read(pendingPath)
       if (record?.activationStarted) return { interruptedGeneration: record.generation }
       if (!record || record.generation <= activeGeneration) return
+      if (requireSecretService) {
+        if (!usesSecretService(record)) return
+        const staged = await read(generationPath(record.generation))
+        if (staged && !usesSecretService(staged)) return
+      }
       // Claim older records and clean-shutdown handoffs before returning a candidate to activate.
       const candidate = await decodeRecord(record)
       await write(pendingPath, { ...record, activationStarted: true }, true)
