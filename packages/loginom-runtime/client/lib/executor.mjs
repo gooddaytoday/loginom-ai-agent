@@ -3044,11 +3044,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       await remember(operation, 'reconciled', outcome);
       operation.outcome = outcome;
       operation.cleanupConfirmed = outcome.cleanup_complete === true;
-      if ((outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') &&
-          (!operation.endProtection || operation.cleanupConfirmed)) {
-        settlePending(operation);
-        operation.outcome = outcome;
-      }
+      if (outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') settlePending(operation);
       return outcome;
     } catch (error) { return failed(operation, 'RECONCILIATION_FAILED', String(error?.message ?? error).slice(0, 1000)); }
   };
