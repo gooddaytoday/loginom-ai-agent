@@ -21,7 +21,7 @@ import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {readGraph} from './node-target-browser.mjs';
 import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
-import { makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
+import { editedDraftAdvice, makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
 import { makeBrowserGeometryCode, parseBrowserGeometry } from './browser-geometry.mjs';
 import { createExecutionJournal } from './execution-journal.mjs';
 import {createRedactor} from './redact.mjs';
@@ -41,7 +41,7 @@ import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageRelea
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
-import {createStepRetry} from './step-retry.mjs';
+import {createStepRetry,withStepFields} from './step-retry.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
 // Keep the runtime receipt byte-for-byte meaningful to reconciliation/journal
@@ -103,7 +103,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentNodeReply, protectOperation, browserSecrets = [] } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -168,7 +168,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let receiptOrdinal = 0;
   const receiptSequence = {id:randomUUID(),next:()=>++receiptOrdinal};
   const knownSecrets = [config.apiKey, ...browserSecrets];
-  const maskSavedGraph = createRedactor(knownSecrets).text;
+  const maskSavedGraph = createRedactor(knownSecrets,{includeShortKnownValues:true}).text;
   let savedFileRead;
   const savedFileReleased = async () => {
     if (!savedFileRead) return true;
@@ -203,6 +203,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let pinnedActions = null;
   let recoveryContext = null;
   const redactor=createRedactor(knownSecrets,{sanitizeNativeErrors:true});
+  const nodeOutputRedactor=nodeOutputPages&&createRedactor(knownSecrets);
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
   const startup = catalogStartup(startupOptions);
@@ -318,14 +319,19 @@ export async function createBridge(config, session, { browserTransport: managedB
         },
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
-        browserRecovery: config.browserRecovery === true && userProfile,
+        browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,nodeOutputPages,
+        ...(userProfile&&managedBrowserTransport&&config.loginomUrl?{retainedWorkspace:{
+          origin:new URL(config.loginomUrl).origin,pathname:new URL(config.loginomUrl).pathname,
+          sessionId:session.metadata.sessionId,expectedBuild:pinned.compatibility?.loginom_build}}:{}),
         ...(userProfile ? { probePreparedPage } : {}),
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
         } : {}),
-        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, ...options } = {}) => {
+        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, onStorageIdentityRefusal, ...options } = {}) => {
+        const binding=session.metadata.storageBinding;
+        if(config.storageDirectories&&!binding&&onStorageIdentityRefusal)return onStorageIdentityRefusal;
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: config.storageDirectories ? withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect) : code,
+          code: config.storageDirectories ? withStorageIdentity(code, binding, options.storageSession, onPendingReconnect, onStorageIdentityRefusal) : code,
         } }, undefined, options);
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){
@@ -442,19 +448,24 @@ export async function createBridge(config, session, { browserTransport: managedB
           documentId: session.metadata.workspacePreparation?.state?.document_id,
           tabTid: session.metadata.workspacePreparation?.state?.workflow_ref?.tab_tid ?? null });
       } });
-    async function observeStep(scope,signal,includeNativeLinks=false){
+    async function observeStep(scope,signal,includeNativeLinks=false,continuation){
       const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
         sessionId:session.metadata.sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
-        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks});
+        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks,continuation});
       return parseCapabilityResult(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},
         undefined,{timeout:6000,signal}),{redactor}).output;
     }
     const stepRetry=userProfile&&managedBrowserTransport&&actionRuntime?createStepRetry({
       workspace:()=>session.metadata.workspaceReady===true?session.metadata.workspacePreparation?.state:null,
-      observe:observeStep,
+      observe:(scope,signal,id)=>observeStep(scope,signal,false,id&&actionRuntime.stepContinuationWindow(id)),
       busy:()=>recovery.unsettled()||clipboardUncertain||heldLeases.size>0||actionRuntime.stepCheckBusy(),
       unsettled:()=>actionRuntime.hasUnsettledWork(),
       receipt:id=>actionRuntime.stepReceipt(id),
+      rebound:id=>actionRuntime.stepReboundScope(id),
+      checkContinuation:(id,signal,graph)=>actionRuntime.checkStepContinuation(id,signal,graph),
+      markEditedDraft:actionRuntime.markEditedDraft,isEditedDraft:actionRuntime.isEditedDraft,
+      settleEditedDraft:actionRuntime.settleEditedDraft,
+      inspectReleasedDraft:async(id,signal)=>deliverAction(await actionRuntime.inspect({operationId:id,signal,observeOnly:true})),
       settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
       confirmedSave:id=>lastSavedPackage?.operation_id===id?lastSavedPackage:null,
       label:(name,args)=>redactor.text((typeof args?.target?.label==='string'&&args.target.label?args.target.label:undefined)??NODE_TYPES[args?.target?.type]?.title
@@ -877,7 +888,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return actionRuntime.startNodeApply(admission,options);
                 },
               }:actionRuntime;
-              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt});
+              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt,
+                continuation:extra.checkedNodeContinuation});
               if(userProfile)userWorkflows.rememberDelivery(result,args);
               await logResult(request.params.name,result);
               const reply=nodeResultReply(result,{userProfile,tool:request.params.name});
@@ -1033,8 +1045,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(ownedConfirmation)admission.confirmed??=receiptSequence.next();
             // Reconciliation confirms the original admission, not a new Save.
             // An older receipt can never supersede a later confirmed mutation.
-            if(admission&&confirmedSave.status==='SUCCEEDED'&&confirmedSave.action_key===admission.action_key
-              &&confirmedSave.output?.package_ref?.path===admission.path
+            if(ownedConfirmation
               &&admission.document_id===session.metadata.workspacePreparation?.state?.document_id
               &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)
               &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path)) {
@@ -1261,8 +1272,10 @@ export async function createBridge(config, session, { browserTransport: managedB
     };
     const presentDeliveredNode = (reply, tool) => {
       if(!presentNodeReply||!userProfile||!isNodeApiTool(tool)||reply.structuredContent?.result_version!=='user-v1')return reply;
-      const facts=actionRuntime?.nodeFeedFacts(reply.structuredContent.operation_id);
-      return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts}));
+      const operationId=reply.structuredContent.operation_id;
+      const facts=actionRuntime?.nodeFeedFacts(operationId);
+      const inputReceipt=port=>actionRuntime?.nodeOutputInput(operationId,port);
+      return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts,inputReceipt}));
     };
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       let saveProjection;
@@ -1276,6 +1289,12 @@ export async function createBridge(config, session, { browserTransport: managedB
       || recovery.unsettled() || clipboardUncertain || heldLeases.size;
     const ownedPackage = page => packageTarget(session.metadata, page, config.loginomUrl && new URL(config.loginomUrl).origin);
     return { server, catalog,
+      readNodeOutput(receipt,signal) {
+        if(shutdownStarted||!nodeOutputRedactor||!userProfile||packageBusy())return null;
+        return actionRuntime?.readNodeOutput(receipt,signal)??null;
+      },
+      hasUnconfirmedNodeOutputCleanup: () => actionRuntime?.hasUnconfirmedNodeOutputCleanup() === true,
+      recheckNodeOutputCleanup: () => actionRuntime?.recheckNodeOutputCleanup() ?? true,
       async packageState(page, busy, inventory = false) {
         const state = await readPackageState(page, lastConfirmedSave, busy, inventory);
         if (state || !inventory) return state;
@@ -1430,16 +1449,25 @@ export async function createBridge(config, session, { browserTransport: managedB
       async trackedStep(name,args,dispatch,signal){
         if(!stepRetry)return dispatch();
         const admitted=stepRetry.admit(name,args);
-        if(admitted?.blocked)return {isError:true,content:[{type:'text',text:
-          'Check the state of the original Loginom operation before another mutation: '+admitted.blocked.operationId}],
-          _meta:{loginomStep:admitted.blocked}};
+        if(admitted?.blocked)return withStepFields({isError:true,content:[{type:'text',text:
+          admitted.retainedDraftChanged
+            ? 'Resume is unavailable for operation_id '+admitted.blocked.operationId+'. '+editedDraftAdvice
+            : 'Call dock_operation_inspect with operation_id '+admitted.blocked.operationId
+          +' and follow its offered step: dock_node_resume with the same operation_id, or dock_operation_recover with a new recovery_operation_id. '
+          +'After confirmed cleanup, inspect the original operation again if the window was still changing. Wait for release before another mutation, including Save.'}]},
+          admitted.blocked);
         let reply;
-        try{reply=await dispatch();}
+        try{reply=await dispatch(admitted?.continuation);}
         catch(error){
           await stepRetry.finish(name,args,null,admitted?.step,signal);
           throw error;
         }
         return stepRetry.finish(name,args,reply,admitted?.step,signal);
+      },
+      async resumeCheckedStep(args,continuation,extra){
+        const tool='dock_node_resume';
+        const reply=await callTool({params:{name:tool,arguments:args}},{...extra,checkedNodeContinuation:continuation});
+        return presentDeliveredNode(boundedUserToolReply(reply,{tool,operationId:args.operation_id}),tool);
       },
       checkStepState:(id,signal)=>browserGate(()=>stepRetry?.check(id,signal)??{state:'unavailable',retryAvailable:false}),
       async applyWithScanReceipt(args,receipt,extra) {

@@ -16,7 +16,7 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
  const snapshot=job=>structuredClone({operation_id:job.id,attempt:job.attempt,state:job.state,
   cancel_requested:job.controller.signal.aborted,server_stop_requested:job.stopController.signal.aborted,
   progress:progress(job.id),outcome:job.outcome??null,error:job.error??null});
- const launch=(request,signature,attempt,resume,previous,{scanReceipt=previous?.scanReceipt,readDefaults=previous?.readDefaults}={})=>{
+ const launch=(request,signature,attempt,resume,previous,{scanReceipt=previous?.scanReceipt,readDefaults=previous?.readDefaults,continuation}={})=>{
   const job={id:request.operation_id,request:structuredClone(request),scanReceipt:structuredClone(scanReceipt),
    readDefaults:structuredClone(readDefaults),signature,attempt,state:'running',controller:new AbortController(),stopController:new AbortController()};
   const step=job.step=createStepState('waiting',request.target?.type);
@@ -25,7 +25,8 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
   // Claim the local ID before calling run, including its synchronous validation.
   // Both rejection and success settle this promise; no unhandled background error.
   let execution;
-  try{execution=step.run(()=>run(request,{signal:job.controller.signal,stopSignal:job.stopController.signal,resume,scanReceipt:job.scanReceipt}));}catch(error){execution=Promise.reject(error);}
+  try{execution=step.run(()=>run(request,{signal:job.controller.signal,stopSignal:job.stopController.signal,resume,
+   scanReceipt:job.scanReceipt,...(continuation?{continuation}:{})}));}catch(error){execution=Promise.reject(error);}
   job.completion=Promise.resolve(execution).then(
    outcome=>{job.outcome=structuredClone(outcome);job.state='settled';},
    error=>{
@@ -58,7 +59,7 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
   get active(){const job=[...jobs.values()].find(job=>job.state==='running');return job?snapshot(job):null;},
   get unsettled(){return [...jobs.values()].some(job=>job.state==='running'||job.outcome?.status==='AMBIGUOUS'
     ||job.outcome?.effect_possible===true&&job.outcome?.cleanup_complete!==true);},
-  start(request,{resume=false,scanReceipt,readDefaults}={}) {
+  start(request,{resume=false,scanReceipt,readDefaults,continuation}={}) {
    if(closing)throw Error('Node operation runner is closing');
    request=structuredClone(request);checkId(request.operation_id);
    if(resume&&Object.keys(request).length===1)request=structuredClone(find(request.operation_id).request);
@@ -73,7 +74,7 @@ export function createNodeOperationRunner({run,validate,progress,admitResume}) {
     // Заведомо невозможное продолжение отклоняется до новой попытки: иначе
     // вызывающий видит running, а воркер тут же отвечает NODE_WORKER_REJECTED.
     admitResume?.(request.operation_id);
-    return launch(request,signature,old.attempt+1,true,old);
+    return launch(request,signature,old.attempt+1,true,old,{continuation});
    }
    if(resume)throw Error('Cannot resume an unknown node operation');
    if([...jobs.values()].some(job=>job.state==='running'))throw Error('Another node operation is running');

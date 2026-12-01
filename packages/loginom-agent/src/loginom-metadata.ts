@@ -3,7 +3,7 @@ import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
 import { LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
-import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
+import { Step, type StepFields } from "@loginom-ai-agent/loginom-host/step-state"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -67,6 +67,34 @@ const cell = Schema.Struct({
   timezone: Schema.optional(Schema.String),
   cell_type: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
   non_finite: Schema.optional(Schema.String),
+})
+const column = Schema.Struct({
+  index: count,
+  name: Schema.String,
+  label: Schema.optional(Schema.String),
+  type: Schema.String,
+  data_kind: Schema.optional(Schema.String),
+})
+const outputDetails = Schema.Struct({
+  delivered: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("preview") }),
+    Schema.Struct({ kind: Schema.Literal("rows"), rows: Schema.Array(Schema.Array(Schema.Json)) }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["projection_limit", "rows_redacted"]),
+    }),
+  ]),
+  sampleLimitation: Schema.optional(Schema.Literal("more_rows_not_delivered")),
+  columns: Schema.optional(Schema.Array(column)),
+  columnsLimitation: Schema.optional(Schema.Literal("projection_limit")),
+  nullColumns: Schema.optional(Schema.Array(count)),
+  input: Schema.optional(
+    Schema.Struct({
+      operationId: Schema.NonEmptyString,
+      executionId: Schema.NonEmptyString,
+      portGuid: Schema.NonEmptyString,
+    }),
+  ),
 })
 
 export const LoginomEvidence = Schema.Union([
@@ -169,6 +197,13 @@ const extensionFields = {
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
+  outputConfiguration: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("confirmed"), readback: Schema.Json }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["configuration_not_confirmed", "projection_limit"]),
+    }),
+  ]),
   package_schema: PackageSchemaRef,
 }
 const fields = {
@@ -191,19 +226,12 @@ const fields = {
       columnCount: count,
       preview: Schema.optional(
         Schema.Struct({
-          schema: Schema.Array(
-            Schema.Struct({
-              index: count,
-              name: Schema.String,
-              label: Schema.optional(Schema.String),
-              type: Schema.String,
-              data_kind: Schema.optional(Schema.String),
-            }),
-          ),
+          schema: Schema.Array(column),
           sample: Schema.Array(Schema.Array(cell)).check(Schema.isMaxLength(10)),
           sampleComplete: Schema.Boolean,
         }),
       ),
+      details: Schema.optional(outputDetails),
     }),
   ),
   error: Schema.Struct({
@@ -325,9 +353,10 @@ function readFields(value: Record<string, unknown>, extensionOnly = false) {
 export function decodeLoginomMetadata(
   value: unknown,
   input?: LoginomMetadataInput,
-  writeStep?: typeof StepMetadata.Type,
+  writeStep?: typeof StepFields.Type,
 ): LoginomMetadata | undefined {
   const base = Option.getOrUndefined(decodeIdentity(value))
+  const manualOperationId = input?.operation?.operationId ?? base?.operationId
   const hostFields: Record<string, unknown> =
     typeof input?.host === "object" && input.host !== null ? { ...input.host } : {}
   const { error: runtimeError, ...host } = hostFields
@@ -354,12 +383,14 @@ export function decodeLoginomMetadata(
     })
   }
   if (writeStep) {
-    result = withLoginomMetadata(result, { receipt: writeStep, step: writeStep.step })
+    result = withLoginomMetadata(result, { ...writeStep })
   }
   for (const source of [host, input?.agent]) {
     if (typeof source !== "object" || source === null) continue
     const { accepted, dropped, omitted } = readFields({ ...source }, true)
-    if (!base && !writeStep && !input?.operation && "manualEdits" in source) {
+    // A blocked write keeps its original step identity. The current call can
+    // show its manual-edit notice in text without attributing it to that step.
+    if ("manualEdits" in source && (!manualOperationId || (writeStep && manualOperationId !== writeStep.operationId))) {
       delete accepted.manualEdits
       delete accepted.verificationStale
     }
