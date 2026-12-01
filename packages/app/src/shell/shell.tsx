@@ -314,6 +314,9 @@ export default function Layout(props: ParentProps) {
               : "var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))",
           }}
         >
+          <div class="flex w-full shrink-0 justify-end px-3 pt-1 empty:hidden">
+            <PluginSlot at="window.header.end" input={{}} />
+          </div>
           <PluginServerCover>
             <Suspense>{props.children}</Suspense>
           </PluginServerCover>

@@ -24,6 +24,7 @@ import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { openWithDirection } from "../utils/direction"
+import { loginomProductPlugin } from "../utils/loginom-settings"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
 
@@ -89,6 +90,7 @@ for (const viewport of [
       name: "Packages",
       directory,
       seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+      plugins: [loginomProductPlugin],
       skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
       onFileWrite: () => {},
       provider: {
@@ -400,11 +402,12 @@ for (const viewport of [
     await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toHaveCount(0)
     status = "recoverable-error"
     await picker.getByRole("button", { name: "Повторить" }).click()
-    await expect(picker.getByRole("alert")).toHaveText("Не удалось проверить подключение к Loginom.")
-    await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toHaveCount(0)
+    const connection = picker.getByRole("region", { name: "Подключиться к Loginom" })
+    await expect(connection).toBeVisible()
+    await picker.getByRole("button", { name: "Закрыть" }).click()
     status = "unconfigured"
-    await picker.getByRole("button", { name: "Повторить" }).click()
-    await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toBeVisible()
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await expect(connection).toBeVisible()
     await expect(picker.getByRole("button", { name: "Файл .lgp с компьютера" })).toBeVisible()
     await expect(picker.getByRole("textbox")).toHaveCount(0)
     await expect(picker.getByRole("region", { name: "Недавние" })).toHaveCount(0)
