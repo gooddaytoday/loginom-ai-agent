@@ -559,14 +559,21 @@ test('a competing file at the chosen backup path leaves the next replacement ava
 
 
 test('an undo interrupted after moving the version can finish after restart', async t => {
-  const {files, native, runtime, server, copy} = await fixture(t);
-  const version = await server.execute('save-version');
+  const {files, native, runtime, server, copy, review, status} = await fixture(t);
+  const {revision} = await review();
+  const version = await server.execute('save-version', {revision});
   const remove = native.DeleteFile.bind(native);
   native.DeleteFile = () => { throw Error('Permission denied'); };
   await assert.rejects(server.execute('undo-save', version), {code:'state_check_required'});
   native.DeleteFile = remove;
   const restarted = runtime();
-  assert.deepEqual(await restarted.execute('undo-save', version), {});
+  assert.equal([...files.keys()].some(path => path.endsWith('.part')), true);
+  const pending = await status(revision);
+  assert.deepEqual(pending, {kind:'pending', action:'undo-save', path:version.path});
+  assert.deepEqual(await status('0'.repeat(64)), {kind:'stale'});
+  await assert.rejects(restarted.execute('undo-save', {path:'/user/Другой пакет.lgp'}), {code:'state_check_required'});
+  assert.deepEqual(await restarted.execute('undo-save', {path:pending.path}), {});
+  assert.deepEqual(await status(revision), {kind:'draft'});
   assert.equal(await restarted.guard(copy), copy);
   assert.equal(files.has(version.path), false);
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);

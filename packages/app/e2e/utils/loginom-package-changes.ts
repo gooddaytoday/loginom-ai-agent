@@ -83,6 +83,7 @@ export async function setupPackageChanges(
     schema?: boolean
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
+    interruptedUndo?: boolean
     truncated?: boolean
     renames?: number
     newTimeline?: boolean
@@ -216,6 +217,10 @@ export async function setupPackageChanges(
       }
       if (method === "discard" && options.interruptedDiscard && outcome.kind === "draft") {
         outcome = { kind: "pending", action: "discard" }
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
+      if (method === "undo-save" && options.interruptedUndo && outcome.kind === "saved") {
+        outcome = { kind: "pending", action: "undo-save", path: version }
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
       }
       if (method === "undo-save" || method === "discard") {

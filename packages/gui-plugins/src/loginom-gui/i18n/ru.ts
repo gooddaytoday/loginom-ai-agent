@@ -458,6 +458,8 @@ export default {
   "changes.unavailable": "Не удалось подтвердить состояние пакета в Loginom.",
   "changes.pendingDiscard": "Подтверждение отмены прервалось.",
   "changes.resumeDiscard": "Завершить отмену",
+  "changes.pendingUndo": "Подтверждение отмены сохранения прервалось.",
+  "changes.resumeUndo": "Завершить отмену сохранения",
   "changes.pendingSave": "Подтверждение сохранения прервалось.",
   "changes.checkSave": "Проверить сохранение",
   "changes.partialDetails": "Показана часть деталей. Счётчики учитывают все изменения.",

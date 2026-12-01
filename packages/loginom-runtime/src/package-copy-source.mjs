@@ -73,9 +73,12 @@ export function replacementFingerprint({ originalPath, copyPath, originalHash, c
 export async function readPackageCopyStatus(file, { copyPath, revision }) {
   const state = await readPackageCopyJournal(file)
   const { copy, pending } = state
-  const pendingVersion = pending?.action === "undo-save" && state.versions[pending.paths[0]]
+  if (pending?.action === "undo-save") {
+    const path = pending.paths[0]
+    if (state.versions[path]?.review === revision) return { kind: "pending", action: "undo-save", path }
+  }
   const pendingBackup = pending?.action === "restore-previous" && state.backups[pending.nativeSave?.backupPath]
-  if (pending && (pending.review === revision || pendingVersion?.review === revision || pendingBackup?.review === revision))
+  if (pending && pending.action !== "undo-save" && (pending.review === revision || pendingBackup?.review === revision))
     return { kind: "pending", action: pending.action }
   const backup = Object.entries(state.backups).find(([, value]) => value.review === revision)
   if (backup) return backup[1].restored

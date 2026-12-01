@@ -452,6 +452,8 @@ export default {
   "changes.unavailable": "Could not confirm the package status in Loginom.",
   "changes.pendingDiscard": "Confirmation that changes were discarded was interrupted.",
   "changes.resumeDiscard": "Finish discarding",
+  "changes.pendingUndo": "Confirmation that the save was undone was interrupted.",
+  "changes.resumeUndo": "Finish undoing save",
   "changes.pendingSave": "We lost confirmation of the save.",
   "changes.checkSave": "Check save",
   "changes.partialDetails": "Some details were omitted. The totals include all changes.",
