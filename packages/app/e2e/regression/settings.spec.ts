@@ -149,7 +149,7 @@ for (const { width, height, mode, scenario } of [
     const { editor, push, directory: location } = await openSession(page, {
       name: "Loginom setup",
       sessions: [{ id, title: "Loginom setup" }, ...(own ? [] : [{ id: other, title: "Other conversation" }])],
-      seed: { locale: "ru" },
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       pageMessages: (sessionID) => ({
         items: prompted && sessionID === id ? [...previous, ...task, ...(newTask ? [next] : [])] : [],
@@ -495,7 +495,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
     const { editor } = await openDraft(page, {
       name: "Loginom connection status",
-      seed: { locale: "ru" },
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method }) => {
         if (rpcID === "loginom.connection" && method === "status")
@@ -516,6 +516,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 
       return !!loginom && !!selector && loginom.x + loginom.width <= selector.x
     }).toBe(true)
+
+    await model.press("Shift+Tab")
+    await expect(chip).toBeFocused()
 
     await page.goto("/settings")
     const settings = page.getByTestId("settings-screen")
@@ -645,7 +648,7 @@ test("Loginom package picker connects before listing packages and keeps the sele
 
   const { editor } = await openDraft(page, {
     name: "Loginom picker setup",
-    seed: { locale: "ru" },
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
     plugins: [loginomProductPlugin],
     onRpc: ({ rpcID, method }) => {
       if (rpcID === "loginom.connection") {
@@ -698,7 +701,7 @@ for (const response of ["ready", "starting"] as const) {
 
     const { editor, push, directory: location } = await openDraft(page, {
       name: "Loginom picker recovery",
-      seed: { locale: "ru" },
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID === "loginom.connection") {
@@ -774,7 +777,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       name: "Loginom local server",
       sessions: [local],
       plugins: [loginomProductPlugin],
-      seed: { tabs: [local.id, { session: remote.id, server: REMOTE_SERVER }] },
+      seed: {
+        tabs: [local.id, { session: remote.id, server: REMOTE_SERVER }],
+        storage: { "opencode.e2e.loginom-composer": "1" },
+      },
       onRpc,
     })
 
