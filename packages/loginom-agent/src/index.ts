@@ -1,16 +1,19 @@
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { join } from "node:path"
+import { basename, extname, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
+import { Runner } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import {
   ConnectionSettingsRpc,
   InstructionsDefinition,
   instructionsBytes,
   instructionsMaxBytes,
+  TerminalPolicyRpc,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
@@ -22,7 +25,7 @@ import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
-import { grants, next, permits, type Grant, type Profile } from "./access"
+import { next, permits, type Profile } from "./access"
 import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
@@ -32,8 +35,10 @@ import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
+import { discardDocumentation, prepareDocumentation } from "./documentation-run"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
@@ -54,6 +59,7 @@ import {
   refusalMetadata,
   settle,
   table,
+  terminalClosedText,
   withDefaults,
   type Kind,
 } from "./permissions"
@@ -73,27 +79,6 @@ export const instructionsKey = "profile-instructions"
 export function profileInstructions(text: unknown) {
   return typeof text === "string" && text.trim() && instructionsBytes(text) <= instructionsMaxBytes ? text : undefined
 }
-
-// The wizard's RPC: grant a profile to one prompt and admit it. The UI is stage C.
-const runner = {
-  id: "loginom.runner",
-  methods: {
-    start: {
-      input: {
-        type: "object",
-        properties: {
-          sessionID: { type: "string" },
-          profile: { type: "string", enum: [...grants] },
-          text: { type: "string" },
-        },
-        required: ["sessionID", "profile", "text"],
-        additionalProperties: false,
-      },
-      output: { type: "object", properties: { granted: { type: "boolean" } }, required: ["granted"] },
-    },
-  },
-  events: {},
-} as const
 
 // The checks 0.4's product CLI made before the model (B2.7a4b): its `run` asks them of this server's Host before it
 // prompts (`ServiceHost.preflight`). The answer is a product code, or none when the run may go on.
@@ -149,14 +134,19 @@ const loginomStep = {
 // Prompt metadata key that carries the wizard's one-time token to admission and its receipt to delivery.
 const token = "loginom.runner"
 const wizardKey = (sessionID: string, messageID: string) => `wizard:${sessionID}:${messageID}`
+// The documentation wizard's run beside that receipt (C4.3): the package copy's name and whether the user described
+// the document, so the generator names the result as the wizard expects and skips the standard structure check.
+const documentationKey = (sessionID: string, messageID: string) => `${wizardKey(sessionID, messageID)}:documentation`
+const isDocumentationRun = Schema.is(Schema.Struct({ filename: Schema.String, custom: Schema.Boolean }))
 // Permission request metadata key of the product's own check of the rules (B2.6b).
 const marker = "loginom.permission.probe"
 
 // «Разрешать в этом разговоре» (B2.6a): the answer to one open request that also allows its kind for the rest of the
 // session. The button is stage C.
 const permission = {
-  id: "loginom.permission",
+  ...TerminalPolicyRpc,
   methods: {
+    ...TerminalPolicyRpc.methods,
     conversation: {
       input: {
         type: "object",
@@ -171,19 +161,26 @@ const permission = {
       },
     },
   },
-  events: {},
 } as const
 
 export const pluginID = "loginom.product"
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+export function usesSessionRpcLocation(rpcID: string, method: string) {
+  return (
+    (rpcID === packageStateRpc.id && method === "snapshot") ||
+    (rpcID === packageAccessRpc.id && method === "recheck") ||
+    (rpcID === work.id && method === "busy")
+  )
+}
+
+export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDisabled: boolean) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
     const readInstructions = async () => {
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
     }
-    const pending = new Map<string, { sessionID: string; profile: Grant }>()
+    const pending = new Map<string, typeof Runner.methods.start.input.Type>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
     const dashboard = Dashboard.latch(ctx.location.directory)
@@ -237,6 +234,13 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       for (const skill of user.skills ?? []) current = attached(current, skill.id)
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
       return current
+    }
+    const deliveredDocumentation = async (sessionID: string) => {
+      const active = await ctx.session.experimental.activePrompt({ sessionID })
+      const user = active.user
+      if (!user || active.inherited || user.metadata?.[token] !== true) return
+      const run = await ctx.storage.get(documentationKey(sessionID, user.id))
+      return isDocumentationRun(run) ? run : undefined
     }
     const profile = async (sessionID: string): Promise<Profile> => {
       if (dashboard()) return "loginom-dashboard"
@@ -405,6 +409,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (terminalDisabled && event.action === "shell" && event.effect !== "deny") {
+        event.effect = "deny"
+        event.message = terminalClosedText
+        return
+      }
       if (event.metadata?.[marker] === probe) {
         // The policy's deny arrives from OpenCode's hook, which runs before this one (B2.6c).
         if (event.effect !== "deny") event.effect = "allow"
@@ -458,7 +467,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         ),
       )
       fileTools(files, profiles).forEach((tool) => editor.add(tool))
-      editor.add(packageDocs(files, ctx.location.directory, resources))
+      editor.add(packageDocs(files, ctx.location.directory, resources, deliveredDocumentation))
     })
 
     // Bind the Host run and refresh its Dock catalog before the request takes its tool snapshot.
@@ -532,6 +541,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
+      if (terminalDisabled) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -564,6 +574,18 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       await bound(event.sessionID)
       if (!permits(await profile(event.sessionID), event.tool))
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
+      const docsRun = event.tool === "package_docs_run" ? await deliveredDocumentation(event.sessionID) : undefined
+      if (docsRun) {
+        const input = event.input
+        if (
+          typeof input !== "object" ||
+          input === null ||
+          !("lgp" in input) ||
+          typeof input.lgp !== "string" ||
+          resolve(ctx.location.directory, input.lgp) !== join(ctx.location.directory, docsRun.filename)
+        )
+          throw new Error("PACKAGE_DOCS_LGP_REQUIRED")
+      }
       // A dashboard session's file tools stay in its work folder (B2.9c); a client counts the refusal as a denied
       // permission, as it counts the hook's (`permission.rejected`).
       const reason = dashboard() ? Dashboard.callError(ctx.location.directory, event.tool, event.input) : undefined
@@ -622,6 +644,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       if (authorized) {
         pending.delete(value)
         await ctx.storage.set(wizardKey(event.sessionID, event.messageID), wizard.profile)
+        // The run's package copy and document names belong to this prompt only, like its access receipt.
+        if (wizard.documentationFile)
+          await ctx.storage.set(documentationKey(event.sessionID, event.messageID), {
+            filename: wizard.documentationFile,
+            custom: wizard.customDocumentation === true,
+          })
         event.metadata = { ...event.metadata, [token]: true }
       }
       repeats.reset(event.sessionID)
@@ -632,12 +660,35 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       summary: appVerifiedHandler(ctx.session, ctx.location),
     })
     await registerPackageSchema(ctx, files, ownsSession)
-    await ctx.rpc.register(runner, {
-      start: async (value) => {
-        // The RPC host validates the call against the JSON Schema above before the handler runs.
-        const input = value as { sessionID: string; profile: Grant; text: string }
+    const copies = new Map<string, ReturnType<typeof prepareDocumentation>>()
+    await ctx.rpc.register(Runner, {
+      ready: async () => ({}),
+      prepareDocumentation: ({ packagePath, runID }, call) => {
+        if (copies.has(runID)) throw new Error("PACKAGE_DOCS_COPY_ALREADY_REGISTERED")
+        const copy = prepareDocumentation(packagePath, call.signal).catch((error: unknown) => {
+          copies.delete(runID)
+          throw error
+        })
+        copies.set(runID, copy)
+        return copy
+      },
+      finishDocumentation: async ({ runID, keep }) => {
+        const copy = await copies.get(runID)?.catch(() => undefined)
+        if (!copy) return {}
+        if (!keep) await discardDocumentation(copy)
+        copies.delete(runID)
+        return {}
+      },
+      start: async (input) => {
+        if (
+          input.documentationFile &&
+          (input.profile !== "package-docs" ||
+            basename(input.documentationFile) !== input.documentationFile ||
+            extname(input.documentationFile).toLowerCase() !== ".lgp")
+        )
+          throw new Error("PACKAGE_DOCS_LGP_REQUIRED")
         const key = crypto.randomUUID()
-        pending.set(key, { sessionID: input.sessionID, profile: input.profile })
+        pending.set(key, input)
         await ctx.session
           .prompt({ sessionID: input.sessionID, text: input.text, metadata: { [token]: key } })
           .finally(() => pending.delete(key))
@@ -653,6 +704,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    const network = ServiceHost.networkSettings()
+    if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {
       read: readInstructions,
       save: async ({ text }) => {
@@ -730,15 +783,15 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(packageStateRpc, {
-      snapshot: async (value, call) => {
-        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
-          return call.error("invalid_session", "A conversation ID is required", {})
-        if (!(await ownsSession(value.sessionID).catch(() => false)))
+      snapshot: async ({ sessionID }, call) => {
+        if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return ServiceHost.packageState(value.sessionID)
+        call.signal.throwIfAborted()
+        return ServiceHost.packageState(sessionID, call.signal)
       },
     })
     await ctx.rpc.register(permission, {
+      terminalPolicy: async () => ({ disabled: terminalDisabled }),
       conversation: async (value, call) => {
         const input = value as { sessionID: string; requestID: string }
         const request = await ctx.permission.get(input)
@@ -775,11 +828,24 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
 
+    const windows = await ctx.rpc.register(windowsRpc, {
+      async list() {
+        const rows = await ServiceHost.windows.list()
+        const visible = await Promise.all(rows.map(async (row) =>
+          (await ownsSession(row.sessionID).catch(() => false)) ? row : undefined,
+        ))
+        return visible.filter((row) => row !== undefined)
+      },
+    })
+    const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
+      void windows.events.emit("changed", {}).catch(() => undefined)
+    })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
       void settingsRpc.events.emit(outcome, event).catch(() => undefined)
     })
     return async () => {
       unsubscribeApplication()
+      unsubscribeWindows()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

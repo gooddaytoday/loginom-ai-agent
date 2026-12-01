@@ -70,6 +70,7 @@ const boot = (
   config: Record<string, unknown> = {},
   extra: (ctx: PluginContext) => Effect.Effect<void, never, Scope.Scope> = () => Effect.void,
   policies?: readonly Record<string, unknown>[],
+  profileConfig?: Record<string, unknown>,
 ) =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("loginom-permissions-")).path
@@ -78,6 +79,7 @@ const boot = (
     const location = Location.Ref.make({ directory: AbsolutePath.make(dir) })
     yield* Effect.promise(async () => {
       await fs.mkdir(path.join(global, "config"), { recursive: true })
+      if (profileConfig) await Bun.write(path.join(global, "config", "loginom-ai-agent.jsonc"), JSON.stringify(profileConfig))
       await Bun.write(path.join(dir, "loginom-ai-agent.json"), JSON.stringify(config))
       await Bun.write(path.join(dir, "inside.txt"), "inside\n")
       if (policies) await Bun.write(path.join(system, "loginom-ai-agent.json"), JSON.stringify({ policies }))
@@ -669,6 +671,33 @@ describe("loginom.product permissions (B2.6a)", () => {
         expect(yield* test.open(id)).toEqual([])
         const missing = yield* test.conversation(id, "per_missing")
         expect(missing.status).not.toBe(200)
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a closed network denies model shell calls even with a saved terminal permission",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot({ network: "online" }, undefined, undefined, {
+          network: "device",
+          permissions: settingRules("terminal", "ask"),
+        })
+        const id = yield* test.create("closed network")
+        const marker = path.join(test.dir, "terminal-ran")
+        const command = `touch ${marker}`
+
+        expect((yield* test.ask(id, { action: "shell", resources: [command], source })).effect).toBe("deny")
+        const at = `location[directory]=${encodeURIComponent(test.dir)}`
+        const policy = yield* test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
+        expect(policy).toEqual({ status: 200, body: { output: { disabled: true } } })
+        yield* test.prompt(id, script({ tool: "shell", input: { command } }, { text: "end" }))
+        expect(names((yield* test.requests(id))[0])).not.toContain("shell")
+        expect(yield* test.open(id)).toEqual([])
+        expect(yield* test.tools(id)).toMatchObject([
+          { state: { status: "error", metadata: { permissionDenied: true } } },
+        ])
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
       }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

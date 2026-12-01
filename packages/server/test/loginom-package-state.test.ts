@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { OpenCode } from "@opencode/client/promise"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -16,6 +17,8 @@ import { Context, Effect, Layer } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServiceHost } from "../../loginom-agent/src/host"
+import { packageAccessRpc } from "../../loginom-agent/src/package-access"
+import { PackageSnapshot, packageStateRpc } from "../../loginom-agent/src/package-state-contract"
 import { scriptedHost } from "./fixture/loginom-dock-host"
 import { serveRoutes } from "./fixture/routes"
 
@@ -32,21 +35,25 @@ it.live("serves package state only for a conversation in the requested Location"
       lastSave: { path: "/user/result.lgp", confirmedAt: 100 },
       staleForSeconds: 3,
     }
-    let current: Omit<typeof snapshot, "staleForSeconds"> & { staleForSeconds: number | null } = snapshot
+    let response: typeof PackageSnapshot.Type | null = snapshot
     const calls: unknown[] = []
     const wakes: string[] = []
     const host = scriptedHost()
     yield* Effect.acquireRelease(
-      Effect.promise(() => ServiceHost.start({
-        data,
-        connect: async () => ({
-          ...await host.connect(),
-          request: async (method, input) => {
-            calls.push({ method, input })
-            return current
-          },
+      Effect.promise(() =>
+        ServiceHost.start({
+          data,
+          connect: async () => ({
+            ...(await host.connect()),
+            request: async (method, input) => {
+              calls.push({ method, input })
+              if (method === "package.recheck")
+                return { packagePath: snapshot.path, kind: "read_only", lockMarker: "unknown" }
+              return response
+            },
+          }),
         }),
-      })),
+      ),
       () => Effect.promise(() => ServiceHost.close()),
     )
     const execution = Layer.effect(
@@ -114,11 +121,58 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(yield* call(sessionRpc, workspaceSession.id)).toEqual({ status: 200, body: { output: snapshot } })
     expect((yield* call(sessionRpc, foreignWorkspaceSession.id)).body).toMatchObject({ type: "invalid_session" })
 
-    expect(calls).toEqual([
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => routes.handler(request) })),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+    yield* Effect.promise(async () => {
+      const client = OpenCode.make({ baseUrl: server.url.href })
+      const requests = { location: { directory }, headers: { "x-opencode-session": workspaceSession.id } }
+      const target = { sessionID: workspaceSession.id }
+      const read = () => client.rpc(packageStateRpc).snapshot(target, requests)
+      expect(await read()).toEqual(snapshot)
+      await expect(client.rpc(packageStateRpc).snapshot({ sessionID: foreignWorkspaceSession.id }, requests))
+        .rejects.toMatchObject({ type: "rpc.invalid_input" })
+      const wrongWorkspace = { ...requests, location: { directory, workspaceID: otherWorkspace.workspaceID } }
+      await expect(client.rpc(packageStateRpc).snapshot(target, wrongWorkspace))
+        .rejects.toMatchObject({ type: "rpc.invalid_input" })
+
+      response = {
+        ...snapshot,
+        modified: false,
+        modifiedDetectedAt: null,
+        lastSave: { path: snapshot.path, confirmedAt: 300 },
+        staleForSeconds: null,
+      }
+      expect(await read()).toEqual(response)
+      expect(await client.rpc(packageAccessRpc).recheck({ ...target, packagePath: snapshot.path }, requests)).toEqual({
+        packagePath: snapshot.path,
+        kind: "read_only",
+        lockMarker: "unknown",
+      })
+
+      response = null
+      expect(await read()).toEqual({
+        open: null,
+        path: null,
+        modified: null,
+        modifiedDetectedAt: null,
+        lastSave: null,
+        staleForSeconds: null,
+      })
+    })
+
+    expect(calls.splice(0)).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
+      { method: "package.state", input: { sessionID: workspaceSession.id } },
+      { method: "package.state", input: { sessionID: workspaceSession.id } },
+      { method: "package.recheck", input: { sessionID: workspaceSession.id, packagePath: snapshot.path } },
+      { method: "package.state", input: { sessionID: workspaceSession.id } },
     ])
+
+    response = snapshot
 
     const database = Context.get(routes.context, Database.Service).db
     const bus = Context.get(routes.context, Bus.Service)
@@ -172,7 +226,7 @@ it.live("serves package state only for a conversation in the requested Location"
 
       expect(rejected).toMatchObject({ count: 0, delivered: undefined })
 
-      current = { ...snapshot, staleForSeconds: null }
+      response = { ...snapshot, staleForSeconds: null }
       expect(wakes).toEqual([])
       const accepted = yield* saveAndDeliver("steer")
 
@@ -183,7 +237,7 @@ it.live("serves package state only for a conversation in the requested Location"
       expect(wakes).toEqual([own.id])
     }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory }))))
 
-    expect(calls.slice(3)).toEqual([
+    expect(calls).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.state", input: { sessionID: own.id } },
     ])
