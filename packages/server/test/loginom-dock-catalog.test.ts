@@ -762,6 +762,18 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const partial = yield* test.sessions.fork({ sessionID: id, before: calls[1].messageID })
         const [partialPrompt] = yield* test.sessions.messages({ sessionID: partial.id, order: "asc", type: "user" })
         expect(yield* turn(partialPrompt.id, partial.id)).toEqual({ status: 200, body: { output: { files: [] } } })
+        // A fork that runs on without a prompt of its own still answers its copied, inherited turn (#1561): the journal
+        // does not register that turn as an empty one of the fork.
+        const resumed = yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
+        const resumedPrompts = yield* test.sessions.messages({ sessionID: resumed.id, order: "asc", type: "user" })
+        expect(resumedPrompts).toHaveLength(3)
+        yield* test.sessions.synthetic({ sessionID: resumed.id, text: "Continue the copied task." })
+        yield* test.sessions.wait(resumed.id)
+        expect((yield* test.answers(resumed.id)).at(-1)).toEqual({ text: "done", finish: "stop" })
+        expect(yield* turn(resumedPrompts[2].id, resumed.id)).toEqual({
+          status: 200,
+          body: { output: { files: summaries[2] } },
+        })
         const other = yield* test.create("another conversation")
         expect((yield* turn(messages[0].id, other)).body).toMatchObject({ type: "not_found" })
 
