@@ -15,14 +15,13 @@ export function confirmedTablePort(port,executionId,{fullRead=false}={}) {
   &&Array.isArray(port.sample)&&port.sample.length<=Math.min(100,port.row_count);
 }
 
-// Credentials are text. Real, boolean and date columns hold none; an integer
-// column (a PIN, a one-time code) does unless its name counts or measures them.
+// Credentials are text. A numeric, boolean or date column named after them (a
+// token count, a password length) holds no secret and keeps its delivered rows.
 export function sensitiveOutputColumn(column) {
- if(['real','boolean','datetime'].includes(column.type))return false;
+ if(['integer','real','boolean','datetime'].includes(column.type))return false;
  return [column.name,column.label].some(name=>{
   if(typeof name!=='string')return false;
   const words=name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2');
-  if(column.type==='integer'&&/(?:^|[^\p{L}])(?:count|counts|cnt|qty|quantity|total|used|usage|limit|length|len|size|tokens|количество|кол-во|число|длина|токенов)(?=$|[^\p{L}])/iu.test(words))return false;
   return /password|passwd|token(?!i[sz](?:e|ing|ation))|(?:api|access|private).?key|authorization|cookie|credential|пароль|токен/iu.test(words)
    || /secret(?:s|key|value)?(?=$|[^\p{L}])/iu.test(words)
    || /^ключ$/iu.test(words.trim())

@@ -522,7 +522,7 @@ async function handle(message) {
         if (message.input?.generation !== state.owner.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
         if (message.input.origin !== state.owner.origin) throw Error("DASHBOARD_ORIGIN_MISMATCH")
       }
-      if (state.controller) throw Error("LOGINOM_REQUEST_INVALID")
+      if (state.controller || state.nodeOutput) throw Error("LOGINOM_REQUEST_INVALID")
       const controller = new AbortController()
       state.controller = controller
       const cancellation = { close: undefined }
@@ -532,7 +532,8 @@ async function handle(message) {
       }
       controller.signal.addEventListener("abort", cancel, { once: true })
       try {
-        await yieldNodeOutput()
+        if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
+          throw sampleCleanupUnconfirmed
         const result = await dashboardStorage(state.browser, message.input, message.operation, controller.signal)
         send({ id: message.id, result })
       } catch (error) {

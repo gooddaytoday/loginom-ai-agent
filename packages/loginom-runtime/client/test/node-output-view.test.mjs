@@ -159,12 +159,14 @@ test('ordinary personnel columns retain every delivered cell and the live sample
 
 test('a plain URL and an integer counter keep every delivered row; credentials in text stay masked',()=>{
  const integer=value=>({type:'integer',is_null:false,value,representation:'decimal_integer',precision:'exact_integer'});
- for(const [name,type,value] of [['SITE_URL','string',makeCell('https://example.com')],['TOKEN_COUNT','integer',integer('42')],
-  ['Количество токенов','integer',integer('7')],['PASSWORD_LENGTH','real',{...integer('12'),type:'real'}],
+ for(const [name,type,value,label=name] of [['SITE_URL','string',makeCell('https://example.com')],
+  ['TOKEN_COUNT','integer',integer('42'),'Токены'],['Количество токенов','integer',integer('7')],
+  ...['TOKEN_TTL','PASSWORD_ATTEMPTS','TOKENCOUNT'].map(name=>[name,'integer',integer('3')]),
+  ['PASSWORD_LENGTH','real',{...integer('12'),type:'real'}],
   ...['Ключ клиента','Ключ заказа','tokenizer','SECRETARY','DEPARTMENT'].map(name=>[name,'string',makeCell('visible')])]){
   const receipt=makeReceipt({values:['visible']});
   const port=readPort(receipt);
-  port.schema=[{index:0,name,label:name,type}];
+  port.schema=[{index:0,name,label,type}];
   port.sample=[[value]];
   const projected=project(receipt).ports[0];
   assert.deepEqual(projected.details.delivered,{kind:'preview'},name);
@@ -176,12 +178,11 @@ test('a plain URL and an integer counter keep every delivered row; credentials i
   ['SITE_URL','string','https://person:pw@example.com/a?token=private#x','https://example.com/a?token=%5Bredacted%5D#x'],
   ['SITE_URL','string','https://example.com/#token=private','https://example.com/#[redacted]'],
   ['TOKEN','string','opaque value','[redacted]'],['TOKEN_COUNT','string','opaque value','[redacted]'],
-  ['PASSWORD','integer','private 1','[redacted]'],['OTP_TOKEN','integer','private 2','[redacted]'],
+  ['OTP_TOKEN','variant','opaque value','[redacted]'],
  ]){
   const receipt=makeReceipt({values:[value]});
   const port=readPort(receipt);
   port.schema=[{index:0,name,label:name,type}];
-  if(type==='integer')port.sample=[[{...integer(value),type}]];
   const metadata=project(receipt);
   assert.deepEqual(metadata.ports[0].details.delivered,{kind:'unavailable',reason:'rows_redacted'},value);
   assert.equal(metadata.ports[0].preview.sample[0][0].value,masked);
