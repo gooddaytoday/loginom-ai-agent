@@ -7,6 +7,8 @@ export const dict = {
   "export.reveal": "Open folder",
   "export.unavailable": "The local copy is unavailable",
   "export.turnFiles": "Files from this turn: {{names}}",
+  "export.partialTurnFiles": "Confirmed files from this turn: {{names}}. The list is incomplete.",
+  "export.incompleteTurnFiles": "The file list for this turn is incomplete",
   "export.noFiles": "No files were created",
 
   "detail.label": "Timeline detail",

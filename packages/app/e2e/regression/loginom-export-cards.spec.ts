@@ -131,6 +131,47 @@ test("shows the renamed node on the export card and names the file after the ans
   await page.screenshot({ path: testInfo.outputPath("loginom-exports-1280.png"), animations: "disabled" })
 })
 
+test("allows another folder opening after the Desktop timeout", async ({ page }) => {
+  const first = Promise.withResolvers<void>()
+  let openings = 0
+
+  await page.route("**/e2e/reveal-path", async (route) => {
+    if (!route.request().postDataJSON().checkOnly) {
+      openings += 1
+
+      if (openings === 1) await first.promise
+    }
+
+    return route.fulfill({ status: 204 })
+  })
+
+  await setupExportTimeline(page, {
+    desktopReveal: true,
+    locale: "ru",
+    messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
+  })
+
+  const open = page.getByRole("button", { name: "Открыть папку" })
+  await expect(open).toBeEnabled()
+  await page.clock.install()
+
+  try {
+    await open.click()
+    await expect.poll(() => openings).toBe(1)
+    await expect(open).toBeDisabled()
+
+    await page.clock.fastForward(8001)
+    await expect(page.getByText("Локальная копия недоступна", { exact: true })).toBeVisible()
+    await expect(open).toBeEnabled()
+
+    await open.click()
+    await expect.poll(() => openings).toBe(2)
+    await expect(open).toBeEnabled()
+  } finally {
+    first.resolve()
+  }
+})
+
 test("shows two confirmed export cards at 390 px", async ({ page }, testInfo) => {
   await setupExportTimeline(
     page,
@@ -449,6 +490,34 @@ test("prints the empty file summary when the export failed", async ({ page }) =>
   await expect(page.getByRole("group", { name: report.name })).toHaveCount(0)
 })
 
+for (const { output, label, scenario } of [
+  {
+    output: receipts.emptyIncomplete,
+    label: "Список файлов этого хода неполный",
+    scenario: "without recorded files",
+  },
+  {
+    output: receipts.singleIncomplete,
+    label: `Подтверждённые файлы этого хода: ${report.name}. Список неполный.`,
+    scenario: "with a recorded file",
+  },
+]) {
+  test(`marks an incomplete export journal ${scenario}`, async ({ page }) => {
+    await setupExportTimeline(
+      page,
+      {
+        locale: "ru",
+        messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
+      },
+      output,
+    )
+
+    await expect(page.getByText(label, { exact: true })).toBeVisible({ timeout: 5000 })
+    await expect(page.getByText("Файлы не создавались", { exact: true })).toHaveCount(0)
+    await expect(page.getByRole("group", { name: report.name })).toBeVisible()
+  })
+}
+
 test("omits the file summary and card for a table sample", async ({ page }) => {
   await setupExportTimeline(
     page,
@@ -471,10 +540,10 @@ test("omits the file summary and card for a table sample", async ({ page }) => {
         ]),
       ],
     },
-    receipts.empty,
+    receipts.emptyIncomplete,
   )
   await expect(page.getByText("Прочитал образец.", { exact: true })).toBeVisible()
-  await expect(page.getByText(/Файлы этого хода|Файлы не создавались/)).toHaveCount(0)
+  await expect(page.getByText(/Файлы этого хода|Файлы не создавались|Список файлов этого хода неполный/)).toHaveCount(0)
   await expect(page.getByRole("group", { name: report.name })).toHaveCount(0)
 })
 

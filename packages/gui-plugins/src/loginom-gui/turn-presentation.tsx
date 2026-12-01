@@ -15,8 +15,11 @@ import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
 import { decodeFacts, loginomStepPhrase } from "./step-phrase"
 
-const decodeFiles = Schema.decodeUnknownOption(
-  Schema.Struct({ files: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })) }),
+const decodeTurnFiles = Schema.decodeUnknownOption(
+  Schema.Struct({
+    files: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })),
+    incomplete: Schema.optionalKey(Schema.Literal(true)),
+  }),
 )
 
 const isTransientStatus = Schema.is(Schema.Struct({ status: Schema.Literals([408, 429, 500, 502, 503, 504]) }))
@@ -96,7 +99,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               serverID,
               sessionID,
               messageID,
-              files: Option.getOrUndefined(decodeFiles(output))?.files,
+              summary: Option.getOrUndefined(decodeTurnFiles(output)),
             }
           },
           catch: (error) =>
@@ -126,18 +129,22 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       const result = exports.latest
 
       if (
-        !result?.files ||
+        !result?.summary ||
         result.serverID !== props.serverID ||
         result.sessionID !== props.sessionID ||
         result.messageID !== props.messageID
       )
         return
 
-      if (result.files.length) {
-        const names = result.files.map((file) => file.name)
+      const { files, incomplete } = result.summary
 
-        return ctx.t("export.turnFiles", { names: new Intl.ListFormat(ctx.locale.locale()).format(names) })
+      if (files.length) {
+        const names = new Intl.ListFormat(ctx.locale.locale()).format(files.map((file) => file.name))
+
+        return ctx.t(incomplete ? "export.partialTurnFiles" : "export.turnFiles", { names })
       }
+
+      if (incomplete) return useExportLane() ? ctx.t("export.incompleteTurnFiles") : undefined
 
       if (requested()) return ctx.t("export.noFiles")
     }

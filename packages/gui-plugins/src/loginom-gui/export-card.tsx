@@ -1,7 +1,9 @@
 import { createLatest, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
+import { Effect } from "effect"
 import { createSignal, onCleanup, Show } from "solid-js"
+import { canReveal, transition, type RevealEvent, type RevealState } from "./export-card-machine"
 import type definition from "./index"
 import type { ExportReceipt } from "./export-receipt"
 
@@ -31,25 +33,47 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
   )
 
   const available = () => availability.latest?.path === path() && availability.latest?.exists === true
-  const [opening, setOpening] = createSignal(false)
+  const [revealState, setRevealState] = createSignal<RevealState>({ type: "idle" })
+  const lifetime = new AbortController()
+  const signal = AbortSignal.any([ctx.signal, lifetime.signal])
+
+  const dispatch = (event: RevealEvent) => {
+    const current = revealState()
+    const next = transition(current, event)
+
+    if (next === current) return false
+
+    setRevealState(next)
+
+    return true
+  }
+
+  onCleanup(() => {
+    dispatch({ type: "dispose" })
+    lifetime.abort()
+  })
 
   const reveal = async () => {
     const current = path()
 
-    if (!desktop || !current || !available() || opening()) return
+    if (!desktop || !current || !available() || signal.aborted) return
 
-    setOpening(true)
+    const request = { path: current }
 
-    try {
-      const opened = await desktop.reveal(current).catch(() => false)
+    if (!dispatch({ type: "open", request })) return
 
-      if (ctx.signal.aborted || opened) return
+    const opened = await Effect.runPromise(
+      Effect.tryPromise(() => desktop.reveal(request.path)).pipe(
+        Effect.timeout("8 seconds"),
+        Effect.orElseSucceed(() => false),
+      ),
+      { signal },
+    ).catch(() => false)
 
-      refresh()
-      ctx.toast.show({ title: ctx.t("export.unavailable"), variant: "error" })
-    } finally {
-      if (!ctx.signal.aborted) setOpening(false)
-    }
+    if (!dispatch({ type: "settled", request }) || opened || signal.aborted || path() !== request.path) return
+
+    refresh()
+    ctx.toast.show({ title: ctx.t("export.unavailable"), variant: "error" })
   }
 
   return (
@@ -69,7 +93,7 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
             variant="ghost"
             size="small"
             class="mt-1"
-            disabled={!available() || opening()}
+            disabled={!available() || !canReveal(revealState())}
             title={!available() && !availability.loading ? ctx.t("export.unavailable") : undefined}
             onClick={() => void reveal()}
           >

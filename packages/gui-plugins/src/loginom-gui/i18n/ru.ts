@@ -9,6 +9,8 @@ export const dict = {
   "export.reveal": "Открыть папку",
   "export.unavailable": "Локальная копия недоступна",
   "export.turnFiles": "Файлы этого хода: {{names}}",
+  "export.partialTurnFiles": "Подтверждённые файлы этого хода: {{names}}. Список неполный.",
+  "export.incompleteTurnFiles": "Список файлов этого хода неполный",
   "export.noFiles": "Файлы не создавались",
 
   "detail.label": "Подробность ленты",

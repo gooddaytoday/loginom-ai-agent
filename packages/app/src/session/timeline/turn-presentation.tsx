@@ -1,5 +1,6 @@
 import { createMemo, For, type Accessor } from "solid-js"
 import { Dynamic } from "solid-js/web"
+import { timelinePreset, type TimelineDetail } from "@opencode/session-ui/timeline/detail"
 import { TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { createTurnPresentationProjection } from "@opencode/session-ui/timeline/turn-presentation"
 import {
@@ -19,8 +20,20 @@ export type TurnDisclosure = {
   setOpen: (id: string, open: boolean) => void
 }
 
-export function createTurnPresentation(base: ReturnType<typeof createTimelineProjection>, disclosure: TurnDisclosure) {
+export function createTurnPresentation(
+  base: ReturnType<typeof createTimelineProjection>,
+  disclosure: TurnDisclosure,
+  detail: Accessor<TimelineDetail>,
+) {
   const host = usePluginHost()
+
+  const forcedOpen = createMemo(() => {
+    const preset = timelinePreset(detail())?.id
+
+    return preset === "detailed" || preset === "everything"
+  })
+
+  const open = (id: string) => forcedOpen() || disclosure.open(id)
 
   const descriptions = createMemo(() => {
     const entries = host.items(TurnPresentation)
@@ -72,6 +85,8 @@ export function createTurnPresentation(base: ReturnType<typeof createTimelinePro
   return {
     messages: (id: string) => base.assistantMessagesByParent().get(id) ?? [],
     description: (id: string) => descriptions().get(id),
+    open,
+    forcedOpen,
     projection: createTurnPresentationProjection({
       base,
       presentation: (id) => {
@@ -89,7 +104,8 @@ export function createTurnPresentation(base: ReturnType<typeof createTimelinePro
 
         return value?.kind === "summary" && value.visibleToolIDs?.includes(toolID) === true
       },
-      ...disclosure,
+      open,
+      setOpen: disclosure.setOpen,
     }),
   }
 }
@@ -100,11 +116,12 @@ export function TurnPresentationRow(props: {
   row: TimelineRow.TurnPresentation
   value: TurnPresentationValue
   turn: TurnPresentationFooterProps
-  disclosure: TurnDisclosure
+  open: boolean
+  forcedOpen: boolean
+  toggle: () => void
   padding: Accessor<string>
   centered: boolean
 }) {
-  const open = () => props.disclosure.open(props.row.userMessageID)
   const footer = () => (props.value.kind === "summary" ? props.value.footer : undefined)
 
   return (
@@ -144,12 +161,13 @@ export function TurnPresentationRow(props: {
         return (
           <button
             type="button"
-            aria-expanded={open()}
-            class="flex min-w-0 max-w-full cursor-pointer items-baseline gap-1.5 rounded py-1 text-start hover:text-text-strong"
-            onClick={() => props.disclosure.setOpen(props.row.userMessageID, !open())}
+            aria-expanded={props.open}
+            disabled={props.forcedOpen}
+            class="flex min-w-0 max-w-full items-baseline gap-1.5 rounded py-1 text-start enabled:cursor-pointer enabled:hover:text-text-strong"
+            onClick={props.toggle}
           >
             <Icon
-              name={open() ? "outline-chevron-down" : "outline-chevron-right"}
+              name={props.open ? "outline-chevron-down" : "outline-chevron-right"}
               size="small"
               class="relative top-0.5 shrink-0 self-start"
             />

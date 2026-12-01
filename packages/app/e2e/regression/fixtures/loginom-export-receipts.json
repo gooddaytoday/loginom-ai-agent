@@ -327,5 +327,27 @@
         "path": "/tmp/fixture/Продажи по регионам и городам.csv"
       }
     ]
+  },
+  "emptyIncomplete": {
+    "files": [],
+    "incomplete": true
+  },
+  "singleIncomplete": {
+    "files": [
+      {
+        "artifact_id": "csv-export-sales",
+        "destination": "/agent/Продажи/Продажи за период.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "verification_id": "sales:export-download",
+        "name": "Продажи за период.csv",
+        "node": {
+          "document_id": "doc-sales",
+          "workflow_id": "workflow-main",
+          "node_id": "node-sales"
+        }
+      }
+    ],
+    "incomplete": true
   }
 }
