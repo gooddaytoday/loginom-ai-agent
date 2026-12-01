@@ -156,9 +156,11 @@ export interface ToolRendererProps {
   readonly onOpenChange?: (open: boolean) => void
 }
 
+/** A settled call and its display address in the conversation. */
 export interface ToolProjectionCall {
   /** Opaque display key for this call in its containing message. */
   readonly key: string
+  /** Original tool entry from the transcript. */
   readonly call: SessionMessageAssistantTool
 }
 
