@@ -1,215 +1,14 @@
 import { Product } from "@loginom-ai-agent/product"
-import {
-  parseUpdateAdminPolicy,
-  parseUpdateFeed,
-  type UpdateAdminPolicy,
-  type UpdateChannel,
-} from "@loginom-ai-agent/product/update-policy"
-import { readFileSync } from "node:fs"
-import {
-  UPDATE_PUBLIC_KEYS,
-  parseUpdateS3Config,
-  verifyUpdateSignature,
-  presignUpdateGet,
-  type UpdateS3Config,
-} from "@loginom-ai-agent/product/update-signature"
+import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signature"
 import { parseUpdateInfo, resolveFiles } from "electron-updater/out/providers/Provider.js"
 import { GenericProvider } from "electron-updater/out/providers/GenericProvider.js"
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js"
-import type { EventEmitter } from "node:events"
-import type { UpdateInfo } from "electron-updater"
-import type { AppUpdater } from "electron-updater"
-import { Predicate, type Schema } from "effect"
-
-declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
-
-const updateKeys =
-  typeof LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY !== "undefined" && LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY
-    ? [LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY]
-    : UPDATE_PUBLIC_KEYS
-
-function updateSettings(feed: string | null, preference: UpdateChannel, policy: UpdateAdminPolicy = {}) {
-  const channel = policy.channel ?? preference
-  const base = policy.feedUrl ?? feed
-
-  return {
-    channel,
-    feed: base ? new URL(channel + "/", parseUpdateFeed(base)).href : undefined,
-  }
-}
-
-export function readUpdateSettings(input: {
-  policyPath: string
-  s3Path: string
-  feed: string | null
-  github: typeof Product.updateGithub
-  preference: unknown
-}) {
-  const preference = input.preference === "unstable" ? "unstable" : "stable"
-  let policy: UpdateAdminPolicy = {}
-
-  try {
-    policy = parseUpdateAdminPolicy(JSON.parse(readFileSync(input.policyPath, "utf8")))
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-      throw Error("LOGINOM_UPDATE_POLICY_INVALID")
-  }
-
-  if (policy.updates === "off") return updateSources(null, null, preference, policy)
-  let s3: UpdateS3Config | null = null
-
-  if (!policy.feedUrl) {
-    try {
-      s3 = parseUpdateS3Config(JSON.parse(readFileSync(input.s3Path, "utf8")))
-    } catch {
-      s3 = null
-    }
-  }
-
-  return updateSources(input.feed, input.github, preference, policy, s3)
-}
-
-export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\ProgramData") {
-  if (platform === "win32") return programData.replace(/[\\/]$/, "") + "\\Loginom AI Agent\\policy.json"
-
-  if (platform === "darwin") return "/Library/Application Support/Loginom AI Agent/policy.json"
-
-  return "/etc/loginom-ai-agent/policy.json"
-}
+import type { AppUpdater, UpdateInfo } from "electron-updater"
+import { Predicate, Schema } from "effect"
+import { isUpdateTransportError, updateAssetUrl, updateKeys, UpdateHttpError, UpdateTransportError, type UpdateSource } from "../update-feed"
 
 export function updateMode(platform: NodeJS.Platform, appImage?: string) {
   return platform === "win32" || (platform === "linux" && Boolean(appImage)) ? "automatic" : "notify"
-}
-
-export type UpdateSource =
-  | { kind: "github"; api: string; download: string; channel: UpdateChannel }
-  | { kind: "generic"; feed: string }
-  | { kind: "s3"; feed: string; config: UpdateS3Config | null }
-
-function updateSources(
-  feed: string | null,
-  github: { api: string; download: string } | null,
-  preference: UpdateChannel,
-  policy: UpdateAdminPolicy = {},
-  s3?: UpdateS3Config | null,
-) {
-  const builtIn = feed || (github && s3 ? new URL(presignUpdateGet(s3, "probe")).origin + "/" : null)
-  const settings = updateSettings(builtIn, preference, policy)
-
-  const sources: UpdateSource[] = [
-    ...(github && policy.feedUrl === undefined
-      ? [
-          {
-            kind: "github" as const,
-            api: parseUpdateFeed(github.api).href.replace(/\/+$/, ""),
-            download: parseUpdateFeed(github.download).href,
-            channel: settings.channel,
-          },
-        ]
-      : []),
-    ...(settings.feed
-      ? [
-          policy.feedUrl !== undefined || s3 === undefined
-            ? { kind: "generic" as const, feed: settings.feed }
-            : { kind: "s3" as const, feed: settings.feed, config: s3 },
-        ]
-      : []),
-  ]
-
-  return { ...settings, enabled: policy.updates !== "off" && sources.length > 0, sources }
-}
-
-// Only transport failures carry this type. Parsing, signature, TLS trust and
-// target validation errors must never select another source.
-class UpdateTransportError extends Error {}
-
-class UpdateHttpError extends Error {
-  readonly statusCode: number
-  constructor(statusCode: number) {
-    super("LOGINOM_UPDATE_FEED_HTTP_" + statusCode)
-    this.statusCode = statusCode
-  }
-}
-
-function isUpdateTransportError(error: Error & { code?: string; statusCode?: number }) {
-  if (error instanceof UpdateTransportError) return true
-
-  if (!(error instanceof Error)) return false
-
-  // builder-util-runtime 9.7.0 download errors are plain Errors (unlike
-  // metadata HttpError). Match only its exact status/timeout message shapes.
-  if (error.message === "Request timed out") return true
-  const downloadStatus = /^Cannot download "https?:\/\/[^"\r\n]+", status (\d{3}):/.exec(error.message)
-
-  if (downloadStatus) return [403, 429].includes(Number(downloadStatus[1])) || /^5\d\d$/.test(downloadStatus[1])
-
-  if (error.statusCode !== undefined)
-    return [403, 429].includes(error.statusCode) || (error.statusCode >= 500 && error.statusCode <= 599)
-  const code = error.code ?? error.message.replace(/^.*net::/, "").split(/[ :]/)[0]
-
-  return /^(?:E(?:CONNRESET|CONNREFUSED|CONNABORTED|TIMEDOUT|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH)|ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|CONNECTION_(?:CLOSED|RESET|REFUSED|ABORTED|FAILED|TIMED_OUT)|TIMED_OUT|NETWORK_CHANGED|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|HTTP2_PROTOCOL_ERROR|TUNNEL_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|SOCKS_CONNECTION_FAILED))$/.test(
-    code,
-  )
-}
-
-type UpdateRequest = Pick<EventEmitter, "on"> & {
-  setHeader(name: string, value: string): void
-  abort(): void
-  end(): void
-}
-
-export function readUpdateBytes(url: string, request: (url: string) => UpdateRequest, timeout = 30_000) {
-  return new Promise<Buffer>((resolve, reject) => {
-    const req = request(url)
-    let settled = false
-
-    const fail = (error: Error) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      reject(error)
-      req.abort()
-    }
-
-    const timer = setTimeout(() => fail(new UpdateTransportError("LOGINOM_UPDATE_FEED_TIMEOUT")), timeout)
-    req.setHeader("Cache-Control", "no-cache")
-    req.setHeader("User-Agent", Product.slug)
-
-    const networkError = (error: Error & { code?: string }) => {
-      fail(isUpdateTransportError(error) ? new UpdateTransportError("LOGINOM_UPDATE_FEED_NETWORK") : error)
-    }
-
-    req.on("error", networkError)
-    req.on("response", (response: Pick<EventEmitter, "on"> & { statusCode: number }) => {
-      if (response.statusCode !== 200) {
-        const message = "LOGINOM_UPDATE_FEED_HTTP_" + response.statusCode
-        fail(
-          [403, 429].includes(response.statusCode) || (response.statusCode >= 500 && response.statusCode <= 599)
-            ? new UpdateTransportError(message)
-            : new UpdateHttpError(response.statusCode),
-        )
-
-        return
-      }
-
-      const chunks: Buffer[] = []
-      let size = 0
-      response.on("data", (chunk: Buffer) => {
-        size += chunk.length
-
-        if (size > 2 * 1024 * 1024) return fail(Error("LOGINOM_UPDATE_MANIFEST_TOO_LARGE"))
-        chunks.push(chunk)
-      })
-      response.on("error", networkError)
-      response.on("aborted", () => fail(new UpdateTransportError("LOGINOM_UPDATE_FEED_CONNECTION_CLOSED")))
-      response.on("end", () => {
-        settled = true
-        clearTimeout(timer)
-        resolve(Buffer.concat(chunks))
-      })
-    })
-    req.end()
-  })
 }
 
 type SelectedUpdate = {
@@ -250,22 +49,10 @@ export async function loadSignedUpdate(input: {
         feed = source.feed
       }
 
-      const transport = (url: string) => {
-        if (source.kind !== "s3") return url
-
-        if (!source.config) throw Error("LOGINOM_UPDATE_S3_CONFIG_UNAVAILABLE")
-        const original = new URL(url)
-        const signed = presignUpdateGet(source.config, original.pathname.slice(1))
-
-        if (new URL(signed).origin !== original.origin) throw Error("LOGINOM_UPDATE_S3_TARGET_INVALID")
-
-        return signed
-      }
-
       // Sequential reads ensure an invalid primary signature is never hidden by
       // a racing transport error. Every request has a total wall-clock deadline.
-      const raw = await read(transport(new URL(input.file, feed).href))
-      const signature = await read(transport(new URL(input.file + ".sig", feed).href))
+      const raw = await read(updateAssetUrl(source, feed, input.file))
+      const signature = await read(updateAssetUrl(source, feed, input.file + ".sig"))
       const signed = verifyUpdateManifest(raw, signature.toString("utf8"), feed, input.keys)
 
       if (release && release.tag_name !== "v" + signed.version) throw Error("LOGINOM_UPDATE_RELEASE_MISMATCH")
@@ -278,12 +65,7 @@ export async function loadSignedUpdate(input: {
         source: source.kind,
         feed,
         signed,
-        url: (file, signed = true) =>
-          source.kind === "github"
-            ? new URL(file.slice(file.lastIndexOf("/") + 1), feed).href
-            : signed
-              ? transport(new URL(file.startsWith("releases/") ? "../" + file : file, feed).href)
-              : new URL(file.startsWith("releases/") ? "../" + file : file, feed).href,
+        url: (file, signed) => updateAssetUrl(source, feed, file, signed),
       }
     } catch (error) {
       if (source.kind === "github" && error instanceof UpdateHttpError && error.statusCode === 404) return undefined
@@ -313,26 +95,18 @@ async function githubUpdateRelease(
   source: Extract<UpdateSource, { kind: "github" }>,
   read: (url: string) => Promise<Buffer>,
 ) {
-  type Release = { tag_name: string; draft: boolean; prerelease: boolean }
+  const Release = Schema.Struct({
+    tag_name: Schema.String.check(Schema.isPattern(/^v\d+\.\d+\.\d+$/)),
+    draft: Schema.Literal(false),
+    prerelease: Schema.Boolean,
+  })
 
-  const valid = (value: Schema.Json): value is Release =>
-    Boolean(
-      value &&
-        Predicate.isObjectOrArray(value) &&
-        "tag_name" in value &&
-        Predicate.isString(value.tag_name) &&
-        /^v\d+\.\d+\.\d+$/.test(value.tag_name) &&
-        "draft" in value &&
-        value.draft === false &&
-        "prerelease" in value &&
-        Predicate.isBoolean(value.prerelease),
-    )
-
+  const valid = Schema.is(Release)
   const api = source.api.replace(/\/+$/, "")
 
   const latest = await (async () => {
     try {
-      const release: Schema.Json = JSON.parse((await read(api + "/latest")).toString("utf8"))
+      const release: unknown = JSON.parse((await read(api + "/latest")).toString("utf8"))
 
       if (!valid(release) || release.prerelease) throw Error("LOGINOM_UPDATE_RELEASE_INVALID")
 
@@ -347,7 +121,7 @@ async function githubUpdateRelease(
 
   // Keep release-list responses comfortably below the metadata byte limit.
   for (let page = 1; page <= 10; page++) {
-    const releases: Schema.Json = JSON.parse((await read(api + `?per_page=5&page=${page}`)).toString("utf8"))
+    const releases: unknown = JSON.parse((await read(api + `?per_page=5&page=${page}`)).toString("utf8"))
 
     if (!Array.isArray(releases)) throw Error("LOGINOM_UPDATE_RELEASE_INVALID")
     const release = releases.filter(valid).find((item) => item.prerelease)
@@ -372,7 +146,7 @@ function configureSignedUpdate(
   // It consumes the verified snapshot without a second unsigned metadata request.
   // Only URL resolution differs for flat GitHub assets and the S3 releases tree.
   class SignedProvider extends GenericProvider {
-    constructor(_options: Parameters<AppUpdater["setFeedURL"]>[0], updater: AppUpdater, runtime: ProviderRuntimeOptions) {
+    constructor(_options: { provider: "custom" }, updater: AppUpdater, runtime: ProviderRuntimeOptions) {
       super({ provider: "generic", url: selected.feed, useMultipleRangeRequest: false }, updater, {
         ...runtime,
         isUseMultipleRangeRequest: false,
@@ -394,13 +168,10 @@ function configureSignedUpdate(
   updater.allowDowngrade = false
 }
 
-export function downloadTarget(updater: AppUpdater) {
-  const record: object = updater
+export function downloadTarget(updater: AppUpdater): object | undefined {
+  const target: object | null | undefined = Object.getOwnPropertyDescriptor(updater, "updateInfoAndProvider")?.value
 
-  if (!Predicate.isObjectOrArray(record) || !("updateInfoAndProvider" in record)) return undefined
-  const target = record.updateInfoAndProvider
-
-  if (Predicate.isObjectOrArray(target) && "info" in target) return target.info
+  if (Predicate.isObject(target) && "info" in target && Predicate.isObject(target.info)) return target.info
 }
 
 export async function checkAutomaticUpdate(updater: AppUpdater, selected: SelectedUpdate, preferArm64: boolean) {
@@ -468,9 +239,11 @@ function verifyUpdateManifest(
   keys: readonly string[] = updateKeys,
 ): SignedUpdateInfo {
   if (!verifyUpdateSignature(raw, signature, keys)) throw Error("LOGINOM_UPDATE_SIGNATURE_INVALID")
-  // SAFETY: the parser's type omits the signed extension; the version check immediately rejects invalid values before use.
-  const info = parseUpdateInfo(raw.toString("utf8"), "latest.yml", new URL(feed)) as SignedUpdateInfo
-  compareUpdateVersions(info.version, info.minSupportedVersion)
+  const info = parseUpdateInfo(raw.toString("utf8"), "latest.yml", new URL(feed))
+  const minimum = "minSupportedVersion" in info ? info.minSupportedVersion : undefined
+
+  if (!Predicate.isString(minimum)) throw Error("LOGINOM_UPDATE_VERSION_INVALID")
+  compareUpdateVersions(info.version, minimum)
 
   if (
     info.stagingPercentage !== undefined &&
@@ -501,10 +274,10 @@ function verifyUpdateManifest(
   // NSIS web packages are outside this signed feed contract.
   if ("packages" in info) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
 
-  return info
+  return Object.assign(info, { minSupportedVersion: minimum })
 }
 
-export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo & { minSupportedVersion?: string }) {
+export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo) {
   if (
     "packages" in info ||
     JSON.stringify([
@@ -520,7 +293,7 @@ export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo &
         info.path,
         info.sha512,
         info.files,
-        info.minSupportedVersion,
+        "minSupportedVersion" in info ? info.minSupportedVersion : undefined,
         info.stagingPercentage,
       ])
   )

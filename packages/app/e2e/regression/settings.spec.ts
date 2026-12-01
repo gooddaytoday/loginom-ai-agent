@@ -796,11 +796,11 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
     seed: { locale: "ru" },
   })
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, "grouped-settings": "1" })}`)
+  await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "stopped", "grouped-settings": "1" })}`)
   const settings = page.getByTestId("settings-screen")
   const tabs = settings.getByRole("tab")
   const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения"]
-  const application = ["Общие", "Горячие клавиши", "Справка", "Диагностика", "Внешний вид", "Уведомления", "Сервер"]
+  const application = ["Общие", "Горячие клавиши", "Справка", "Диагностика", "Внешний вид", "Уведомления", "Серверы"]
 
   await expect(settings.getByText("Работа", { exact: true })).toBeVisible()
   await expect(settings.getByText("Приложение", { exact: true })).toBeVisible()
@@ -849,6 +849,7 @@ for (const previouslyEnabled of [false, true]) {
     const title = "Terminal permission"
     const pending: PermissionRequest[] = []
     const replies: unknown[] = []
+
     const workspace = await openSession(page, {
       name: title,
       sessions: [{ id: sessionID, title }],
@@ -879,6 +880,7 @@ for (const previouslyEnabled of [false, true]) {
       action: "shell",
       resources: ["git status"],
     }
+
     pending.push(request)
     await workspace.push([
       {
@@ -1486,6 +1488,7 @@ for (const server of [
 
 test("project list menus rename, edit, add, and stay inside the scrollport", async ({ page }) => {
   test.skip(true, "C1.2 hides this settings page")
+
   const projects = ["rebase", "dinocms", "opencode", "Playground"].map((name, index) =>
     project({ id: `project-${index}`, directory: `/projects/${name}`, name }),
   )
@@ -2015,6 +2018,7 @@ test("the new session shortcut waits for a shortcut recording, then leaves setti
 
 test("single extension rows stay aligned when switching tabs", async ({ page }) => {
   test.skip(true, "C1.2 hides this settings page")
+
   const { settings } = await open(page, {
     mcp: [{ name: "demo-mcp", status: { status: "connected" } }],
     plugins: [{ id: "demo-plugin", source: { type: "package", target: "demo-plugin" } }],
@@ -2075,6 +2079,7 @@ test.describe("pages open before slow data", () => {
 
   test("extensions", async ({ page }) => {
     test.skip(true, "C1.2 hides this settings page")
+
     const { settings } = await open(page, {
       mcp: [{ name: "demo-mcp", status: { status: "connected" } }],
       skills: [
@@ -2392,6 +2397,7 @@ test("worktrees follow inventory events, wait for session counts, and delete by 
 
 test("a failed worktree delete restores its row, and the next confirmation still deletes it", async ({ page }) => {
   test.skip(true, "C1.2 hides this settings page")
+
   const inventory: WorktreeDirectory[] = [
     { directory },
     ...sandboxes.map((item) => ({ directory: item, strategy: "git" })),
@@ -2444,6 +2450,7 @@ test("a failed worktree delete restores its row, and the next confirmation still
 
 test("a failed worktree check offers Retry, and the passing retry enables Delete", async ({ page }) => {
   test.skip(true, "C1.2 hides this settings page")
+
   const inventory: WorktreeDirectory[] = [
     { directory },
     ...sandboxes.map((item) => ({ directory: item, strategy: "git" })),
