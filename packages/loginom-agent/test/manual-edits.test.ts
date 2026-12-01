@@ -42,17 +42,24 @@ test("Dock merges manual edits with the runtime operation and keeps projected ar
   })
 })
 
-test("Dock uses the real receipt identity even without a runtime feed", async () => {
-  const result = await dockToolResult({ content, structuredContent: { operation_id: "real-operation" } }, 4, {
-    toolCallId: "not-an-operation", host: { manualEdits, verificationStale },
-  })
-  expect(result).toEqual({
-    content: notice + "\n\nРезультат Loginom",
-    metadata: {
-      generation: 4, loginom: { v: 1, operationId: "real-operation", state: "settled", manualEdits, verificationStale },
-    },
-  })
-})
+test.each(["structured", "text-only"])(
+  "Dock uses the real %s receipt identity without a runtime feed",
+  async (delivery) => {
+    const receipt = { operation_id: "real-operation", status: "SUCCEEDED" }
+    const reply = delivery === "structured"
+      ? { content, structuredContent: receipt }
+      : { content: [{ type: "text", text: JSON.stringify(receipt) }] }
+    const result = await dockToolResult(reply, 4, {
+      toolCallId: "not-an-operation", host: { manualEdits, verificationStale },
+    })
+    expect(result).toEqual({
+      content: notice + "\n\n" + reply.content[0].text,
+      metadata: {
+        generation: 4, loginom: { v: 1, operationId: "real-operation", state: "settled", manualEdits, verificationStale },
+      },
+    })
+  },
+)
 
 test("without an operation ID, Dock gives the model notice but does not attach edits to a tool call ID", async () => {
   const host = { manualEdits, verificationStale }

@@ -1,8 +1,11 @@
-import { settingRules } from "@loginom-ai-agent/product/permissions"
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission, settingRules } from "@loginom-ai-agent/product/permissions"
 import type { PermissionRequest } from "@opencode/client/promise"
 
-export function conversationScope(request: Pick<PermissionRequest, "action" | "resources">) {
+export function conversationScope(request: Pick<PermissionRequest, "action" | "resources" | "metadata">) {
   if (settingRules("read").some((rule) => rule.action === request.action)) return "scopeRead"
+
+  const packageAction = conversationPackageAction(request)
+  if (packageAction) return packageAction === serverPackageCopyPermission.action ? "scopePackageCopy" : "scopePackageUpload"
 
   switch (request.action) {
     case "edit":
@@ -32,10 +35,10 @@ const productDescriptions = {
 const coreActions: readonly string[] = ["read", "glob", "grep", "edit", "external_directory", "webfetch", "websearch"]
 
 export function isPackageUpload(request: Pick<PermissionRequest, "action" | "resources">) {
-  return request.action === "loginom_dock_prepare" && request.resources.length === 1 && request.resources[0] === "local_package"
+  return packagePermissionAction(request) === localPackageUploadPermission.action
 }
 
-export function permissionDescription(request: Pick<PermissionRequest, "action" | "resources">) {
+export function permissionDescription(request: Pick<PermissionRequest, "action" | "resources" | "metadata">) {
   if (isPackageUpload(request)) return "permissionUploadData"
 
   if (Object.hasOwn(productDescriptions, request.action)) {
@@ -46,6 +49,8 @@ export function permissionDescription(request: Pick<PermissionRequest, "action" 
   switch (conversationScope(request)) {
     case "scopeSave":
       return "permissionSave"
+    case "scopePackageCopy":
+      return "permissionCopy"
     case "scopeExport":
       return "permissionExport"
   }

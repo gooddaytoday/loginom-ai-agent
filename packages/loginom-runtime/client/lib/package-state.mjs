@@ -49,17 +49,19 @@ export async function readPackageState({ origin, build, documentId, operationId,
       return null;
     };
     if (lastOpen?.unresolved || state.inventory.some(node => !lastOpen?.inventory.includes(node))) return unresolved();
+    if (!lastOpen) return { open: false, path: null, modified: null };
 
     let previous = lastOpen;
-    if (lastOpen?.node) {
+    if (lastOpen.node) {
       // Save As and closure can both happen between observations. Check the
       // last observed node once, before keeping its closed-package path.
-      const { node, ...saved } = lastOpen;
+      const { node, fromPreparation, ...saved } = lastOpen;
       previous = saved;
       try {
         const path = packagePath(node);
+        if ((fromPreparation || path !== saved.path) && (!saved.proxy || node.Package !== saved.proxy)) return unresolved();
         if (path !== saved.path) {
-          if (!saved.proxy || node.Package !== saved.proxy || !/^\/[^\r\n]+\.lgp$/i.test(path ?? '')) return unresolved();
+          if (!/^\/[^\r\n]+\.lgp$/i.test(path ?? '')) return unresolved();
           previous = { ...saved, path, observedAt };
         }
       } catch {

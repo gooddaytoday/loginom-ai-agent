@@ -16,13 +16,14 @@ import { chatId, loginomHostPort } from "../src/host-port"
 import { LoginomHost } from "../src/adapter"
 import { transport } from "../src/transport"
 import { HostTaskScope } from "../src/task-scope"
+import type { ManualEdits } from "../src/manual-edits"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { WindowSnapshot } from "../src/windows"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 import { dockTools } from "../../loginom-agent/src/dock"
 
-test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
+async function managedFixture() {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "managed-work-entry-"))
@@ -60,6 +61,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       new URL("../../loginom-runtime/src/dashboard-storage.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/package-copy-source.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-copy-source.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/package-copy-storage.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-copy-storage.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/client/lib/package-copy.mjs": await readFile(
+      new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/protected-operation.mjs": await readFile(
       new URL("../../loginom-runtime/src/protected-operation.mjs", import.meta.url), "utf8",
     ),
@@ -82,7 +95,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
         const page = Object.assign(new EventEmitter(), {
           isClosed: () => false, context: () => context,
-          evaluate: async (_fn, { packagePath }) => ({ packages: [{ path: packagePath, readOnly: true }] }),
+          evaluate: async (_fn, { mode, packagePath }) =>
+            mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
         onContextCreated?.(context);
@@ -165,7 +179,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         return { artifactStore: await createArtifactStore({directory:managed.directory+'/artifacts'}),
           browserConfig: ${JSON.stringify(work)}, metadata: {
           clientRevision: 'fixture',
-          get workspaceReady() { return JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).prepared === true; }
+          get workspaceReady() {
+            const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+            return state.prepared === true && (!state.requirePreparation || this.fixturePrepared === true);
+          }
         } };
       }`,
     "runtime/client/lib/artifacts.mjs": `
@@ -189,13 +206,17 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
       import { existsSync, readFileSync } from 'node:fs';
+      import { mkdir, readFile, writeFile } from 'node:fs/promises';
+      import { dirname } from 'node:path';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
       import { loginomFeedMetadata, loginomSaveMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
       export let saveReply;
-      export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
+      export let markPrepared;
+      export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
        protect = protectOperation;
+       markPrepared = () => { session.metadata.fixturePrepared = true; };
        saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
         const end = await protectOperation(operation_id);
         end();
@@ -208,8 +229,23 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
+        async packageCopy(action, input, signal) {
+          signal.throwIfAborted();
+          if (action === 'save-version' && typeof input.operationId === 'string') {
+            return JSON.parse(await readFile(packageCopy.file, 'utf8'));
+          }
+          if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
+          if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
+          const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp' };
+          await mkdir(dirname(packageCopy.file), { recursive:true });
+          await writeFile(packageCopy.file, JSON.stringify(replacement));
+          return replacement;
+        },
         hasReadCleanupPending: () => work().readCleanupPending === true,
-        graphSnapshot: async () => work().graph ?? null,
+        graphSnapshot: async () => {
+          const state = work();
+          return state.graphUnavailable || (state.requirePreparation && !session.metadata.workspaceReady) ? null : state.graph ?? null;
+        },
         packageSchema: async (_context, target, signal) => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
@@ -253,25 +289,54 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
     "runtime/client/node_modules/@modelcontextprotocol/sdk/client/index.js": `
+      const { readFileSync, writeFileSync } = require('node:fs');
       let nextObservation = 0;
       exports.Client = class {
         async connect() {} async close() {}
         async listTools() {
-          return { tools: ['fixture', 'dock_node_apply', 'dock_workspace_observe']
+          return { tools: ['fixture', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe', 'dock_node_read']
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
           if (input.name === 'dock_artifact_delivery_status') return input.arguments.reply;
+          if (input.name === 'dock_prepare') {
+            const { markPrepared } = await import('../../../../lib/bridge.mjs');
+            markPrepared();
+          }
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
           }
-          if (input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph') {
+          if (input.name === 'dock_node_apply' && input.arguments.fixtureRename) {
+            const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+            state.graph.nodes[0].label = input.arguments.fixtureRename;
+            state.graph.matchesSaved = false;
+            writeFileSync(${JSON.stringify(work)}, JSON.stringify(state));
+            return { content: [{ type: 'text', text: 'Agent renamed the node' }] };
+          }
+          const observe = input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph';
+          if (observe || input.name === 'dock_node_read' && input.arguments.kind === 'source') {
+            const mode = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).observation;
+            if (mode === 'hold') {
+              signal.throwIfAborted();
+              await new Promise((_, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                writeFileSync(${JSON.stringify(join(directory, "observation-entered"))}, '');
+              });
+            }
+            if (!observe) return { content: [] };
             const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
-            return actionReply({
-              status: 'SUCCEEDED', action_key: 'workspace.observe', operation_id: 'runtime-observe-' + ++nextObservation,
-              output: { observation_id: 'ui-observation-ref', ui: { elements: [] } },
+            const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
+            const reply = actionReply({
+              status: mode === 'NOT_APPLIED' || mode === 'FAILED' ? mode : 'SUCCEEDED',
+              action_key: 'workspace.observe', operation_id: 'runtime-observe-' + ++nextObservation,
+              output: { observation_id: 'ui-observation-ref', ui: { elements: [] },
+                ...(mode === 'USER_RESPONSE_BUDGET' ? { oversized: 'x'.repeat(60 * 1024) } : {}) },
             }, { observe: true, userProfile: true });
+            return boundedUserToolReply(reply, { tool: input.name });
+          }
+          if (input.name === 'dock_action_describe') {
+            return { content: [{ type: 'text', text: JSON.stringify({ actions: [], node_types: [] }) }] };
           }
           if (input.arguments.failAfterDispatch) throw Error('LOGINOM_FILE_CHANGED');
           if (input.name === 'dock_node_apply' && input.arguments.nodeFixture) {
@@ -292,7 +357,13 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           if (input.arguments.settleFixture) this.endPending();
           if (input.arguments.packageFacts) return {
             content: [{ type: 'text', text: 'package prepared' }],
-            _meta: { loginomFields: { agentCopy: { originalPath: '/original.lgp', path: '/copy.lgp' } } },
+            _meta: {
+              loginom: { v: 1, operationId: 'prepare-operation', state: 'settled', verificationStale: true },
+              loginomFields: {
+                agentCopy: { originalPath: '/original.lgp', path: '/copy.lgp' },
+                packageAccess: { packagePath: '/copy.lgp', kind: 'writable' },
+              },
+            },
           };
           if (input.arguments.progressFixture) {
             const { stepPhase } = await import('../../../../lib/step-progress.mjs');
@@ -325,19 +396,112 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
+  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src }
+}
+
+async function managedHost(directory: string, node: string, desktopWindow: boolean, desktopWriteOutcomes = false) {
+  await stageKnowledgeFixture(directory)
+  await mkdir(join(directory, "bin"))
+  await symlink(node, join(directory, "bin/node"))
+  await Bun.write(join(directory, "resource-manifest.json"), JSON.stringify({}))
+  const root = join(directory, "host")
+  const codec = credentials("linux")
+  const store = connectionStore(join(root, "connection"), codec)
+  await store.stage({
+    generation: 1,
+    revision: 1,
+    url: "http://example.test",
+    username: "user",
+    apiKey: "secret-key",
+    password: "secret-password",
+  })
+  await store.activate(1)
+  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, desktopWindow, desktopWriteOutcomes })
+  const channel = new MessageChannel()
+  const port = loginomHostPort(
+    {
+      postMessage: (data) => channel.port1.postMessage(data),
+      on: (event, listener) => channel.port1.on(event, event === "message" ? (data) => listener({ data }) : listener),
+      start: () => channel.port1.start(),
+    },
+    host,
+  )
+  const sharedPort = {
+    postMessage: (data: unknown) => channel.port2.postMessage(data),
+    on: (_event: "message", listener: (event: { data: unknown }) => void) =>
+      channel.port2.on("message", (data) => listener({ data })),
+    start: () => channel.port2.start(),
+  }
+  LoginomHost.connect(sharedPort)
+  async function close() {
+    LoginomHost.disconnect()
+    await port.close()
+    await host.close()
+    channel.port1.close()
+    channel.port2.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+  return { host, sharedPort, close }
+}
+
+async function managedDock(
+  directory: string,
+  lease: Parameters<typeof dockTools>[0]["lease"],
+  task: Parameters<typeof dockTools>[0]["task"],
+) {
+  type DockPlugin = Parameters<typeof dockTools>[0]["plugin"]
+  const captured: { transform?: Parameters<DockPlugin["tool"]["transform"]>[0] } = {}
+  const dock = await dockTools({
+    plugin: {
+      location: { directory: AbsolutePath.make(directory) },
+      tool: {
+        transform: async (transform) => {
+          captured.transform = transform
+          return { dispose: async () => undefined }
+        },
+        reload: async () => undefined,
+      },
+      model: { list: async () => { throw Error("No model access in fixture") } },
+      session: { context: async () => [], get: async () => { throw Error("Unexpected session lookup") } },
+      storage: { set: async () => undefined },
+    },
+    files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
+    profiles: directory,
+    ready: () => true,
+    lease,
+    task,
+    failure: () => undefined,
+    wrap: (tool) => tool,
+  })
+  function tools() {
+    type Editor = Parameters<NonNullable<typeof captured.transform>>[0]
+    const items = new Map<string, Parameters<Editor["add"]>[0]>()
+    captured.transform?.({
+      add: (tool) => items.set(tool.name, tool),
+      list: () => [], get: () => undefined, namespace: () => undefined, update: () => undefined, remove: () => undefined,
+    })
+    return items
+  }
+  return { dock, tools }
+}
+
+test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
+  const { node, directory, work, snapshot, snapshotHold, snapshotRelease, src } = await managedFixture()
   const packageObserved = Promise.withResolvers<WindowSnapshot>()
   const startRuntime = (
     chat: string,
     window: { headless?: boolean; desktopWindow?: boolean },
+    generation = 1,
+    url = "http://example.test",
     onWindow?: (value: unknown) => void,
   ) => supervise({
     node,
     entry: join(src, "managed-entry.mjs"),
     resources: directory,
     stateDir: join(directory, "state"),
-    generation: 1,
+    generation,
     chat,
-    connection: { url: "http://example.test", username: "test", apiKey: "fixture", password: "private-password" },
+    connection: { url, username: "user", apiKey: "fixture", password: "private-password" },
     ...window,
     environment: {},
   }, undefined, onWindow)
@@ -356,7 +520,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     }
   }
   // Only the main runtime observes its window: the no-window runtimes above must not answer for it.
-  const runtime = await startRuntime("chat", { desktopWindow: true }, (value) => {
+  const runtime = await startRuntime("chat", { desktopWindow: true }, 1, "http://example.test", (value) => {
     if (Schema.is(WindowSnapshot)(value) && value.package) packageObserved.resolve(value)
   })
   try {
@@ -379,6 +543,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           { name: "fixture", inputSchema: { type: "object" } },
           { name: "dock_node_apply", inputSchema: { type: "object" } },
           { name: "dock_workspace_observe", inputSchema: { type: "object" } },
+          { name: "dock_action_describe", inputSchema: { type: "object" } },
+          { name: "dock_node_read", inputSchema: { type: "object" } },
         ],
       })
     }
@@ -441,6 +607,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",
+    })
+    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp" })).toEqual({
+      output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
     })
     const transfer = {
       operation_id: "delivery",
@@ -683,45 +852,21 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
+    const updated = await startRuntime("chat", { desktopWindow: true }, 2, "http://example.test/?testable=true")
+    try {
+      expect(await updated.request("packageCopy", { action: "save-version", operationId: crypto.randomUUID() })).toEqual({
+        output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
+      })
+    } finally {
+      await updated.close()
+    }
   }
   // All error-producing admission, managed entry, supervision, HostPort,
   // transport and adapter code is production code. Only browser/Help are fixtures.
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
   await rm(snapshotHold, { force: true })
-  await stageKnowledgeFixture(directory)
-  await mkdir(join(directory, "bin"))
-  await symlink(node, join(directory, "bin/node"))
-  await Bun.write(join(directory, "resource-manifest.json"), JSON.stringify({}))
-  const root = join(directory, "host")
-  const codec = credentials("linux")
-  const store = connectionStore(join(root, "connection"), codec)
-  await store.stage({
-    generation: 1,
-    revision: 1,
-    url: "http://example.test",
-    username: "user",
-    apiKey: "secret-key",
-    password: "secret-password",
-  })
-  await store.activate(1)
-  // The window IPC below is Desktop's: only a runtime started for a desktop window controls it (#1566).
-  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, desktopWindow: true })
-  const channel = new MessageChannel()
-  const port = loginomHostPort(
-    {
-      postMessage: (data) => channel.port1.postMessage(data),
-      on: (event, listener) => channel.port1.on(event, event === "message" ? (data) => listener({ data }) : listener),
-      start: () => channel.port1.start(),
-    },
-    host,
-  )
-  const sharedPort = {
-    postMessage: (data: unknown) => channel.port2.postMessage(data),
-    on: (_event: "message", listener: (event: { data: unknown }) => void) =>
-      channel.port2.on("message", (data) => listener({ data })),
-    start: () => channel.port2.start(),
-  }
-  LoginomHost.connect(sharedPort)
+  // Only a runtime started for a desktop window controls it (#1566).
+  const { host, sharedPort, close } = await managedHost(directory, node, true)
   const privateHost = transport(sharedPort)
   const original = host.inputs
   const fault = { name: "" }
@@ -785,37 +930,14 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     const manualSessionID = Session.ID.make("ses_manual_edits")
     const messageID = SessionMessage.ID.make("msg_original")
     let manualRun: Awaited<ReturnType<typeof LoginomHost.acquire>>
-    type DockPlugin = Parameters<typeof dockTools>[0]["plugin"]
-    const captured: { transform?: Parameters<DockPlugin["tool"]["transform"]>[0] } = {}
-    const dock = await dockTools({
-      plugin: {
-        location: { directory: AbsolutePath.make(directory) },
-        tool: {
-          transform: async (transform) => {
-            captured.transform = transform
-            return { dispose: async () => undefined }
-          },
-          reload: async () => undefined,
-        },
-        model: { list: async () => { throw Error("No model access in fixture") } },
-        session: { context: async () => [], get: async () => { throw Error("Unexpected session lookup") } },
-        storage: { set: async () => undefined },
-      },
-      files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
-      profiles: directory,
-      ready: () => true,
-      lease: async (id) => (id === manualSessionID ? manualRun : run),
-      task: async () => messageID,
-      failure: () => undefined,
-      wrap: (tool) => tool,
-    })
+    const fixture = await managedDock(
+      directory,
+      async (id) => (id === manualSessionID ? manualRun : run),
+      async () => messageID,
+    )
+    const { dock } = fixture
     await dock.refresh(sessionID, "loginom-automation", undefined)
-    type Editor = Parameters<NonNullable<typeof captured.transform>>[0]
-    const tools = new Map<string, Parameters<Editor["add"]>[0]>()
-    captured.transform?.({
-      add: (tool) => tools.set(tool.name, tool),
-      list: () => [], get: () => undefined, namespace: () => undefined, update: () => undefined, remove: () => undefined,
-    })
+    const tools = fixture.tools()
     const tool = tools.get("loginom_fixture")
     if (!tool) throw Error("Fixture tool not registered")
     const apply = tools.get("loginom_dock_node_apply")
@@ -850,8 +972,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     })).toEqual({
       content: "package prepared",
       metadata: { generation: 1, loginom: {
-        v: 1, operationId: "package-facts", state: "settled",
+        v: 1, operationId: "prepare-operation", state: "settled", verificationStale: true,
         agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" },
+        packageAccess: { packagePath: "/copy.lgp", kind: "writable" },
       } },
     })
     await Bun.sleep(1_600)
@@ -1025,11 +1148,213 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       await manualRun.release()
     }
   } finally {
-    LoginomHost.disconnect()
-    await port.close()
-    await host.close()
-    channel.port1.close()
-    channel.port2.close()
-    await rm(directory, { recursive: true, force: true })
+    await close()
+  }
+}, 30_000)
+
+test.each([
+  { first: "NOT_APPLIED", turn: "same message", snapshot: "available" },
+  { first: "FAILED", turn: "same message", snapshot: "available" },
+  { first: "USER_RESPONSE_BUDGET", turn: "same message", snapshot: "available" },
+  { first: "dock_action_describe", turn: "same message", snapshot: "available" },
+  { first: "USER_RESPONSE_BUDGET", turn: "next message", snapshot: "available" },
+  { first: "dock_action_describe", turn: "next message", snapshot: "available" },
+  { first: "FAILED", turn: "same message", snapshot: "unavailable (LAB-2689)" },
+  { first: "dock_action_describe", turn: "same message", snapshot: "unavailable (LAB-2689)" },
+])(
+  "manual edits reach the first successful receipt after $first ($turn, snapshot $snapshot)",
+  async ({ first, turn, snapshot }) => {
+    const { node, directory, work } = await managedFixture()
+    const { host, close } = await managedHost(directory, node, false)
+    try {
+      await waitForKnowledge(host)
+      const sessionID = Session.ID.make("ses_manual_edits")
+      const baseline = SessionMessage.ID.make("msg_baseline")
+      let task = SessionMessage.ID.make("msg_manual_edits")
+      let run = await LoginomHost.acquire(sessionID)
+      if (!run) throw Error("Adapter unavailable")
+      const fixture = await managedDock(directory, async () => run, async () => task)
+      const graph = (label: string, observation?: string, graphUnavailable = false) =>
+        Bun.write(work, JSON.stringify({
+          activeWork: false,
+          unsettledWork: false,
+          prepared: true,
+          graph: {
+            document: "doc",
+            workflow: "wf",
+            nodes: [{ guid: "import", label, type: "import", position: { x: 0, y: 0 } }],
+            links: [],
+          },
+          observation,
+          graphUnavailable,
+        }))
+      await graph("Импорт")
+      await fixture.dock.refresh(sessionID, "loginom-automation", undefined, baseline)
+      await run.call("dock_prepare", {}, baseline)
+      await run.release()
+      run = await LoginomHost.acquire(sessionID)
+      if (!run) throw Error("Adapter unavailable")
+      await fixture.dock.refresh(sessionID, "loginom-automation", undefined, task)
+      const tools = fixture.tools()
+      const observe = tools.get("loginom_dock_workspace_observe")
+      const describe = tools.get("loginom_dock_action_describe")
+      if (!observe || !describe) throw Error("Dock tools not registered")
+      const call = (id: string) => ({
+        sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
+        signal: new AbortController().signal, progress: async () => undefined,
+      })
+      await graph("Продажи", first, snapshot !== "available")
+      if (first === "dock_action_describe") {
+        const description = await describe.execute({}, call("describe"))
+        expect(description.metadata).toEqual({ generation: 1 })
+        expect(description.content).not.toContain("Учёл ваши правки в Loginom")
+      } else {
+        const error = await observe.execute({ scope: "graph" }, call("failed")).catch((error: unknown) => error)
+        expect(error).toBeInstanceOf(Tool.Error)
+        expect(error).toMatchObject({ message: expect.stringContaining(first), metadata: { generation: 1, isError: true } })
+        expect(error).not.toHaveProperty("metadata.loginom")
+        expect(error).not.toMatchObject({ message: expect.stringContaining("Учёл ваши правки в Loginom") })
+      }
+      await graph("Продажи")
+      if (turn === "next message") {
+        await run.release()
+        run = await LoginomHost.acquire(sessionID)
+        if (!run) throw Error("Adapter unavailable")
+        task = SessionMessage.ID.make("msg_next")
+        await fixture.dock.refresh(sessionID, "loginom-automation", undefined, task)
+      }
+      const delivered = await observe.execute({ scope: "graph" }, call("first-receipt"))
+      expect(delivered.metadata).toEqual({
+        generation: 1,
+        loginom: {
+          v: 1, operationId: first === "dock_action_describe" ? "runtime-observe-1" : "runtime-observe-2", state: "settled",
+          manualEdits: { edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }], omitted: 0 },
+          verificationStale: true,
+        },
+      })
+      expect(delivered.content).toContain("Учёл ваши правки в Loginom")
+      const next = await observe.execute({ scope: "graph" }, call("second-receipt"))
+      expect(next.metadata).toEqual({ generation: 1 })
+      expect(next.content).not.toContain("Учёл ваши правки в Loginom")
+      await run.release()
+    } finally {
+      await close()
+    }
+  },
+  30_000,
+)
+
+test.each([
+  { checkpoint: "CLI with the same document IDs", queued: false, desktop: false, reopen: "same IDs" },
+  { checkpoint: "CLI with the same document IDs and a queued edit", queued: true, desktop: false, reopen: "same IDs" },
+  { checkpoint: "CLI with new document IDs", queued: false, desktop: false, reopen: "new IDs" },
+  { checkpoint: "CLI with new document IDs and a queued edit", queued: true, desktop: false, reopen: "new IDs" },
+  { checkpoint: "Desktop with a stopped source read", queued: false, desktop: true, reopen: "same IDs" },
+  { checkpoint: "Desktop with a stopped source read and a queued edit", queued: true, desktop: true, reopen: "same IDs" },
+  { checkpoint: "CLI with another saved package", queued: true, desktop: false, reopen: "another package" },
+  { checkpoint: "LAB-2667 CLI with an unsaved agent rename", queued: false, desktop: false, reopen: "agent rollback" },
+  { checkpoint: "LAB-2667 CLI with an agent rollback and a saved user move", queued: false, desktop: false, reopen: "mixed rollback" },
+])("manual edits after Stop and retry on $checkpoint", async ({ queued, desktop, reopen }) => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, desktop, desktop)
+  const stop = new AbortController()
+  try {
+    await waitForKnowledge(host)
+    const sessionID = Session.ID.make("ses_manual_stop")
+    let task = SessionMessage.ID.make("msg_baseline")
+    let run = await LoginomHost.acquire(sessionID)
+    if (!run) throw Error("Adapter unavailable")
+    const fixture = await managedDock(directory, async () => run, async () => task)
+    const refresh = () => fixture.dock.refresh(sessionID, "loginom-automation", undefined, task)
+    const nextTask = async (id: string) => {
+      await run?.release()
+      run = await LoginomHost.acquire(sessionID)
+      if (!run) throw Error("Adapter unavailable")
+      task = SessionMessage.ID.make(id)
+      await refresh()
+      return run
+    }
+    const graph = (label: string, { observation = "", replacement = false, matchesSaved = false, x = 0 } = {}) =>
+      Bun.write(work, JSON.stringify({
+        activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true, observation,
+        graph: {
+          document: replacement && reopen !== "same IDs" ? "doc-new" : "doc",
+          workflow: replacement && reopen !== "same IDs" ? "wf-new" : "wf",
+          savedWorkflow: replacement && reopen === "another package" ? "b".repeat(64) : "a".repeat(64),
+          matchesSaved,
+          links: [],
+          nodes: [{ guid: "import", label, type: "import", position: { x, y: 0 } }],
+        },
+      }))
+    const prepare = { intent: "open_package", package_path: "/user/Sales.lgp" }
+    await graph("Импорт", { matchesSaved: true })
+    await refresh()
+    await run.call("dock_prepare", prepare, task)
+    await nextTask("msg_first_edit")
+    const tools = fixture.tools()
+    const observe = tools.get("loginom_dock_workspace_observe")
+    const describe = tools.get("loginom_dock_action_describe")
+    const read = tools.get("loginom_dock_node_read")
+    const apply = tools.get("loginom_dock_node_apply")
+    if (!observe || !describe || !read || !apply) throw Error("Dock tools not registered")
+    const call = (id: string, signal = new AbortController().signal) => ({
+      sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
+      signal, progress: async () => undefined,
+    })
+    const rename = { kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" } satisfies
+      (typeof ManualEdits.Type)["edits"][number]
+    const edits: (typeof ManualEdits.Type)["edits"][number][] = []
+    const rollsBackAgent = reopen === "agent rollback" || reopen === "mixed rollback"
+    if (rollsBackAgent) {
+      expect((await apply.execute({ fixtureRename: "Правка агента" }, call("rename"))).content).toBe("Agent renamed the node")
+      await nextTask("msg_stop")
+      if (reopen === "mixed rollback")
+        edits.push({ kind: "node_moved", guid: "import", label: "Импорт", from: { x: 0, y: 0 }, to: { x: 20, y: 0 } })
+    } else if (reopen !== "another package") {
+      edits.push(rename)
+    }
+    if (queued) {
+      await graph("Продажи")
+      expect((await describe.execute({}, call("describe"))).metadata).toEqual({ generation: 1 })
+      await nextTask("msg_second_edit")
+      edits.push({ ...rename, from: "Продажи", to: "Продажи за год" })
+    }
+    const label = queued ? "Продажи за год" : rollsBackAgent ? "Импорт" : "Продажи"
+    await graph(rollsBackAgent ? "Правка агента" : label, { observation: "hold" })
+    const stopped = (desktop
+      ? read.execute({ kind: "source", operation_id: "read-source" }, call("stop", stop.signal))
+      : observe.execute({ scope: "graph" }, call("stop", stop.signal))
+    ).catch((error: unknown) => error)
+    const entered = Bun.file(join(directory, "observation-entered"))
+    const deadline = AbortSignal.timeout(8_000)
+    while (!(await entered.exists())) {
+      deadline.throwIfAborted()
+      await Bun.sleep(10)
+    }
+    stop.abort()
+    expect(await stopped).toBeInstanceOf(Error)
+
+    const retry = await nextTask("msg_retry")
+    expect(host.hasRuntime(1, chatId(sessionID))).toBe(desktop)
+    await graph(label, { replacement: !desktop, matchesSaved: !desktop, x: reopen === "mixed rollback" ? 20 : 0 })
+    if (!desktop) {
+      await retry.call("dock_prepare", reopen === "another package" ? { ...prepare, package_path: "/user/Other.lgp" } : prepare, task)
+      await refresh()
+    }
+    const result = await observe.execute({ scope: "graph" }, call("retry"))
+    expect(result.metadata).toEqual(reopen === "another package" || edits.length === 0 ? { generation: 1 } : {
+      generation: 1,
+      loginom: {
+        v: 1, operationId: "runtime-observe-1", state: "settled",
+        manualEdits: { edits, omitted: 0 },
+        verificationStale: true,
+      },
+    })
+    if (reopen === "agent rollback") expect(result.content).not.toContain("Учёл ваши правки в Loginom")
+    expect((await observe.execute({ scope: "graph" }, call("after-retry"))).metadata).toEqual({ generation: 1 })
+    await retry.release()
+  } finally {
+    stop.abort()
+    await close()
   }
 }, 30_000)

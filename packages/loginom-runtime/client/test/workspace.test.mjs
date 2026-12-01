@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext, createContext, runInContext } from 'node:vm';
 import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
+import { createPackageStateReader } from '../lib/package-state.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {prepareTool} from '../lib/skill.mjs';
@@ -109,7 +110,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
         FController:active?.filesForm??(nativeWorkflow?active?.model:undefined)}}),
     }},FMapTree:{FServerConnection:{UserName:'test-account'}}}}}}}});
   const map=context.bg.app.Application.FInstance.FMainForm.FMapTree;
-  map.PackageNodes={get Count(){return packages.size;}};
+  map.PackageNodes={get Count(){return packages.size;},Items:index=>[...packages.values()][index]};
   map.FServerConnection.Connected=true;
   if(nativeWorkflow) Object.assign(map.FServerConnection,{FRemoteSession:{},FSession:{}});
   map.FServerConnection.Session={async get_FileStorage(){return {async FileExists(path){events.push({file_exists:path});await fileRead?.(context);return fileExists;}};}};
@@ -138,7 +139,9 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     async press(key) { assert.equal(key,'Tab');assert.ok(selector.includes('edtUsername'));events.push('username_lookup'); },
     locator(child) { return locator(selector + ' ' + child); },
   });
-  return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);}, page: {
+  return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);},
+    closeActivePackage() {packages.delete(active);tabs.splice(tabs.indexOf(active),1);active=null;},
+    page: {
     url: () => url,
     async goto(value) { url = value;context.location={origin:new URL(value).origin,pathname:new URL(value).pathname};events.push('navigate'); },
     async waitForFunction() {
@@ -339,6 +342,51 @@ test('bindOpenOnly retains an already rebound logical workflow identity',async()
  assert.equal(first.status,'READY');assert.equal(second.status,'READY');
  assert.equal(first.document_id,second.document_id);assert.deepEqual(first.workflow_ref,second.workflow_ref);
  assert.deepEqual(f.events,['navigate']);
+});
+
+for (const [scenario, expectedPath] of [
+  ['ordinary close', '/user/Sales.lgp'],
+  ['close with replaced native identity', undefined],
+  ['Save As', '/user/Sales-v2.lgp'],
+  ['Save As without retained native identity', undefined],
+  ['Save As without a readable filename', undefined],
+  ['close without a native binding', undefined],
+]) test('package path on the first poll after '+scenario, async () => {
+  const fixture = pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
+  const url = 'http://loginom.example/app?testable=true';
+  const path = '/user/Sales.lgp';
+  const operationId = 'ready-to-copy';
+  await fixture.page.goto(url);
+  const node = fixture.tabs[0].workflowNode.ParentNode;
+  node.PackageFileName = path;
+  if (scenario !== 'close without a native binding') node.Package = {};
+  const prepared = await execute(fixture,{
+    intent:'open_package',operationId,packagePath:path,bindOpenOnly:true,sessionId:'standalone',
+  });
+  assert.equal(prepared.status,'READY',JSON.stringify(prepared));
+  assert.equal(prepared.native_step_owner,true);
+
+  if (scenario.startsWith('Save As')) node.PackageFileName = '/user/Sales-v2.lgp';
+  if (scenario.endsWith('native identity')) node.Package = {};
+  if (scenario.endsWith('readable filename')) Object.defineProperty(node,'PackageFileName',{
+    get() {throw Error('Closed package filename is unavailable');},
+  });
+  fixture.closeActivePackage();
+
+  const read = createPackageStateReader({
+    sessionId:'standalone',workspaceReady:true,targetIdentity:{loginom_build:build},
+    workspacePreparation:{operation_id:operationId,state:prepared},
+  },url);
+  const context = {pages:()=>[fixture.page]};
+  const openedPackage = {documentID:prepared.document_id,workflowID:prepared.workflow_ref.workflow_id,path};
+  for (let poll=0;poll<2;poll++) {
+    const snapshot = await read(context,undefined,false,{openedPackage});
+    assert.equal(snapshot.copy?.path,expectedPath);
+    if (expectedPath) {
+      assert.equal(snapshot.open,false);
+      assert.equal(snapshot.copy.lastSave,true);
+    }
+  }
 });
 
 for(const situation of ['home','other-package','blank-page'])test('bindOpenOnly refuses without a package gesture: '+situation,async()=>{

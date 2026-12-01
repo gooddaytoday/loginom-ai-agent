@@ -540,6 +540,17 @@ async function prepareWorkspace(page, options) {
         current.stepWorkflowNode=workflowNode;
         current.stepSession??={connection:serverConnection,nativeSession:serverConnection.Session,
           remote:serverConnection.FRemoteSession,local:serverConnection.FSession,account:serverConnection.UserName};
+        // A package can be saved and closed before the first status poll.
+        // Keep the native binding while the verified workflow is still open.
+        const bindings=state.packageStateBindings??=new WeakMap();
+        if(!bindings.has(packageNode))try {
+          const nodes=mainForm.FMapTree.PackageNodes,count=nodes?.Count,proxy=packageNode.Package;
+          if(proxy&&Number.isSafeInteger(count)&&count>0&&typeof nodes.Items==='function'){
+            const inventory=Array.from({length:count},(_,index)=>nodes.Items(index));
+            if(inventory.includes(packageNode))
+              bindings.set(packageNode,{node:packageNode,proxy,inventory,path,observedAt:Date.now(),fromPreparation:true});
+          }
+        } catch { /* Missing optional path evidence does not invalidate the workflow. */ }
       }
       current.workflowId ??= knownWorkflow?.workflowId ?? state.id+'-'+(state.sequence=(state.sequence??0)+1);
       return {document_id:state.id,loginom_account:app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName ?? null,

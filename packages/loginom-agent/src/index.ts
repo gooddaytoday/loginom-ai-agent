@@ -1,3 +1,4 @@
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
@@ -45,6 +46,7 @@ import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
+import { registerPackageCopy } from "./package-copy"
 import { packageStateRpc } from "./package-state-contract"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import { registerPackageSchema } from "./package-schema"
@@ -58,13 +60,13 @@ import {
   kinds,
   ownRead,
   policyDenied,
+  questionText,
   refusal,
   refusalMetadata,
   settle,
   table,
   terminalClosedText,
   withDefaults,
-  type Kind,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
@@ -347,7 +349,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
     // bound to the session that received it, even after a restart.
     const subagents = new Set<string>()
     const conversationPrefix = (sessionID: string) => `permission/conversation/${sessionID}/`
-    const conversationKey = (sessionID: string, kind: Kind) => conversationPrefix(sessionID) + kind
+    const conversationKey = (sessionID: string, scope: string) => conversationPrefix(sessionID) + scope
+    const packageGrants = new Map<string, Set<string>>()
+    const packageQuestions = new Map<string, string>()
     // The product's own directories outside the project, which the agent reads without the «outside the project»
     // question (B2.6a2): the full text of a large tool result (`<data>/tool-output`, where OpenCode and `dock.ts` keep
     // it), the bundled skills' files and the `plan` agent's plans (the directory of `core/src/plugin/plan.ts`).
@@ -362,7 +366,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
     const offered = new Map<string, Set<string>>()
     // The product's defaults and settings: the rules of the default agent `build`, which has none of its own (B2.6b2).
     const settings: Permission.Rule[] = []
-    const eligible = (entry: ReturnType<typeof classify>) => conversationGrantable(entry, settings)
+    const eligible = (entry: ReturnType<typeof classify>, scopedPackage = false) =>
+      conversationGrantable(entry, settings, scopedPackage)
     await ctx.agent.transform((editor) => {
       subagents.clear()
       editor.list().forEach((agent) => {
@@ -428,20 +433,27 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
+      const packageAction = conversationPackageAction(event)
+      const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
+      const canGrant = eligible(entry, packageAction !== undefined)
       const granted =
         event.effect !== "deny" &&
-        entry &&
-        eligible(entry) &&
-        (await ctx.storage.get(conversationKey(event.sessionID, entry.kind))) === true
+        canGrant &&
+        grantScope &&
+        (await ctx.storage.get(conversationKey(event.sessionID, grantScope))) === true
       const settled = settle(
         event,
         event.agent !== undefined && subagents.has(event.agent),
         granted && entry ? new Set([entry.kind]) : new Set(),
         ownRead(tool, event, own),
-        eligible,
+        () => canGrant,
       )
-      event.effect = settled.effect
-      if (settled.message) event.message = settled.message
+      const packageAllowed =
+        settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
+      event.effect = packageAllowed ? "allow" : settled.effect
+      // A deny keeps its own reason; only a question gets the request's text (В-75).
+      const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
+      if (message) event.message = message
     })
 
     // Local data files for Loginom (B2.5a). `loginom_file_admit` takes the execution's Host lease and answers
@@ -508,6 +520,23 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
 
     // The lease events start once the catalog that `drop` clears exists.
     const stop = new AbortController()
+    // Upload and copy questions keep separate «always» grants for the conversation (В-75).
+    void (async () => {
+      const types = ["permission.asked", "permission.replied"] as const
+      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "permission.asked") {
+          const action = conversationPackageAction(event.data)
+          if (action && event.data.save?.length === 0) packageQuestions.set(event.data.id, action)
+          continue
+        }
+        const action = packageQuestions.get(event.data.requestID)
+        packageQuestions.delete(event.data.requestID)
+        if (!action || event.data.reply !== "always") continue
+        const sessions = packageGrants.get(action) ?? new Set<string>()
+        sessions.add(event.data.sessionID)
+        packageGrants.set(action, sessions)
+      }
+    })().catch(() => undefined)
     void (async () => {
       const types = [
         "session.deleted",
@@ -519,7 +548,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.deleted") {
           const prefix = conversationPrefix(event.data.sessionID)
-          await Promise.allSettled(Object.keys(kinds).map((kind) => ctx.storage.remove(prefix + kind)))
+          const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
+          for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
+          await Promise.allSettled([...Object.keys(kinds), ...packageActions].map((scope) => ctx.storage.remove(prefix + scope)))
         } else if (event.type === "session.execution.started") void hold(event.data.sessionID)
         else {
           repeats.reset(event.data.sessionID)
@@ -763,6 +794,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         return code ? { code } : {}
       },
     })
+    await registerPackageCopy(ctx, async (sessionID) =>
+      !dashboard() &&
+      await ownsSession(sessionID).catch(() => false) &&
+      !await rules({ sessionID }, "loginom_dock_action_run") &&
+      !await rules({ sessionID }, "loginom_package_copy"),
+    )
     await ctx.rpc.register(work, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
@@ -855,7 +892,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         })
         if (!request) return closed()
         const entry = classify(request.action, request.resources)
-        if (!entry || !eligible(entry))
+        const packageAction = conversationPackageAction(request)
+        if (!entry || !eligible(entry, packageAction !== undefined) || (packagePermissionAction(request) && !packageAction))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -871,7 +909,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           return call.error("not_grantable", `the administrator's policy sets «${kinds[entry.kind]}»`, {
             action: request.action,
           })
-        const key = conversationKey(input.sessionID, entry.kind)
+        const key = conversationKey(input.sessionID, packageAction ?? entry.kind)
         let saved = false
         // Only the client whose reply was accepted can grant this kind for the conversation.
         try {
@@ -907,7 +945,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return eligible(other) && other?.kind === entry.kind
+              const otherPackage = conversationPackageAction(item)
+              return eligible(other, otherPackage !== undefined) && other?.kind === entry.kind &&
+                (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )
