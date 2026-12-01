@@ -1,6 +1,5 @@
 import vm from 'node:vm';
 import {makePackageCleanupCode} from '../../lib/package-cleanup.mjs';
-import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
@@ -12,6 +11,7 @@ import * as executor from '../../lib/executor.mjs';
 import * as journal from '../../lib/execution-journal.mjs';
 import * as workspace from '../../lib/workspace.mjs';
 import {serverDownloadTools} from '../../lib/storage-policy.mjs';
+import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {Page,runtime} from './executor-fixture.mjs';
@@ -92,10 +92,15 @@ class ExternalClient {
     }
     else if(this.f.savedFixture && code.includes('function inSavedFileTab')){
       this.f.events.push('saved-file');
+      if(this.f.refuseSavedRead){
+        this.f.refuseSavedRead=false;
+        return {isError:true,content:[{type:'text',text:'### Error\nTool "browser_run_code_unsafe" not found'}]};
+      }
       if(this.f.savedReadRejected)return {isError:true,content:[{type:'text',
         text:'### Error\nError: Tool "browser_run_code_unsafe" does not handle the modal state.'}]};
       if(this.f.savedReadLost)throw Error('Read timed out with native stream cleanup pending');
-      value={base64:this.f.savedFixture.toString('base64')};
+      value=this.f.fileMissing?{fileExists:false}:this.f.unknownPresence?{fileExists:null}:{fileExists:true,mtime:'2026-11-27T15:00:00.000Z',
+        size:this.f.savedFixture.length,base64:this.f.savedFixture.toString('base64')};
     } else if(this.f.savedFixture && code.includes('__loginomDockSavedFileReadV1')){
       value={state:this.f.savedReadDocumentLost?'unavailable':this.f.savedReadReleased?'released':'pending'};
     }
@@ -202,7 +207,8 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       operationId??='generated-save-id';
       if(f.throwOnce===operationId){f.throwOnce=null;throw Error('Invalid Save parameters');}
       if(f.returnOlderOnce===operationId){f.returnOlderOnce=null;return f.receipts.get('own-save');}
-      if(f.refuseOnce===operationId){f.refuseOnce=null;return {status:'NOT_APPLIED',action_key:key,operation_id:operationId,effect_possible:false,cleanup_complete:true,output:{}};}
+      if(f.refuseOnce===operationId){f.refuseOnce=null;return {status:f.refusedStatus??'NOT_APPLIED',action_key:key,operation_id:operationId,
+        effect_possible:false,cleanup_complete:true,output:{}};}
       if(f.receipts.has(operationId)){
         const retained=f.receipts.get(operationId);
         return f.loseId===operationId?{...retained,status:'AMBIGUOUS'}:retained;
@@ -221,7 +227,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         if(key==='package.save_checkpoint')result.output.workflow_continuations=continuations;
       }
       if(f.recovered){result.output.reopened=false;if(f.saves===1){result.status='AMBIGUOUS';result.output={};}}
-      if(f.savedFixture)result.cleanup_complete=true;
+      if(f.savedFixture){result.cleanup_complete=true;result.output.package_ref.active_identity=parameters.path;}
       f.receipts.set(operationId,result);return f.loseId===operationId?{...result,status:'AMBIGUOUS'}:result;
     },
     inspect:async({operationId})=>f.inspection??{status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
@@ -692,8 +698,16 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
     assert.deepEqual(replay.receiptWindow,first.receiptWindow);
     assert.deepEqual(replay.verificationRequest,{...first.verificationRequest,original:false});
     assert.equal((await refusal()).arguments.package_path,secondPath);
-    f.refuseOnce='failed-save';await save('failed-save','package.save_checkpoint',path);
-    assert.equal((await refusal()).arguments.package_path,secondPath);
+    for(const status of ['NOT_APPLIED','FAILED']){
+      const operationId='refused-'+status.toLowerCase();
+      f.refuseOnce=operationId;f.refusedStatus=status;
+      const refused=(await save(operationId,'package.save_checkpoint',path))._meta.loginom;
+      assert.equal(refused.operationId,operationId);
+      assert.equal(refused.status,status);
+      assert.equal(refused.evidence,undefined);
+      assert.equal(refused.verificationRequest,undefined);
+      assert.equal((await refusal()).arguments.package_path,secondPath);
+    }
     f.loseId='ambiguous-save';
     const ambiguous=(await save('ambiguous-save','package.save_checkpoint',path))._meta.loginom;
     assert.equal(ambiguous.operationId,'ambiguous-save');
@@ -727,12 +741,16 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const action_key of ['package.save_checkpoint','package.save_as'])
- test('Save rejects explicit null and compares persisted bytes after success: '+action_key,async t=>{
+for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_key:'package.save_checkpoint'},{action_key:'package.save_as'},
+  {action_key:'package.save_checkpoint',fileMissing:true},{action_key:'package.save_checkpoint',unknownPresence:true},
+  {action_key:'package.save_checkpoint',refuseSavedRead:true}])
+ test('Save retains its receipt '+(refuseSavedRead?'after a browser refusal before the read: '
+   :fileMissing?'when listing confirms the file is absent: ':unknownPresence?'when file presence could not be established: '
+    :'and reads file evidence: ')+action_key,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-null-save-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
-  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture};
+  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,fileMissing,unknownPresence,refuseSavedRead};
   const password='loginom-fixture-password';
   if(action_key==='package.save_as') f.previousLabel='Я'.repeat(94)+password;
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
@@ -758,40 +776,82 @@ for(const action_key of ['package.save_checkpoint','package.save_as'])
    const response=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'}}});
    const saved=JSON.parse(response.content[0].text);
    assert.equal(saved.status,'SUCCEEDED');assert.match(saved.operation_id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-   const {operationId}=response._meta.loginom;
+   const {v,operationId,evidence,receiptWindow}=response._meta.loginom;
+   assert.equal(v,1);
    const {savedPackageGraph:report}=response._meta.loginomFields;
    assert.equal(response._meta.loginom.savedPackageGraph,undefined);
-   assert.equal(report.status,'compared');
+   const readUnavailable=fileMissing||unknownPresence||refuseSavedRead;
+   assert.equal(report.status,readUnavailable?'unavailable':'compared');
+   assert.equal(bridge.hasReadCleanupPending(),false);
    assert.equal(operationId,saved.operation_id);
+   assert.deepEqual(evidence,[{kind:'saved',path},
+     {kind:'savedFilePresence',fileExists:refuseSavedRead||unknownPresence?null:!fileMissing},
+     ...(readUnavailable?[]:[{kind:'savedFileRead',scope:'package',nodeCount:4,workflowGuidMatch:false,
+       file:{mtime:'2026-11-27T15:00:00.000Z',size:10157,hash:'ad9e8e3b8e63597d724a26fc88f1fa17dc0c9b396ada0624a2756d13238b3790'}}])]);
+   assert.equal(receiptWindow.documentId,'own-doc');
+   assert.ok(receiptWindow.startSequence<receiptWindow.confirmedSequence);
    assert.equal(report.saveOperationId,saved.operation_id);
    assert.equal(report.packagePath,path);
-   assert.equal(report.renameAttribution,'unconfirmed');
-   assert.deepEqual(report.savedLabels,[{nodeId:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:'По убыванию выручки'}]);
-   const message=response.content.find(block=>block.text.startsWith('В сохранённом пакете имя узла отличается:'));
-   assert.ok(message.text.includes('» → «По убыванию выручки»'));
-   if(f.previousLabel){
-    assert.ok(!JSON.stringify(response).includes(password));
-    assert.ok(!message.text.includes(password.slice(0,6)));
-    assert.ok(report.changes.some(change=>change.before?.endsWith('[redacted]')));
+   if(fileMissing)assert.ok(response.content.some(block=>block.text.includes('Квитанция Save остаётся')));
+   else if(refuseSavedRead||unknownPresence){
+     assert.ok(response.content.some(block=>block.text.includes('Пакет сохранён, но')));
+     assert.ok(response.content.every(block=>!block.text.includes('SAVED_PACKAGE_READ_CLEANUP_PENDING')));
+     assert.equal(bridge.hasUnsettledWork(),false);
+   }
+   else {
+     assert.equal(report.renameAttribution,'unconfirmed');
+     assert.equal(report.scope,'activeWorkflow');
+     assert.deepEqual(report.savedLabels,[{nodeId:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:'По убыванию выручки'}]);
+     assert.ok(report.changes.some(change=>change.kind==='node_added'));
+     const message=response.content.find(block=>block.text.startsWith('В сохранённом пакете имя узла отличается:'));
+     assert.ok(message.text.includes('» → «По убыванию выручки»'));
+     if(f.previousLabel){
+       assert.ok(!JSON.stringify(response).includes(password));
+       assert.ok(!message.text.includes(password.slice(0,6)));
+       assert.ok(report.changes.some(change=>change.before?.endsWith('[redacted]')));
+     }
    }
    const replay=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'},operation_id:saved.operation_id}});
    assert.deepEqual(replay._meta.loginomFields.savedPackageGraph,report);
+   assert.deepEqual(replay._meta.loginom.evidence,evidence);
+   assert.deepEqual(replay._meta.loginom.receiptWindow,receiptWindow);
    const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:saved.operation_id}});
+   assert.equal(inspected._meta.loginom.operationId,saved.operation_id);
    assert.deepEqual(inspected._meta.loginomFields.savedPackageGraph,report);
+   assert.deepEqual(inspected._meta.loginom.evidence,evidence);
+   assert.deepEqual(inspected._meta.loginom.receiptWindow,receiptWindow);
    assert.equal(f.events.filter(event=>event==='saved-file').length,1);
    assert.equal(f.saves,1);
    let lastSave=saved;
+   if(refuseSavedRead){
+    const next=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'},operation_id:'after-refusal'}});
+    lastSave=JSON.parse(next.content[0].text);
+    assert.equal(lastSave.status,'SUCCEEDED');
+    assert.equal(next._meta.loginomFields.savedPackageGraph.status,'compared');
+    const earlier=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:saved.operation_id}});
+    assert.equal(earlier._meta.loginom.operationId,saved.operation_id);
+    assert.deepEqual(earlier._meta.loginomFields.savedPackageGraph,report);
+    assert.deepEqual(earlier._meta.loginom.evidence,evidence);
+    assert.deepEqual(earlier._meta.loginom.receiptWindow,receiptWindow);
+    assert.equal(f.saves,2);
+    assert.equal(f.events.filter(event=>event==='saved-file').length,2);
+   }
    if(action_key==='package.save_as'){
     const save=operation_id=>client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'},operation_id}});
     f.savedReadLost=true;
     const pending=await save('second-save');
     assert.equal(JSON.parse(pending.content[0].text).status,'SUCCEEDED');
+    assert.deepEqual(pending._meta.loginom.evidence,[{kind:'saved',path},{kind:'savedFilePresence',fileExists:null}]);
     assert.ok(pending.content.some(block=>block.text.includes('SAVED_PACKAGE_READ_CLEANUP_PENDING')));
     assert.equal(bridge.hasReadCleanupPending(),true);
     assert.equal(bridge.hasUnsettledWork(),false);
+    const repeated=await save('second-save');
+    assert.equal(JSON.parse(repeated.content[0].text).status,'SUCCEEDED');
+    assert.equal(f.events.filter(event=>event==='saved-file').length,2);
     const blocked=JSON.parse((await save('third-save')).content[0].text);
     assert.equal(blocked.status,'NOT_APPLIED');
     assert.equal(blocked.effect_possible,false);
+    assert.equal(blocked.cleanup_complete,true);
     assert.equal(blocked.error.code,'SAVED_PACKAGE_READ_CLEANUP_PENDING');
     assert.equal(f.saves,2);
     f.savedReadReleased=true;

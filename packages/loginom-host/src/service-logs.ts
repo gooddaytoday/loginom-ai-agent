@@ -1,14 +1,14 @@
 import { Flock } from "@opencode/util/flock"
 import { join } from "node:path"
-import { retainedLogs, SIDECAR_LOG_BYTES } from "./local-logs"
+import { retainedServiceLogFiles, SIDECAR_LOG_BYTES } from "./local-logs"
 
 const QUEUE_BYTES = 1024 * 1024
 const LOCK_STALE_MS = 3000
 
 export function retainedServiceLogs(root: string, maxBytes = SIDECAR_LOG_BYTES) {
-  const logs = retainedLogs(root, maxBytes, [], "service")
+  const logs = retainedServiceLogFiles(root, maxBytes)
   const dropped = new Map<string, number>()
-  let pending: { target: string; line: string }[] = []
+  let pending: { target: string; line: string; size: number }[] = []
   let queuedBytes = 0
   let active: Promise<void> | undefined
 
@@ -26,14 +26,31 @@ export function retainedServiceLogs(root: string, maxBytes = SIDECAR_LOG_BYTES) 
           await Flock.withLock(
             "service-logs",
             async () => {
-              logs.prune()
-              const batch = pending
-              pending = []
-              queuedBytes = 0
+              await logs.prune()
+              const batch = new Map<string, string[]>()
+              let batchBytes = 0
+              for (const [target, count] of dropped) {
+                const line = `[${count} entries dropped]`
+                const size = Buffer.byteLength(line) + 1
+                if (batchBytes + size > QUEUE_BYTES) break
+                batch.set(target, [line])
+                batchBytes += size
+                dropped.delete(target)
+              }
+              let consumed = 0
+              for (const { target, line, size } of pending) {
+                if (batchBytes + size > QUEUE_BYTES) break
+                const lines = batch.get(target)
+                if (lines) lines.push(line)
+                else batch.set(target, [line])
+                batchBytes += size
+                queuedBytes -= size
+                consumed++
+              }
+              pending = pending.slice(consumed)
 
-              for (const [target, count] of dropped) logs.append(target, `[${count} entries dropped]`)
-              dropped.clear()
-              for (const { target, line } of batch) logs.append(target, line)
+              // Keep the lock heartbeat running while the filesystem is busy.
+              for (const [target, lines] of batch) await logs.append(target, lines)
             },
             {
               dir: join(root, ".service-log-retention"),
@@ -63,7 +80,7 @@ export function retainedServiceLogs(root: string, maxBytes = SIDECAR_LOG_BYTES) 
       const size = Buffer.byteLength(line) + 1
       if (queuedBytes + size > QUEUE_BYTES) drop(target)
       else {
-        pending.push({ target, line })
+        pending.push({ target, line, size })
         queuedBytes += size
       }
       void flush()
