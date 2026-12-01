@@ -267,6 +267,65 @@ test("keeps an older answer selected while scrolling within the interaction buff
   await expect.poll(() => page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(true)
 })
 
+test("copies the same backward selection across two answers after scrolling", async ({ page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+  await setupTimeline(page, {
+    messages: history(80),
+    viewport: { width: 1400, height: 700 },
+    reducedMotion: true,
+  })
+
+  const upper = page.getByText("History 78.", { exact: false })
+  const lower = page.getByText("History 79.", { exact: false })
+  const point = async (answer: typeof upper, inset: number) => {
+    await expect(answer).toBeInViewport()
+    await expect
+      .poll(() =>
+        answer.evaluate((element) =>
+          element.closest('[data-component="markdown"]')?.hasAttribute("data-markdown-ready"),
+        ),
+      )
+      .toBe(true)
+    return answer.evaluate((element, inset) => {
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      const rect = range.getClientRects()[0]!
+      return { x: rect.x + inset, y: rect.y + rect.height / 2 }
+    }, inset)
+  }
+  const from = await point(lower, 180)
+  const to = await point(upper, 2)
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move(to.x, to.y, { steps: 10 })
+  await page.mouse.up()
+
+  const direction = () => page.evaluate(() => document.getSelection()?.direction)
+  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText())
+  const resetClipboard = () => page.evaluate(() => navigator.clipboard.writeText("before copying"))
+  await expect.poll(direction).toBe("backward")
+  await resetClipboard()
+  await page.keyboard.press("ControlOrMeta+C")
+  await expect.poll(readClipboard).toContain("History 79.")
+  const copied = await readClipboard()
+  expect(copied).toContain("History 78.")
+  expect(copied).toContain("Build the timeline stability matrix.")
+  expect(copied).not.toContain("History 77.")
+
+  const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
+  await scroller.hover()
+  await page.mouse.wheel(0, -450)
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
+    .toBeGreaterThan(400)
+  await expect(upper).toBeAttached()
+  await expect(lower).toBeAttached()
+  await expect.poll(direction).toBe("backward")
+  await resetClipboard()
+  await page.keyboard.press("ControlOrMeta+C")
+  await expect.poll(readClipboard).toBe(copied)
+})
+
 test("tracks keyboard scrolling from a focused timeline descendant", async ({ page }, testInfo) => {
   const shellID = "prt_descendant_keyboard_01_shell"
   await setupTimeline(page, {

@@ -281,7 +281,7 @@
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching.",
         "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types.",
         "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test.",
-        "packages/app/src/session/timeline/virtualizer.tsx": "LAB-2653: preserve the browser selection when list reconciliation moves a retained row.",
+        "packages/app/src/session/timeline/virtualizer.tsx": "LAB-2653: restore the boundaries and direction when reconciliation retargets either end of a live selection range, and keep selected rows between retained endpoints mounted.",
         "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
@@ -509,7 +509,7 @@
         "packages/app/e2e/stability/interaction.spec.ts": "LAB-2653: exercise disclosure on separate shell and file rows.",
         "packages/app/e2e/stability/lifecycle.spec.ts": "LAB-2653: deliver an empty reasoning part to enter the Thinking state before streaming its text.",
         "packages/app/e2e/stability/playwright.config.ts": "LAB-2653: launch the stability web server from the app package so it can resolve the static server entry point.",
-        "packages/app/e2e/stability/scroll-interaction.spec.ts": "LAB-2653: exercise keyboard scroll and disclosure from the focused shell control.",
+        "packages/app/e2e/stability/scroll-interaction.spec.ts": "LAB-2653: exercise keyboard scroll and disclosure from the focused shell control and check that scrolling preserves the copied text of a backward selection across two answers.",
         "packages/app/e2e/stability/shell-matrix.spec.ts": "LAB-2653: keep the collapsed shell separate so the probe can track its row.",
         "packages/app/e2e/stability/tools.spec.ts": "LAB-2653: exercise ungrouped lightweight tools, replay completed messages after a refetch, and address the mixed context group's current disclosure.",
         "packages/app/e2e/stability/transition-matrix.spec.ts": "LAB-2653: reproduce the Thinking state by delivering a reasoning part before the error.",
