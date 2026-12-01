@@ -60,9 +60,16 @@
   pointer-events: none;
 }
 
-.session-header-location:has([data-slot="session-title-ancestors"]) {
+.session-header-location:has([data-slot="session-title-ancestors"]),
+.session-header-location:has(> .session-location-project-navigation) {
   max-inline-size: 60%;
   flex-shrink: 1;
+}
+
+/* Give the project space before shortening the ancestor trail. Long names truncate inside the group. */
+.session-header-location > .session-location-project-navigation,
+.session-location-project-navigation > .session-location-tooltip {
+  flex-shrink: 0;
 }
 
 .session-header-title {

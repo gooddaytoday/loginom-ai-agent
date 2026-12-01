@@ -4,6 +4,7 @@ import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { expectPath, SERVER, sessionHref } from "../utils/app"
 import { currentSession } from "../utils/mock-server"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { assistantMessage, session, sessionID, setupTimeline, textPart, userMessage } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
@@ -177,8 +178,7 @@ test("keeps the active nested session visible in a narrow desktop header", async
 })
 
 test("restores the project name after closing review in a nested session", async ({ page }) => {
-  // Leave room for the Loginom timeline detail switch while the review pane is closed.
-  await page.setViewportSize({ width: 1200, height: 900 })
+  await page.setViewportSize({ width: 890, height: 900 })
   await mockWorkspace(page, {
     name: "Project with a moderately long display name",
     directory,
@@ -207,6 +207,86 @@ test("restores the project name after closing review in a nested session", async
   await expect(header.getByRole("heading", { name: "Review repository", exact: true })).toBeVisible()
   await header.screenshot({ path: test.info().outputPath("nested-header-restored.png") })
 })
+
+for (const sidebarOpen of [false, true]) {
+  const sidebar = sidebarOpen ? "open" : "closed"
+
+  test(`Loginom keeps the nested session project actionable with the sidebar ${sidebar}`, async ({ page }) => {
+    const name = "Проект с длинным названием для проверки заголовка"
+    const sessionPath = sessionHref(grandchildID, "sidecar")
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.setViewportSize({ width: 890, height: 900 })
+    await mockWorkspace(page, {
+      name,
+      directory,
+      sessions: [
+        { id: parentID, title: "Исследование изменений и проверка реализации во всём проекте" },
+        { id: childID, parentID, title: "Подробный анализ архитектуры и покрытия регрессионными тестами" },
+        { id: grandchildID, parentID: childID, title: grandchildTitle },
+      ],
+      onRpc: idleLoginomHeaderRpc,
+      seed: {
+        locale: "ru",
+        settings: { appearance: { sidebarOpen } },
+        storage: { "opencode.e2e.loginom-navigation": "1" },
+      },
+    })
+    const desktop = new URLSearchParams({ server: SERVER, mode: "stopped", path: sessionPath, loginomWindow: "taskbar" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+    const header = page.locator("[data-session-title]")
+    const row = header.locator(".session-header-layout")
+    const project = row.locator('[data-slot="session-location-project"]')
+    const detail = header.getByRole("group", { name: "Подробность ленты", exact: true })
+    const review = page.getByRole("button", { name: "Показать или скрыть изменения", exact: true })
+    const projectPage = page.getByRole("tab", { name: "Разговоры", exact: true })
+
+    await expect(header.getByRole("heading", { name: grandchildTitle, exact: true })).toBeVisible()
+    await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute("data-state", sidebar)
+    if (sidebarOpen) await expect(page.getByRole("region", { name: "Проекты", exact: true })).toBeVisible()
+
+    for (const width of [890, 1280, 1366, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect(project).toHaveText(name)
+      await expect(project).toBeVisible()
+      await expect(project).toBeInViewport()
+      await expect(detail).toBeInViewport()
+      if (width === 890) {
+        const top = await row.boundingBox()
+        const below = await detail.boundingBox()
+        expect(top).not.toBeNull()
+        expect(below).not.toBeNull()
+        expect(below!.y).toBeGreaterThanOrEqual(top!.y + top!.height)
+      }
+
+      await page.screenshot({ path: test.info().outputPath(`loginom-${sidebar}-${width}.png`) })
+    }
+
+    await page.setViewportSize({ width: 890, height: 900 })
+    await project.click()
+    await expect(projectPage).toBeVisible()
+    await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible()
+    await page.keyboard.press("ControlOrMeta+[")
+    await expect(header.getByRole("heading", { name: grandchildTitle, exact: true })).toBeVisible()
+
+    await expect(review).toHaveAttribute("aria-expanded", "false")
+    await review.click()
+    await expect(review).toHaveAttribute("aria-expanded", "true")
+    await expect(project).toBeVisible()
+    await expect(project).toBeInViewport()
+    const detailed = detail.getByRole("button", { name: "Подробно", exact: true })
+    await detailed.click()
+    await expect(detailed).toHaveAttribute("aria-pressed", "true")
+    await review.click()
+
+    await expect(review).toHaveAttribute("aria-expanded", "false")
+    await expect(project).toBeVisible()
+    await expect(project).toBeInViewport()
+    await expect(detail).toBeInViewport()
+    await project.click()
+    await expect(projectPage).toBeVisible()
+  })
+}
 
 test("shows parent lineage while the child timeline loads", async ({ page }) => {
   await setup(page)

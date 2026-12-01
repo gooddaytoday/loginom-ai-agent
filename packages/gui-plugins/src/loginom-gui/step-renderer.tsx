@@ -3,7 +3,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
 import { Option } from "effect"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
-import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
@@ -42,7 +42,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     <div
       role="group"
       aria-label={ctx.t("detail.label")}
-      class="inline-flex shrink-0 rounded-md bg-v2-overlay-simple-overlay-hover p-0.5"
+      class="ms-4 flex w-fit rounded-md bg-v2-overlay-simple-overlay-hover p-0.5 md:ms-6"
     >
       <For each={modes}>
         {(mode) => (
@@ -60,8 +60,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     </div>
   )
 
-  ctx.add(Slot, { at: "session.header", order: 5, render: renderDetail })
-  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderDetail })
+  ctx.add(BuiltinSlot, { at: "session.header.below", order: -1, render: renderDetail })
 
   ctx.add(ToolRenderer, {
     tool: "loginom_*",

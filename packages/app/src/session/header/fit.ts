@@ -38,7 +38,7 @@ export function createSessionHeaderFit() {
       const project = trigger?.querySelector<HTMLElement>('[data-slot="session-location-project"]')
       const worktree = trigger?.querySelector<HTMLElement>('[data-slot="session-location-worktree"]')
 
-      if (!location || !title || !measure || !trigger || !project || !root.clientWidth) return
+      if (!location || !title || !measure || !trigger || !root.clientWidth) return
 
       const gap = Number.parseFloat(getComputedStyle(trigger).columnGap)
       // Ancestors can fill the space a hidden name freed. Apply their cap to each reconstructed candidate.
@@ -47,7 +47,7 @@ export function createSessionHeaderFit() {
       measured.locationWidth = location.getBoundingClientRect().width
       measured.titleBoxWidth = title.getBoundingClientRect().width
       measured.titleWidth = measureTitleWidth(title, measure)
-      measured.projectWidth = project.getBoundingClientRect().width + gap
+      measured.projectWidth = project ? project.getBoundingClientRect().width + gap : 0
       measured.worktreeWidth = worktree ? worktree.getBoundingClientRect().width + gap : 0
       measured.hasWorktree = !!worktree
       measured.limit =
