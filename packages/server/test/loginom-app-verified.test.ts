@@ -209,6 +209,7 @@ it.live("answers an application-verified Save receipt with a Windows path over H
             { reason: "noTableReadReceipt", status: "notRequested" },
             { reason: "noExecutionReceipt", status: "notRequested" },
             { reason: "noReopenedGraphReadReceipt", status: "notRequested" },
+            { reason: "noSavedFileReadReceipt", status: "notRequested" },
             { reason: "noSavedVersionExecutionReceipt", status: "notRequested" },
           ],
         },
