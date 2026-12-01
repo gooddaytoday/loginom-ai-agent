@@ -144,6 +144,38 @@ type ViewProps = {
   renderRow: (row: Accessor<TimelineRow.TimelineRow>, onSizeChange?: () => void) => JSX.Element
 }
 
+function retainSelectedRows(indexes: Set<number>, rowKeys: Accessor<readonly string[]>, layer?: HTMLDivElement) {
+  const selection = layer?.ownerDocument.getSelection()
+
+  if (!layer || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return
+
+  const rowOf = (node: Node) => {
+    const element = node instanceof Element ? node : node.parentElement
+    const row = element?.closest<HTMLElement>("[data-timeline-key]")
+
+    return row?.parentElement === layer ? row : undefined
+  }
+
+  const range = selection.getRangeAt(0)
+  const start = rowOf(range.startContainer)
+  const end = rowOf(range.endContainer)
+
+  if (!start || !end || start === end) return
+
+  const keys = rowKeys()
+  const indexOf = (row: HTMLElement) => keys.indexOf(row.dataset.timelineKey ?? "")
+
+  if (!indexes.has(indexOf(start)) || !indexes.has(indexOf(end))) return
+
+  // An active or anchored row can keep the endpoints mounted while the window drops a row between them.
+  for (let row = start.nextElementSibling; row && row !== end; row = row.nextElementSibling) {
+    if (!(row instanceof HTMLElement)) continue
+    const index = indexOf(row)
+
+    if (index >= 0) indexes.add(index)
+  }
+}
+
 export function createTimelineVirtualizer(input: Input) {
   const language = useLanguage()
   const active = () => input.active?.() !== false
@@ -253,8 +285,11 @@ export function createTimelineVirtualizer(input: Input) {
         ? Array.from({ length: range.count - first }, (_, index) => first + index)
         : defaultRangeExtractor({ ...range, overscan: 2 })
 
+      const retained = new Set([...indexes, ...[active, anchored].filter((index) => index >= 0)])
+      retainSelectedRows(retained, rowKeys, rowLayer)
+
       return filterVirtualIndexes(
-        [...new Set([...indexes, ...[active, anchored].filter((index) => index >= 0)])].sort((a, b) => a - b),
+        [...retained].sort((a, b) => a - b),
         range.count,
       )
     }
@@ -1068,6 +1103,35 @@ export function createTimelineVirtualizer(input: Input) {
   }
 
   function View(props: ViewProps) {
+    const renderKeys = () => {
+      const keys = virtualRowKeys()
+      const layer = rowLayer
+      const selection = layer?.ownerDocument.getSelection()
+
+      if (!layer || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return keys
+      const range = selection.getRangeAt(0)
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = selection
+
+      if (!anchorNode || !focusNode || anchorNode === layer || focusNode === layer) return keys
+
+      if (!layer.contains(anchorNode) || !layer.contains(focusNode)) return keys
+
+      // Moving a retained row can relocate either end of the live range to the row layer.
+      queueMicrotask(() => {
+        if (!layer.isConnected || selection.rangeCount !== 1 || selection.getRangeAt(0) !== range) return
+
+        if (range.startContainer !== layer && range.endContainer !== layer) return
+
+        if (!layer.contains(anchorNode) || !layer.contains(focusNode)) return
+        const length = (node: Node) => (node instanceof CharacterData ? node.length : node.childNodes.length)
+
+        if (anchorOffset > length(anchorNode) || focusOffset > length(focusNode)) return
+        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+      })
+
+      return keys
+    }
+
     function VirtualRow(rowProps: { rowKey: string }) {
       let element: HTMLDivElement
       const initialItem = virtualItemByKey().get(rowProps.rowKey)!
@@ -1216,7 +1280,7 @@ export function createTimelineVirtualizer(input: Input) {
                 width: "var(--panel-hold-width, 100%)",
               }}
             >
-              <For each={virtualRowKeys()}>{(rowKey) => <VirtualRow rowKey={rowKey} />}</For>
+              <For each={renderKeys()}>{(rowKey) => <VirtualRow rowKey={rowKey} />}</For>
             </div>
             <div
               data-timeline-row="bottom-spacer"
