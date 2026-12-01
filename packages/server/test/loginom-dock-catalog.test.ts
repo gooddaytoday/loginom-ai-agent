@@ -561,6 +561,92 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
 })
 
 describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () => {
+  for (const asynchronous of [false, true]) {
+    it.live(
+      `two failures of the same ${asynchronous ? "asynchronous" : "synchronous"} Loginom read stop the turn`,
+      () =>
+        Effect.gen(function* () {
+          const read = tool("dock_node_read", {
+            operation_id: { type: "string" },
+            source_operation_id: { type: "string" },
+            execution: { type: "string" },
+          })
+          const wait = tool("dock_node_wait", { operation_id: { type: "string" } })
+          const host = scriptedHost({
+            catalog: () => [read, wait],
+            call(input) {
+              const { operation_id: id } = input.args as { operation_id: string }
+              const running = asynchronous && input.name === read.name
+              const state = running ? "running" : "settled"
+              const status = running ? undefined : id === "read-3" ? "SUCCEEDED" : "FAILED"
+              return {
+                content: [{ type: "text", text: JSON.stringify({ operation_id: id, state, status }) }],
+                _meta: { loginom: { v: 1, operationId: id, state, status, kind: "read" } },
+              }
+            },
+          })
+          const test = yield* boot(host)
+          const id = yield* test.create("recover repeated reads")
+          const start = (operation: string, execution?: string) => ({
+            tool: "loginom_dock_node_read",
+            input: { operation_id: operation, source_operation_id: "source", execution },
+          })
+          const poll = (operation: string) => ({
+            tool: "loginom_dock_node_wait",
+            input: { operation_id: operation },
+          })
+          const steps = asynchronous
+            ? [start("read-1"), poll("read-1"), start("read-2", "existing"), poll("read-1"), poll("read-2")]
+            : [start("read-1"), start("read-2", "existing")]
+          yield* test.wizard(id, script(...steps, start("read-3", "existing")))
+
+          expect((yield* test.calls(id)).map((item) => item.state.status)).toEqual(
+            asynchronous ? ["completed", "error", "completed", "error", "error"] : ["error", "error"],
+          )
+          expect(host.requests("call")).toHaveLength(steps.length)
+          expect(yield* test.requests(id)).toHaveLength(steps.length)
+
+          const retry = asynchronous ? [start("read-3", "existing"), poll("read-3")] : [start("read-3", "existing")]
+          yield* test.wizard(id, script(...retry, { text: "read recovered" }))
+          expect((yield* test.calls(id)).at(-1)?.state.status).toBe("completed")
+          expect(host.requests("call")).toHaveLength(steps.length + retry.length)
+          expect((yield* test.answers(id)).at(-1)?.text).toBe("read recovered")
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
+  }
+
+  it.live(
+    "failures on different nodes and failed Execute calls do not stop the turn as repeated reads",
+    () =>
+      Effect.gen(function* () {
+        const read = tool("dock_node_read", {
+          source_operation_id: { type: "string" },
+          execution: { type: "string" },
+        })
+        const host = scriptedHost({ catalog: () => [read], call: () => ({ isError: true, content: [] }) })
+        const test = yield* boot(host)
+        const id = yield* test.create("different reads and executions")
+        const call = (source: string, execution: string) => ({
+          tool: "loginom_dock_node_read",
+          input: { source_operation_id: source, execution },
+        })
+        yield* test.wizard(
+          id,
+          script(
+            call("left", "existing"),
+            call("right", "existing"),
+            call("right", "execute"),
+            call("right", "execute"),
+            { text: "finished without a repeated read" },
+          ),
+        )
+        expect(host.requests("call")).toHaveLength(4)
+        expect((yield* test.answers(id)).at(-1)?.text).toBe("finished without a repeated read")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
   it.live(
     "host outputFiles are private metadata while model-facing output stays byte-identical",
     () =>

@@ -1,26 +1,32 @@
-import { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
-import { StepOperationId, type Step } from "@loginom-ai-agent/loginom-host/step-state"
-import type { JsonValue, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
+import {
+  attemptsIn,
+  facts,
+  failedRead,
+  failureOf,
+  isPoll,
+  isRead,
+  receiptPending,
+  sameStep,
+  succeeded,
+  type Attempt as StepAttempt,
+  type Failure,
+  type OriginCall as StepOrigin,
+  type WriteFailure,
+} from "@loginom-ai-agent/loginom-agent/step-attempts"
+import type { Step } from "@loginom-ai-agent/loginom-host/step-state"
+import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
-import { Option, Predicate, Schema } from "effect"
+import { Option, Schema } from "effect"
 
-type Write = { kind: "write"; operationId: string; step?: typeof Step.Type }
-
-type Identity = { id: string; messageID: string; tool: string }
-
-type WriteFailure = Identity & Write
-
-export type Failure = Identity & ({ kind: "read" } | Write)
-
+export type { Failure }
 export type Retry = { id: string; status: "pending" | "failed" }
 
 type Recovery = { failure: Failure; retry?: Retry }
 
 type TurnRecovery = { current?: Recovery; confirmed?: string; missing?: RetryOrigin }
 
-export type OriginCall = { messageID: string; call: SessionMessageAssistantTool }
-
-type Attempt = OriginCall & { result: SessionMessageAssistantTool }
+export type OriginCall = StepOrigin<SessionMessageAssistantTool>
+type Attempt = StepAttempt<SessionMessageAssistantTool>
 
 type Source = OriginCall & { failure: Failure }
 
@@ -41,238 +47,7 @@ type History = {
   missing: readonly RetryOrigin[]
 }
 
-const metadata = Schema.decodeUnknownOption(LoginomMetadata)
-
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
-
-const operationId = Schema.decodeUnknownOption(StepOperationId)
-
-function facts(tool: SessionMessageAssistantTool) {
-  if (tool.state.status === "streaming") return
-
-  return Option.getOrUndefined(metadata(tool.state.metadata?.loginom))
-}
-
-function isRead(tool: SessionMessageAssistantTool) {
-  if (tool.state.status === "streaming") return false
-
-  if (tool.name === "loginom_dock_node_read") return tool.state.input.execution !== "execute"
-
-  return (
-    facts(tool)?.kind === "read" ||
-    tool.name === "loginom_dock_workspace_observe" ||
-    tool.name === "loginom_dock_action_describe"
-  )
-}
-
-function requestedPhase(input: Record<string, JsonValue>, tool: string) {
-  return input.finish ?? input.execution ?? (tool === "loginom_dock_node_read" ? "existing" : input.phase)
-}
-
-function stepInput(input: Record<string, JsonValue>, tool: string, nodeKnown: boolean) {
-  const target = Predicate.isObject(input.target) ? input.target : undefined
-  const ref = Predicate.isObject(target?.ref) ? target.ref : undefined
-  const workflow = Predicate.isObject(input.workflow_ref) ? input.workflow_ref : undefined
-  const parameters = Predicate.isObject(input.parameters) ? input.parameters : undefined
-  const read = Predicate.isObject(input.read) ? input.read : undefined
-
-  return JSON.stringify(
-    [
-      input.document_id ?? ref?.document_id,
-      input.workflow_id ?? workflow?.workflow_id ?? ref?.workflow_id,
-      input.node_id ?? ref?.node_id ?? target?.label,
-      target?.kind,
-      target?.type,
-      target?.position,
-      requestedPhase(input, tool),
-      input.action_key ?? input.kind,
-      input.mode,
-      nodeKnown ? undefined : input.source_operation_id,
-      input.package_path ?? parameters?.path,
-      read?.ports,
-      read?.variable_ports,
-      tool === "loginom_dock_workspace_observe" ? (input.scope ?? "all") : undefined,
-      input.root_ref,
-      input.cursor,
-      input.storage_name,
-      input.action_keys,
-      input.node_types,
-      input.modes,
-      input.parameters,
-      input.inputs,
-      input.variable_inputs,
-      input.mappings,
-      input.bindings,
-    ],
-    (_, value: JsonValue | undefined) =>
-      Predicate.isObject(value) && !Array.isArray(value)
-        ? Object.fromEntries(
-            Object.keys(value)
-              .sort()
-              .map((key) => [key, value[key]]),
-          )
-        : value,
-  )
-}
-
-function sameStep(original: SessionMessageAssistantTool, candidate: SessionMessageAssistantTool) {
-  if (
-    original.name !== candidate.name ||
-    original.state.status === "streaming" ||
-    candidate.state.status === "streaming"
-  )
-    return false
-
-  const before = facts(original)
-  const after = facts(candidate)
-  const input = original.state.input
-
-  if (before?.node && after?.node && before.node.guid !== after.node.guid) return false
-
-  if (before?.kind && after?.kind && before.kind !== after.kind) return false
-
-  if (
-    requestedPhase(input, original.name) === undefined &&
-    before?.phase &&
-    after?.phase &&
-    before.phase !== after.phase
-  )
-    return false
-
-  const nodeKnown = !!(before?.node && after?.node)
-
-  return stepInput(input, original.name, nodeKnown) === stepInput(candidate.state.input, candidate.name, nodeKnown)
-}
-
-function isPoll(name: string) {
-  return (
-    name === "loginom_dock_node_wait" ||
-    name === "loginom_dock_node_status" ||
-    name === "loginom_dock_operation_inspect"
-  )
-}
-
-function attemptsIn(messages: readonly (SessionMessageInfo | RecoveryMessage)[], roots: Map<string, OriginCall>) {
-  const attempts: Attempt[] = []
-  const byOperation = new Map<string, Attempt>()
-
-  for (const message of messages) {
-    if (message.type !== "assistant") continue
-
-    for (const part of message.content) {
-      if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
-
-      const value = facts(part)
-      const current = { messageID: message.id, call: part, result: part }
-
-      if (isPoll(part.name)) {
-        if (value?.state !== "settled") continue
-
-        const attempt = byOperation.get(value.operationId)
-        const origin = attempt ?? roots.get(value.operationId)
-        const node = origin && facts(origin.call)?.node
-
-        if (node && value.node && node.guid !== value.node.guid) continue
-
-        if (attempt) attempt.result = part
-        else if (origin && !isRead(origin.call)) attempts.push({ ...origin, result: part })
-        else if (!origin && writeFailure(current)) attempts.push(current)
-      } else {
-        attempts.push(current)
-
-        if (value) {
-          byOperation.set(value.operationId, current)
-
-          if (!roots.has(value.operationId)) roots.set(value.operationId, current)
-        }
-      }
-    }
-  }
-
-  return attempts
-}
-
-function writeFailure(attempt: Attempt): WriteFailure | undefined {
-  const value = facts(attempt.result)
-
-  if (value?.state !== "settled") return
-
-  const id = Option.getOrUndefined(operationId(value.operationId))
-
-  if (!id) return
-
-  if (
-    value.step?.outcome === "check_required" ||
-    value.step?.outcome === "not_applied" ||
-    (!isRead(attempt.call) && value.status === "AMBIGUOUS")
-  ) {
-    return {
-      id: attempt.call.id,
-      messageID: attempt.messageID,
-      tool: attempt.call.name,
-      kind: "write",
-      operationId: id,
-      step: value.step,
-    }
-  }
-}
-
-function receiptPending(result: SessionMessageAssistantTool) {
-  return (
-    facts(result)?.state === "running" ||
-    result.state.status === "running" ||
-    result.state.status === "streaming" ||
-    (result.state.status === "completed" && result.state.metadata?.loginomPending === true)
-  )
-}
-
-function unresolvedWrite(attempt: Attempt) {
-  const failure = writeFailure(attempt)
-
-  if (failure || attempt.call === attempt.result || succeeded(attempt.result)) return failure
-
-  const value = facts(attempt.result)
-
-  if (value?.state === "settled" && value.status === "NOT_APPLIED") return
-
-  return writeFailure({ ...attempt, result: attempt.call })
-}
-
-function failedRead(attempt: Attempt) {
-  if (!isRead(attempt.call) || isPoll(attempt.call.name) || receiptPending(attempt.result) || unresolvedWrite(attempt))
-    return false
-
-  const value = facts(attempt.result)
-
-  return value?.status ? value.status === "FAILED" : attempt.result.state.status === "error"
-}
-
-function failureOf(attempt: Attempt, previous?: Attempt): Failure | undefined {
-  const write = unresolvedWrite(attempt)
-
-  if (write) return write
-
-  if (!previous || !failedRead(previous) || !failedRead(attempt) || !sameStep(previous.call, attempt.call)) return
-
-  const current = facts(attempt.result)
-  const prior = facts(previous.result)
-
-  if (current && prior?.operationId === current.operationId && prior.attempt === current.attempt) return
-
-  return { id: attempt.call.id, messageID: attempt.messageID, tool: attempt.call.name, kind: "read" }
-}
-
-function succeeded(result: SessionMessageAssistantTool) {
-  if (result.state.status !== "completed" || receiptPending(result)) return false
-
-  const value = facts(result)
-
-  return (
-    value?.state === "settled" &&
-    (value.status === undefined || value.status === "SUCCEEDED") &&
-    (value.step ? value.step.outcome === "completed" : value.status === "SUCCEEDED")
-  )
-}
 
 function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: Failure) {
   if (failure?.kind === "write") {
@@ -302,7 +77,7 @@ function recoverTurn(
 ): TurnRecovery {
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
   const original = source ? sources.get(source) : undefined
-  const attempts = attemptsIn(turn, roots)
+  const attempts = attemptsIn<SessionMessageAssistantTool>(turn, roots)
   let failure: Failure | undefined
   let previous: Attempt | undefined
 

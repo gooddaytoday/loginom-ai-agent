@@ -20,6 +20,7 @@ import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
@@ -62,6 +63,7 @@ import {
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
+import { repeatedReadFailed, stepFacts } from "./step-attempts"
 
 export { Dashboard }
 export { registerWindowRpc } from "./browser-window"
@@ -200,11 +202,12 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     // So `experimental.tools.prepare` reads again at the first step, after a step without tool calls (where a queued
     // prompt is delivered), after a skill call and while a steer waits. A steer revokes the grant once admitted: its
     // prompt and each inbox change drop the read, so the next check sees it.
-    const turns = new Map<string, Promise<{ task: string; profile: Profile; steering: boolean }>>()
+    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean }
+    const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
       if (cached) return cached
-      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active) => ({
+      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active): Promise<DeliveredTurn> => ({
         task: active.user?.id ?? "",
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
@@ -218,6 +221,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     // What each session's current step has called since its boundary: a tool continues the turn, a skill call also changes
     // the task's profile.
     const steps = new Map<string, "tool" | "skill">()
+    const checkReadFailures = new Set<string>()
     // The task each session's Dock and repeat guard last prepared a step for.
     const tasks = new Map<string, string>()
     const attached = (current: Profile, id: unknown) =>
@@ -309,6 +313,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       runs.delete(sessionID)
       turns.delete(sessionID)
       steps.delete(sessionID)
+      checkReadFailures.delete(sessionID)
       tasks.delete(sessionID)
       refused.delete(sessionID)
       offered.delete(sessionID)
@@ -518,6 +523,14 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       const steady = step === "tool" && (await cached?.then((value) => !value.steering, () => false))
       if (!steady && turns.get(event.sessionID) === cached) turns.delete(event.sessionID)
       const current = await turn(event.sessionID)
+      // The previous model step's tool results are durable here. Stop before asking the model for another step.
+      if (checkReadFailures.delete(event.sessionID) && current.task) {
+        const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID: current.task })
+        if (repeatedReadFailed(messages)) {
+          await ctx.session.interrupt({ sessionID: event.sessionID })
+          return
+        }
+      }
       if (tasks.get(event.sessionID) !== current.task) {
         tasks.set(event.sessionID, current.task)
         repeats.reset(event.sessionID)
@@ -600,6 +613,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
 
     await ctx.tool.hook("execute.after", async (event) => {
       calls.delete(`${event.messageID} ${event.id}`)
+      if (
+        event.tool.startsWith("loginom_") &&
+        (event.status === "error" || stepFacts(event.result.metadata?.loginom)?.status === "FAILED")
+      )
+        checkReadFailures.add(event.sessionID)
       // The folder may have been prepared again while the call ran: its result does not reach the old chat (B2.9d,
       // 0.4 checked after a read). A write that already landed cannot be undone. The deletion's result reaches its chat.
       if (dashboard() && event.status === "completed" && !deleted.has(event.sessionID)) {
