@@ -31,16 +31,25 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
   )
 
   const available = () => availability.latest?.path === path() && availability.latest?.exists === true
+  const [opening, setOpening] = createSignal(false)
 
   const reveal = async () => {
     const current = path()
 
-    if (!desktop || !current || !available()) return
+    if (!desktop || !current || !available() || opening()) return
 
-    if (await desktop.reveal(current).catch(() => false)) return
+    setOpening(true)
 
-    refresh()
-    ctx.toast.show({ title: ctx.t("export.unavailable"), variant: "error" })
+    try {
+      const opened = await desktop.reveal(current).catch(() => false)
+
+      if (ctx.signal.aborted || opened) return
+
+      refresh()
+      ctx.toast.show({ title: ctx.t("export.unavailable"), variant: "error" })
+    } finally {
+      if (!ctx.signal.aborted) setOpening(false)
+    }
   }
 
   return (
@@ -60,7 +69,7 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
             variant="ghost"
             size="small"
             class="mt-1"
-            disabled={!available()}
+            disabled={!available() || opening()}
             title={!available() && !availability.loading ? ctx.t("export.unavailable") : undefined}
             onClick={() => void reveal()}
           >

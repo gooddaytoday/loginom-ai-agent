@@ -89,7 +89,7 @@ export {
 
 export { Schema }
 
-export { BuiltinSlot } from "@opencode/plugin/gui/builtin"
+export { BuiltinSlot, ComposerFileType } from "@opencode/plugin/gui/builtin"
 
 type PluginHost = ReturnType<typeof usePluginHost>
 

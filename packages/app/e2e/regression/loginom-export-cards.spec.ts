@@ -76,10 +76,15 @@ function timeline(page: Page) {
 
 test("shows the renamed node on the export card and names the file after the answer", async ({ page }, testInfo) => {
   const revealed: string[] = []
+  const opening = Promise.withResolvers<void>()
   await page.route("**/e2e/reveal-path", async (route) => {
     const request = route.request().postDataJSON()
 
-    if (!request.checkOnly) revealed.push(request.path)
+    if (!request.checkOnly) {
+      revealed.push(request.path)
+      await opening.promise
+    }
+
     await route.fulfill({ status: request.path === localFile.path ? 204 : 404 })
   })
   await setupExportTimeline(page, {
@@ -112,8 +117,17 @@ test("shows the renamed node on the export card and names the file after the ans
   await expect(card.getByText(/512\s*Б/)).toBeVisible()
   const open = card.getByRole("button", { name: "Открыть папку" })
   await expect(open).toBeEnabled()
-  await open.click()
-  await expect.poll(() => revealed).toEqual([localFile.path])
+
+  try {
+    await open.dblclick()
+    await expect(open).toBeDisabled()
+    await expect.poll(() => revealed).toEqual([localFile.path])
+  } finally {
+    opening.resolve()
+  }
+
+  await expect(open).toBeEnabled()
+  expect(revealed).toEqual([localFile.path])
   await page.screenshot({ path: testInfo.outputPath("loginom-exports-1280.png"), animations: "disabled" })
 })
 

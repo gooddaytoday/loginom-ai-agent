@@ -212,11 +212,13 @@ for (const [width, newTimeline] of [
     const answer = page.getByText("Готово. Сценарий проверен.")
     const result = page.getByRole("link", { name: "ABC-анализ.lgp" })
 
-    const step = page.locator('[data-timeline-part-id="prt_loginom_read"]')
+    const step = page.locator('[data-timeline-part-id="prt_loginom_build"]')
+    const output = page.locator('[data-timeline-part-id="prt_loginom_read"]')
 
     await expect(summary).toHaveText("Работал 37 с · прочитал таблицу, добавил узел «Расчёт ABC»")
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
+    await expect(output).toContainText("2400")
     await expect(answer).toBeVisible()
     await expect(result).toBeVisible()
     await expect(page.getByRole("list", { name: "План", exact: true })).toHaveCount(0)
@@ -235,6 +237,7 @@ for (const [width, newTimeline] of [
     await summary.click()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(step).toHaveCount(0)
+    await expect(output).toContainText("2400")
     await expect(answer).toBeVisible()
     await expect(result).toBeVisible()
   })

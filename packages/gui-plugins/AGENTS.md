@@ -34,7 +34,7 @@ Built-in features of the desktop and web app, each behind the GUI plugin SDK, `@
 
 - Host code must not name a plugin or know its internals: no plugin ids, command ids, DOM selectors, or stored key formats. When the host needs something from plugins, add a generic, documented field to the SDK (for example `PanelTab.file`, `Command.featured`, `Command.section`).
 - A plugin owns its settings: declare a store and render the toggle from your `SettingsPage`, as a page, a section on a host page (`page`), or rows in a host section (`section`). The host exposes no preferences of its own.
-- Only built-in plugins may extend the `+` menu, through `ComposerAddItem`. For example, `ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })`. The supplied `draft` is stable across editor remounts; use it to scope the selection to its composer. Open the Loginom package dialog through the shared `PackagePicker` contract.
+- Only built-in plugins may extend the `+` menu (`ComposerAddItem`), register `ComposerFileType`, or fill `composer.above`. The supplied `draft` is stable across editor remounts; use it as a `WeakMap` key to scope the selection to its composer. Open the Loginom package dialog through the shared `PackagePicker` contract.
 - Accepted exceptions: the built-in lists, the keybind rename map in `packages/app/src/settings/keybinds/migration.ts`, the legacy `type: "browser"` comment decode in `packages/app/src/composer/schema.ts` (drafts and message metadata written before plugin notes), and the crash page's use of the updater contract.
 
 ## Lifetimes
@@ -104,6 +104,7 @@ Read [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-a
   limited to the receipt and display options.
 - Use `BuiltinSlot` with `session.header.mobile` for narrow-header controls and `builtinContext(ctx).timeline` for the
   shared persisted preset. The host restricts both to built-ins. Document new host seams in the README and catalog.
+- Use `ToolRendererProps.call` for transcript identities in a turn. Keep optional reads behind an explicit user action and tie them to the recorded call.
 
 ## Localization
 

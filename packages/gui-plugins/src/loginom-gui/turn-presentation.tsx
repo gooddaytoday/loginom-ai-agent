@@ -12,6 +12,7 @@ import { TurnPresentation, type TurnPresentationFooterProps } from "@opencode/pl
 import { createMemo, Show } from "solid-js"
 import { confirmedExport, isExportRequest } from "./export-receipt"
 import type definition from "./index"
+import { decodeNodeOutput } from "./node-output"
 import { decodeFacts, loginomStepPhrase } from "./step-phrase"
 
 const decodeFiles = Schema.decodeUnknownOption(
@@ -33,6 +34,16 @@ function transient(error: Error | RpcError | RpcInternalError) {
 
 function carriesExport(call: SessionMessageAssistantTool) {
   return call.state.status === "completed" && !!confirmedExport(call.name, call.state.status, call.state.metadata)
+}
+
+function showsResult(call: SessionMessageAssistantTool) {
+  if (call.state.status !== "completed") return false
+
+  if (carriesExport(call)) return true
+
+  const output = decodeNodeOutput(call.state.metadata?.loginom)
+
+  return output !== undefined && (output.ports.length > 0 || output.reads.length > 0)
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
@@ -201,7 +212,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (actions.length > displayed.length) displayed.push("…")
 
-      const visibleToolIDs = calls.filter(carriesExport).map((call) => call.id)
+      const visibleToolIDs = calls.filter(showsResult).map((call) => call.id)
 
       return {
         kind: "summary",
