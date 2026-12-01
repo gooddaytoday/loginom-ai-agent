@@ -87,6 +87,7 @@ it.live("answers a valid application-verified summary request over HTTP", () =>
             { reason: "noTableReadReceipt", status: "notRequested" },
             { reason: "noSaveReceipt", status: "notRequested" },
             { reason: "noReopenedGraphReadReceipt", status: "notRequested" },
+            { reason: "noSavedFileReadReceipt", status: "notRequested" },
             { reason: "noSavedVersionExecutionReceipt", status: "notRequested" },
           ],
         },
