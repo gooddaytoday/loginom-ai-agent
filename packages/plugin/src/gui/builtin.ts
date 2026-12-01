@@ -142,6 +142,15 @@ export interface ToolRendererProps {
   /** Tool-specific data attached to this call. */
   // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- A renderer decodes the metadata for its own tool.
   readonly metadata: Readonly<Record<string, unknown>>
+  /** Identifies this call in the transcript. Omitted for displays outside a turn. */
+  readonly call?: {
+    /** The user message that anchors this turn. */
+    readonly turnID: string
+    /** The assistant message that owns the call. */
+    readonly messageID: string
+    /** The original tool call ID within the assistant message. */
+    readonly toolCallID: string
+  }
   /** The call's current status. */
   readonly status?: string
   /** Whether the timeline identified the call as stopped. Omitted when the timeline does not report stops. */
@@ -363,6 +372,8 @@ export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-it
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** Content immediately below the conversation title bar. */
+  readonly "session.header.below": Omit<SlotMap["session.header"], "compact">
   /** Actions beside the session location on narrow screens, while the conversation is visible. */
   readonly "session.header.mobile": Pick<SlotMap["session.header"], "session" | "screen">
   /** Items after Copy branch name in the branch submenu. Only rendered for a named branch with an owning screen. */
