@@ -2070,7 +2070,7 @@ for (const outcome of ["a system error", "a silent transport times out"]) {
     await expect
       .poll(() =>
         second.evaluate(
-          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name.endsWith(id)),
+          async (id) => (await navigator.locks.query()).pending?.some((lock) => lock.name?.endsWith(id)),
           idle.id,
         ),
       )
@@ -2106,7 +2106,7 @@ for (const locale of ["en", "ar"]) {
       ],
       sessionStatus: { [id]: { type: "busy" }, [childID]: { type: "busy" } },
       seed: { locale },
-      pageMessages: () => ({
+      pageMessages: (): ReturnType<NonNullable<WorkspaceInput["pageMessages"]>> => ({
         items: [
           { id: "msg_activity_user", type: "user", text: "Inspect the activity capsule", time: { created: 1 } },
           {
