@@ -982,6 +982,16 @@ export function createData(config: CreateDataInput) {
         }
         return
       }
+      case "session.permission.replied":
+        message.insert(event.data.sessionID, {
+          id: SessionMessage.ID.fromEvent(event.id),
+          type: "system",
+          text: "",
+          description: event.data.description,
+          metadata: { notice: "permission-replied" },
+          time: { created: event.created },
+        })
+        return
       case "session.instructions.updated":
         // Mirror the projector: the initial baseline and empty-rendering deltas carry no text
         // and produce no transcript message.
@@ -2096,22 +2106,46 @@ export function createData(config: CreateDataInput) {
       },
     },
     project: {
-      list() {
+      list(options?: { includeHidden?: boolean }) {
         return Object.values(store.project.info)
-          .filter((project) => project.time.archived === undefined)
+          .filter(
+            (project) =>
+              project.time.archived === undefined && (!project.experimental?.hidden || options?.includeHidden),
+          )
           .toSorted((a, b) => b.time.active - a.time.active)
       },
       get(projectID: string) {
         return store.project.info[projectID]
       },
-      sync() {
-        return sync.run("project", async () => {
-          const projects = await api().project.list()
-          setStore("project", "info", reconcile(Object.fromEntries(projects.map((project) => [project.id, project]))))
+      remember(project: Project) {
+        setStore("project", "info", project.id, project)
+      },
+      forget(projectID: string) {
+        setStore(
+          "project",
+          "info",
+          produce((projects) => {
+            delete projects[projectID]
+          }),
+        )
+      },
+      sync(options?: { includeHidden?: boolean }) {
+        const includeHidden = options?.includeHidden
+        return sync.run(includeHidden ? "project.experimental" : "project", async () => {
+          const projects = await (includeHidden ? api().experimental.project.list() : api().project.list())
+          const retained = includeHidden
+            ? []
+            : Object.values(store.project.info).filter((project) => project.experimental?.hidden)
+          setStore(
+            "project",
+            "info",
+            reconcile(Object.fromEntries([...retained, ...projects].map((project) => [project.id, project]))),
+          )
         })
       },
       invalidate() {
         sync.invalidate("project")
+        sync.invalidate("project.experimental")
       },
       permission: {
         list(projectID: string) {

@@ -252,7 +252,7 @@ const boot = (
     const question = (sessionID: Session.ID) =>
       until(() =>
         call(`/api/session/${sessionID}/permission`).pipe(
-          Effect.map((response) => (response.body.data as { id: string; action: string }[])[0]),
+          Effect.map((response) => (response.body.data as { id: string; action: string; metadata?: unknown }[])[0]),
         ),
       )
     const told = (sessionID: Session.ID) =>
@@ -312,6 +312,117 @@ const boot = (
 
 describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
   it.live(
+    "offers the connection card before package work, including after a recoverable disconnect",
+    () =>
+      Effect.gen(function* () {
+        const host = scriptedHost()
+        const card = "loginom_connection_required"
+        let state: "unconfigured" | "recoverable-error" | "ready" = "unconfigured"
+        let browserFailed = false
+        const app = yield* boot({
+          ...host,
+          connect: async () => ({
+            ...(await host.connect()),
+            async request(method: string) {
+              if (method !== "connection.status") return
+              return {
+                revision: 0,
+                generation: 0,
+                url: "https://app.loginom.ai/",
+                username: "user",
+                folder: "/user",
+                hasPassword: false,
+                state,
+                browser: browserFailed ? { state: "failed", failure: "LOGINOM_LOGIN_REJECTED" } : { state: "verified" },
+              }
+            },
+          }),
+        })
+        yield* until(() => Effect.succeed(ServiceHost.connected() || undefined))
+        const session = yield* app.create("connect Loginom")
+        yield* app.prompt(session, script({ text: "A normal answer" }))
+        const [first] = yield* app.requests(session)
+        expect(first.tools.map((tool) => tool.name)).toContain(card)
+        expect(system(first)).toContain(`call ${card} first`)
+        expect(yield* app.calls(session)).toEqual([])
+
+        state = "recoverable-error"
+        yield* app.prompt(session, script({ tool: card }, { text: "Waiting for Loginom" }))
+        expect(yield* app.calls(session)).toMatchObject([
+          { name: card, state: { status: "completed", metadata: { connectionRequired: true } } },
+        ])
+
+        state = "ready"
+        browserFailed = true
+        yield* app.prompt(session, script({ tool: card }, { text: "Waiting for browser login" }))
+        const browserRequest = (yield* app.requests(session)).at(-2)
+        expect(browserRequest?.tools.map((tool) => tool.name)).toContain(card)
+
+        browserFailed = false
+        yield* app.prompt(session, script({ text: "Ready" }))
+        const latest = (yield* app.requests(session)).at(-1)
+        expect(latest?.tools.map((tool) => tool.name)).not.toContain(card)
+      }),
+    timeout,
+  )
+
+  for (const state of ["unconfigured", "ready"] as const) {
+    it.live(
+      `checks the first package request during the Host handshake (connection settles as ${state})`,
+      () =>
+        Effect.gen(function* () {
+          const configured = state === "ready"
+          const host = scriptedHost({ catalog: () => (configured ? [dockTool("find")] : []) })
+          const handshake = Promise.withResolvers<void>()
+          const app = yield* boot({
+            ...host,
+            connect: async () => {
+              await handshake.promise
+              return {
+                ...(await host.connect()),
+                async request(method: string) {
+                  if (method !== "connection.status") throw Error(method)
+                  return {
+                    revision: 0,
+                    generation: configured ? 1 : 0,
+                    url: "https://loginom.example/",
+                    username: "user",
+                    folder: "/",
+                    hasPassword: false,
+                    state,
+                  }
+                },
+              }
+            },
+          })
+          yield* Effect.addFinalizer(() => Effect.sync(() => handshake.resolve()))
+          const session = yield* app.create("first package request")
+          const card = "loginom_connection_required"
+          const prompt = yield* app.call(`/api/session/${session}/prompt`, {
+            text: `Открой пакет «План» из Loginom. ${script({ tool: card }, { text: "Checked Loginom" })}`,
+          })
+          expect(prompt.status).toBe(200)
+          const first = yield* until(() => app.requests(session).pipe(Effect.map((requests) => requests[0])))
+          expect(loginom(first)).toEqual([card])
+          expect(system(first)).toContain(`call ${card} first`)
+
+          const pending = yield* until(() => app.calls(session).pipe(Effect.map((calls) => calls[0])))
+          expect(pending.state.status).toBe("running")
+          handshake.resolve()
+          yield* app.sessions.wait(session)
+
+          const [call] = yield* app.calls(session)
+          expect(call).toMatchObject({ name: card, state: { status: "completed" } })
+          expect(call.state.status === "completed" && call.state.metadata?.connectionRequired).toBe(
+            configured ? undefined : true,
+          )
+          if (configured) expect(loginom((yield* app.requests(session))[1])).toEqual(["loginom_find"])
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
+  }
+
+  it.live(
     "the default profile receives only the read-only local tools; automation the whole catalog without the host token",
     () =>
       Effect.gen(function* () {
@@ -326,7 +437,9 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         expect(system(plain)).toContain("Loginom is available through the bundled loginom_* tools.")
         // 0.4.2: quality reviews go to package-linter, scenario documentation stays with package-docs.
         expect(system(plain)).toContain("use package-linter if available")
-        expect(system(plain)).toContain("If package-linter is unavailable, report that it is missing; do not substitute package-docs")
+        expect(system(plain)).toContain(
+          "If package-linter is unavailable, report that it is missing; do not substitute package-docs",
+        )
         expect(system(plain)).toContain("other than quality assessment or linting, always activate package-docs")
 
         const automation = yield* test.create("automation")
@@ -467,11 +580,13 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const host = scriptedHost({ catalog: () => [dockTool("find")] })
         const handshake = Promise.withResolvers<void>()
         const test = yield* boot({ ...host, connect: () => handshake.promise.then(host.connect) })
+        yield* Effect.addFinalizer(() => Effect.sync(() => handshake.resolve()))
         const early = yield* test.create("early")
         yield* test.prompt(early, script({ text: "end" }))
         const [before] = yield* test.requests(early)
-        expect(loginom(before)).toEqual([])
-        expect(system(before)).not.toContain("Loginom")
+        expect(loginom(before)).toEqual(["loginom_connection_required"])
+        expect(yield* test.calls(early)).toEqual([])
+        expect(yield* test.answers(early)).toMatchObject([{ text: "end" }])
         expect(host.log).toEqual([])
         handshake.resolve()
         yield* until(() => Effect.succeed(ServiceHost.connected() || undefined))
@@ -953,11 +1068,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const calls = host.requests("call")
         expect(calls).toHaveLength(1)
         const args = calls[0].args as Record<string, unknown>
-        const packageInput = calls[0].packageInput as { admissionID: string; file: unknown }
+        const packageInput = calls[0].packageInput as { admissionID: string; file: unknown; target: unknown }
         expect(args.local_package_path).toBeUndefined()
         expect(args.intent).toBe("open_package")
         expect(typeof args.operation_id).toBe("string")
         expect(packageInput.file).toEqual({ name: "Демо.lgp", data: bytes.toString("base64") })
+        expect(packageInput.target).toEqual({ generation: 1, folder: "/sales-user" })
         expect(JSON.parse(packageInput.admissionID)).toEqual(["local-file", prepared.messageID, prepared.id])
         expect(JSON.stringify(calls[0])).not.toContain(test.dir)
         if (combined.state.status !== "error" || other.state.status !== "error") throw Error("expected failures")
@@ -1207,7 +1323,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   const saving = () =>
     scriptedHost({
       catalog: () => [
-        tool("dock_action_run", { action_key: { type: "string" } }),
+        tool("dock_action_run", { action_key: { type: "string" }, parameters: { type: "object" } }),
         tool("dock_prepare", { intent: { type: "string" } }),
       ],
     })
@@ -1273,9 +1389,13 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           permissions: [{ action: "*", resource: "*", effect: "ask" }],
         })
         yield* test.wizard(id, script(save, upload, { text: "end" }), false)
-        for (const action of ["loginom_dock_action_run", "loginom_dock_prepare"]) {
+        for (const [action, details] of [
+          ["loginom_dock_action_run", { operation: "package.save_as" }],
+          ["loginom_dock_prepare", { upload: { name: "Демо.lgp", folder: "/sales-user" } }],
+        ] as const) {
           const pending = yield* test.question(id)
           expect(pending.action).toBe(action)
+          expect(pending.metadata).toHaveProperty("loginom", details)
           expect(
             (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "reject" })).status,
           ).toBe(204)
@@ -1310,8 +1430,19 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const host = saving()
         const test = yield* boot(host)
         const id = yield* test.create("save corrected", true)
-        yield* test.wizard(id, script(save, { text: "end" }), false)
+        const path = "C:\\Работа\\Демо.lgp"
+        yield* test.wizard(
+          id,
+          script(
+            { ...save, input: { ...save.input, parameters: { path, conflict_policy: "replace" } } },
+            { text: "end" },
+          ),
+          false,
+        )
         const pending = yield* test.question(id)
+        expect(pending.metadata).toMatchObject({
+          loginom: { operation: "package.save_as", path, conflictPolicy: "replace" },
+        })
         const words = "Не сохраняй, сначала покажи итог"
         expect(
           (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, {

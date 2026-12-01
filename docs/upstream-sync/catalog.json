@@ -82,7 +82,27 @@
         "packages/cli/test/updater-install.test.ts"
       ]
     },
-    { "id": "CAT-05", "title": "Session, tools, attachments, permissions, server", "paths": ["packages/server/test/loginom-package-docs.test.ts"], "pending": "B2.5, B2.6, B2.9" },
+    {
+      "id": "CAT-05",
+      "title": "Session, tools, attachments, permissions, server",
+      "paths": [
+        "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
+        "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
+        "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
+        "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
+        "packages/server/src/handlers/permission.ts", "packages/server/test/loginom-permissions.test.ts",
+        "packages/server/test/loginom-package-docs.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/client/src/solid/data.ts",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/plugin/src/effect/permission.ts", "packages/plugin/src/promise/permission.ts", "packages/plugin/src/permission.ts",
+        "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
+      ],
+      "notes": {
+        "packages/core/src/permission.ts": "C3.2. A competing reply returns ReplyInProgressError while the request remains pending.",
+        "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
+      }
+    },
     {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
@@ -118,7 +138,6 @@
       "title": "Skills and commands",
       "paths": [
         "packages/core/src/session/skill.ts", "packages/protocol/src/groups/session.ts", "packages/server/src/handlers/session.ts",
-        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
         "packages/core/test/session-skill.test.ts", "packages/core/test/session-owned.test.ts"
       ]
     },
@@ -147,6 +166,7 @@
         "packages/server/test/loginom-model-server.test.ts"
       ],
       "notes": {
+        "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
         "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. LAB-2694: pass paginated stored assistant history to the built-in plugin for its fork journal, including steps before compaction.",
@@ -236,6 +256,15 @@
         "packages/session-ui/src/timeline-next/tools/assistant-content.tsx",
         "packages/session-ui/src/message/current-message.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx",
+        "packages/app/e2e/regression/session-request-docks.spec.ts",
+        "packages/app/src/session/composer/session-composer-region.tsx",
+        "packages/app/src/session/requests/session-permission-dock.tsx",
+        "packages/app/src/session/requests/auto-approve.ts",
+        "packages/app/src/session/requests/auto-approve-machine.ts",
+        "packages/app/src/session/requests/model.ts",
+        "packages/app/e2e/regression/multi-server.spec.ts",
+        "packages/app/e2e/regression/tabs.spec.ts",
+        "packages/stories/mocks/app/context/server-current.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
         "packages/app/src/runtime/plugin/render.tsx",
         "packages/app/src/session/route.tsx",
@@ -271,6 +300,8 @@
         "packages/app/e2e/regression/timeline-stream.spec.ts"
       ],
       "notes": {
+        "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31). Terminal requests always require an explicit one-time user decision, including under project auto-accept.",
+        "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",
         "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
         "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",
         "packages/session-ui/src/context/data.tsx": "LAB-2394: carry the stopped flag through renderer lookup and separation.",
@@ -309,6 +340,32 @@
       }
     },
     {
+      "id": "CAT-31",
+      "title": "Conversation folders and Desktop navigation (C1.4a)",
+      "paths": [
+        "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/session-create-outcome.ts",
+        "packages/app/src/new-session/screen.tsx", "packages/app/src/new-session/view.tsx",
+        "packages/app/src/shell/tabs/schema.ts",
+        "packages/app/src/runtime/server/sync.tsx",
+        "packages/app/src/runtime/plugin/forget-workspace.ts", "packages/server/test/project.test.ts",
+        "packages/app/src/runtime/plugin/navigation.tsx", "packages/app/src/shell/tabs/tabs.tsx",
+        "packages/app/src/home/sessions/controller.tsx", "packages/app/src/home/sessions/index.ts",
+        "packages/app/src/home/sessions/records.ts", "packages/app/src/home/sessions/records.test.ts",
+        "packages/app/src/shell/shell.tsx", "packages/app/src/shell/titlebar/titlebar.tsx",
+        "packages/app/src/shell/mobile-drawer.tsx", "packages/app/src/shell/mobile-drawer.css",
+        "packages/app/src/shell/titlebar/tab-nav.tsx", "packages/app/component-tests/conversation-sidebar.spec.ts",
+        "packages/app/component-tests/plugin-host.spec.ts",
+        "packages/app/src/shell/titlebar/recently-closed-tabs-menu.tsx",
+        "packages/app/src/shell/sidebar-peek.ts", "packages/app/src/shell/sidebar-toggle.tsx",
+        "packages/app/component-tests/plugin-graph.spec.ts",
+        "packages/app/src/session/session-identity-header.tsx", "packages/app/e2e/regression/session-header.spec.ts",
+        "packages/app/component-tests/mobile-drawer.spec.ts", "packages/app/component-tests/mobile-drawer.fixture.tsx",
+        "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
+        "packages/app/e2e/utils/page-plugin-builtins.ts",
+        "packages/gui-plugins/src/loginom-gui/**"
+      ]
+    },
+    {
       "id": "CAT-21",
       "title": "Built-in plugin top-level pages",
       "paths": [
@@ -340,6 +397,29 @@
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
         "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host."
+      }
+    },
+    {
+      "id": "CAT-27",
+      "title": "Loginom connection card, composer status, and guarded session continuation",
+      "paths": [
+        "packages/ui/src/icons/catalog.ts", "packages/plugin/src/gui/icon-name.ts", "packages/app/e2e/regression/tabs.spec.ts",
+        "packages/app/e2e/regression/settings.spec.ts", "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
+        "packages/app/e2e/utils/loginom-settings.ts",
+        "packages/app/src/composer/composer.tsx", "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/tool-renderers.tsx",
+        "packages/app/src/shell/shell.tsx",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/core/src/session/error.ts", "packages/core/src/session/inbox.ts", "packages/core/src/session/session.ts",
+        "packages/plugin/src/gui/builtin.ts", "packages/session-ui/src/tools/tool-renderer.tsx",
+        "packages/protocol/openapi.json", "packages/protocol/src/groups/session.ts",
+        "packages/server/src/handlers/session.ts", "packages/server/test/session-admit-location.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/loginom-host-lease.test.ts"
+      ],
+      "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
+      "notes": {
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2595: the package picker waits for RPC registration and cold Host startup at desktop and narrow widths.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2595: the first package request can check connection readiness during the Host handshake; ordinary requests keep answering."
       }
     },
     {
@@ -493,6 +573,15 @@
       }
     },
     { "id": "CAT-11", "title": "Terminal UI", "paths": ["packages/tui/**"] },
-    { "id": "CAT-12", "title": "Core identity and shared packages", "paths": ["packages/**"] }
+    {
+      "id": "CAT-12",
+      "title": "Core identity and shared packages",
+      "paths": [
+        "packages/core/src/project.ts", "packages/core/src/project/sql.ts", "packages/core/src/database/migration/*_project-visibility.ts",
+        "packages/schema/src/project.ts", "packages/protocol/src/groups/project.ts", "packages/protocol/src/groups/experimental.ts",
+        "packages/server/src/handlers/persistent-pty.ts", "packages/server/src/handlers/session.ts",
+        "packages/client/src/solid/data.ts", "packages/**"
+      ]
+    }
   ]
 }
