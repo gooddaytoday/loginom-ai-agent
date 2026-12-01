@@ -9,6 +9,7 @@ export const PackageUploadTarget = Schema.Struct({
   generation: Schema.Int.check(Schema.isGreaterThan(0)),
   folder: Schema.NonEmptyString,
   destination: Schema.NonEmptyString,
+  approvalScope: Schema.optionalKey(Schema.Literal("conversation")),
 })
 export type PackageUploadTarget = typeof PackageUploadTarget.Type
 
