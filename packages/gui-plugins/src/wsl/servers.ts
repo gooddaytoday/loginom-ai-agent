@@ -14,6 +14,7 @@ import type { WslCliBuild, WslRuntime } from "./runtime"
 
 type RunningSidecar = {
   stop: () => Promise<void>
+  kill: () => void
   onExit: (cb: (code: number | null, signal: NodeJS.Signals | null) => void) => void
   url: string
   password: string
@@ -82,9 +83,22 @@ export function createWslServersController(options: WslServersControllerOptions)
     if (effect.type === "spawn") return spawn(effect.distro, effect.attempt)
 
     if (effect.type === "stop") {
-      return void halt(effect.server).then(() =>
-        dispatch({ type: "server.stopped", distro: effect.distro, attempt: effect.attempt }),
-      )
+      const stopped = () => dispatch({ type: "server.stopped", distro: effect.distro, attempt: effect.attempt })
+
+      return void halt(effect.server).then(stopped, (error) => {
+        const sidecar = running.get(effect.server)
+
+        // A server that exited meanwhile is stopped after all.
+        if (!sidecar) return stopped()
+
+        dispatch({
+          type: "server.stop-failed",
+          distro: effect.distro,
+          attempt: effect.attempt,
+          server: { attempt: effect.server, url: sidecar.url, password: sidecar.password },
+          message: message(error),
+        })
+      })
     }
 
     if (effect.type === "check-cli") {
@@ -216,9 +230,9 @@ export function createWslServersController(options: WslServersControllerOptions)
     const start = starts.get(attempt)
     start?.abort.abort()
     await start?.done
-    const sidecar = running.get(attempt)
+    // The handle stays until the process exited, so a stop that ran out of time can be asked again.
+    await running.get(attempt)?.stop()
     running.delete(attempt)
-    await sidecar?.stop()
   }
 
   return {
@@ -235,7 +249,9 @@ export function createWslServersController(options: WslServersControllerOptions)
 
     // Starts at launch have no caller to answer.
     startConfiguredServers() {
-      published.state.servers.forEach((item) => dispatch({ type: "start", id: item.config.id, attempt: randomUUID() }))
+      for (const { config } of published.state.servers) {
+        if (config.autostart) dispatch({ type: "start", id: config.id, attempt: randomUUID() })
+      }
     },
 
     probeRuntime() {
@@ -265,7 +281,7 @@ export function createWslServersController(options: WslServersControllerOptions)
     },
 
     async addServer(distro: string): Promise<WslServerConfig> {
-      const config: WslServerConfig = { id: wslServerIdForDistro(distro), distro }
+      const config: WslServerConfig = { id: wslServerIdForDistro(distro), distro, autostart: true }
       await request((attempt) => ({ type: "add", config, attempt }))
 
       return config
@@ -279,9 +295,21 @@ export function createWslServersController(options: WslServersControllerOptions)
       return request((attempt) => ({ type: "start", id, attempt }))
     },
 
+    stopServer(id: string) {
+      return request((attempt) => ({ type: "stop", id, attempt }))
+    },
+
     async stopServers() {
       dispatch({ type: "close" })
-      await Promise.all([...new Set([...starts.keys(), ...running.keys(), ...halts.keys()])].map(halt))
+      // Nobody is left to ask a stop again that ran out of time: a second request kills the server, and only a launcher
+      // that outlives that too is ended.
+      await Promise.all(
+        [...new Set([...starts.keys(), ...running.keys(), ...halts.keys()])].map((attempt) =>
+          halt(attempt)
+            .catch(() => halt(attempt))
+            .catch(() => running.get(attempt)?.kill()),
+        ),
+      )
     },
   }
 }
