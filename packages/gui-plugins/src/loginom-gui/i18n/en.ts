@@ -114,6 +114,7 @@ export default {
   recoverFailed: "Could not finish Loginom recovery. Check the status and try again.",
   cancelContinue: "Cancel task continuation",
   connectionSettings: "Connection settings",
+  connectionStatus: "Loginom connection",
   connectedTo: "Connected to {{url}}",
   connectedTrace: "Connected",
   continueTask: "Loginom is connected. Continue the user's previous task.",

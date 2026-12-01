@@ -8,15 +8,17 @@ import { createSignal, lazy, onCleanup, onMount, Show, Suspense, type Accessor }
 import type definition from "./index"
 import { profileService } from "./target"
 
-const publicAddress = new URL(Product.connection.url).href
+const publicAddress = new URL(Product.connection.url)
+
+const isPublicStand = (status: Status) =>
+  status.url === publicAddress.href && status.username === Product.connection.username && !status.hasPassword
 
 const Settings = lazy(() => import("./page"))
 
 export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   // The picker checks its own active account. Reload it when this UI finishes setup or recovery.
   const [connectionVersion, setConnectionVersion] = createSignal(0)
-  const refreshPicker = () => setConnectionVersion((value) => value + 1)
-  const service = profileService(ctx, { activated, abandoned, recovered: refreshPicker })
+  const service = profileService(ctx, { activated, abandoned })
   const { server, client, page, dispatch } = service
   const current = ctx.sessions.current
   const matches = (session: MountedSession | undefined) => !!session && session.server.id === server()?.id
@@ -24,18 +26,17 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   const publicStand = () => {
     const status = page().status
 
-    return (
-      status &&
-      status.url === publicAddress &&
-      status.username === Product.connection.username &&
-      !status.hasPassword
-    )
+    if (status && !status.publicStandDisabled && isPublicStand(status)) return status
   }
 
   const savedServer = () => {
     const status = page().status
 
-    if (status && status.generation > 0 && !publicStand()) return status
+    if (!status || !status.generation || isPublicStand(status)) return
+
+    if (status.publicStandDisabled && URL.parse(status.url)?.hostname === publicAddress.hostname) return
+
+    return status
   }
 
   let settingsOpen = false
@@ -57,6 +58,12 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
 
   const [intent, setIntent] = createSignal<Intent>()
   let visibleTurn: Accessor<Turn | undefined> | undefined
+
+  function currentTurn() {
+    const turn = visibleTurn?.()
+
+    if (turn?.session.key === current()?.key) return turn
+  }
 
   function cancelContinuation() {
     setIntent((action) => action && "turn" in action ? { ...action, turn: undefined } : action)
@@ -115,7 +122,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   }
 
   function activated(status: Status) {
-    refreshPicker()
+    setConnectionVersion((value) => value + 1)
     const action = intent()
     setIntent(undefined)
 
@@ -172,7 +179,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
     dispatch({ type: "submit", submit: "save", now: Date.now() })
   }
 
-  async function recover() {
+  async function recover(turn?: Turn) {
     const target = client()
     const status = page().status
 
@@ -186,8 +193,11 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
         confirm: ctx.t("finishRecovery"),
       })
 
-      if (confirmed && !ctx.signal.aborted && target === client())
-        dispatch({ type: "recover", input: { revision: status.revision, token: status.recoveryToken } })
+      if (!confirmed || ctx.signal.aborted || target !== client() || page().busy ||
+        status.revision !== page().status?.revision || status.recoveryToken !== page().status?.recoveryToken) return
+
+      if (turn || !settingsOpen) setIntent(turn ? { source: "card", client: target, turn } : undefined)
+      dispatch({ type: "recover", input: { revision: status.revision, token: status.recoveryToken } })
     } finally {
       confirmingRecovery = false
     }
@@ -240,13 +250,16 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
         class="grid min-w-0 gap-3 rounded-lg border border-border-base p-4"
         aria-label={ctx.t("connectTitle")}
       >
-        <h3 class="text-14-medium text-text-strong">{ctx.t("connectTitle")}</h3>
+        <h3 class="flex items-center gap-2 text-14-medium text-text-strong">
+          <span aria-hidden="true" class="text-v2-state-fg-warning"><ctx.ui.Icon name="arrow-up-right" /></span>
+          {ctx.t("connectTitle")}
+        </h3>
         <Show
           when={!page().status?.recoveryPending}
           fallback={
             <div class="flex flex-wrap gap-2">
               <Show when={page().status?.recoveryToken}>
-                <ctx.ui.Button variant="contrast" disabled={page().busy} onClick={() => void recover()}>
+                <ctx.ui.Button variant="contrast" disabled={page().busy} onClick={() => void recover(props.turn)}>
                   {ctx.t("finishRecovery")}
                 </ctx.ui.Button>
               </Show>
@@ -256,10 +269,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
             </div>
           }
         >
-          <Show when={publicStand()}>
-            <p class="text-13-regular text-text-base">{ctx.t("publicStandDescription")}</p>
-          </Show>
-          <Show when={publicStand() ? page().status : savedServer()}>
+          <Show when={publicStand() ?? savedServer()}>
             {(status) => (
               <dl class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-13-regular text-text-base">
                 <dt class="text-13-medium">{ctx.t("url")}</dt>
@@ -268,6 +278,9 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
                 <dd class="m-0 break-all">{status().username}</dd>
               </dl>
             )}
+          </Show>
+          <Show when={publicStand()}>
+            <p class="text-13-regular text-text-base">{ctx.t("publicStandDescription")}</p>
           </Show>
           <div class="flex flex-wrap gap-2">
             <Show when={publicStand() || savedServer()}>
@@ -376,7 +389,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       >
         <Popover.Trigger
           type="button"
-          aria-label={ctx.t("title")}
+          aria-label={ctx.t("connectionStatus")}
           aria-description={page().connected ? undefined : ctx.t("disconnected")}
           class="flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs text-text-base hover:bg-surface-raised-base-hover"
         >
@@ -401,12 +414,9 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
               onClick={() => {
                 setOpen(false)
 
-                if (page().status?.recoveryToken) void recover()
+                if (page().status?.recoveryToken) void recover(currentTurn())
                 else if (page().status?.recoveryPending) dispatch({ type: "refresh", now: Date.now() })
-                else if (direct()) {
-                  const turn = visibleTurn?.()
-                  connect(turn?.session.key === current()?.key ? turn : undefined)
-                }
+                else if (direct()) connect(currentTurn())
                 else openSettings()
               }}
             >

@@ -313,7 +313,8 @@
         "packages/protocol/openapi.json", "packages/protocol/src/groups/session.ts",
         "packages/server/src/handlers/session.ts", "packages/server/test/session-admit-location.test.ts",
         "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/loginom-host-lease.test.ts"
-      ]
+      ],
+      "note": "The CLI network mode in packages/cli/src/server-process.ts controls public stand availability in the Loginom settings RPC. The CLI path stays owned by CAT-13."
     },
     {
       "id": "CAT-22",

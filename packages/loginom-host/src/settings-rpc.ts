@@ -10,6 +10,7 @@ export const Status = Loginom.View.mapFields((fields) => ({
   ]),
   failed: Schema.Boolean,
   browserFailed: Schema.optionalKey(Schema.Literal(true)),
+  publicStandDisabled: Schema.optionalKey(Schema.Literal(true)),
   recoveryPending: Schema.optionalKey(Schema.Boolean),
   recoveryToken: Schema.optionalKey(Schema.String),
   pendingCleanupFailed: Schema.optionalKey(Schema.Literal(true)),

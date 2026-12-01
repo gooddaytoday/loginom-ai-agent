@@ -117,6 +117,7 @@ export default {
   recoverFailed: "Не удалось завершить восстановление Loginom. Проверьте состояние и попробуйте ещё раз.",
   cancelContinue: "Отменить продолжение задачи",
   connectionSettings: "Настройки подключения",
+  connectionStatus: "Подключение Loginom",
   connectedTo: "Подключено к {{url}}",
   connectedTrace: "Подключено",
   continueTask: "Loginom подключён. Продолжи предыдущую задачу пользователя.",

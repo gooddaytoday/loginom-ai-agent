@@ -42,6 +42,7 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
+      ...(ServiceHost.connectionSettings.publicStandDisabled() ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),

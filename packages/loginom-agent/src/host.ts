@@ -32,6 +32,7 @@ export type Connection = {
 
 type Started = {
   readonly directory: string
+  readonly publicStandDisabled: boolean
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
@@ -68,6 +69,7 @@ const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExce
 export async function start(input: {
   data: string
   resources?: string
+  publicStandDisabled?: boolean
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -92,6 +94,7 @@ export async function start(input: {
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
     directory,
+    publicStandDisabled: input.publicStandDisabled ?? false,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
@@ -199,6 +202,7 @@ export async function checkStepState(input: typeof StepCheckRequest.Type): Promi
 
 export const connectionSettings = {
   request,
+  publicStandDisabled: () => state.current?.publicStandDisabled ?? false,
   startup() {
     const current = state.current
     if (!current?.closing) return current?.startup

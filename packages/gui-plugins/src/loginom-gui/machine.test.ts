@@ -290,6 +290,39 @@ test("a lost Save reply refreshes the revision before another check", () => {
   expect(check(current).effects).toMatchObject([{ type: "check", input: { revision: 1, username: "next-user" } }])
 })
 
+test("ready cannot continue a recovery after its request failed or its revision changed", () => {
+  const pending = { ...fresh, revision: 1, generation: 1, state: "recoverable-error", failed: true,
+    recoveryPending: true, recoveryToken: "fixture-recovery" } satisfies Status
+
+  const current = form(pending)
+  const ready = { ...fresh, revision: 1, generation: 1, state: "ready" } satisfies Status
+  const start = () => transition(current, { type: "recover", input: { revision: 1, token: "fixture-recovery" } }).state
+  const recovering = start()
+
+  const failed = transition(recovering, {
+    type: "recovered", attempt: recovering.attempt, now: 1000, result: { ok: false, issue: "recoverFailed" },
+  })
+
+  expect(view(failed.state)).toMatchObject({ issue: "recoverFailed", awaitingActivation: false })
+  expect(failed.effects).toEqual([])
+
+  const refreshing = transition(failed.state, { type: "refresh", now: 2000, background: true }).state
+
+  const connected = transition(refreshing, {
+    type: "status", attempt: refreshing.attempt, now: 3000, result: { ok: true, value: ready },
+  })
+
+  expect(view(connected.state).connected).toEqual(ready)
+  expect(connected.effects).toEqual([])
+
+  const superseded = transition(start(), {
+    type: "recovered", attempt: recovering.attempt, now: 1000, result: { ok: true, value: { ...ready, revision: 2 } },
+  })
+
+  expect(view(superseded.state)).toMatchObject({ awaitingActivation: false })
+  expect(superseded.effects).toEqual([])
+})
+
 test("opening settings during connection activation keeps the form and application notice", () => {
   const applying = form({ ...fresh, revision: 1, state: "starting", application: { state: "pending", tasks: 0 } })
 

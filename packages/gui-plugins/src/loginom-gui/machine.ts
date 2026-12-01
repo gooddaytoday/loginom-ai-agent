@@ -53,16 +53,18 @@ type Form = { status: Status; draft: Draft }
 
 type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword">
 
+type Submitted = (SavedIdentity & { kind: "save" }) | { kind: "recovery"; revision: number }
+
 type State = { attempt: number } & (
   | { type: "disposed" }
   | { type: "unavailable"; issue?: "secretServiceUnavailable" }
   | { type: "loading"; until: number; starting: boolean }
-  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: SavedIdentity })
+  | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut"; submitted?: Submitted })
   | (Form & { type: "checking"; submit: "check" | "save" })
   | (Form & { type: "verified"; validation: Validation })
   | (Form & { type: "saving"; submitted: SavedIdentity })
-  | (Form & { type: "refreshing"; issue?: Issue; edited: boolean; background?: boolean; submitted?: SavedIdentity })
-  | (Form & { type: "applying"; until: number; edited: boolean; submitted?: SavedIdentity })
+  | (Form & { type: "refreshing"; issue?: Issue; edited: boolean; background?: boolean; submitted?: Submitted })
+  | (Form & { type: "applying"; until: number; edited: boolean; submitted?: Submitted })
 )
 
 type Event =
@@ -77,6 +79,7 @@ type Event =
   | { type: "submit"; submit: "check" | "save"; now: number }
   | { type: "status"; attempt: number; result: StatusResult | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
+  | { type: "recovered"; attempt: number; result: StatusResult | undefined; now: number }
   | { type: "checked"; attempt: number; result: CheckResult }
 
 type Effect =
@@ -152,6 +155,7 @@ export function transition(state: State, event: Event): Transition {
       state: {
         type: "saving", attempt, status: current.status, draft: current.draft,
         submitted: {
+          kind: "save",
           revision: current.status.revision + 1,
           url: new URL(current.draft.url.trim()).href,
           username: current.draft.username.trim(),
@@ -213,7 +217,14 @@ export function transition(state: State, event: Event): Transition {
         return keep
 
       return {
-        state: { ...state, type: "refreshing", attempt, edited: false, issue: undefined },
+        state: {
+          ...state,
+          type: "refreshing",
+          attempt,
+          edited: false,
+          issue: undefined,
+          submitted: state.submitted ?? { kind: "recovery", revision: event.input.revision },
+        },
         effects: [{ type: "recover", attempt, input: event.input }],
       }
     case "application":
@@ -277,11 +288,14 @@ export function transition(state: State, event: Event): Transition {
       }
 
       return failed(state, event.result.issue)
+    case "recovered":
     case "saved":
     case "status": {
       if (event.attempt !== state.attempt) return keep
 
       if (event.type === "saved" && state.type !== "saving") return keep
+
+      if (event.type === "recovered" && state.type !== "refreshing") return keep
 
       if (
         event.type === "status" &&
@@ -320,6 +334,10 @@ export function transition(state: State, event: Event): Transition {
         if (state.type === "applying")
           return pollApplication({ ...state, attempt }, event.now, result.issue)
 
+        if (state.type === "refreshing" && event.type === "recovered" &&
+          state.submitted?.kind === "recovery")
+          return failed({ ...state, submitted: undefined }, result.issue)
+
         if ("draft" in state)
           return failed(state, state.type === "refreshing" ? (state.issue ?? result.issue) : result.issue)
 
@@ -332,10 +350,11 @@ export function transition(state: State, event: Event): Transition {
         "submitted" in state && state.submitted?.revision === status.revision ? state.submitted : undefined
 
       const confirmed =
-        submitted &&
-        submitted.url === status.url &&
-        submitted.username === status.username &&
-        submitted.hasPassword === status.hasPassword
+        submitted && (submitted.kind === "recovery" || (
+          submitted.url === status.url &&
+          submitted.username === status.username &&
+          submitted.hasPassword === status.hasPassword
+        ))
 
       const recovered =
         state.type === "refreshing" && (confirmed || (submitted && (waiting(status) || status.recoveryPending)))
@@ -366,12 +385,13 @@ export function transition(state: State, event: Event): Transition {
 
       const issue = state.type === "refreshing" && !recovered ? state.issue : undefined
 
-      const activated = status.state === "ready" && !status.failed && confirmed
+      const activated = status.state === "ready" && !status.failed && !status.recoveryPending && confirmed
+      const pendingRecovery = status.recoveryPending && submitted?.kind === "save"
 
       return {
         state: {
           type: "editing", attempt, status, draft, issue,
-          submitted: status.recoveryPending ? submitted : undefined,
+          submitted: pendingRecovery ? submitted : undefined,
         },
         effects: activated ? [{ type: "activated", status }] : [],
       }
@@ -404,7 +424,7 @@ function refresh(
   }
 }
 
-function failed(state: Form & { attempt: number; submitted?: SavedIdentity }, issue: Issue): Transition {
+function failed(state: Form & { attempt: number; submitted?: Submitted }, issue: Issue): Transition {
   return {
     state: { type: "editing", attempt: state.attempt, draft: state.draft, status: state.status, issue, submitted: state.submitted },
     effects: [],

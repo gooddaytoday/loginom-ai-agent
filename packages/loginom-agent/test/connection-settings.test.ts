@@ -7,7 +7,7 @@ import { ConnectionSettingsRpc, type Candidate, type Issue } from "@loginom-ai-a
 import { connectionSettings } from "../src/connection-settings"
 import { ServiceHost, type Connection } from "../src/host"
 
-test("the settings RPC answers while the Host handshake is pending", async () => {
+test.each([false, true])("the settings RPC answers while the Host handshake is pending (public stand disabled: %s)", async (publicStandDisabled) => {
   const data = await mkdtemp(join(tmpdir(), "settings-handshake-"))
   const handshake = Promise.withResolvers<Connection>()
   const connection: Connection = {
@@ -23,7 +23,7 @@ test("the settings RPC answers while the Host handshake is pending", async () =>
       state: "ready",
     }),
   }
-  await ServiceHost.start({ data, connect: () => handshake.promise })
+  await ServiceHost.start({ data, connect: () => handshake.promise, publicStandDisabled })
   try {
     const settings = connectionSettings()
     const status = await Promise.race([settings.status(), Bun.sleep(300).then(() => "waiting for handshake")])
@@ -31,7 +31,9 @@ test("the settings RPC answers while the Host handshake is pending", async () =>
 
     handshake.resolve(connection)
     await handshake.promise
-    expect(await settings.status()).toMatchObject({ ok: true, value: { state: "ready", username: "analyst" } })
+    const ready = await settings.status()
+    expect(ready).toMatchObject({ ok: true, value: { state: "ready", username: "analyst" } })
+    expect(ready.ok && "value" in ready && ready.value.publicStandDisabled).toBe(publicStandDisabled ? true : undefined)
   } finally {
     handshake.resolve(connection)
     await ServiceHost.close()

@@ -13,7 +13,7 @@ function awaitingActivation(state: Parameters<typeof transition>[0]) {
 
 export function profileService(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  callbacks: { activated(status: Activated["status"]): void; abandoned(): void; recovered(): void },
+  callbacks: { activated(status: Activated["status"]): void; abandoned(): void },
 ) {
   const server = createMemo(() => findProfileService(ctx))
 
@@ -22,26 +22,15 @@ export function profileService(
   const page = createMemo(() => view(state()))
   let controller: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  let awaitingRecoveryReady = false
 
   function dispatch(event: Parameters<typeof transition>[1]) {
     const previous = untrack(state)
     const next = transition(previous, event)
     const finished = awaitingActivation(previous) && !awaitingActivation(next.state)
-    const activated = next.effects.some((effect) => effect.type === "activated")
 
-    if (finished && !activated) callbacks.abandoned()
-
-    if (event.type === "target" || event.type === "disposed") awaitingRecoveryReady = false
+    if (finished && !next.effects.some((effect) => effect.type === "activated")) callbacks.abandoned()
 
     setState(next.state)
-
-    if (awaitingRecoveryReady && untrack(page).connected) {
-      awaitingRecoveryReady = false
-
-      if (!activated) callbacks.recovered()
-    }
-
     next.effects.forEach(run)
   }
 
@@ -99,16 +88,7 @@ export function profileService(
               issue: effect.type === "recover" ? "recoverFailed" as const : "acknowledgeFailed" as const,
             }))
 
-          if (
-            effect.type === "recover" &&
-            result?.ok &&
-            !result.value.recoveryPending &&
-            !canceled.aborted &&
-            untrack(state).attempt === effect.attempt
-          )
-            awaitingRecoveryReady = true
-
-          dispatch({ type: "status", attempt: effect.attempt, now: Date.now(), result })
+          dispatch({ type: effect.type === "recover" ? "recovered" : "status", attempt: effect.attempt, now: Date.now(), result })
           break
         }
 
