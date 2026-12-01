@@ -899,7 +899,7 @@ for (const width of [1280, 390]) {
     await expect(row).toBeInViewport({ timeout: 30_000 })
     await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
-    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText(/Правка обнаружена: .+/)).toBeVisible()
     await expect(row.getByText("окно открыто", { exact: true })).toBeVisible()
     expect(loginom.snapshotRequests[0]).toEqual({
@@ -913,8 +913,8 @@ for (const width of [1280, 390]) {
     await expect(row.getByText(/Сохранение подтверждено: .+/)).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
     expect(loginom.accessRequests).toEqual([
-      { input: { sessionID: fixture.targetID, packagePath: "/demo/Продажи.lgp" } },
-      { input: { sessionID: fixture.targetID, packagePath: "/demo/Продажи.lgp" } },
+      { input: { sessionID: fixture.targetID, packagePath: "/common/demo/Продажи.lgp" } },
+      { input: { sessionID: fixture.targetID, packagePath: "/common/demo/Продажи.lgp" } },
     ])
 
     loginom.setBusy()
@@ -922,7 +922,7 @@ for (const width of [1280, 390]) {
     loginom.setBusyUnavailable(true)
     loginom.setUnavailable(true)
     await expect(row.getByText(/данные устарели/)).toBeVisible()
-    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toHaveCount(0)
     await expect(row.getByText("Агент работает в окне", { exact: true })).toBeVisible()
     loginom.setBusyUnavailable(false)
@@ -930,6 +930,23 @@ for (const width of [1280, 390]) {
     await expect(row.getByText(/данные устарели/)).toHaveCount(0)
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`package-row-${width}.png`) })
+
+    const variables = page.getByText("Переменные", { exact: true })
+    await expect(variables).toBeVisible()
+    const table = page.getByRole("table", { name: "Переменные", exact: true })
+    await expect(table).toHaveCount(0)
+    expect(loginom.variableRequests).toHaveLength(0)
+    await variables.click()
+    await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
+    const period = table.getByRole("row", { name: /Период/ })
+    await expect(period).toContainText("Ноябрь")
+    await expect(period.getByText("Фильтр продаж · Filter.Expression", { exact: true })).toBeVisible()
+    await expect(period.getByRole("link")).toHaveCount(0)
+    await expect(table.getByRole("row", { name: /Режим/ }).getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
+    expect(loginom.variableRequests).toEqual([
+      { directory: fixture.directory, body: { input: { path: "/common/demo/Продажи.lgp", generation: 7 } } },
+    ])
+    await page.screenshot({ path: testInfo.outputPath(`conversation-variables-${width}.png`) })
 
     const trigger = page.getByRole("button", { name: "Loginom", exact: true })
     await trigger.click()
@@ -973,6 +990,8 @@ for (const width of [1280, 390]) {
     await expect(row.getByText("Нет открытого пакета", { exact: true })).toBeVisible()
     await expect(row.getByText("Пакет без имени", { exact: true })).toHaveCount(0)
     await expect(row.getByText("Агент работает в окне", { exact: true })).toHaveCount(0)
+    await expect(variables).toHaveCount(0)
+    await expect(table).toHaveCount(0)
 
     if (width === 1280) {
       await page.getByRole("button", { name: "Главная", exact: true }).click()
@@ -986,9 +1005,11 @@ for (const width of [1280, 390]) {
 
 test("Loginom package state leaves the menu hidden without the windows RPC", async ({ page }) => {
   await page.clock.install()
+
   const reply = page.waitForResponse((response) =>
     new URL(response.url()).pathname === "/api/rpc/loginom.windows/list",
   )
+
   const loginom = await openLoginomWindowFixture(page, 1, { noWindowList: true, accessFailures: 10 })
   expect((await reply).ok()).toBe(false)
   await expect(page.getByRole("status", { name: "Рабочий пакет" }).getByText("Продажи.lgp", { exact: true })).toBeVisible()

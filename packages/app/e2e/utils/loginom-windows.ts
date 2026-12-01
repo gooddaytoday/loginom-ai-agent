@@ -4,8 +4,10 @@ import { Predicate } from "effect"
 import { pageMessagesFrom, seed, SERVER, sessionHref, T0 } from "./app"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
-const path = "/demo/Продажи.lgp"
-const peerPath = "/demo/Импорт.lgp"
+const path = "/common/demo/Продажи.lgp"
+
+const peerPath = "/common/demo/Импорт.lgp"
+
 const currentWindow = {
   sessionID: fixture.targetID,
   generation: 7,
@@ -13,6 +15,7 @@ const currentWindow = {
   state: "open",
   openedAt: T0,
 }
+
 const otherWindow = {
   ...currentWindow,
   sessionID: fixture.sourceID,
@@ -29,10 +32,12 @@ export async function openLoginomWindowFixture(
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
+
   let windows = [
     currentWindow,
     options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
   ]
+
   let busy = false
   let busyUnavailable = false
   let unavailable = false
@@ -42,6 +47,7 @@ export async function openLoginomWindowFixture(
   const snapshotRequests: { directory: string | null; body: unknown }[] = []
   const peerSnapshotRequests: typeof snapshotRequests = []
   const accessRequests: unknown[] = []
+  const variableRequests: typeof snapshotRequests = []
   await seed(page, { locale: "ru", theme: { id: "oc-2", scheme: "light" } })
 
   const server = await mockStressTimeline(page, {
@@ -75,6 +81,7 @@ export async function openLoginomWindowFixture(
           body.input.sessionID === fixture.sourceID
         ) {
           peerSnapshotRequests.push({ directory, body })
+
           return {
             output: {
               open: true,
@@ -86,7 +93,9 @@ export async function openLoginomWindowFixture(
             },
           }
         }
+
         snapshotRequests.push({ directory, body })
+
         return unavailable
           ? {
               output: {
@@ -102,6 +111,7 @@ export async function openLoginomWindowFixture(
               output: { open, path: open ? path : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
             }
       }
+
       if (rpcID === "loginom.work" && method === "busy")
         return busyUnavailable
           ? { unavailable: true }
@@ -112,12 +122,44 @@ export async function openLoginomWindowFixture(
                   : null,
               },
             }
+
       if (rpcID === "loginom.package-access" && method === "recheck") {
         accessRequests.push(body)
+
         if (accessRequests.length <= (options.accessFailures ?? 0))
           return { output: { packagePath: path, kind: "unavailable" } }
+
         return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
       }
+
+      if (rpcID === "loginom.package-variables" && method === "stored") {
+        variableRequests.push({ directory, body })
+
+        return {
+          output: {
+            snapshot: {
+              source: "saved",
+              definitionsCoverage: "complete",
+              defaultsCoverage: "complete",
+              usagesCoverage: "partial",
+              truncated: false,
+              definitions: [{ name: "Период", type: "dtString" }, { name: "Режим", type: "dtBoolean" }],
+              defaults: [{ name: "Период", value: "Ноябрь" }],
+              usages: [{
+                kind: "binding",
+                scope: "package",
+                name: "Период",
+                module: "Unit1",
+                branch: [],
+                nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125e",
+                nodeLabel: "Фильтр продаж",
+                parameter: "Filter.Expression",
+              }],
+            },
+          },
+        }
+      }
+
       if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
     },
   })
@@ -142,6 +184,7 @@ export async function openLoginomWindowFixture(
     snapshotRequests,
     peerSnapshotRequests,
     accessRequests,
+    variableRequests,
     showRequest: () => page.getByLabel("Loginom actions").textContent(),
     save() {
       modified = false

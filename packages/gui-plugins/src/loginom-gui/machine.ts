@@ -9,25 +9,27 @@ import {
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Schema } from "effect"
-import type { PackageSelection } from "./contract"
 import type { Package } from "./package-model"
 
 export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
 
-export type VariablesState =
+export type VariablesState<Entry extends object = object> =
   | { kind: "closed" }
-  | { kind: "loading"; entry: PackageSelection; attempt: AbortController }
-  | { kind: "ready"; entry: PackageSelection; snapshot: VariablesSnapshot }
-  | { kind: "unavailable"; entry: PackageSelection }
+  | { kind: "loading"; entry: Entry; attempt: AbortController }
+  | { kind: "ready"; entry: Entry; snapshot: VariablesSnapshot }
+  | { kind: "unavailable"; entry: Entry }
 
-export const initialVariables: VariablesState = { kind: "closed" }
+export const initialVariables = { kind: "closed" } as const
 
-type VariablesEvent =
-  | { type: "open"; entry: PackageSelection; attempt: AbortController }
+type VariablesEvent<Entry extends object> =
+  | { type: "open"; entry: Entry; attempt: AbortController }
   | { type: "close" }
   | { type: "settled"; attempt: AbortController; snapshot: VariablesSnapshot | null }
 
-export function transitionVariables(state: VariablesState, event: VariablesEvent): VariablesState {
+export function transitionVariables<Entry extends object>(
+  state: VariablesState<Entry>,
+  event: VariablesEvent<Entry>,
+): VariablesState<Entry> {
   switch (event.type) {
     case "open":
       return state.kind === "closed" || (state.kind === "unavailable" && state.entry === event.entry)

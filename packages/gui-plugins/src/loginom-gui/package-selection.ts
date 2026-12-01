@@ -82,19 +82,7 @@ export function watchPackageSelection(
 }
 
 export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof watchPackageSelection>) {
-  const [state, setState] = createSignal<VariablesState>(initialVariables)
-
-  function close() {
-    const previous = state()
-
-    setState((current) => transitionVariables(current, { type: "close" }))
-
-    if (previous.kind === "loading") previous.attempt.abort()
-  }
-
-  createKeyed(guard.visible, () => onCleanup(close))
-
-  async function load(entry: PackageSelection, signal: AbortSignal) {
+  return watchVariables(guard.visible, async (entry, signal) => {
     if (entry.kind === "file") {
       if (entry.file.size > MAX_PACKAGE_BYTES) return null
       const { extractPackageVariables } = await import("@loginom-ai-agent/loginom-host/package-docs/variables")
@@ -116,9 +104,26 @@ export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof wat
     )
 
     return snapshot
+  })
+}
+
+export function watchVariables<Entry extends object>(
+  visible: Accessor<Entry | undefined>,
+  load: (entry: Entry, signal: AbortSignal) => Promise<VariablesSnapshot | null>,
+) {
+  const [state, setState] = createSignal<VariablesState<Entry>>(initialVariables)
+
+  function close() {
+    const previous = state()
+
+    setState((current) => transitionVariables(current, { type: "close" }))
+
+    if (previous.kind === "loading") previous.attempt.abort()
   }
 
-  function start(entry: PackageSelection) {
+  createKeyed(visible, () => onCleanup(close))
+
+  function start(entry: Entry) {
     const attempt = new AbortController()
 
     setState((current) => transitionVariables(current, { type: "open", entry, attempt }))
@@ -131,22 +136,22 @@ export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof wat
   }
 
   return {
-    state(entry: PackageSelection) {
+    state(entry: Entry) {
       const current = state()
 
       return current.kind !== "closed" && current.entry === entry ? current : initialVariables
     },
-    toggle(entry: PackageSelection, open: boolean) {
-      if (guard.visible() !== entry) return
+    toggle(entry: Entry, open: boolean) {
+      if (visible() !== entry) return
 
       if (!open) return close()
 
       if (state().kind === "closed") start(entry)
     },
-    retry(entry: PackageSelection) {
+    retry(entry: Entry) {
       const current = state()
 
-      if (guard.visible() === entry && current.kind === "unavailable" && current.entry === entry) start(entry)
+      if (visible() === entry && current.kind === "unavailable" && current.entry === entry) start(entry)
     },
   }
 }
