@@ -304,6 +304,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(SettingsPage, {
     id: "loginom",
+    group: "work",
+    order: 10,
     icon: "arrow-up-right",
     get title() {
       return ctx.t("title")
@@ -317,6 +319,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(SettingsPage, {
     id: "instructions",
+    group: "work",
+    order: 40,
     icon: "file-document",
     get title() {
       return ctx.t("instructionsTitle")
