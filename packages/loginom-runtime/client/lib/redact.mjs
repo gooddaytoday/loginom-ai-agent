@@ -51,9 +51,12 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
         const hash = part.indexOf('#');
         const hasQuery = query >= 0 && (hash < 0 || query < hash);
         const url = new URL(hasQuery ? part.slice(0, query) : part);
+        const parsed = url.href + (hasQuery ? part.slice(query) : '');
         if (url.username || url.password) { url.username = ''; url.password = ''; }
-        const result = url.href + (hasQuery ? redactQuery(part.slice(query)) : '');
-        return result.replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth/i.test(fragment) ? '#' + marker : fragment);
+        const result = (url.href + (hasQuery ? redactQuery(part.slice(query)) : ''))
+          .replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth/i.test(fragment) ? '#' + marker : fragment);
+        // URL normalization alone is not redaction: keep the original text.
+        return result === parsed ? part : result;
       } catch { return '[URL omitted: invalid]'; }
     });
   }

@@ -1,18 +1,28 @@
 import {alignReadSchema} from './node-read-contract.mjs';
 import {USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 
-export function confirmedTablePort(port,executionId) {
- return typeof executionId==='string'&&!!executionId&&port?.fresh===true
-  &&port.freshness_basis==='completed_execution_port_source'&&port.execution_id===executionId
+// A full native read (read.coverage=full) binds its complete exact table to the
+// execution in binding. Only the projection of delivered rows accepts it; a
+// live reread and a linked input still require the ordinary port source.
+export function confirmedTablePort(port,executionId,{fullRead=false}={}) {
+ const bound=port?.freshness_basis==='completed_execution_port_source'
+  ||fullRead&&port?.exact_table?.complete===true&&port.exact_table.rows?.length===port.row_count
+   &&port.binding?.port_guid===port.port_guid&&port.binding.execution?.status==='completed'
+   &&port.binding.execution.execution_id===executionId;
+ return typeof executionId==='string'&&!!executionId&&port?.fresh===true&&bound&&port.execution_id===executionId
   &&typeof port.port_guid==='string'&&!!port.port_guid&&Number.isSafeInteger(port.port)&&port.port>=0
   &&Number.isSafeInteger(port.row_count)&&port.row_count>=0&&Array.isArray(port.schema)
   &&Array.isArray(port.sample)&&port.sample.length<=Math.min(100,port.row_count);
 }
 
+// Credentials are text. Real, boolean and date columns hold none; an integer
+// column (a PIN, a one-time code) does unless its name counts or measures them.
 export function sensitiveOutputColumn(column) {
+ if(['real','boolean','datetime'].includes(column.type))return false;
  return [column.name,column.label].some(name=>{
   if(typeof name!=='string')return false;
   const words=name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2');
+  if(column.type==='integer'&&/(?:^|[^\p{L}])(?:count|counts|cnt|qty|quantity|total|used|usage|limit|length|len|size|tokens|количество|кол-во|число|длина|токенов)(?=$|[^\p{L}])/iu.test(words))return false;
   return /password|passwd|token(?!i[sz](?:e|ing|ation))|(?:api|access|private).?key|authorization|cookie|credential|пароль|токен/iu.test(words)
    || /secret(?:s|key|value)?(?=$|[^\p{L}])/iu.test(words)
    || /^ключ$/iu.test(words.trim())

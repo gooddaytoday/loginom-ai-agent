@@ -353,7 +353,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     evidence.push({kind:'executed', executionId:result.executionId, scope:'activeWorkflow'});
   }
   for (const {port} of tables) {
-    const rowsRead = port.sample?.length;
+    const rowsRead = (port.exact_table?.rows ?? port.sample)?.length;
     if (!safeCount(rowsRead) || rowsRead > port.row_count) continue;
     evidence.push({kind:'tableRead', port:port.port, portGuid:port.port_guid, rowsRead, rowCount:port.row_count,
       executionId:result.executionId});
@@ -413,7 +413,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     previewRemaining -= loginomMetadataBytes(preview);
   };
   const confirmed = execution?.status === 'completed' && receipt.cleanup_complete === true
-    ? tables.filter(({port}) => confirmedTablePort(port, result.executionId)) : [];
+    ? tables.filter(({port}) => confirmedTablePort(port, result.executionId, {fullRead:true})) : [];
   const configuration = matchingFacts?.configuration ?? receipt.configuration;
   const readback = configuration?.status === 'applied' ? configuration.readback : undefined;
   if (confirmed.length) {
