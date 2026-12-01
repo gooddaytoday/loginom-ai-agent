@@ -45,11 +45,10 @@ test('sample refuses a changed document or disconnected session without restorin
   directories:{packages:'/fixture',inputs:'/fixture',exports:'/fixture'}});
  const nativePreparation={id:'foreign'};
  const connection={UserName:'fixture',Connected:true,FRemoteSession:{},FSession:{}};
+ const form={FMapTree:{FServerConnection:connection,PackageNodes:{Count:0}},FReconnecting:false};
  const globals={location:{origin},document:{},__loginomDockPreparationV1:nativePreparation,
   Ext:{Msg:{cfg:{}}},
-  bg:{app:{Version:build,Application:{FInstance:{FMainForm:{FMapTree:{
-   FServerConnection:connection,PackageNodes:{Count:0},
-  }}}}}}};
+  bg:{app:{Version:build,Application:{FInstance:{FMainForm:form}}}}};
  const execution={verified:true,owner_verified:true,status:'completed',execution_id:'exec',process_id:'1',process_record_id:'row'};
  const node={document_id,workflow_id:'wf',node_id:'new',verified:true,surface:'graph'};
  const port={port:0,port_guid:'output',fresh:true,freshness_basis:'completed_execution_port_source',execution_id:'exec',
@@ -99,12 +98,18 @@ test('sample refuses a changed document or disconnected session without restorin
  assert.deepEqual([guardChecks,opens],[1,0]);
  assert.equal(runtime.hasUnconfirmedNodeOutputCleanup(),false);
  nativePreparation.id=document_id;
+ const foreground=vm.runInNewContext('('+withStorageIdentity('async()=>true',binding)+')');
+ assert.equal(await foreground(page),true);
  assert.deepEqual(JSON.parse(JSON.stringify(await runtime.readNodeOutput(receipt))),{rows:port.sample});
- assert.deepEqual([guardChecks,opens],[2,1]);
+ assert.deepEqual([guardChecks,opens],[3,1]);
  connection.Connected=false;
  assert.equal(await runtime.readNodeOutput(receipt),null);
  assert.deepEqual([restores,opens,runtime.hasUnconfirmedNodeOutputCleanup()],[0,1,false]);
  connection.Connected=true;
+ form.FReconnecting=true;
+ assert.equal(await runtime.readNodeOutput(receipt),null);
+ assert.deepEqual([restores,opens,runtime.hasUnconfirmedNodeOutputCleanup()],[0,1,false]);
+ form.FReconnecting=false;
  assert.deepEqual(JSON.parse(JSON.stringify(await runtime.readNodeOutput(receipt))),{rows:port.sample});
  loseReply=true;
  assert.equal(await runtime.readNodeOutput(receipt),null);
