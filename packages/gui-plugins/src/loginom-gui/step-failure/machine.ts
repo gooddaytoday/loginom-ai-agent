@@ -24,7 +24,12 @@ type Attempt = OriginCall & { result: SessionMessageAssistantTool }
 
 type Source = OriginCall & { failure: Failure }
 
-export type RecoveryMessage = Pick<Extract<SessionMessageInfo, { type: "assistant" }>, "type" | "id" | "content">
+type RecoveryUser = Pick<Extract<SessionMessageInfo, { type: "user" }>, "type" | "id" | "time" | "metadata">
+
+export type RecoveryMessage =
+  | RecoveryUser
+  | Pick<Extract<SessionMessageInfo, { type: "assistant" }>, "type" | "id" | "content" | "time" | "finish">
+  | Pick<Extract<SessionMessageInfo, { type: "idle" }>, "type" | "id">
 
 export type RetryOrigin = { callID: string; messageID?: string; before: number }
 
@@ -78,6 +83,7 @@ function stepInput(input: Record<string, JsonValue>, tool: string, nodeKnown: bo
       input.node_id ?? ref?.node_id ?? target?.label,
       target?.kind,
       target?.type,
+      target?.position,
       requestedPhase(input, tool),
       input.action_key ?? input.kind,
       input.mode,
@@ -286,8 +292,8 @@ function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failur
 }
 
 function recoverTurn(
-  user: Extract<SessionMessageInfo, { type: "user" }> | undefined,
-  turn: readonly SessionMessageInfo[],
+  user: RecoveryUser | undefined,
+  turn: readonly (SessionMessageInfo | RecoveryMessage)[],
   sources: Map<string, Source>,
   writes: Map<string, WriteFailure>,
   roots: Map<string, OriginCall>,
@@ -326,8 +332,11 @@ function recoverTurn(
   const matched = attempts.findLast((attempt) => sameStep(origin.call, attempt.call))
   const result = matched?.result
 
-  if (result && succeeded(result))
+  if (result && succeeded(result)) {
+    if (original?.failure.kind === "write") writes.delete(original.failure.operationId)
+
     return { confirmed: result.id, current: failure?.kind === "write" ? current : undefined }
+  }
 
   if (failure?.kind === "write") return { current }
 
@@ -372,30 +381,25 @@ export function recoveryHistory(
   const sources = new Map<string, Source>()
   const roots = new Map<string, OriginCall>()
   let start = 0
-  let user: Extract<SessionMessageInfo, { type: "user" }> | undefined
+  let user: RecoveryUser | undefined
+
+  let transcript: readonly (SessionMessageInfo | RecoveryMessage)[] = messages
 
   if (messages.length && preceding.length) {
     const ids = new Set(messages.map((message) => message.id))
     const boundary = preceding.findIndex((message) => ids.has(message.id))
     const prior = boundary < 0 ? preceding : preceding.slice(0, boundary)
-
-    for (const attempt of attemptsIn(prior, roots)) {
-      const failure = unresolvedWrite(attempt)
-
-      if (failure) sources.set(failure.id, { failure, messageID: attempt.messageID, call: attempt.call })
-
-      recordWrite(writes, attempt, failure)
-    }
+    transcript = [...prior, ...messages]
   }
 
-  for (const [index, message] of messages.entries()) {
+  for (const [index, message] of transcript.entries()) {
     if (message.type !== "user") continue
 
     const source = Option.getOrUndefined(retrySource(message.metadata?.loginomRetry))
 
     if (source) attempted.add(source)
 
-    const turn = recoverTurn(user, messages.slice(start, index), sources, writes, roots, older)
+    const turn = recoverTurn(user, transcript.slice(start, index), sources, writes, roots, older)
 
     if (turn.confirmed) confirmed.add(turn.confirmed)
 
@@ -404,7 +408,7 @@ export function recoveryHistory(
     start = index + 1
   }
 
-  const latest = recoverTurn(user, messages.slice(start), sources, writes, roots, older, true)
+  const latest = recoverTurn(user, transcript.slice(start), sources, writes, roots, older, true)
 
   if (latest.confirmed) confirmed.add(latest.confirmed)
 

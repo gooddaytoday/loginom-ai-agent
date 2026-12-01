@@ -1,23 +1,36 @@
 import type { OpenCodeClient, SessionMessageInfo } from "@opencode/client/promise"
+import { retry } from "@opencode/util/retry"
 import type { OriginCall, RecoveryMessage, RetryOrigin } from "./machine"
 
-async function* assistantPages(client: OpenCodeClient, sessionID: string, lifetime: AbortSignal) {
+async function* messagePages(
+  client: OpenCodeClient,
+  sessionID: string,
+  lifetime: AbortSignal,
+  { limit, type }: { limit: number; type?: "assistant" },
+) {
   const seen = new Set<string>()
   let cursor: string | undefined
 
   while (!lifetime.aborted) {
-    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(12_000)])
+    const page = await retry(
+      () =>
+        client.message.list(
+          { sessionID, limit, cursor, type },
+          {
+            signal: AbortSignal.any([lifetime, AbortSignal.timeout(12_000)]),
+          },
+        ),
+      { delay: 250, retryIf: () => !lifetime.aborted },
+    )
 
-    const page = await client.message
-      .list({ sessionID, limit: 50, cursor, type: "assistant" }, { signal })
-      .catch(() => undefined)
-
-    if (!page || signal.aborted) return
+    if (lifetime.aborted) return
 
     yield page.data
     cursor = page.cursor.next ?? undefined
 
-    if (!cursor || seen.has(cursor)) return
+    if (page.data.length < limit || !cursor) return
+
+    if (seen.has(cursor)) throw new Error("Repeated message history cursor")
 
     seen.add(cursor)
   }
@@ -26,8 +39,21 @@ async function* assistantPages(client: OpenCodeClient, sessionID: string, lifeti
 export async function readRecoveryHistory(client: OpenCodeClient, sessionID: string, lifetime: AbortSignal) {
   const history: RecoveryMessage[] = []
 
-  for await (const page of assistantPages(client, sessionID, lifetime)) {
+  for await (const page of messagePages(client, sessionID, lifetime, { limit: 100 })) {
     for (const message of page) {
+      if (message.type === "user") {
+        history.push({
+          type: "user",
+          id: message.id,
+          time: message.time,
+          metadata: {
+            loginomRetry: message.metadata?.loginomRetry ?? null,
+            loginomRetryMessage: message.metadata?.loginomRetryMessage ?? null,
+          },
+        })
+        continue
+      }
+
       if (message.type !== "assistant") continue
 
       const content = message.content.filter(
@@ -38,11 +64,12 @@ export async function readRecoveryHistory(client: OpenCodeClient, sessionID: str
           part.state.metadata?.loginom !== undefined,
       )
 
-      if (content.length) history.push({ type: "assistant", id: message.id, content })
+      if (content.length)
+        history.push({ type: "assistant", id: message.id, content, time: message.time, finish: message.finish })
     }
   }
 
-  return history.reverse()
+  return history.some((message) => message.type === "assistant") ? history.reverse() : []
 }
 
 export async function readRetryOrigins(
@@ -78,7 +105,7 @@ export async function readRetryOrigins(
 
   if (!legacy.length) return result
 
-  for await (const page of assistantPages(client, sessionID, signal)) {
+  for await (const page of messagePages(client, sessionID, signal, { limit: 50, type: "assistant" })) {
     for (const message of page) {
       for (const origin of legacy) {
         if (!result.has(origin.callID)) remember(message, origin)

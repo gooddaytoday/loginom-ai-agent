@@ -603,16 +603,26 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
 
   let loadedOlderPage = 0
   let checks = 0
+  let olderRequests = 0
+
+  const recentForRecovery = Array.from({ length: 75 }, (_, i) =>
+    userMessage([], { id: `msg_cold_filler_${i}`, created: 1700000001200 + i }),
+  )
 
   const timeline = await setupTimeline(page, {
     locale: "ru",
     tabs: [sessionID],
-    pageMessages: (_, _limit, before, type) => {
-      if (!before) return { items: type === "assistant" ? [latest] : [...recent, latest], cursor: "older" }
+    pageMessages: (_, limit, before, type) => {
+      if (!before) {
+        const items = limit === 100 ? [...recentForRecovery, ...recent, latest] : [...recent, latest]
 
-      if (type !== "assistant") loadedOlderPage++
+        return { items: type === "assistant" ? [latest] : items, cursor: "older" }
+      }
 
-      return { items: [old] }
+      if (limit === 100) olderRequests++
+      else if (type !== "assistant") loadedOlderPage++
+
+      return before === "older" ? { items: [old], cursor: "tail" } : { items: [] }
     },
     onRpc({ rpcID, method, body }) {
       if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
@@ -632,6 +642,22 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
     .getByRole("img", { name: "Шаг Loginom требует внимания" })
 
   await expect(button).toBeEnabled()
+  let rejected = 0
+
+  await page.route(`**/api/session/${sessionID}/message?**`, async (route) => {
+    const query = new URL(route.request().url()).searchParams
+
+    if (rejected || query.get("limit") !== "100" || !query.has("cursor")) return route.fallback()
+
+    rejected++
+    await route.fulfill({ status: 503, json: { message: "Temporary history refusal" } })
+  })
+
+  const priorRequests = olderRequests
+  await page.reload()
+  await expect(button).toBeEnabled()
+  expect(rejected).toBe(1)
+  expect(olderRequests - priorRequests).toBe(1)
   await expect(attention).toBeVisible()
   await button.click()
   await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
@@ -645,64 +671,179 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
   await expect(attention).toHaveCount(0)
 })
 
-test("Loginom: a different Calculator formula cannot confirm a retry", async ({ page }) => {
-  const changed = (formula: string, operationId: string, failed = false) => {
-    const expression = failed ? { name: "Total", formula } : { formula, name: "Total" }
-
-    const input = {
-      operation_id: operationId,
-      mode: "expression",
-      finish: "done",
-      parameters: { expressions: [expression] },
-    }
-
-    const options = {
-      metadata: {
-        loginom: {
-          v: 1,
-          operationId,
-          node: recoveryNode,
-          kind: "configure",
-          state: "settled",
-          ...(failed ? { status: "NOT_APPLIED", step: unappliedWrite } : { status: "SUCCEEDED" }),
+test("Loginom: never offers a successful historical write retry again", async ({ page }) => {
+  const source = assistantMessage([
+    toolPart(
+      "prt_old_not_applied",
+      readTool,
+      "error",
+      { execution: "execute" },
+      {
+        metadata: {
+          loginom: {
+            v: 1,
+            operationId: "old-not-applied",
+            state: "settled",
+            status: "NOT_APPLIED",
+            step: unappliedWrite,
+          },
         },
       },
+    ),
+  ])
+
+  const retry = userMessage([], { id: "msg_old_retry", created: 1700000002000 })
+  retry.metadata = { loginomRetry: "prt_old_not_applied", loginomRetryMessage: source.id }
+
+  const repeated = assistantMessage(
+    [
+      toolPart(
+        "prt_old_success",
+        readTool,
+        "completed",
+        { execution: "execute" },
+        {
+          metadata: { loginom: { v: 1, operationId: "old-retry-succeeded", state: "settled", status: "SUCCEEDED" } },
+        },
+      ),
+    ],
+    { id: "msg_old_success", parentID: retry.id, created: 1700000003000 },
+  )
+
+  const recent = Array.from({ length: 24 }, (_, i) =>
+    userMessage([userText(`Следующее сообщение ${i + 1}`)], { id: `msg_after_retry_${i}`, created: 1700000004000 + i }),
+  )
+
+  const other = assistantMessage(
+    [
+      toolPart(
+        "prt_other_unknown",
+        readTool,
+        "error",
+        { execution: "execute" },
+        {
+          metadata: { loginom: { v: 1, operationId: "other-unresolved", state: "settled", step: unknownWrite } },
+        },
+      ),
+    ],
+    { id: "msg_other_unknown", created: 1700000003500 },
+  )
+
+  const latest = assistantMessage([textPart("prt_after_old_retry", "Ответ на последнее сообщение")], {
+    id: "msg_after_old_retry",
+    created: 1700000005000,
+  })
+
+  let prompts = 0
+
+  const timeline = await setupTimeline(page, {
+    locale: "ru",
+    tabs: [sessionID],
+    pageMessages: (_, limit, before, type) => {
+      if (limit === 100) return { items: [source, retry, repeated, other, ...recent, latest] }
+
+      if (type === "assistant") return { items: [source, repeated, other, latest] }
+
+      return before ? { items: [source, retry, repeated, other] } : { items: [...recent, latest], cursor: "older" }
+    },
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+    onPrompt: () => void prompts++,
+  })
+
+  await page.reload()
+  await expect(page.getByRole("button", { name: "Проверить состояние", exact: true })).toBeEnabled()
+  await expect(page.locator('[data-timeline-part-id="prt_old_not_applied"]')).toHaveCount(0)
+  await timeline.send(
+    partUpdated({
+      ...toolPart(
+        "prt_new_resolution",
+        "loginom_dock_operation_inspect",
+        "completed",
+        { operation_id: "other-unresolved" },
+        {
+          metadata: { loginom: { v: 1, operationId: "other-unresolved", state: "settled", status: "SUCCEEDED" } },
+        },
+      ),
+      messageID: latest.id,
+    }),
+  )
+
+  await expect(page.locator('[data-timeline-part-id="prt_new_resolution"]')).toBeVisible()
+  await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+  await expect(
+    page.locator("[data-titlebar-tab]:visible").getByRole("img", { name: "Шаг Loginom требует внимания" }),
+  ).toHaveCount(0)
+  expect(prompts).toBe(0)
+})
+
+for (const argument of ["formula", "position"] as const) {
+  test(`Loginom: a different Calculator ${argument} cannot confirm a retry`, async ({ page }) => {
+    const changed = (alternate: boolean, operationId: string, failed = false) => {
+      const formula = argument === "formula" && alternate ? "Price * 3" : "Price * 2"
+      const expression = failed ? { name: "Total", formula } : { formula, name: "Total" }
+
+      const target = { kind: "new", type: recoveryNode.type, position: { x: alternate ? 420 : 120, y: 180 } }
+
+      const parameters: JsonValue = argument === "position" ? {} : { expressions: [expression] }
+
+      const base = {
+        operation_id: operationId,
+        mode: argument === "position" ? "add_only" : "expression",
+        finish: "done",
+        parameters,
+      }
+
+      const input = argument === "position" ? { ...base, target } : base
+
+      const options = {
+        metadata: {
+          loginom: {
+            v: 1,
+            operationId,
+            node: recoveryNode,
+            kind: "configure",
+            state: "settled",
+            ...(failed ? { status: "NOT_APPLIED", step: unappliedWrite } : { status: "SUCCEEDED" }),
+          },
+        },
+      }
+
+      return failed
+        ? toolPart("prt_formula_origin", writeTool, "error", input, options)
+        : toolPart("prt_formula_retry", writeTool, "completed", input, options)
     }
 
-    return failed
-      ? toolPart("prt_formula_origin", writeTool, "error", input, options)
-      : toolPart("prt_formula_retry", writeTool, "completed", input, options)
-  }
-
-  const retry = userMessage([userText("Запрос на повтор отправлен")], {
-    id: "msg_formula_retry",
-    created: 1700000003000,
-  })
-
-  retry.metadata = { loginomRetry: "prt_formula_origin" }
-  const source = assistantMessage([changed("Price * 2", "formula-first", true)])
-
-  const result = (formula: string) =>
-    assistantMessage([changed(formula, "formula-new")], {
-      id: "msg_formula_result",
-      parentID: retry.id,
-      created: 1700000004000,
+    const retry = userMessage([userText("Запрос на повтор отправлен")], {
+      id: "msg_formula_retry",
+      created: 1700000003000,
     })
 
-  let latest = result("Price * 3")
+    retry.metadata = { loginomRetry: "prt_formula_origin" }
+    const source = assistantMessage([changed(false, "calculator-first", true)])
 
-  await setupTimeline(page, {
-    locale: "ru",
-    pageMessages: () => ({ items: [userMessage(), source, retry, latest] }),
+    const result = (alternate: boolean) =>
+      assistantMessage([changed(alternate, "calculator-new")], {
+        id: "msg_formula_result",
+        parentID: retry.id,
+        created: 1700000004000,
+      })
+
+    let latest = result(true)
+
+    await setupTimeline(page, {
+      locale: "ru",
+      pageMessages: () => ({ items: [userMessage(), source, retry, latest] }),
+    })
+    const label = page.getByText("Вы повторили шаг", { exact: true })
+    await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
+    await expect(label).toHaveCount(0)
+
+    latest = result(false)
+    await page.reload()
+    await expect(label).toBeVisible()
   })
-  const label = page.getByText("Вы повторили шаг", { exact: true })
-  await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
-  await expect(label).toHaveCount(0)
-
-  latest = result("Price * 2")
-  await page.reload()
-  await expect(label).toBeVisible()
-})
+}
 
 test("Loginom: a late wait authorizes retry of the original Execute", async ({ page }) => {
   const operationId = "op_late_execute"
@@ -858,6 +999,10 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
     let prepends = 0
     let invalidCursorRequests = 0
 
+    const assistantPage = Array.from({ length: 49 }, (_, i) =>
+      assistantMessage([], { id: `msg_paged_assistant_${i}`, created: 1700000003000 + i }),
+    )
+
     page.on("request", (request) => {
       const url = new URL(request.url())
 
@@ -871,8 +1016,14 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
 
     await setupTimeline(page, {
       locale: "ru",
-      pageMessages: (_, _limit, before, type) => {
-        if (!before) return { items: type === "assistant" ? [result] : [...recent, retry, result], cursor: "older" }
+      pageMessages: (_, limit, before, type) => {
+        if (limit === 100) return { items: [source, ...recent, retry, result] }
+
+        if (!before)
+          return {
+            items: type === "assistant" ? [...assistantPage, result] : [...recent, retry, result],
+            cursor: "older",
+          }
 
         if (type !== "assistant") prepends++
         else if (reference === "legacy cursor") lookups++
@@ -1120,7 +1271,7 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
     const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
     await expect(heading).toBeVisible()
     await expect(page.getByText("Loginom пока не готов.")).toBeVisible()
-    await expect(check).toBeEnabled()
+    await expect(check).toBeDisabled()
     await expect(retry).toBeDisabled()
     await expect(page.getByText("Сохранение этого шага не подтверждено.")).toBeVisible()
     expect(checks).toBe(0)
@@ -1130,8 +1281,11 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
       await page.screenshot({ path: test.info().outputPath("step-check-required-390.png"), animations: "disabled" })
     }
 
-    await check.click()
     ready = true
+    await expect(check).toBeEnabled()
+    await expect(retry).toBeDisabled()
+    expect(checks).toBe(0)
+    await check.click()
 
     if (outcome === "applied") {
       await expect(page.getByRole("heading", { name: "Шаг применён" })).toBeVisible()
@@ -1184,7 +1338,7 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
       ]),
     ],
     onRpc({ rpcID, method, body }) {
-      if (rpcID === "loginom.connection" && method === "status") return { output: connection(false) }
+      if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
 
       if (rpcID !== "loginom.write-outcome" || method !== "check") return
 

@@ -109,6 +109,7 @@ export default function Block(props: {
     !waiting() &&
     !props.busy &&
     props.state.kind !== "checking" &&
+    connection() === "ready" &&
     props.session.server.connected &&
     !!operation()
 
