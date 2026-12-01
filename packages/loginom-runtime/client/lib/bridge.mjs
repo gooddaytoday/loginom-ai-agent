@@ -363,6 +363,9 @@ export async function createBridge(config, session, { browserTransport: managedB
     // runtime rereads path and dirty state itself after the model's browser work.
     const saveRecoveries = new Map();
     let userCloseReceipt;
+    // The Save the user chose at quit for the bound package. Shutdown cleanup
+    // closes it while it stays this document's last confirmed Save.
+    let quitSavedPackage = null;
     const readPackageState = createPackageStateReader(session.metadata, config.loginomUrl, {
       runtimeId:receiptSequence.id,
       isPreparationBound(preparation) {
@@ -1143,6 +1146,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const save = lastConfirmedSave;
           if (save?.operation_id === operationId) {
             result = {status:'saved',lastSave:{path:save.path,confirmedAt:save.confirmedAt}};
+            quitSavedPackage = save;
           } else if (quitSave.dispatched && !(quitSave.outcome?.effect_possible === false || quitSave.outcome?.operation_id
               && quitSave.outcome.operation_id !== operationId)) {
             result = {status:'unknown'};
@@ -1362,8 +1366,11 @@ export async function createBridge(config, session, { browserTransport: managedB
           && cleanupState?.document_id && cleanupState.workflow_ref?.tab_tid
           && cleanupState.package_ref?.persisted === false
           && cleanupState.package_ref.path === null;
-        const packagePath = config.acceptanceCleanupPackage ?? (normalCleanup ? lastSavedPackage?.path ?? openedPackage ?? (failedOpen ? preparationRequest.package_path : null) : userProfile && savedPackages.size === 1 ? savedPackages.keys().next().value : null);
-        const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : savedPackages.get(packagePath);
+        // Without the user's quit Save, several saved paths stay ambiguous.
+        const quitSaved = userProfile && quitSavedPackage && quitSavedPackage === lastSavedPackage
+          && quitSavedPackage.document_id === prepared?.state?.document_id ? quitSavedPackage : null;
+        const packagePath = config.acceptanceCleanupPackage ?? (normalCleanup ? lastSavedPackage?.path ?? openedPackage ?? (failedOpen ? preparationRequest.package_path : null) : quitSaved?.path ?? (userProfile && savedPackages.size === 1 ? savedPackages.keys().next().value : null));
+        const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : quitSaved?.operation_id ?? savedPackages.get(packagePath);
         let cleanup = userCloseReceipt;
         if (auditError || !cleanup && (packagePath || normalCleanup)) {
           if (auditError) cleanup = {status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};

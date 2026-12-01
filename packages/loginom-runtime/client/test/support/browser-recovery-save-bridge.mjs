@@ -15,7 +15,7 @@ import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 // bridge owns the save-state reread, the lease and the recovery receipt.
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
-const f={stateReads:0,modified:false,saveCalls:0,reopened:false,cleanupCalls:0};
+const f={stateReads:0,modified:false,saveCalls:0,reopened:false,cleanupCalls:0,cleanups:[]};
 let reopenSavedPackage;
 class ExternalClient {
   constructor(identity){this.browser=identity.name==='loginom-dock-browser';}
@@ -46,6 +46,15 @@ class ExternalClient {
       if(f.stateReads++===0)throw Error('Read response lost');
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
         modified:f.modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
+    } else if(code.includes('async function closeOwnedPackage')){
+      // Native cleanup answers for the exact identity the bridge requested.
+      f.cleanupCalls++;
+      const call=code.slice(code.lastIndexOf(')(page,{')+7);
+      const options=JSON.parse(call.slice(0,call.lastIndexOf(',')));
+      f.cleanups.push(options);
+      value={version:1,status:'SUCCEEDED',session_id:options.sessionId,document_id:options.documentId,account:options.account,
+        package_path:options.packagePath,unsaved_changes_discarded:false,package_closed:true,logged_out:true,
+        packages_before:1,packages_after:0,reason:null};
     } else {
       f.cleanupCalls++;
       throw Error('Unexpected browser code');
@@ -239,5 +248,54 @@ test('closing Save dispatches only for the pinned package and publishes only a v
       {kind:'saved',path},{kind:'reopenedGraphRead',nodeCount:2,scope:'activeWorkflow'},
     ]);
     assert.equal(f.saveCalls,4);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+// A quit Save is the user's decision for one exact package. Shutdown cleanup
+// closes that package even when this runtime saved other paths before, and
+// the decision expires after a later Save or another prepared document.
+for(const scenario of ['no earlier save','earlier checkpoint at another path','earlier Save As to another path',
+  'later Save after a cancelled quit','another document after a cancelled quit'])
+test('shutdown after a quit Save closes the package the user saved: '+scenario,async t=>{
+  Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:false,saveCalls:0,cleanups:[]});
+  const directory=await mkdtemp(join(tmpdir(),'quit-save-cleanup-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'quit-save-cleanup',version:'1'});
+  const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,evaluate:async()=>observed,bringToFront:async()=>{}};
+  const otherPath='/test-2/packages/earlier.lgp';
+  const modelSave=(action_key,operation_id)=>client.callTool({name:'dock_action_run',
+    arguments:{action_key,parameters:{path:otherPath,...(action_key==='package.save_checkpoint'&&{conflict_policy:'replace'})},operation_id}});
+  try{
+    const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+    await client.callTool({name:'dock_prepare',arguments:{}});
+    if(scenario==='earlier checkpoint at another path'||scenario==='another document after a cancelled quit')
+      assert.notEqual((await modelSave('package.save_checkpoint','earlier-save')).isError,true);
+    if(scenario==='earlier Save As to another path')assert.notEqual((await modelSave('package.save_as','earlier-save')).isError,true);
+    const targetId=(await bridge.packageState(page,false,true)).targetId;
+    const saved=await bridge.packageAction(page,{decision:'save',path,close:false,targetId});
+    assert.equal(saved.status,'saved',JSON.stringify(saved));
+    if(scenario==='later Save after a cancelled quit')assert.notEqual((await modelSave('package.save_checkpoint','later-save')).isError,true);
+    if(scenario==='another document after a cancelled quit')session.metadata.workspacePreparation.state.document_id='other-doc';
+    const result=await bridge.close({inputLocked:true});
+    if(scenario.endsWith('cancelled quit')){
+      // Two saved paths remain ambiguous for an ordinary shutdown.
+      assert.deepEqual(f.cleanups,[]);
+      assert.equal(result.package_cleanup,undefined);
+      return;
+    }
+    assert.equal(f.cleanups.length,1);
+    assert.equal(f.cleanups[0].packagePath,path);
+    assert.equal(f.cleanups[0].inputLocked,true);
+    assert.equal(result.package_cleanup.status,'SUCCEEDED');
+    assert.equal(result.package_cleanup.save_operation_id,saved._meta.loginom.operationId);
+    assert.deepEqual(JSON.parse(await readFile(join(directory,'package-cleanup.json'),'utf8')),result.package_cleanup);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
