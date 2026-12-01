@@ -3445,13 +3445,17 @@ for(const completion of ['done','execute'])test('wizard '+completion+' accepts t
     // A literal alias covers only the new Join's caption; an existing Join
     // with another automatic caption still needs its navigator caption.
     existing_caption:{navigator:'Слияние',icon:'bg-vendor-icon-joindata',before:'Полное_customer_id'},
+    // Each condition of the alias holds alone: the navigator key, its label and one vendor icon token.
+    dup_suffix:{navigator:'Слияние',key:'Слияние_1',icon:'bg-vendor-icon-joindata',before:'Левое'},
+    label_only_renamed:{navigator:'Orders',key:'Слияние',icon:'bg-vendor-icon-joindata',before:'Левое'},
+    two_tokens:{navigator:'Слияние',icon:'bg-vendor-icon-joindata bg-vendor-icon-joindata-16',before:'Левое',ownerIcon:null},
   };
   for(const [mode,c] of Object.entries(modes)) {
     const expected='Внутреннее, customer_id',after='Внутреннее_customer_id';
     const page=new Page(),base='MF;TF-1;',panel=page.add('div',base+'NavigationBar;NavigationPanel');
     let path='';const breadcrumbs=[];
     for(const label of ['Сервер','Пакеты','Package1','Модуль1','Сценарий',c.navigator,'Настройка']) {
-      path+=(path?'>':'')+label;
+      path+=(path?'>':'')+(label===c.navigator?c.key??label:label);
       const crumb=page.add('a',base+'cnrNaviMode;b.s_'+path,label,undefined,panel);breadcrumbs.push(crumb);
       if(label==='Сценарий')page.add('span',null,'',undefined,crumb).attrs.class='maptree-icon-workflow';
       if(label===c.navigator)page.add('span',null,'',undefined,crumb).attrs.class=c.icon;
@@ -3487,7 +3491,7 @@ for(const completion of ['done','execute'])test('wizard '+completion+' accepts t
     assert.equal(result.trace.some(e=>e.event===(completion==='done'?'wizard_finish_graph_verified':'wizard_execute_graph_verified')),success,mode);
     if(success)assert.equal(result.output.prepared_node_context.tid,base+'Graph;'+after);
     else assert.equal(result.error.code,'PREPARED_NODE_CONTEXT_CHANGED',mode);
-    assert.equal(button.wizard_finish.owner.node.icon,c.icon,mode);
+    assert.equal(button.wizard_finish.owner.node.icon,'ownerIcon' in c?c.ownerIcon:c.icon,mode);
   }
 });
 
