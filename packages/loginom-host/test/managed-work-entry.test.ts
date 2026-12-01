@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises"
 import { MessageChannel } from "node:worker_threads"
 import { Schema } from "effect"
 import { Agent } from "@opencode/schema/agent"
@@ -230,7 +230,7 @@ async function managedFixture() {
       export const admitStartupArtifacts = artifacts.admitStartupArtifacts;
       export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
-      import { existsSync, readFileSync } from 'node:fs';
+      import { existsSync, readFileSync, writeFileSync } from 'node:fs';
       import { mkdir, readFile, writeFile } from 'node:fs/promises';
       import { dirname } from 'node:path';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
@@ -301,10 +301,22 @@ async function managedFixture() {
         },
         trackedStep: (_name, _args, dispatch) => dispatch(),
         knowsWriteOperation: id => id === work().checkId,
-        checkStepState: async id => id!==work().checkId ? { state: 'unavailable', retryAvailable: false } : {
-          state: 'observed', retryAvailable: true, window: { path: null, modified: true, nodeCount: 1, linkCount: 0 },
-          lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
-          step: { outcome: 'not_applied', retryAvailable: true, persistence: 'step_unsaved', save: null },
+        checkStepState: async (id, signal) => {
+          if (id !== work().checkId) return { state: 'unavailable', retryAvailable: false };
+          if (work().holdCheck) {
+            writeFileSync(${JSON.stringify(work)} + '.' + id, '');
+            while (work().holdCheck) {
+              signal.throwIfAborted();
+              await new Promise(resolve => setTimeout(resolve, 20));
+            }
+          }
+          const continuation = id === 'checking';
+          return { state: 'observed', retryAvailable: !continuation, ...(continuation ? { resumeAvailable: true } : {}),
+            window: { path: null, modified: true, nodeCount: 1, linkCount: 0 },
+            lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
+            step: { outcome: continuation ? 'check_required' : 'not_applied', retryAvailable: !continuation,
+              persistence: continuation ? 'unknown' : 'step_unsaved', save: null },
+          };
         },
         prepareLocalPackage: async (args, pair, { signal, onUploadVerified }) => {
           signal.throwIfAborted();
@@ -1074,6 +1086,47 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
     await run.call("fixture", { settleFixture: true }, "msg_original")
     expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
+    const state = { activeWork: false, unsettledWork: false, prepared: true, checkId: "checking" }
+    const chat = chatId(sessionID)
+    const runtime = await host.runtime(1, chat)
+    const request = runtime.request
+    const begin = host.journal.begin
+    let journalAdmissions = 0
+    host.journal.begin = (...args) => {
+      journalAdmissions++
+      return begin(...args)
+    }
+    for (const expired of [false, true]) {
+      const checkId = expired ? "expired-check" : state.checkId
+      runtime.request = (operation, value, timeout, progress) =>
+        request(operation, value, expired && operation === "checkStepState" ? 1_000 : timeout, progress)
+      await Bun.write(work, JSON.stringify({ ...state, checkId, holdCheck: true }))
+      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId }, 5000)
+      try {
+        const deadline = Date.now() + 3_000
+        while (Date.now() < deadline && !(await stat(work + "." + checkId).catch(() => false))) await Bun.sleep(20)
+        expect(await stat(work + "." + checkId)).toBeDefined()
+        if (expired) await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
+          "LOGINOM_CALL_BUSY",
+        )
+        expect(journalAdmissions).toBe(0)
+        expect(host.journal.pending()).toEqual([])
+      } finally {
+        await Bun.write(work, JSON.stringify(state))
+        runtime.request = request
+        if (!expired)
+          expect(await checking).toMatchObject({ state: "observed", resumeAvailable: true, retryAvailable: false })
+        else {
+          const deadline = Date.now() + 3_000
+          while (Date.now() < deadline && (await host.workState(1, chat)).dispatching) await Bun.sleep(20)
+        }
+      }
+    }
+    await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).resolves.toEqual({
+      content: [],
+    })
+    expect(journalAdmissions).toBe(1)
     const lostArgs = { operation_id: "lost-write", failAfterDispatch: true }
     const blocked = { message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "lost-write" } }
     expect(await run.call("dock_node_apply", lostArgs, "msg_original").catch((error: unknown) => error)).toMatchObject(blocked)
@@ -1102,6 +1155,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(uncertain).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     await run.release()
     expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
+    const next = await LoginomHost.acquire(sessionID)
+    if (!next) throw Error("Adapter did not retire the stale runtime")
+    expect(host.hasRuntime(1, chatId(sessionID))).toBe(false)
+    await next.release()
 
     const observe = tools.get("loginom_dock_workspace_observe")
     if (!observe) throw Error("Workspace observation tool not registered")

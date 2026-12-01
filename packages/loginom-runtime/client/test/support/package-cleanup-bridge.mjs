@@ -201,7 +201,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   }
   return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
     saveNodeLabels:()=>new Map(),
-    stepReceipt:id=>f.receipts.get(id),stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
+    stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepContinuationWindow:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
     savedGraphBefore:()=>f.savedFixture ? {
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
     } : undefined,
@@ -841,8 +841,8 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
   const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,fileMissing,unknownPresence,refuseSavedRead};
-  const password='loginom-fixture-password';
-  if(action_key==='package.save_as') f.previousLabel='Я'.repeat(94)+password;
+  const password='~z!';
+  if(action_key==='package.save_as') f.previousLabel='Я'.repeat(98)+password;
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
    artifactStore:{list:()=>[],async releaseUploads(){}}};
@@ -866,8 +866,10 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
    const response=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'}}});
    const saved=JSON.parse(response.content[0].text);
    assert.equal(saved.status,'SUCCEEDED');assert.match(saved.operation_id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-   const {v,operationId,evidence,receiptWindow}=response._meta.loginom;
+   const {v,operationId,evidence,receiptWindow,verificationRequest}=response._meta.loginom;
    assert.equal(v,1);
+   assert.equal(Number.isSafeInteger(receiptWindow.confirmedSequence),true);
+   assert.equal(verificationRequest.original,true);
    const {savedPackageGraph:report}=response._meta.loginomFields;
    assert.equal(response._meta.loginom.savedPackageGraph,undefined);
    const readUnavailable=fileMissing||unknownPresence||refuseSavedRead;
@@ -897,7 +899,7 @@ for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_k
      assert.ok(message.text.includes('» → «По убыванию выручки»'));
      if(f.previousLabel){
        assert.ok(!JSON.stringify(response).includes(password));
-       assert.ok(!message.text.includes(password.slice(0,6)));
+       assert.ok(!message.text.includes(password.slice(0,2)));
        assert.ok(report.changes.some(change=>change.before?.endsWith('[redacted]')));
      }
    }
@@ -976,18 +978,23 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
     return bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}));
    };
    f.savedReadLost=true;
-   assert.equal((await save('first-save'))._meta.loginomStep.step.outcome,'completed');
+   assert.equal((await save('first-save'))._meta.loginomFields.step.outcome,'completed');
    f.savedReadLost=false;
+   // Only a recovery binding published for the operation itself can replace its window.
+   const prepared=session.metadata.workspacePreparation;
+   session.metadata.workspacePreparation={...prepared,state:{...prepared.state,document_id:'replaced-document'}};
+   assert.deepEqual(await bridge.checkStepState('first-save',AbortSignal.timeout(5000)),{state:'unavailable',retryAvailable:false});
+   session.metadata.workspacePreparation=prepared;
    const refused=await save('refused-save');
    assert.equal(JSON.parse(refused.content[0].text).error.code,'SAVED_PACKAGE_READ_CLEANUP_PENDING');
-   assert.equal(refused._meta.loginomStep.step.outcome,'not_applied');
-   assert.equal(refused._meta.loginomStep.step.retryAvailable,true);
-   assert.equal(refused._meta.loginomStep.step.persistence,'step_unsaved');
+   assert.equal(refused._meta.loginomFields.step.outcome,'not_applied');
+   assert.equal(refused._meta.loginomFields.step.retryAvailable,true);
+   assert.equal(refused._meta.loginomFields.step.persistence,'step_unsaved');
    f.savedReadReleased=true;
    f.savedReadRejected=true;
    const settled=await save('refused-read');
    assert.equal(JSON.parse(settled.content[0].text).status,'SUCCEEDED');
-   assert.equal(settled._meta.loginomStep.step.outcome,'completed');
+   assert.equal(settled._meta.loginomFields.step.outcome,'completed');
    assert.equal(settled._meta.loginomFields.savedPackageGraph.status,'unavailable');
    assert.equal(bridge.hasReadCleanupPending(),false);
    assert.equal(bridge.hasUnsettledWork(),false);
@@ -995,11 +1002,11 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
    f.savedReadRejected=false;
    f.savedReadReleased=false;
    f.savedReadLost=true;
-   assert.equal((await save('released-save'))._meta.loginomStep.step.outcome,'completed');
+   assert.equal((await save('released-save'))._meta.loginomFields.step.outcome,'completed');
    f.savedReadDocumentLost=true;
    const restart=await save('restart-save');
    assert.equal(JSON.parse(restart.content[0].text).error.code,'SAVED_PACKAGE_READ_RESTART_REQUIRED');
-   assert.equal(restart._meta.loginomStep.step.outcome,'not_applied');
+   assert.equal(restart._meta.loginomFields.step.outcome,'not_applied');
    assert.equal(bridge.hasReadCleanupPending(),true);
    assert.equal(bridge.hasUnsettledWork(),false);
    assert.equal(f.saves,3);

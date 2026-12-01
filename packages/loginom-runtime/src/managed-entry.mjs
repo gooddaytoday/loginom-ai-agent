@@ -812,7 +812,10 @@ async function handle(message) {
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
         send: message.input.stepProgress === true ? progress => send({ id: message.id, progress }) : undefined,
-      }, () => state.bridge.trackedStep(name, args, () => {
+      }, () => state.bridge.trackedStep(name, args, continuation => {
+        if (continuation) return state.bridge.resumeCheckedStep(args, continuation, {
+          ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
+        })
         if (packageArtifact !== undefined)
           return state.bridge.prepareLocalPackage(args, packageArtifact, {
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),

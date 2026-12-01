@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { maxPackageBytes } from "../../loginom-runtime/src/package-folder-path.mjs"
-import { normalizePackageGuid } from "./package-docs/saved-package-reader.mjs"
+import { normalizePackageGuid } from "../../loginom-runtime/client/lib/saved-package-reader.mjs"
 import type { PackageStructure } from "./package-docs/extract-bytes"
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })

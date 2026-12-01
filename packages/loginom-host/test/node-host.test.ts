@@ -107,7 +107,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import {writeFileSync} from 'node:fs';
     const send = process.send.bind(process);
     process.send = (message, ...args) => {
-      if (message.result?._meta?.loginomStep?.operationId !== 'undelivered') return send(message, ...args);
+      if (message.result?._meta?.loginomFields?.operationId !== 'undelivered') return send(message, ...args);
       writeFileSync(${JSON.stringify(droppedReply)}, 'reply dropped after dispatch');
       return true;
     };
@@ -169,10 +169,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         if(input.name==='dock_action_run'){
           path=input.arguments.parameters?.path??path;
           if(phase==='s2')readCleanupPending=scenario!=='control';
-          return answer({saved:true,runtimeOwner:owner,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
+          return answer({saved:true,runtimeOwner:owner,_meta:{loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
         }
         if(input.name==='dock_node_apply'&&scenario==='wait')return answer({state:'running'},true);
-        return answer({state:'settled',_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',
+        return answer({state:'settled',_meta:{loginomFields:{operationId:operationID,state:'settled',
           step:{outcome:'completed',retryAvailable:false,persistence:'step_unsaved',save:null}}}});
       }
       if (input.name === 'dock_node_apply') return reply({result:{state:'running'},recoveryPending:true,activeWork:true});
@@ -189,7 +189,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const refused=operationID==='refused-pending-read';
       const verdict=step(operationID,refused?'not_applied':'completed');
       if (refused) verdict.persistence='step_unsaved';
-      const result={saved:!refused,_meta:{loginomStep:{v:1,operationId:operationID,state:'settled',step:verdict}}};
+      const result={saved:!refused,_meta:{loginomFields:{operationId:operationID,state:'settled',step:verdict}}};
       if (['saved-pending-read', 'saved-next-run', 'refused-pending-read'].includes(operationID)){
         readCleanupPending=true;
         return answer({...result,runtimeOwner:owner});
@@ -227,7 +227,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await prepare("read-first", "save-readback")
     const savedWithPendingRead = await write("saved-pending-read", "read-first")
     expect(savedWithPendingRead).toMatchObject({
-      saved: true, _meta: { loginomStep: { step: { outcome: "completed" } } },
+      saved: true, _meta: { loginomFields: { step: { outcome: "completed" } } },
     })
     await host.request("release", { run: "read-first" })
     await prepare("read-second", "save-readback")
@@ -235,7 +235,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(savedNextRun).toMatchObject({ saved: true })
     expect(runtimeOwner(savedNextRun)).not.toBe(runtimeOwner(savedWithPendingRead))
     const refused = await write("refused-pending-read", "read-second")
-    expect(refused).toMatchObject({ saved: false, _meta: { loginomStep: { step: { outcome: "not_applied" } } } })
+    expect(refused).toMatchObject({ saved: false, _meta: { loginomFields: { step: { outcome: "not_applied" } } } })
     await host.request("release", { run: "read-second" })
     await prepare("read-third", "save-readback")
     expect(await write("saved-after-refusal", "read-third")).toMatchObject({ saved: true })
@@ -271,7 +271,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         ? await saveAs(nextRun, `${scenario}:s5`, copyPath)
         : await write(`${scenario}:s5`, nextRun)
       expect(next).toMatchObject({ saved: true })
-      if (scenario === "save-as") expect(next).toHaveProperty("_meta.loginomStep.step.save.path", copyPath)
+      if (scenario === "save-as") expect(next).toHaveProperty("_meta.loginomFields.step.save.path", copyPath)
       expect(runtimeOwner(next) === runtimeOwner(saved)).toBe(scenario === "control")
       expect(await check(scenario, nodeID)).toMatchObject({ status: "applied", operationId: nodeID })
       await host.request("release", { run: nextRun })

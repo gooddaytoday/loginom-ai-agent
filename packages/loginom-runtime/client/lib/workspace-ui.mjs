@@ -4796,6 +4796,13 @@ function readRenderedInputMapping(observation) {
     && same(fresh.active_identity,before.active_identity) && same(fresh.prepared_node_context,before.prepared_node_context)
     && same(fresh.ui.dialogs,before.ui.dialogs) && same(fresh.ui.masks,before.ui.masks);
 
+  const retainedGesture=page[Symbol.for('loginom-dock.retained-step-gesture.v1')];
+  const checkRetainedGesture=async()=>{
+    const checked=await retainedGesture();
+    if(checked!==true)
+      fail(checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
+        'The checked Loginom window or draft changed before continuation');
+  };
   const clickAt=async (target,clickCount,button='left')=>{
     timeout();mouseHeld=true;mouseButton=button;
     if(Object.hasOwn(wizardReadbackErrors,task.action.verb)) {
@@ -4924,6 +4931,7 @@ function readRenderedInputMapping(observation) {
       const name=input.wizard_field.name;
       const {fresh,before,target}=index?await prepareNext(input,text,name,index):{fresh:initial,before:input,target:targets[0]};
       if(before.value!==text){
+        if(retainedGesture&&!effectPossible)await checkRetainedGesture();
         timeout();phase='applying';effectPossible=true;
         await writeWizardField(fresh,before,text,target);
         record('ui_gesture_applied',{verb:task.action.verb,field:name});
@@ -5037,6 +5045,7 @@ function readRenderedInputMapping(observation) {
         if (!same(current.dom_epoch,epochBeforeGesture)) fail('UI_EPOCH_CHANGED','The document changed while checking the target; observe again');
         record('ui_preconditions_verified', { verb: task.action.verb, refs });
         if(fieldBatch){outcome=await applyWizardFields(current,targets);break action;}
+        if(retainedGesture)await checkRetainedGesture();
         timeout();phase = 'applying'; effectPossible = true;
         const first = targets[0].handle;
         const clickTarget=(clickCount,button)=>clickAt(targets[0],clickCount,button);
