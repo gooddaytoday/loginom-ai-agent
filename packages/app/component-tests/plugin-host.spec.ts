@@ -266,6 +266,26 @@ for (const registry of ["page", "question.renderer", "shell-navigation"]) {
   })
 }
 
+story("a third-party plugin cannot register a composer note handler", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const host = mountPluginHost()
+
+    try {
+      host.load((ctx: Context) =>
+        ctx.add(Registry.define("composer.note"), { render: () => null, check: async () => undefined }),
+      )
+      await until(() => host.status() === "failed" || host.status() === "active")
+
+      return { status: host.status(), handlers: host.entries("composer.note") }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ status: "failed", handlers: 0 })
+})
+
 story("uses the checked registry ID for registration and cleanup when a third-party token changes", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { mountPluginHost, until } = await import(fixture)
@@ -302,6 +322,51 @@ story("uses the checked registry ID for registration and cleanup when a third-pa
   }, fixture)
 
   expect(result).toEqual({ registered: [1, 0], afterRemoval: [0, 0] })
+})
+
+story("reserved contracts are visible only to built-in plugins", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { BuiltinContract, Contract, mountPlugins, until } = await import(fixture)
+    const draft: Contract<{ label: string }, "provider.builtin.draft"> = BuiltinContract.define("provider.builtin.draft")
+    const publicToken: typeof draft = Contract.define(draft.id)
+    const read: Record<string, () => Live<{ label: string }>> = {}
+
+    const host = mountPlugins({
+      builtins: new Set(["provider", "builtin-consumer"]),
+      definitions: [
+        {
+          id: "provider",
+          windowEntry: async () => ({ default: (ctx: Context) => void ctx.provide(draft, { label: "Draft" }) }),
+        },
+        ...["builtin-consumer", "external-consumer"].map((id) => ({
+          id,
+          windowEntry: async () => ({ default: (ctx: Context) => void (read[id] = ctx.use(publicToken)) }),
+        })),
+        {
+          id: "external-provider",
+          windowEntry: async () => ({
+            default: (ctx: Context) => void ctx.provide(Contract.define("external-provider.builtin.draft"), {}),
+          }),
+        },
+      ],
+    })
+
+    try {
+      await until(
+        () =>
+          read["builtin-consumer"]?.().status === "active" &&
+          host.status("external-consumer") === "active" &&
+          host.status("external-provider") === "failed",
+      )
+
+      return { builtin: read["builtin-consumer"]?.(), external: read["external-consumer"]?.() }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result.builtin).toMatchObject({ status: "active", value: { label: "Draft" } })
+  expect(result.external).toMatchObject({ status: "inactive" })
 })
 
 for (const at of ["session.header.mobile", "session.header.below"]) {

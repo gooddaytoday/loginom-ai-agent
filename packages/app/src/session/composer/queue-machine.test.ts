@@ -122,6 +122,33 @@ test("steer-first ignores an open edit and a disposed or empty queue", () => {
 })
 
 describe("an edit always returns the draft it replaced", () => {
+  test("recovering a rejected edit while another row is open appends to the stashed draft", () => {
+    const editing = transitionQueue(createQueueState([two]), {
+      type: "edit.start",
+      id: two.id,
+      reverted: false,
+      draft: draft("my unsent draft"),
+    })
+
+    const recovery = { id: one.id, context: [{ type: "quote", text: "original", commentID: "quote1" }] } as const
+
+    const recovered = transitionQueue(editing.state, {
+      type: "draft.recover",
+      prompt: prompt("rejected update"),
+      recovery,
+    })
+
+    expect(recovered.effects).toEqual([])
+    expect(viewQueue(recovered.state, { working: true, behavior: "queue" }).editing).toBe(two.id)
+    const cancelled = transitionQueue(recovered.state, { type: "edit.cancel" })
+
+    expect(restores(cancelled.effects)[0]?.stash).toMatchObject({
+      prompt: [{ content: "my unsent draft" }, { content: "\n\n" }, { content: "rejected update" }],
+      recovered: [recovery],
+    })
+    expect(rowIDs(cancelled.state)).toEqual([two.id])
+  })
+
   test("when the server delivers the prompt being edited", () => {
     const result = replay(createQueueState([one, two]), [
       { type: "edit.start", id: "inb_1", reverted: false, draft: draft("my unsent draft") },
