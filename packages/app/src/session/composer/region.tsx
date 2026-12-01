@@ -599,7 +599,11 @@ export function ActiveSessionComposerRegion(props: {
             </Show>
             <SessionPluginPills session={props.view()} screen={props.screen} alignment={alignment} />
           </SessionComposerLane>
-          <SessionQueuePanel queue={props.model.queue} hidden={props.model.region.state.blocked()} />
+          <SessionQueuePanel
+            queue={props.model.queue}
+            hidden={props.model.region.state.blocked()}
+            sendLimit={props.model.composer.modelLimited() ? (props.model.composer.modelStatus ?? {}) : undefined}
+          />
           <SessionGoLimitTray
             sessionID={props.session.identity.params.id}
             selection={() => props.model.composer.model.selection}
