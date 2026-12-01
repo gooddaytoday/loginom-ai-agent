@@ -3,6 +3,7 @@ import { setTimeout } from 'node:timers/promises';
 
 const placementTimeoutMs = 2200; // Leave time for the host's 2700 ms IPC timeout.
 const boundsReadTimeoutMs = 250;
+const restoreSettleMs = 600;
 
 function deadline(shutdown, timeoutMs = 1800) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -79,6 +80,7 @@ export async function showBrowserWindow(page, platform = process.platform, shutd
 }
 
 const geometry = ['left', 'top', 'width', 'height'];
+const sameDimensions = (a, b) => a.width === b.width && a.height === b.height;
 const matches = (observed, expected, tolerance = 1) => observed.windowState === expected.windowState &&
   geometry.every(key => Math.abs(observed[key] - expected[key]) <= tolerance);
 export const validWindowBounds = rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isSafeInteger) &&
@@ -139,26 +141,42 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
       onRestore?.('requested');
       const expanded = bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen';
       let interrupted = false;
+      let acknowledgedAt;
+      let sameSize;
       // Read back while the restore reply is outstanding so a lost reply can still leave observed bounds.
       const [reply, readback] = await Promise.allSettled([
-        send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}),
+        send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}).then(() => {
+          acknowledgedAt = performance.now();
+        }),
         waitForBounds(observed => {
           // A normal sample immediately after a gap could already contain a manual move.
           if (!observed) interrupted = true;
           else if (matches(observed, bounds, 0)) interrupted = false;
+          if (observed?.windowState !== 'normal') {
+            sameSize = undefined;
+            return false;
+          }
+          if (!expanded || !sameDimensions(observed, bounds)) return true;
           // Chromium can report normal before the window manager applies the restored size.
-          return observed?.windowState === 'normal' &&
-            (!expanded || observed.width !== bounds.width || observed.height !== bounds.height);
+          const now = performance.now();
+          sameSize ??= { bounds: observed, since: now, changed: false };
+          sameSize.changed ||= !matches(observed, sameSize.bounds, 0);
+          return !interrupted && !sameSize.changed && acknowledgedAt !== undefined &&
+            now - Math.max(acknowledgedAt, sameSize.since) >= restoreSettleMs;
         }),
       ]);
-      if (readback.status === 'fulfilled' && !interrupted) onRestore?.(readback.value);
+      const sameSizeRestore = readback.status === 'fulfilled' && expanded && sameDimensions(readback.value, bounds);
+      if (readback.status === 'fulfilled' && !interrupted && !sameSizeRestore) onRestore?.(readback.value);
       if (reply.status === 'rejected') throw reply.reason;
       if (readback.status === 'rejected') throw readback.reason;
       if (interrupted) return 'layout-unavailable';
       // The first normal read can precede the restore acknowledgement.
       const current = await readBounds();
       if (!current) return 'layout-unavailable';
+      if (sameSizeRestore && (current.windowState !== 'normal' || !sameDimensions(current, readback.value)))
+        return 'layout-unavailable';
       if (!matches(current, readback.value, 0)) return 'moved';
+      if (sameSizeRestore) onRestore?.(current);
     }
     signal.throwIfAborted();
     onAttempt?.(expected);

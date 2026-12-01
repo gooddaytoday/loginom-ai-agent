@@ -116,11 +116,14 @@ function restoreFixture({
           bounds = { ...restoreBounds, ...restoredGeometry }
           restored.resolve()
         }
+        const applyRestore = () => {
+          if (restoreDelay) setTimeout(restore, restoreDelay)
+          else restore()
+        }
         if (stateBeforeGeometry) {
           bounds = { ...bounds, ...restoreBounds }
-          void normalRead.promise.then(restore)
-        } else if (restoreDelay) setTimeout(restore, restoreDelay)
-        else restore()
+          void normalRead.promise.then(applyRestore)
+        } else applyRestore()
         if (loseReply === "pending") return pending
         if (loseReply) throw Error("restore reply lost")
         return restoreAck
@@ -168,11 +171,39 @@ test("placement can use unchanged dimensions when Chromium restores a minimized 
   assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
 })
 
-test("the maximized size alone leaves restore placement unavailable without writing geometry", async () => {
+test("placement can use unchanged dimensions after a confirmed restore from maximized", async () => {
   const window = restoreFixture({ initialBounds: { windowState: "maximized", ...restoredGeometry } })
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(await window.place(), { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(window.writes, [restoreBounds, splitBounds])
+})
+
+test("unchanged dimensions without a restore acknowledgement leave placement unavailable", async () => {
+  const window = restoreFixture({ loseReply: true, initialBounds: { windowState: "maximized", ...restoredGeometry } })
   assert.equal(await window.place(AbortSignal.timeout(100)), "layout-unavailable")
   assert.equal(await window.place(), "layout-unavailable")
   assert.deepEqual(window.writes, [restoreBounds])
+})
+
+test("placement preserves a manual shift while unchanged restore dimensions are provisional", async () => {
+  const ack = Promise.withResolvers()
+  const window = restoreFixture({ restoreAck: ack.promise, initialBounds: { windowState: "maximized", ...restoredGeometry } })
+  const placing = window.place(AbortSignal.timeout(1000))
+  await window.normalRead
+  window.move()
+  ack.resolve()
+  assert.equal(await placing, "layout-unavailable")
+  assert.equal(await window.place(), "layout-unavailable")
+  assert.deepEqual(window.writes, [restoreBounds])
+})
+
+test("placement waits for geometry that changes after the restore acknowledgement", async () => {
+  const window = restoreFixture({ stateBeforeGeometry: true, restoreDelay: 550 })
+  const placing = window.place()
+  await window.restored
+  assert.deepEqual(window.writes, [restoreBounds])
+  assert.deepEqual(await placing, { ...restoreBounds, ...splitBounds })
+  assert.deepEqual(window.writes, [restoreBounds, splitBounds])
 })
 
 test("placement accepts the target geometry on retries after a lost restore readback", async () => {
