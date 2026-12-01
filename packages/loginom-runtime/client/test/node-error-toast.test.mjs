@@ -10,7 +10,7 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {nativeDriverAddressCases} from './support/native-error-redaction-cases.mjs';
+import {nativeDriverAddressCases,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 // l667lin-diag:661–737: successful native Train, then a toast outside
 // the toolbar root for every sample. DOM template: manual train-toast.json.
@@ -304,7 +304,7 @@ test('a post-launch failure remains confirmed when the prefixed journal message 
  assert.equal(observed.failure.native.message,expected);
 });
 
-for(const [label,message,expected] of nativeDriverAddressCases)test('driver address preserves native failure and masks credentials: '+label,async context=>{
+for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...nativeRedactionRegressionCases])test('driver diagnostic preserves native failure and masks sensitive values: '+label,async context=>{
  const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
  context.after(()=>rm(directory,{recursive:true,force:true}));
  const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
@@ -317,7 +317,7 @@ for(const [label,message,expected] of nativeDriverAddressCases)test('driver addr
  assert.equal(metadata.attribution,'after_launch');
  assert.equal(metadata.message,expected);
  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
- assert.doesNotMatch(journal,/qz7(?:left|right|user|urlsecret)/);
+ for(const secret of secrets??message.match(/qz7\w+/g)) assert.ok(!journal.includes(secret),secret);
  const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
  assert.equal(released.result.error.native.message,expected);
 });

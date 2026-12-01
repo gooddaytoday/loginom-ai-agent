@@ -14,6 +14,14 @@ export const nativeDriverAddressCases = [
     'Server="[URL скрыт]";UID=reader'],
 ];
 
+export const nativeRedactionRegressionCases = [
+  ['PWD diagnostic with userinfo-shaped password', 'PWD:qz7fixtureleft:middle@fixture.test qz7fixtureright;Database=sales',
+    '[redacted];Database=sales', ['qz7fixtureleft', 'qz7fixtureright']],
+  ['Windows Data Source path spanning a semicolon',
+    `Не удалось открыть файл Data Source=${win32.join('C:\\','Users','qz7fixtureleft;qz7fixtureright','database.accdb')}`,
+    'Не удалось открыть файл Data Source=[путь скрыт]', ['qz7fixtureleft', 'qz7fixtureright', 'database.accdb']],
+];
+
 // Exact expectations from earlier review rounds; each row names the round
 // whose leak or over-masking it reproduces.
 export const nativeErrorRedactionCases = [
@@ -54,6 +62,7 @@ export const nativeErrorRedactionCases = [
   ['driver unquoted password after a port', 'Data Source=fixture.example.test:5432;Password=qz7left:middle@fixture qz7right;UID=reader',
     'Data Source=fixture.example.test:5432;Password= [redacted];UID=reader'],
   ...nativeDriverAddressCases,
+  ...nativeRedactionRegressionCases,
 ];
 
 // Both outputs know this value, as they know the connection password.

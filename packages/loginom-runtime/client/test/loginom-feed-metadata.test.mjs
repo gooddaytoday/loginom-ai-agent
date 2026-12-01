@@ -348,6 +348,17 @@ for (const [label, message, expected] of [
   assert.equal(redact(masked), masked);
 });
 
+test('native diagnostics search for whitespace within each address field', () => {
+  const redact = createRedactor().nativeText;
+  const message = 'Server=https://fixture.example.test;'.repeat(32_000);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `Repeated address fields took ${elapsed.toFixed(1)} ms`);
+  assert.equal(masked, 'Server=[URL скрыт];'.repeat(100).slice(0,1000).trimEnd());
+  assert.equal(redact(masked), masked);
+});
+
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {
   const tool = 'dock_node_wait';
   const sensitive = {...port([[cell('abc')], [{type:'string', is_null:true, value:null}]]), schema:[{...column, name:'Password'}]};

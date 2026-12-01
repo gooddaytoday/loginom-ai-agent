@@ -58,8 +58,10 @@ const skipSpace = (raw, start, pattern) => {
 const wordChar = char => char !== undefined && /[\p{L}\p{N}]/u.test(char);
 const inWord = (raw, index) => wordChar(raw[index - 1]) && wordChar(raw[index + 1]);
 const firstMatch = (raw, from, end, pattern) => {
-  pattern.lastIndex = from;
-  return Math.min(pattern.exec(raw)?.index ?? raw.length, end);
+  if (from >= end) return end;
+  pattern.lastIndex = 0;
+  const match = pattern.exec(raw.slice(from, end));
+  return match ? from + match.index : end;
 };
 const lineEnd = (raw, from) => firstMatch(raw, from, raw.length, /[\r\n]/g);
 
@@ -221,7 +223,12 @@ function maskNative(raw) {
     const {path, scheme, oracle, oracleBare, oracleEasy, query, key, keyQuote, separator, colonUser} = match.groups;
     // Find the driver property boundary before interpreting anything inside its value.
     if (start >= addressEnd && key && !keyQuote && separator === '=' && connectionAddressKey.test(key)) {
-      addressEnd = driverValueEnd(raw, skipSpace(raw, matchEnd, horizontalSpace), endOfLine, findCloser);
+      const value = skipSpace(raw, matchEnd, horizontalSpace);
+      const pathStart = closers[raw[value]] ? value + 1 : value;
+      // An absolute path can include a semicolon in its name.
+      if (nextPath(pathStart, false)?.index !== pathStart) {
+        addressEnd = driverValueEnd(raw, value, endOfLine, findCloser);
+      }
       continue;
     }
     const bound = start < addressEnd ? addressEnd : raw.length;
@@ -230,7 +237,8 @@ function maskNative(raw) {
       continue;
     }
     const field = key && nativeCredentialKey(key);
-    const hostEnd = userInfoHostEnd(start, colonUser ?? key, field, bound);
+    const driverAssignment = field && driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key));
+    const hostEnd = driverAssignment ? undefined : userInfoHostEnd(start, colonUser ?? key, field, bound);
     let replacement, end;
     if (scheme) {
       const offset = scheme.search(/\b[a-z]/iu);
@@ -264,7 +272,7 @@ function maskNative(raw) {
       }
       const json = separator === ':' && (escapedJson || keyQuote === '"' && /[{,]/.test(raw[beforeQuote] ?? ''));
       const header = !keyQuote && authHeaderKey.test(key);
-      const driver = !json && driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key));
+      const driver = !json && driverAssignment;
       const value = skipSpace(raw, matchEnd, escapedJson ? escapedJsonSpace : driver ? horizontalSpace : whitespace);
       if (!json && /^token$/i.test(key) && separator === ':' &&
           /\b(?:un)?expected[ \t]+$/i.test(raw.slice(Math.max(0, start - 24), start)) &&
