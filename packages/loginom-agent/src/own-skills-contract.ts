@@ -8,7 +8,7 @@ export const skillNameLimit = 80
 export const skillDescriptionLimit = 200
 
 const identifier = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u))
-const origin = Schema.Literals(["scratch", "file"])
+const origin = Schema.Literals(["scratch", "file", "conversation"])
 const text = Schema.String.check(Schema.isMaxLength(skillFileLimit))
 const file = Schema.Struct({ path: Schema.String.check(Schema.isMaxLength(512)), text })
 const fields = {

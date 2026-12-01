@@ -133,7 +133,7 @@ export function ownSkillsProfile() {
           if (previous) return card(previous, allowed)
           const id = `${input.origin === "file" ? "file" : "my"}.${input.request}`
           if (!allowed(id)) return call.error("blocked", "The skill source is disabled")
-          if (input.origin === "scratch" && input.draft.files.length)
+          if (input.origin !== "file" && input.draft.files.length)
             return call.error("invalid", "Only imported skills have references")
           const draft = (() => {
             try {

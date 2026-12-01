@@ -86,6 +86,7 @@ export const dict = {
 
 export default {
   "conversationSkill.create": "Сохранить как навык",
+  "conversationSkill.source": "Из разговора",
   "conversationSkill.request": "Подготовь навык из этого разговора.",
   "conversationSkill.waiting": "Готовлю черновик навыка…",
   "conversationSkill.ready": "Подготовил черновик навыка",

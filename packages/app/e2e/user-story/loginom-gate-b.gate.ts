@@ -44,6 +44,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await create.click()
 
     await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Из разговора", exact: true })).toHaveAttribute("aria-pressed", "true")
     const name = page.getByRole("textbox", { name: "Название", exact: true })
     const description = page.getByRole("textbox", { name: "Когда агент его применяет", exact: true })
     const instructions = page.getByRole("textbox", { name: "Что делать", exact: true })
@@ -60,10 +61,12 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click()
 
     await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
-    await expect(page.getByRole("heading", { name: edited, exact: true })).toBeVisible()
+    const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
+    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Черновик", { exact: true })).toBeVisible()
     await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
     await page.reload()
-    await expect(page.getByRole("heading", { name: edited, exact: true })).toBeVisible()
+    await expect(saved).toBeVisible()
     expect((await gate.status()).calls).toEqual([])
     await gateScreenshot(page, info, "07b-own-catalog")
   })
