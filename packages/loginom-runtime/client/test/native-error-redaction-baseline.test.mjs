@@ -7,7 +7,7 @@ import {deflateRawSync,inflateRawSync} from 'node:zlib';
 import {createRedactor} from '../lib/redact.mjs';
 import {baseCoverage} from './support/native-error-base-coverage.mjs';
 import {nativeErrorKnownValue,nativeErrorRedactionCases,nativeErrorRedactionClasses,
-  nativeFieldBoundaryCases,nativeIntervalRegressionCases,nativeJsonKeyRegressionNames,
+  nativeFieldBoundaryCases,nativeIntervalRegressionCases,nativeJsonAuthFirstCase,nativeJsonAuthLastCase,nativeJsonKeyRegressionNames,
   nativeProtectedTailCases,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 const snapshotPath = new URL('./support/native-error-redaction-baseline.json',import.meta.url);
@@ -137,5 +137,15 @@ if (process.argv[2] === '--snapshot') {
     }
     assert.equal(offset,coverage.length);
     assert.deepEqual(gaps,[],uncovered+' base-masked source positions became visible');
+  });
+
+  test('compact JSON keeps the base mask and adds auth coverage in either field order',()=>{
+    const {nativeIntervals} = createRedactor();
+    const ranges = message => nativeIntervals(message).map(({start,end})=>[start,end]);
+    const [,authLast,,visible] = nativeJsonAuthLastCase;
+    const [,authFirst] = nativeJsonAuthFirstCase;
+    // Outside the visible identifier pair, the base masks from that pair through the closing brace.
+    assert.deepEqual(ranges(authLast),[[authLast.indexOf(visible) + visible.length,authLast.length]]);
+    assert.deepEqual(ranges(authFirst),[[authFirst.indexOf(':') + 1,authFirst.indexOf(',')],[authFirst.length - 1,authFirst.length]]);
   });
 }
