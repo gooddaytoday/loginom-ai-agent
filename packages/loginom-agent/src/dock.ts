@@ -8,7 +8,7 @@
 // (`catalogs`); the access gate (B2.2) still decides by the task's profile.
 import { createHash } from "node:crypto"
 import { mkdir, writeFile } from "node:fs/promises"
-import { extname, join, resolve } from "node:path"
+import { basename, extname, join, resolve } from "node:path"
 import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
@@ -256,8 +256,25 @@ export async function dockTools(input: {
     if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
       throw Error("copy_for_edit requires open_package with a server package_path")
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
-    // Both paths belong to the Save settings group.
+    const upload = packagePath ? { path: packagePath, target: await lease.packageUploadTarget() } : undefined
     const target = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
+    const actionInput = args.parameters
+    const path = actionInput && typeof actionInput === "object" && "path" in actionInput ? actionInput.path : undefined
+    const targetPath = typeof path === "string" ? path : args.package_path
+    const operation = args.action_key
+    const savePackage =
+      name === "dock_action_run" && (operation === "package.save_as" || operation === "package.save_checkpoint")
+    const conflictPolicy =
+      savePackage && actionInput && typeof actionInput === "object" && "conflict_policy" in actionInput
+        ? actionInput.conflict_policy
+        : undefined
+    const details = {
+      ...(typeof operation === "string" ? { operation } : {}),
+      ...(upload
+        ? { upload: { name: basename(resolve(directory, upload.path)), folder: upload.target.folder } }
+        : typeof targetPath === "string" ? { path: targetPath } : {}),
+      ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
+    }
     const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
     await input.files
       .ask(call, {
@@ -265,20 +282,19 @@ export async function dockTools(input: {
         resources: [permission?.resource ?? (typeof target === "string" ? target : "*")],
         // «Allow always» covers this conversation for package uploads and copies (В-75).
         save: permission ? [] : ["*"],
-        ...(permission && {
-          metadata: {
-            approvalScope: "conversation",
-            ...(editCopy && copyQuestion(String(args.package_path))),
-          },
-        }),
+        metadata: {
+          loginom: details,
+          ...(permission && { approvalScope: "conversation" }),
+          ...(editCopy && copyQuestion(String(args.package_path))),
+        },
       })
       .catch((error) => {
         throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
       })
     const forwarded = { ...args }
-    const packageSource = packagePath
+    const packageSource = upload
       ? await (async () => {
-          const source = await input.files.snapshot(packagePath, call)
+          const source = await input.files.snapshot(upload.path, call)
           if (extname(source.file.name).toLowerCase() !== ".lgp")
             throw Error("local_package_path requires a .lgp file. Путь: " + source.sourcePath)
           delete forwarded.local_package_path
@@ -305,7 +321,11 @@ export async function dockTools(input: {
         signal,
         // Help and connection diagnostics carry no attachments (0.4 `toolPolicy.isLocalLoginom`).
         local.has(key) ? undefined : await admissions(call.sessionID),
-        packageSource && { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: packageSource.file },
+        upload && packageSource && {
+          admissionID: JSON.stringify(["local-file", call.messageID, call.id]),
+          file: packageSource.file,
+          target: upload.target,
+        },
         scanReceipt,
         (update) => {
           const metadata = { ...progressMetadata, ...update }

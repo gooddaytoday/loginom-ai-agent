@@ -162,8 +162,8 @@ function latestRuns(dir: string, count: number) {
 
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex")
 
-function runtimeSources(runtime: string, sessionID: string | undefined, recent: number): DiagnosticsEntry[][] {
-  if (!sessionID) {
+function runtimeSources(runtime: string, chat: string | undefined, recent: number): DiagnosticsEntry[][] {
+  if (!chat) {
     return [
       collectDiagnosticFiles(runtime, "runtime", /^generations\/[^/]+\/chats\/[^/]+\/attempts\/[^/]+\/execution-events\.jsonl$/).slice(0, recent),
       [],
@@ -171,23 +171,22 @@ function runtimeSources(runtime: string, sessionID: string | undefined, recent: 
       [],
     ]
   }
-  // Runtime keys attempts by sha256(sessionID) (loginom-host/src/host-port.ts).
-  const chat = sha256(sessionID)
   const attempts = collectDiagnosticFiles(
     runtime,
     "runtime",
     new RegExp(`^generations/[^/]+/chats/${chat}/attempts/[^/]+/(?:execution-events\\.jsonl|session\\.json)$`),
   )
   // Session diagnostics are keyed by the dock session id from session.json.
-  const dock = new Set<string>()
+  const dockSessions = new Set<string>()
   for (const entry of attempts.filter((item) => item.name.endsWith("/session.json"))) {
     try {
       const id = JSON.parse(readBounded(entry.path).text)?.sessionId
-      if (typeof id === "string" && /^[A-Za-z0-9-]{1,100}$/.test(id)) dock.add(sha256("dock:" + id))
+      if (typeof id === "string" && /^[A-Za-z0-9-]{1,100}$/.test(id)) dockSessions.add(id)
     } catch {
       /* An unreadable attempt keeps its journal; its diagnostics are not located. */
     }
   }
+  const dock = new Set([...dockSessions].map((id) => sha256("dock:" + id)))
   return [
     attempts.filter((item) => item.name.endsWith("/execution-events.jsonl")),
     attempts.filter((item) => item.name.endsWith("/session.json")),
@@ -389,9 +388,11 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   const scrub = (text: string) =>
     maskHosts(exportHome(maskLogins(maskValues(text, secrets, "[redacted]"), users)), allowed)
 
+  // Runtime keys attempts by sha256(sessionID) (loginom-host/src/host-port.ts).
+  const chat = input.sessionID ? sha256(input.sessionID) : undefined
   // Priority order decides what is dropped first when the archive budget is short.
   const [attempts, attemptMeta, diagnostics, startup] = input.runtime
-    ? runtimeSources(input.runtime, input.sessionID, limits.recentAttempts)
+    ? runtimeSources(input.runtime, chat, limits.recentAttempts)
     : [[], [], [], []]
   const sources: Source[] = [
     ...attempts.map((entry) => ({ name: entry.name, priority: 1, entry })),
@@ -541,9 +542,9 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   }
   const manifest = {
     ...input.manifest,
-    selection: input.sessionID ? "session" : "recent",
+    selection: chat ? "session" : "recent",
     attachDumps: input.attachDumps === true,
-    ...(input.sessionID ? { session: sha256(input.sessionID).slice(0, 16) } : {}),
+    ...(chat ? { session: chat.slice(0, 16) } : {}),
     limits: { archiveBytes: limits.archiveBytes, fileBytes: limits.fileBytes, recentAttempts: limits.recentAttempts },
     files,
   }

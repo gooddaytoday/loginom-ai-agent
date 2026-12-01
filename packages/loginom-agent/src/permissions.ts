@@ -19,7 +19,7 @@
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import {
-  localPackageUploadPermission, permissionEffect, permissionTable, serverPackageCopyPermission,
+  permissionEffect, permissionTable,
   settingRules, withPackageCopyRules, type Kind,
 } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -126,15 +126,6 @@ export function settle(
   const effect = subagent && entry.effect === "ask" && request.effect === "allow" ? "ask" : request.effect
   if (effect === "ask" && eligible(entry) && granted.has(entry.kind)) return { effect: "allow" as const }
   return { effect }
-}
-
-const conversationPackagePermissions = [localPackageUploadPermission, serverPackageCopyPermission]
-
-export function conversationPackageAction({ action, resources }: Pick<Request, "action" | "resources">) {
-  if (resources.length !== 1) return
-  return conversationPackagePermissions.find((permission) =>
-    permission.action === action && permission.resource === resources[0],
-  )?.action
 }
 
 // В-75: the question before an agent copy names the package and the folder the copy goes to. `permission.assert` takes

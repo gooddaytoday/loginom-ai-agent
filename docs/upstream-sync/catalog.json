@@ -82,7 +82,27 @@
         "packages/cli/test/updater-install.test.ts"
       ]
     },
-    { "id": "CAT-05", "title": "Session, tools, attachments, permissions, server", "paths": ["packages/server/test/loginom-package-docs.test.ts", "packages/server/test/loginom-dock-catalog.test.ts"], "pending": "B2.5, B2.6, B2.9" },
+    {
+      "id": "CAT-05",
+      "title": "Session, tools, attachments, permissions, server",
+      "paths": [
+        "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
+        "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
+        "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
+        "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
+        "packages/server/src/handlers/permission.ts", "packages/server/test/loginom-permissions.test.ts",
+        "packages/server/test/loginom-package-docs.test.ts",
+        "packages/server/test/loginom-dock-catalog.test.ts", "packages/client/src/solid/data.ts",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
+        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/plugin/src/effect/permission.ts", "packages/plugin/src/promise/permission.ts", "packages/plugin/src/permission.ts",
+        "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
+      ],
+      "notes": {
+        "packages/core/src/permission.ts": "C3.2. A competing reply returns ReplyInProgressError while the request remains pending. LAB-2681 skips saved project rules for requests with an explicit empty save scope.",
+        "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
+      }
+    },
     {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
@@ -97,7 +117,6 @@
       "id": "CAT-20",
       "title": "Profile permission settings",
       "paths": [
-        "packages/core/src/permission.ts",
         "packages/core/src/config.ts", "packages/core/src/plugin/plan.ts", "packages/core/test/plugin/plan.test.ts", "packages/schema/src/config.ts",
         "packages/core/src/util/wildcard.ts", "packages/util/src/wildcard.ts", "packages/core/test/config/config.test.ts",
         "packages/server/src/handlers/config.ts", "packages/server/test/config.test.ts",
@@ -108,7 +127,6 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/core/src/permission.ts": "LAB-2681: an empty save scope opts out of saved project approvals while keeping configured rules in force.",
         "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation.",
@@ -120,7 +138,6 @@
       "title": "Skills and commands",
       "paths": [
         "packages/core/src/session/skill.ts", "packages/protocol/src/groups/session.ts", "packages/server/src/handlers/session.ts",
-        "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
         "packages/core/test/session-skill.test.ts", "packages/core/test/session-owned.test.ts"
       ]
     },
@@ -157,7 +174,7 @@
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
-        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures. LAB-2681: a conversation-scoped upload still asks with a legacy project approval.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
@@ -239,6 +256,15 @@
         "packages/session-ui/src/timeline-next/tools/assistant-content.tsx",
         "packages/session-ui/src/message/current-message.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx",
+        "packages/app/e2e/regression/session-request-docks.spec.ts",
+        "packages/app/src/session/composer/session-composer-region.tsx",
+        "packages/app/src/session/requests/session-permission-dock.tsx",
+        "packages/app/src/session/requests/auto-approve.ts",
+        "packages/app/src/session/requests/auto-approve-machine.ts",
+        "packages/app/src/session/requests/model.ts",
+        "packages/app/e2e/regression/multi-server.spec.ts",
+        "packages/app/e2e/regression/tabs.spec.ts",
+        "packages/stories/mocks/app/context/server-current.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
         "packages/app/src/runtime/plugin/render.tsx",
         "packages/app/src/session/route.tsx",
@@ -274,6 +300,8 @@
         "packages/app/e2e/regression/timeline-stream.spec.ts"
       ],
       "notes": {
+        "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31). Terminal requests always require an explicit one-time user decision, including under project auto-accept.",
+        "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",
         "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
         "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",
         "packages/session-ui/src/context/data.tsx": "LAB-2394: carry the stopped flag through renderer lookup and separation.",
@@ -493,7 +521,7 @@
         "packages/app/e2e/regression/settings.spec.ts": "Checks settings visibility, grouped navigation, and manual permission replies after the old shortcut or with saved auto-approval.",
         "packages/app/e2e/regression/settings-search.spec.ts": "Checks navigation to every visible browser client control in the catalog and return from project settings opened through the command palette.",
         "packages/app/e2e/regression/multi-server.spec.ts": "Auto-approval scenarios require the product flag.",
-        "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag. LAB-2681: check the conversation permission label and reply on desktop and narrow viewports.",
+        "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag.",
         "packages/app/e2e/regression/tabs.spec.ts": "Attention scenarios that exercise automatic retries require the product flag."
       }
     },
@@ -505,10 +533,6 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
-        "packages/app/src/session/requests/session-permission-dock.tsx": "LAB-2681: label the approval button by the request's declared conversation scope.",
-        "packages/session-ui/src/components/message-part.css": "LAB-2681: wrap permission actions when their localized labels need more room.",
-        "packages/ui/src/i18n/en.ts": "LAB-2681: add the English label for a conversation-scoped approval.",
-        "packages/ui/src/i18n/ru.ts": "LAB-2681: add the Russian label for a conversation-scoped approval.",
         "packages/app/src/new-session/route.tsx": "LAB-2648: read the draft ID from the shell route during lazy navigation so a stale query lookup cannot redirect a valid draft to Home.",
         "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds.",
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",

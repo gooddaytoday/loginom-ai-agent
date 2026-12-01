@@ -16,6 +16,15 @@ type Match = (input: string, pattern: string) => boolean
 export const localPackageUploadPermission = { action: "loginom_dock_prepare", resource: "local_package" } as const
 export const serverPackageCopyPermission = { action: "loginom_dock_prepare:copy", resource: "*" } as const
 
+const conversationPackagePermissions = [localPackageUploadPermission, serverPackageCopyPermission]
+
+export function conversationPackageAction({ action, resources }: { action: string; resources: readonly string[] }) {
+  if (resources.length !== 1) return
+  return conversationPackagePermissions.find((permission) =>
+    permission.action === action && permission.resource === resources[0],
+  )?.action
+}
+
 export const permissionTable: readonly Entry[] = [
   ...[
     "read",

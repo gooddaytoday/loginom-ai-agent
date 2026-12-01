@@ -1761,7 +1761,7 @@ for (const previouslyEnabled of [false, true]) {
     await expect(allow).toBeVisible()
     expect(replies).toEqual([])
     await allow.click()
-    await expect.poll(() => replies).toEqual([{ decision: "once" }])
+    await expect.poll(() => replies).toEqual([{ decision: "once", notice: "You allowed once: Run shell commands" }])
   })
 }
 
