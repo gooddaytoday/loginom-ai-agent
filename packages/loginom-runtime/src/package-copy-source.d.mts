@@ -1,7 +1,7 @@
 type ConnectionIdentity = { url: string; username: string }
 type CopyWriteRequest =
   | { action: "begin"; originalPath: unknown }
-  | { action: "discard" | "save-version" | "check-save" | "open" }
+  | { action: "discard" | "save-version" | "check-save" }
   | { action: "undo-save"; path: string }
   | { action: "replace-original"; sourcePath: string }
   | { action: "restore-previous"; backupPath: string }
