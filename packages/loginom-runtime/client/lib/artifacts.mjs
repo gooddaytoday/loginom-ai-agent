@@ -27,6 +27,9 @@ const validName = name => typeof name==='string' && name.length>0 && name.length
   && !/[\\/:<>"|?*\x00-\x1f\x7f]/.test(name) && !/[. ]$/.test(name)
   && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
 
+const validOriginalName = name => typeof name==='string' && name.length>0 && name.length<=1024
+  && !/[\\/\x00-\x1f\x7f]/.test(name) && name!=='.' && name!=='..';
+
 // Loginom virtual paths, not local filesystem paths or URLs. Match the explicit
 // directory contract used by the acceptance harness; never infer a user root.
 function validateUploadAuthorization(upload) {
@@ -50,7 +53,7 @@ export async function admitStartupArtifacts(store, requests) {
   const names=new Set();let total=0;
   for (const request of requests) {
     if (!request || typeof request!=='object' || Array.isArray(request)
-        || !['bytes,name,sha256,sourcePath','bytes,name,sha256,sourcePath,upload'].includes(Object.keys(request).sort().join(','))
+        || !['bytes,name,sha256,sourcePath','bytes,name,sha256,sourcePath,upload','bytes,name,originalName,sha256,sourcePath,upload'].includes(Object.keys(request).sort().join(','))
         || typeof request.sourcePath!=='string' || !isAbsolute(request.sourcePath)
         || !validName(request.name) || !Number.isSafeInteger(request.bytes)
         || request.bytes<0
@@ -261,7 +264,7 @@ export async function createArtifactStore({directory,maxBytes=16*1024*1024,sessi
       entries.set(artifactId,descriptor);references.set(artifactId,structuredClone(reference));referenceGrants.set(reference.grant,artifactId);
       return structuredClone(descriptor);
     },
-    async admit({sourcePath,name,bytes,sha256,upload}) {
+    async admit({sourcePath,name,originalName,bytes,sha256,upload}) {
       if (!validName(name)) throw new Error('Invalid artifact display name');
       const authorization=upload===undefined ? null : validateUploadAuthorization(upload);
       if(authorization && storageDirectories)requireStorageDestination(authorization.directory,storageDirectories,'inputs',{directory:true});
@@ -272,6 +275,7 @@ export async function createArtifactStore({directory,maxBytes=16*1024*1024,sessi
       catch(error) {await file.close();await unlink(path);throw error;}
       await file.close();
       const descriptor={artifact_id:artifactId,name,bytes,sha256,
+        ...(validOriginalName(originalName) ? {originalName} : {}),
         ...(authorization ? {upload:{grant_id:randomUUID(),...authorization,destination:authorization.directory+'/'+name}} : {})};
       entries.set(artifactId,descriptor);
       return structuredClone(descriptor);
@@ -298,6 +302,11 @@ export async function createArtifactStore({directory,maxBytes=16*1024*1024,sessi
         error.code='ARTIFACT_GRANT_NOT_FOUND';throw error;
       }
       return structuredClone(descriptor);
+    },
+    getUploadTarget(artifactId,grantId) {
+      const descriptor=this.getUploadGrant(artifactId,grantId);
+      const name=descriptor.originalName??(references.has(artifactId)?descriptor.name:descriptor.name.replace(/^[a-f0-9]{64}-\d+-/,''));
+      return {name,destination:descriptor.upload.destination};
     },
     async resolve(artifactId) {
       const descriptor=entries.get(artifactId);
