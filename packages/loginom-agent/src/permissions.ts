@@ -16,6 +16,7 @@
 //   config (`/etc/loginom-ai-agent`, `%ProgramData%\loginom-ai-agent`, MDM), which OpenCode's guarded policy plugin
 //   applies in its `permission.evaluate` hook after every rule and before the product's. The product never lifts it
 //   (`settle`), refuses the conversation grant for a kind it touches, and tells the model who denied (`refusal`).
+import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { permissionEffect, permissionTable, settingRules, type Kind } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -121,6 +122,20 @@ export function settle(
   const effect = subagent && entry.effect === "ask" && request.effect === "allow" ? "ask" : request.effect
   if (effect === "ask" && eligible(entry) && granted.has(entry.kind)) return { effect: "allow" as const }
   return { effect }
+}
+
+// В-75: the question before an agent copy names the package and the folder the copy goes to. `permission.assert` takes
+// no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
+const question = "loginomQuestion"
+
+export const copyQuestion = (packagePath: string) => ({
+  [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
+  input: { Пакет: packagePath, Папка: "Копии агента" },
+})
+
+export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
+  const text = metadata?.[question]
+  return typeof text === "string" ? text : undefined
 }
 
 /**

@@ -54,6 +54,7 @@ import {
   kinds,
   ownRead,
   policyDenied,
+  questionText,
   refusal,
   refusalMetadata,
   settle,
@@ -436,7 +437,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         eligible,
       )
       event.effect = settled.effect
-      if (settled.message) event.message = settled.message
+      // A deny keeps its own reason; only a question gets the request's text (В-75).
+      const message = settled.message ?? (settled.effect === "ask" ? questionText(event.metadata) : undefined)
+      if (message) event.message = message
     })
 
     // Local data files for Loginom (B2.5a). `loginom_file_admit` takes the execution's Host lease and answers

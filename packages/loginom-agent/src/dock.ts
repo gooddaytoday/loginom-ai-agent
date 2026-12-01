@@ -29,6 +29,7 @@ import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { manualEditNotice } from "./manual-edits"
+import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
@@ -257,9 +258,16 @@ export async function dockTools(input: {
     // Both ways of preparing an editable copy use the existing package-write permission.
     const target = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
     const resource = localPackage || editCopy ? "local_package" : typeof target === "string" ? target : "*"
-    await input.files.ask(call, { action: key, resources: [resource], save: ["*"] }).catch((error) => {
-      throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
-    })
+    await input.files
+      .ask(call, {
+        action: key,
+        resources: [resource],
+        save: ["*"],
+        ...(editCopy ? { metadata: copyQuestion(String(args.package_path)) } : {}),
+      })
+      .catch((error) => {
+        throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
+      })
     const forwarded = { ...args }
     const packageSource = packagePath
       ? await (async () => {

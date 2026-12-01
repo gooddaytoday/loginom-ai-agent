@@ -928,6 +928,37 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   )
 
   it.live(
+    "«Спрашивать» names the package and «Копии агента» before an agent copy, which runs only after the answer (В-75)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host)
+        const id = yield* test.create("copy asked", true)
+        const copy = {
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/Демо.lgp", copy_for_edit: true },
+        }
+        yield* test.wizard(id, script(copy, { text: "end" }), false)
+        const pending = (yield* test.question(id)) as {
+          id: string
+          action: string
+          message?: string
+          metadata?: Record<string, unknown>
+        }
+        expect(pending.action).toBe("loginom_dock_prepare")
+        expect(pending.message).toBe("Сделать копию «Демо.lgp» в «Копии агента»?")
+        expect(pending.metadata?.input).toEqual({ Пакет: "/user/Демо.lgp", Папка: "Копии агента" })
+        expect(host.requests("call")).toEqual([])
+        expect(
+          (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "once" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(id)
+        expect(host.requests("call")).toMatchObject([{ name: "dock_prepare", args: copy.input }])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "«сказать иначе» (В-22): the user's words reach the model as the call's result, and the turn goes on",
     () =>
       Effect.gen(function* () {
