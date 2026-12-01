@@ -10,7 +10,7 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {nativeDriverAddressCases,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
+import {nativeDriverAddressCases,nativeJsonKeyRegressionNames,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 // l667lin-diag:661–737: successful native Train, then a toast outside
 // the toolbar root for every sample. DOM template: manual train-toast.json.
@@ -322,7 +322,7 @@ for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...na
  assert.equal(released.result.error.native.message,expected);
 });
 
-for(const key of ['masterKey','api_key','password','secretkey'])test('a JSON post-launch failure survives the release journal: '+key,async context=>{
+for(const key of ['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames])test('a JSON post-launch failure survives the release journal: '+key,async context=>{
  const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
  context.after(()=>rm(directory,{recursive:true,force:true}));
  const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
@@ -334,10 +334,10 @@ for(const key of ['masterKey','api_key','password','secretkey'])test('a JSON pos
  assert.equal(result.cleanup_complete,true);
  const metadata=waitReply(result)._meta.loginom.error;
  assert.equal(metadata.attribution,'after_launch');
- assert.deepEqual(JSON.parse(metadata.message),{[key]:'[redacted]',status:403});
  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
- assert.ok(!journal.includes(secret));
  const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
+ assert.deepEqual({v1:metadata.message.includes(secret),jsonl:journal.includes(secret)},{v1:false,jsonl:false});
+ assert.deepEqual(JSON.parse(metadata.message),{[key]:'[redacted]',status:403});
  assert.equal(released.result.error.message,'Loginom сообщил после запуска: '+metadata.message);
  assert.equal(released.result.error.native.message,metadata.message);
 });

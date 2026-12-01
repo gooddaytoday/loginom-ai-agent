@@ -22,6 +22,8 @@ export const nativeRedactionRegressionCases = [
     'Не удалось открыть файл Data Source=[путь скрыт]', ['qz7fixtureleft', 'qz7fixtureright', 'database.accdb']],
 ];
 
+export const nativeJsonKeyRegressionNames = ['clientKey','sshKey','storageKey','licenseKey'];
+
 // Exact expectations from earlier review rounds; each row names the round
 // whose leak or over-masking it reproduces.
 export const nativeErrorRedactionCases = [
@@ -82,6 +84,7 @@ export const nativeErrorPlainTexts = [
   'Срок действия token истёк',
   'Duplicate key=5 in column "Код"',
   "PrimaryKey: ID; ForeignKey: CustomerID; Unexpected token: ')'",
+  '{"PrimaryKey":"ID","ForeignKey":"CustomerID"}',
   'Поля compass, session_id и code отсутствуют',
   'Напишите на reader@example.test или проверьте data/input.csv',
   'Файл data/import@2.csv не найден',

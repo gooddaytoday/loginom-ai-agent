@@ -47,6 +47,9 @@ const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’�
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
 const nativeCredentialKey = key => secretField(key) || driverKey.test(key) ||
   /(?:token|secret)$|(?:api|access|account|master|secret|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
+// The base recognizes arbitrary *Key fields and can start a field after a hyphen.
+const legacyNativeField = /(?:^|-)(?:[a-z][a-z0-9_]*key|sessionid|signature)$/i;
+const relationalKey = /^(?:primary|foreign)[_-]?key$/i;
 const horizontalSpace = /[^\S\r\n]*/y;
 const whitespace = /\s*/y;
 const escapedJsonSpace = /(?:\s|\\[nrt])*/y;
@@ -236,7 +239,7 @@ function maskNative(raw) {
       nativeSpan.lastIndex = bound;
       continue;
     }
-    const field = key && nativeCredentialKey(key);
+    const field = key && (nativeCredentialKey(key) || legacyNativeField.test(key) && !relationalKey.test(key));
     const driverAssignment = field && driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key));
     const hostEnd = driverAssignment ? undefined : userInfoHostEnd(start, colonUser ?? key, field, bound);
     let replacement, end;
