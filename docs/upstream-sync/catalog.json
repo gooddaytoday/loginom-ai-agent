@@ -128,7 +128,7 @@
         "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-schema.test.ts",
         "packages/server/test/loginom-package-variables-scope.test.ts",
         "packages/server/test/loginom-host-lease.test.ts",
-        "packages/cli/src/server-process.ts", "packages/cli/src/network-mode.ts", "packages/cli/test/network-mode.test.ts",
+        "packages/cli/src/network-mode.ts", "packages/cli/test/network-mode.test.ts",
         "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
@@ -148,7 +148,6 @@
         "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location.",
         "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin."
       }
@@ -201,7 +200,8 @@
       "title": "Product storage root and own background service (U5)",
       "note": "C5.4: Desktop initialization starts the fork's proxy detection; background-service.ts consumes its environment at spawn. LAB-2276: Service discovery and stop distinguish an unreaped Linux process from a live service. Registration publication and conditional removal serialize through the same per-registration filesystem lock.",
       "paths": [
-        "packages/util/src/global.ts", "packages/client/src/service-probe.ts", "packages/cli/src/services/service-config.ts",
+        "packages/util/src/global.ts", "packages/client/src/service-probe.ts", "packages/client/src/service.ts",
+        "packages/cli/src/services/service-config.ts",
         "packages/desktop/src/main/service/sidecar-probe.ts", "packages/desktop/src/main/service/background-service.ts",
         "packages/desktop/src/main/lifecycle/desktop-initialization.ts",
         "packages/desktop/src/main/native/logging.ts", "packages/core/src/config/discovery.ts",
@@ -366,6 +366,22 @@
       "notes": {
         "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn.",
         "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn."
+      }
+    },
+    {
+      "id": "CAT-26",
+      "title": "Loginom network settings (C2.8)",
+      "paths": [
+        "packages/cli/src/server-process.ts", "packages/cli/src/services/network-settings.ts",
+        "packages/cli/test/network-mode.test.ts", "packages/cli/test/fixture/network-fallback.ts",
+        "packages/cli/test/fixture/service-bind.ts",
+        "packages/gui-plugins/src/loginom-gui/network.tsx",
+        "packages/gui-plugins/src/loginom-gui/network/**", "packages/loginom-host/src/network-settings-rpc.ts",
+        "packages/loginom-host/src/system-proxy/service-status.ts",
+        "packages/app/e2e/utils/settings-network.fixture.tsx", "packages/app/e2e/utils/settings-network.html"
+      ],
+      "notes": {
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host."
       }
     },
     {
