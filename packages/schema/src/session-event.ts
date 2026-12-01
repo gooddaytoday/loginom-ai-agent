@@ -239,14 +239,14 @@ export type InboxEnqueued = typeof InboxEnqueued.Type
 export const InboxCancelled = Event.durable({
   type: "session.inbox.cancelled",
   ...options,
-  schema: InboxRef,
+  schema: { ...InboxRef, reason: Schema.String.pipe(optional) },
 })
 export type InboxCancelled = typeof InboxCancelled.Type
 
 export const InboxEdited = Event.durable({
   type: "session.inbox.edited",
   ...options,
-  schema: { ...InboxRef, payload: SessionInbox.UserPayload },
+  schema: { ...InboxRef, payload: SessionInbox.UserPayload, delivery: SessionInbox.Delivery.pipe(optional) },
 })
 export type InboxEdited = typeof InboxEdited.Type
 

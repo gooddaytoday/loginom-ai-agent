@@ -24,6 +24,8 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BuiltinContract,
+  ComposerNoteHandler,
   BuiltinProviderSetup,
   BuiltinSlot,
   ComposerAddItem,
@@ -701,6 +703,8 @@ function createHost(input: HostInput) {
     const lives = new Map<string, Accessor<Live<unknown>>>()
 
     const liveOf = (token: Token) => {
+      if (token.kind === "contract" && !builtin && BuiltinContract.isReserved(token.id)) return () => inactive.disabled
+
       const existing = lives.get(token.id)
 
       if (existing) return existing
@@ -850,12 +854,15 @@ function createHost(input: HostInput) {
 
         if (registryID === PermissionDock.id && !builtin) throw new Error("Only built-in plugins can add permission docks")
 
+        if (registryID === ComposerNoteHandler.id && !builtin)
+          throw new Error("Only built-in plugins can add composer note handlers")
+
         if (registryID === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
 
         if (registryID === BuiltinProviderSetup.id && !builtin)
           throw new Error("Only built-in plugins can add provider setup forms")
 
-        if (registry.id === ShellNavigation.id && !input.builtins?.has(plugin))
+        if (registryID === ShellNavigation.id && !builtin)
           throw new Error("Only built-in plugins can add shell navigation")
 
         let active = toolRenderer
@@ -963,6 +970,9 @@ function createHost(input: HostInput) {
       list,
       provide<T>(token: Contract<T> | Ipc, impl: T) {
         if (token.kind === "ipc") throw new Error("Ipcs are provided by a plugin's main entry")
+
+        if (!builtin && BuiltinContract.isReserved(token.id))
+          throw new Error("Only built-in plugins can provide built-in contracts")
 
         if (!owns(plugin, token.id)) throw new Error(`${plugin} provides only its own contracts, not "${token.id}"`)
 

@@ -5,10 +5,15 @@ import { setCursorPosition } from "@/composer/editor/dom"
 import { promptLength } from "@/composer/prompt-parts"
 import { createComposerModel } from "@/composer/model"
 import { useSettings } from "@/settings/model"
+import { useLanguage } from "@/runtime/i18n/language"
+import { useServer } from "@/runtime/server/current"
+import { useCommand } from "@/shell/commands/command"
+import { useTabs } from "@/shell/tabs/tabs"
 import { createActiveComposerAdapter } from "./adapter"
 import { useComposerFocus } from "./focus"
 import { needsRealComposerFocus } from "./focus-machine"
 import { createSessionQueue } from "./queue"
+import { queueRecoveryRequests } from "./queue-recovery"
 import { createSessionComposerRegionController } from "./session-composer-region-controller"
 
 export function createSessionComposerController(input: {
@@ -19,6 +24,9 @@ export function createSessionComposerController(input: {
 }) {
   const settings = useSettings()
   const dialog = useDialog()
+  const language = useLanguage()
+  const command = useCommand()
+  const recovery = queueRecoveryRequests(useTabs(), useServer().key, input.sessionID)
   const focus = useComposerFocus(input.sessionID)
   const region = createSessionComposerRegionController(input.dock)
   const [editor, setEditor] = createSignal<HTMLDivElement>()
@@ -57,6 +65,31 @@ export function createSessionComposerController(input: {
 
   const composer = createComposerModel(adapter, { queue })
   const editable = createMemo(() => region.showComposer() && !region.child())
+
+  createEffect(() => {
+    const id = recovery.pending()[0]
+
+    if (!id || !adapter.ready() || queue.recovering()) return
+
+    untrack(() => {
+      recovery.take()
+      void queue.recover(id)
+    })
+  })
+
+  command.register("queue-recovery", () =>
+    queue.hasSavedEdits()
+      ? [
+          {
+            id: "session.queue.recoverRejected",
+            title: language.t("session.queue.recoverRejected"),
+            disabled: !adapter.ready() || queue.recovering(),
+            onSelect: () => queue.recover(),
+          },
+        ]
+      : [],
+  )
+
   // This controller is recreated when a session becomes active, which is when its composer takes focus
   // (focus-machine.ts). It waits for the draft, the editor and any request dock or dialog to clear.
   focus.bindReal({ target: () => input.sessionID, element: editor, editable })

@@ -1,7 +1,9 @@
 import { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
 import { Contract, Ipc } from "@opencode/plugin/gui"
+import { BuiltinContract } from "@opencode/plugin/gui/builtin"
 import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
+import type { NodeContext } from "./node-context"
 import type { Package } from "./package-model"
 
 export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
@@ -34,6 +36,12 @@ export const PackagePicker = Contract.define<
   },
   "loginom-gui.package-picker"
 >("loginom-gui.package-picker")
+
+/** Node actions supply the originating conversation and a node from a verified package snapshot. */
+export const LoginomNodeDraft = BuiltinContract.define<
+  { attach(context: NodeContext): void },
+  "loginom-gui.builtin.node-draft"
+>("loginom-gui.builtin.node-draft")
 
 const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 

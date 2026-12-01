@@ -30,6 +30,7 @@ import { transitionDashboard, type DashboardState, type DashboardStore } from ".
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
+import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
 import PermissionPrompt from "./permission-dock"
@@ -109,6 +110,7 @@ function packageInput(selection: PackageSelection): PackageInput {
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const failure = registerStepFailure(ctx)
   setupSteps(ctx, failure.confirmed)
+  registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx)
 
