@@ -235,7 +235,6 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       const previous = globalThis.__loginomDockCleanupV1;
       if (previous && (previous.document !== document || previous.identity !== identity && !previous.userDecision && !o.userDecision))
         return {reason:'CLEANUP_IDENTITY_CHANGED'};
-      if (previous && previous.close_started !== false) return {reason:'CLEANUP_ALREADY_ATTEMPTED'};
       const ownReceipt = prep?.receipts instanceof Map && [...prep.receipts.values()].some(r => {
         try { return JSON.parse(r.request).session === o.sessionId; } catch { return false; }
       });
@@ -243,11 +242,20 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
           || prep.id !== o.documentId || !ownReceipt) return {reason:'DOCUMENT_IDENTITY_CHANGED'};
       if (m?.FServerConnection?.UserName !== o.account) return {reason:'ACCOUNT_CHANGED'};
       if (!m.FServerConnection.Connected) return {reason:'CONNECTION_DISCONNECTED'};
+      // The cancelled quit can leave this document open after a confirmed Close.
+      const replacesClosedPackage = previous?.userDecision && previous.closed === true && previous.packageNode
+        && !document.contains(previous.tab) && m.PackageNodes?.Count === 1
+        && m.PackageNodes.Items(0) !== previous.packageNode;
+      if (previous && previous.close_started !== false && !replacesClosedPackage) return {reason:'CLEANUP_ALREADY_ATTEMPTED'};
       // Retain the original native handles before any idle-wait. A replacement
       // session with the same account/package is not this cleanup's owner.
-      const state=previous?.identity===identity?previous:(globalThis.__loginomDockCleanupV1={identity,document,userDecision:o.userDecision,
-        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false});
-      const ownerBound=()=>state.connection===m.FServerConnection&&state.serverSession
+      const state=!replacesClosedPackage&&previous?.identity===identity?previous:{identity,document,userDecision:o.userDecision,
+        connection:m.FServerConnection,serverSession:m.FServerConnection.Session,close_started:false,done:false,closed:false};
+      // Keep the earlier receipt through a rejected replacement preflight.
+      if(!replacesClosedPackage)globalThis.__loginomDockCleanupV1=state;
+      const ownerBound=()=>(globalThis.__loginomDockCleanupV1===state
+        || replacesClosedPackage&&globalThis.__loginomDockCleanupV1===previous)
+        &&state.connection===m.FServerConnection&&state.serverSession
         &&state.serverSession===m.FServerConnection.Session;
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
       const visible = e => !!e.getBoundingClientRect().width && !!e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden';
@@ -269,7 +277,7 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
           || prepared.stepSession?.connection !== state.connection || prepared.stepSession.nativeSession !== state.serverSession
           || prepared.tab?.getAttribute('data-tid') !== o.tabTid || document.contains(prepared.tab))
           return {reason:'ALREADY_CLOSED_OWNER_UNCONFIRMED'};
-        state.tab=prepared.tab;state.close_started=true;state.done=true;state.closed=true;state.result='absent';
+        state.packageNode=prepared.packageNode;state.tab=prepared.tab;state.close_started=true;state.done=true;state.closed=true;state.result='absent';
         return {started:true,packages_before:0,modified:false};
       }
       // Absence is safe only after our OK, with the original empty inventory
@@ -298,8 +306,11 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
         || prep.packageStateIdentity.node !== node)) return {reason:'PACKAGE_IDENTITY_CHANGED'};
       if (normalized(node.PackageFileName) !== o.packagePath || node.ReadOnly !== o.diagnosticReadOnly) return {reason:'PACKAGE_IDENTITY_CHANGED'};
       const prepared = [...prep.receipts.values()].find(r => {
-        try { return JSON.parse(r.request).session === o.sessionId && r.packageNode === node && r.tab?.getAttribute('data-tid') === o.tabTid; }
-        catch { return false; }
+        try {
+          return JSON.parse(r.request).session === o.sessionId && r.packageNode === node && r.tab?.getAttribute('data-tid') === o.tabTid
+            && (!replacesClosedPackage || ['verified','superseded'].includes(r.phase)
+              && r.stepSession?.connection === state.connection && r.stepSession.nativeSession === state.serverSession);
+        } catch { return false; }
       });
       const tabBound = () => prepared?.packageNode === node && prepared.tab?.getAttribute('data-tid') === o.tabTid && document.contains(prepared.tab);
       if (!tabBound()) return {reason:'TAB_IDENTITY_CHANGED'};
@@ -439,7 +450,8 @@ async function closeOwnedPackage(page, options, deadline, guardedDismiss) {
       }
       if(Date.now()>=deadline)return {reason:'CLEANUP_DEADLINE_EXCEEDED'};
       if(!ownerBound())return {reason:'CLEANUP_SESSION_CHANGED'};
-      state.tab=prepared.tab;state.close_started=true;
+      state.packageNode=node;state.tab=prepared.tab;state.close_started=true;
+      globalThis.__loginomDockCleanupV1=state;
       Promise.resolve().then(() => {
         if(!ownerBound())throw Error('Cleanup session changed before Close');
         return m.ClosePackage(node, false, true);
