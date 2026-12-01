@@ -39,6 +39,7 @@ const Receipt = Schema.Struct({
   error: displayField(Schema.optional(displayError)),
   ports: displayField(ports),
   files: displayField(files),
+  manualEdits: displayField(Schema.optional(Schema.Struct({ omitted: count }))),
   evidence: displayField(Schema.optional(Schema.Array(Schema.Unknown))),
 })
 
@@ -227,6 +228,7 @@ export function stepDetails(copy: Copy, facts?: Facts) {
   if (!facts) return []
 
   const path = savedPath(facts)
+  const omittedEdits = facts.manualEdits?.omitted
 
   const evidence = (facts.evidence ?? []).flatMap((item) => {
     const fact = Option.getOrUndefined(decodeEvidence(item))
@@ -252,6 +254,7 @@ export function stepDetails(copy: Copy, facts?: Facts) {
       }),
     ),
     ...evidence,
+    ...(omittedEdits ? [copy.t("field.manualEdits.omitted", { count: omittedEdits })] : []),
     ...(facts.files ?? []).map((file) => copy.t("field.file", file)),
   ]
 }

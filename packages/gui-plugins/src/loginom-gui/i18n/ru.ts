@@ -36,6 +36,7 @@ export const dict = {
   "field.reopenedGraphRead.activeWorkflow": "В перечитанном сценарии · узлов: {{count}}",
   "field.reopenedGraphRead.package": "В перечитанном пакете · узлов: {{count}}",
   "field.file": "«{{name}}»: {{bytes}} байт",
+  "field.manualEdits.omitted": "Не показано ручных правок · {{count}}",
   "failure.generic": "Не удалось выполнить шаг в Loginom",
   "failure.graphConflict": "Не удалось сверить состояние схемы Loginom",
   "failure.host.busy": "Хост Loginom уже выполняет другой запрос",

@@ -34,6 +34,7 @@ export const dict = {
   "field.reopenedGraphRead.activeWorkflow": "Reopened workflow nodes: {{count}}",
   "field.reopenedGraphRead.package": "Reopened package nodes: {{count}}",
   "field.file": "“{{name}}”: {{bytes}} bytes",
+  "field.manualEdits.omitted": "Omitted manual edits · {{count}}",
   "failure.generic": "Could not complete the step in Loginom",
   "failure.graphConflict": "Loginom could not verify the workflow state",
   "failure.host.busy": "Loginom host: another request is in progress",

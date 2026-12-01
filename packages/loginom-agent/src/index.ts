@@ -37,6 +37,7 @@ import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { packageStateRpc } from "./package-state-contract"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
+import { registerPackageSchema } from "./package-schema"
 import {
   classify,
   conversationGrantable,
@@ -617,6 +618,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     await ctx.rpc.register(appVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ctx.location),
     })
+    await registerPackageSchema(ctx, files, ownsSession)
     await ctx.rpc.register(runner, {
       start: async (value) => {
         // The RPC host validates the call against the JSON Schema above before the handler runs.
@@ -681,10 +683,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
     await ctx.rpc.register(packageVariablesRpc, {
       variables: packageVariablesHandler({
         directory: ctx.location.directory,
-        sessionDirectory: (sessionID) => ctx.session.get({ sessionID }).then(
-          (session) => session.location.directory,
-          () => undefined,
-        ),
+        sessionDirectory: async (sessionID) =>
+          (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
     })
