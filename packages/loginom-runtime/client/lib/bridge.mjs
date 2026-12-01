@@ -34,7 +34,7 @@ import { compactActionResult, compactNodeRequestFailure, userResultSchema, compa
 import { recordLocalDiagnostics } from './local-diagnostics.mjs';
 import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInventory, userActionKeys } from './user-workflow.mjs';
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
-import { createPackageStateReader, packageQuitTarget, packageTarget, readPackageState as readOwnedPackage } from './package-state.mjs';
+import { createPackageStateReader, ownsAllPages, packageQuitTarget, packageTarget, readPackageState as readOwnedPackage } from './package-state.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
 import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
@@ -1168,10 +1168,15 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (!close) return result;
         return browserGate(async () => {
           const blocked = { ...result, status: 'blocked' };
-          if (packageBusy()) return blocked;
+          if (packageBusy() || page && !ownsAllPages(page)) return blocked;
           const metadata = session.metadata;
           const target = ownedPackage(page);
-          if (!target) return !metadata.workspacePreparation ? { status: 'closed' } : blocked;
+          if (!target) {
+            if (metadata.workspacePreparation) return blocked;
+            // An unprepared window can still hold a package the user opened.
+            const empty = !page || (await readPackageState(page, lastConfirmedSave, false, true))?.open === false;
+            return empty ? { status: 'closed' } : blocked;
+          }
           const observed = await target.page.evaluate(readOwnedPackage, target.owner);
           if (targetId !== undefined && targetId !== packageQuitTarget(receiptSequence.id, target.owner.documentId, observed)) return blocked;
           const alreadyClosed = close && observed?.open === false && observed.packageCount === 0;
@@ -1189,7 +1194,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           const receipt = parsePackageCleanupResult(response, options);
           if (receipt.status !== 'SUCCEEDED') return blocked;
           userCloseReceipt = receipt;
-          return { ...result, status: 'closed' };
+          // A tab opened during Close keeps the Runtime, and with it that tab.
+          return page && !ownsAllPages(page) ? blocked : { ...result, status: 'closed' };
         });
       },
       async graphSnapshot(signal) {

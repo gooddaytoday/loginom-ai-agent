@@ -43,7 +43,8 @@ function fixture() {
       state: { document_id: 'doc', loginom_account: 'user', workflow_ref: { tab_tid: 'owned' } },
     },
   };
-  const page = { url: () => origin, isClosed: () => false,
+  const tabs = [];
+  const page = { url: () => origin, isClosed: () => false, context: () => ({ pages: () => [page, ...tabs] }),
     evaluate: (read, input) => runInNewContext(`(${read})(input)`, { ...globals, input, setTimeout, clearTimeout }) };
   const read = createPackageStateReader(metadata, origin, { now: () => data.time });
   const snapshot = (save, busy, inventory) => read(page, save, busy, inventory);
@@ -55,7 +56,7 @@ function fixture() {
       state: { ...metadata.workspacePreparation.state, workflow_ref: { tab_tid: tabTid } },
     };
   };
-  return { snapshot, data, owned, packages, connection, page, stepRefresh, metadata };
+  return { snapshot, data, owned, packages, connection, page, tabs, stepRefresh, metadata };
 }
 
 test('reads the conversation draft even when another package is active', async () => {
@@ -84,6 +85,19 @@ test('quit inventory does not confuse a closed bound package with an empty Login
   assert.equal(await snapshot(undefined, false, true), null);
   packages.pop();
   assert.deepEqual(await snapshot(undefined, false, true), { open: false, path: null, modified: null, targetId: null });
+});
+
+test('quit inventory is unknown while the managed Chromium has another tab', async () => {
+  const { snapshot, packages, tabs, data } = fixture();
+  packages.pop();
+  data.modified = true;
+  const alone = await snapshot(undefined, false, true);
+  assert.equal(alone.open, true);
+  assert.equal(alone.modified, true);
+  tabs.push({});
+  assert.equal(await snapshot(undefined, false, true), null);
+  tabs.pop();
+  assert.deepEqual(await snapshot(undefined, false, true), alone);
 });
 
 test('quit inventory confirms a closed window only when its context has no pages', async () => {

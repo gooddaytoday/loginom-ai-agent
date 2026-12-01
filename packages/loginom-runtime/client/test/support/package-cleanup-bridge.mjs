@@ -760,7 +760,7 @@ test('quit Save from the package state RPC reads file evidence like a model Save
   });
   const client=new AgentClient({name:'quit-save-evidence',version:'1'});
   const observed={open:true,path,modified:true,packageId:1,packageCount:1};
-  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,evaluate:async()=>observed,bringToFront:async()=>{}};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),evaluate:async()=>observed,bringToFront:async()=>{}};
   try{
    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
    await client.callTool({name:'dock_prepare',arguments:{}});

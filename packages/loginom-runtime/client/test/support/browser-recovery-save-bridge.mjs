@@ -52,6 +52,7 @@ class ExternalClient {
       const call=code.slice(code.lastIndexOf(')(page,{')+7);
       const options=JSON.parse(call.slice(0,call.lastIndexOf(',')));
       f.cleanups.push(options);
+      f.onCleanup?.();
       value={version:1,status:'SUCCEEDED',session_id:options.sessionId,document_id:options.documentId,account:options.account,
         package_path:options.packagePath,unsaved_changes_discarded:false,package_closed:true,logged_out:true,
         packages_before:1,packages_after:0,reason:null};
@@ -193,7 +194,7 @@ test('closing Save dispatches only for the pinned package and publishes only a v
   const client=new AgentClient({name:'quit-save',version:'1'});
   let observed={open:true,path,modified:true,packageId:1,packageCount:1};
   let foregrounded=false;
-  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),
     evaluate:async()=>observed,bringToFront:async()=>{foregrounded=true;}};
   const save=(requested,targetId,close=false)=>bridge.packageAction(page,{decision:'save',path:requested,close,targetId});
   const discard=targetId=>bridge.packageAction(page,{decision:'discard',path,close:true,targetId});
@@ -268,7 +269,8 @@ test('shutdown after a quit Save closes the package the user saved: '+scenario,a
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
   const client=new AgentClient({name:'quit-save-cleanup',version:'1'});
   const observed={open:true,path,modified:true,packageId:1,packageCount:1};
-  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,evaluate:async()=>observed,bringToFront:async()=>{}};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),
+    evaluate:async()=>observed,bringToFront:async()=>{}};
   const otherPath='/test-2/packages/earlier.lgp';
   const modelSave=(action_key,operation_id)=>client.callTool({name:'dock_action_run',
     arguments:{action_key,parameters:{path:otherPath,...(action_key==='package.save_checkpoint'&&{conflict_policy:'replace'})},operation_id}});
@@ -298,4 +300,69 @@ test('shutdown after a quit Save closes the package the user saved: '+scenario,a
     assert.equal(result.package_cleanup.save_operation_id,saved._meta.loginom.operationId);
     assert.deepEqual(JSON.parse(await readFile(join(directory,'package-cleanup.json'),'utf8')),result.package_cleanup);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+// Close speaks for the whole managed Chromium: the Host closes the Runtime
+// after it, so another tab must keep both, whenever that tab appeared.
+for(const when of ['no other tab','another tab before the question','another tab during the question','another tab during Close'])
+test('Discard closes the Runtime only when its window is the only tab: '+when,async t=>{
+  Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:false,saveCalls:0,cleanups:[],onCleanup:undefined});
+  const directory=await mkdtemp(join(tmpdir(),'quit-discard-tabs-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'quit-discard-tabs',version:'1'});
+  const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  const tabs=[];
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page,...tabs]}),
+    evaluate:async()=>observed,bringToFront:async()=>{}};
+  try{
+    const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+    await client.callTool({name:'dock_prepare',arguments:{}});
+    const targetId=(await bridge.packageState(page,false,true)).targetId;
+    assert.ok(targetId);
+    if(when==='another tab before the question'){
+      tabs.push({});
+      assert.equal(await bridge.packageState(page,false,true),null);
+    }
+    if(when==='another tab during the question')tabs.push({});
+    if(when==='another tab during Close')f.onCleanup=()=>tabs.push({});
+    const result=await bridge.packageAction(page,{decision:'discard',path,close:true,targetId});
+    assert.equal(result.status,when==='no other tab'?'closed':'blocked');
+    assert.equal(f.cleanups.length,['no other tab','another tab during Close'].includes(when)?1:0);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+// An unprepared conversation has no package of its own, but its window can
+// still hold one the user opened by hand.
+test('Close of an unprepared conversation keeps a window that still holds a package',async t=>{
+  Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:false,saveCalls:0,cleanups:[],onCleanup:undefined});
+  const directory=await mkdtemp(join(tmpdir(),'unprepared-close-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+  // The page reports nothing for an unprepared window that holds a package.
+  let observed=null;
+  const tabs=[];
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page,...tabs]}),
+    evaluate:async()=>observed,bringToFront:async()=>{}};
+  const close=()=>bridge.packageAction(page,{decision:'clean',path:null,close:true});
+  try{
+    assert.deepEqual(await close(),{status:'blocked'});
+    observed={open:false,path:null,modified:null,packageCount:0};
+    tabs.push({});
+    assert.deepEqual(await close(),{status:'blocked'});
+    tabs.pop();
+    assert.deepEqual(await close(),{status:'closed'});
+    assert.equal(f.cleanups.length,0);
+  }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
 });

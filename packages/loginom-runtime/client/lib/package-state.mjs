@@ -81,6 +81,13 @@ export function packageTarget(metadata, page, origin) {
   } };
 }
 
+// The Host closes the whole managed Chromium with the conversation, so the
+// window page answers for it only while no other tab is open.
+export function ownsAllPages(page) {
+  const pages = page.context().pages();
+  return page.isClosed() ? pages.length === 0 : pages.length === 1 && pages[0] === page;
+}
+
 export function packageQuitTarget(runtimeId, documentId, observation) {
   if (observation?.open === true && observation.packageCount === 1
     && Number.isSafeInteger(observation.packageId) && observation.packageId > 0)
@@ -130,7 +137,8 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
     }
 
     if (inventory) {
-      if (!observation || observation === browserPending || observation.modified === null && observation.open) return null;
+      if (!observation || observation === browserPending || observation.modified === null && observation.open
+        || page && !ownsAllPages(page)) return null;
       return { open: observation.open, path: observation.path, modified: observation.modified,
         targetId: packageQuitTarget(runtimeId, prepared?.document_id, observation) ?? null };
     }
