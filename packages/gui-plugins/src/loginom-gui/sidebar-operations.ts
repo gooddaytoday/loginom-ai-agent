@@ -66,8 +66,8 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     if (input.busy(item) || (item.time.busy ?? 0) > (item.time.idle ?? 0)) throw new SidebarActionError("actionBusy")
   }
 
-  async function removeSession(item: SessionInfo) {
-    await validateCascade([item], item.projectID)
+  async function removeSession(item: SessionInfo, check: { idle: boolean }) {
+    await validateCascade([item], item.projectID, check)
 
     try {
       await session.remove({ sessionID: item.id })
@@ -91,9 +91,9 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     return items
   }
 
-  async function validateCascade(inventory: readonly SessionInfo[], projectID: string) {
+  async function validateCascade(inventory: readonly SessionInfo[], projectID: string, check: { idle: boolean }) {
     // The server follows parentID across projects, including archived descendants.
-    const active = await session.active()
+    const active = check.idle ? await session.active() : undefined
     const seen = new Set<string>()
     const pending = [...inventory]
 
@@ -102,8 +102,8 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       seen.add(item.id)
 
       if (item.projectID !== projectID) throw new SidebarActionError("actionCrossProject")
-      if (active[item.id]) throw new SidebarActionError("actionBusy")
-      requireIdle(item)
+      if (active?.[item.id]) throw new SidebarActionError("actionBusy")
+      if (check.idle) requireIdle(item)
 
       pending.push(...(await listAll({ parentID: item.id })))
     }
@@ -131,7 +131,7 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     await requireNoPendingMove(selected.directory)
 
     const inventory = await listAll({ project: id })
-    await validateCascade(inventory, id)
+    await validateCascade(inventory, id, { idle: true })
 
     const ids = new Set(inventory.map((item) => item.id))
 
@@ -142,7 +142,7 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       })
 
       if (!current || current.projectID !== id) continue
-      await removeSession(current)
+      await removeSession(current, { idle: true })
     }
 
     const remaining = await session.list({ project: id, limit: 1 })
@@ -322,7 +322,7 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
         input.observe?.(item)
 
         if (action.type === "move") return move(item, action.target)
-        await removeSession(item)
+        await removeSession(item, { idle: false })
 
         if (action.files && privateFolder(item)) await folders.removeConversation(item.location.directory)
       })

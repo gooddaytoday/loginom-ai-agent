@@ -232,11 +232,11 @@ test.each([
   { grandchildProject: "other", files: false },
   { grandchildProject: "other", files: true },
   { grandchildProject: "loose", files: true },
-])("deleting a conversation with a grandchild in $grandchildProject (delete files: $files)", async (scenario) => {
+])("deleting a busy conversation with a grandchild in $grandchildProject (delete files: $files)", async (scenario) => {
   let directory = ""
   const deletes: string[] = []
   const records = [
-    { id: "parent", projectID: "loose" },
+    { id: "parent", projectID: "loose", time: { busy: 2 } },
     { id: "child", projectID: "loose", parentID: "parent" },
     { id: "grandchild", projectID: scenario.grandchildProject, parentID: "child", time: { archived: 1 } },
   ]
