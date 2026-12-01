@@ -12,7 +12,8 @@
     "pending": "#1487: nodeResultReply, loginomFeedMetadata and dockToolResult with _meta.loginomFields.busy",
     "hostFailure": "dockHostFailure with a LOGINOM_CALL_BUSY exception from the host",
     "failure": "#1471 c67339391b: nodeResultReply, loginomFeedMetadata, withLoginomMetadata",
-    "busyProgressStart, busyProgressEnd": "#1566: withLoginomMetadata, as called by the host adapter"
+    "busyProgressStart, busyProgressEnd": "#1566: withLoginomMetadata, as called by the host adapter",
+    "readAfterBusy": "#1566: withLoginomMetadata with a settled read and the inactive busy snapshot"
   },
   "node": {
     "v": 1,
@@ -230,8 +231,8 @@
     "nodeType": "transform.group_data",
     "substep": null,
     "startedAt": 1700000078000,
-    "lastReplyAt": 1700000100000,
-    "stalledSince": 1700000100000
+    "lastReplyAt": 1700000080000,
+    "stalledSince": 1700000110000
   },
   "resumed": {
     "version": 1,
@@ -420,6 +421,24 @@
     "v": 1,
     "operationId": "sales-run",
     "state": "settled",
+    "busy": {
+      "version": 1,
+      "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",
+      "operationId": "sales-run",
+      "active": false
+    }
+  },
+  "readAfterBusy": {
+    "operationId": "sales-run",
+    "state": "settled",
+    "status": "SUCCEEDED",
+    "node": {
+      "guid": "sales-node",
+      "label": "Продажи",
+      "type": "transform.group_data"
+    },
+    "v": 1,
+    "kind": "read",
     "busy": {
       "version": 1,
       "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",

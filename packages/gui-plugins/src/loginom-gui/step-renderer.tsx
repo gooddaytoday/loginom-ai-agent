@@ -6,7 +6,7 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
-import { StepBusy } from "./step-busy"
+import { createStepProtection } from "./step-busy"
 import {
   busySnapshot,
   decodeFacts,
@@ -22,6 +22,7 @@ const modes = ["compact", "detailed"] as const
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const timeline = builtinContext(ctx).timeline
+  const protectedMetadata = createStepProtection(() => ctx.sessions.current())
 
   const renderDetail = () => (
     <div
@@ -47,7 +48,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(Slot, { at: "session.header", order: 5, render: renderDetail })
   ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderDetail })
-  ctx.add(BuiltinSlot, { at: "session.timeline.notice", render: (input) => <StepBusy session={input.session} /> })
 
   ctx.add(ToolRenderer, {
     tool: "loginom_*",
@@ -60,11 +60,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       ((stopped || status === "running" || status === "streaming") &&
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
-    render: (props) => <Step {...props} />,
+    render: (props) => <Step {...props} showProtection={protectedMetadata() === props.metadata} />,
   })
 }
 
-function Step(props: ToolRendererProps) {
+function Step(props: ToolRendererProps & { showProtection: boolean }) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
@@ -126,7 +126,7 @@ function Step(props: ToolRendererProps) {
     if (!step) return ctx.t("step.running")
 
     if (step.phase === "waiting" || step.stalledSince !== null) {
-      const since = step.stalledSince ?? Math.max(step.startedAt, step.lastReplyAt ?? 0)
+      const since = Math.max(step.startedAt, step.lastReplyAt ?? step.startedAt)
 
       return ctx.t("phase.waiting", { duration: duration(since) })
     }
@@ -192,6 +192,20 @@ function Step(props: ToolRendererProps) {
           </button>
         </Show>
       </div>
+      <Show when={props.showProtection}>
+        <p
+          class="mt-1 flex items-start gap-2 rounded-md bg-v2-state-bg-warning px-2 py-1 font-medium text-v2-text-text-base"
+          role="status"
+        >
+          <Icon
+            name="outline-hexagonal-warning"
+            size="small"
+            class="mt-0.5 shrink-0 text-v2-state-fg-warning"
+            aria-hidden="true"
+          />
+          {ctx.t("phase.protected")}
+        </p>
+      </Show>
       <Show when={(progress()?.stalledSince ?? null) !== null}>
         <p role="status" class="ps-7 font-medium text-v2-text-text-base">
           {ctx.t("phase.stalled")}

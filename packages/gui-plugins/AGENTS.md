@@ -95,14 +95,12 @@ Read [You Might Not Need an Effect](https://react.dev/learn/you-might-not-need-a
   - Give a fallback the area's size when the area has fixed geometry, so nothing shifts; leave it empty otherwise.
   - Make a state change that may suspend inside `startTransition`, so the current content stays until the next is ready.
 - Return stable objects from `Panel.list` and reactive contributions, so the host never remounts a trigger or a panel.
-- Never add work to timeline rows. The session header and built-in timeline notice are timeline surfaces, alongside `CodeBlock` and `CodeBlockAction` content: the host renders it only for a complete fenced block of a language a plugin lists, and blocks of other languages cost a set lookup.
+- Never add work to timeline rows. The session header slot is the only timeline surface, besides `CodeBlock` and `CodeBlockAction` content: the host renders it only for a complete fenced block of a language a plugin lists, and blocks of other languages cost a set lookup.
 - Built-in tool renderers can target an owned tool namespace with a `*` suffix. Use `matches(status, metadata)`
   to opt in per call. Supply `handlesFailure(metadata)` when the decoded metadata gives a safe reason. Keep rendering
   limited to the receipt and display options.
 - Use `BuiltinSlot` with `session.header.mobile` for narrow-header controls and `builtinContext(ctx).timeline` for the
-  shared persisted preset. Use `session.timeline.notice` for work scoped to the mounted conversation, including
-  status that persists between calls. The host restricts these APIs to built-ins. Document new host seams in the README
-  and catalog.
+  shared persisted preset. The host restricts both to built-ins. Document new host seams in the README and catalog.
 
 ## Localization
 

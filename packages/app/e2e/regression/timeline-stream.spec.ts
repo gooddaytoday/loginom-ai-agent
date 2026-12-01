@@ -3667,6 +3667,8 @@ for (const width of [1280, 390]) {
     let busy: typeof receipts.busyStart | null = null
     let unavailable = false
     const reads: { body: unknown; directory: string | null; unavailable: boolean }[] = []
+    const user = userMessage([userText("Проверь и запусти сценарий продаж.")])
+    let messages = [user, assistantMessage([], { completed: false })]
     await page.clock.setFixedTime(now)
 
     const timeline = await setupTimeline(page, {
@@ -3679,18 +3681,18 @@ for (const width of [1280, 390]) {
         reads.push({ body: request.body, directory: request.directory, unavailable })
         return unavailable ? { unavailable: true } : { output: { busy } }
       },
-      messages: [
-        userMessage([userText("Проверь и запусти сценарий продаж.")]),
-        assistantMessage([], { completed: false }),
-      ],
+      messages,
+      pageMessages: () => ({ items: messages }),
     })
 
-    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const warningText = "Агент работает в окне Loginom — не меняйте схему до конца шага"
+    const step = page.locator(`[data-timeline-part-id="${callID}"]`)
+    const warning = step.getByText(warningText, { exact: true })
     const delay = page.getByText("Loginom отвечает дольше обычного", { exact: true })
     const elapsed = page.getByText("Шаг идёт 2 мин 2 с", { exact: true })
 
     await expect.poll(() => reads[0]).toEqual({ body: { input: { sessionID } }, directory, unavailable: false })
-    await expect(warning).toHaveCount(0)
+    await expect(page.getByText(warningText, { exact: true })).toHaveCount(0)
 
     busy = receipts.busyStart
     await timeline.send(
@@ -3729,7 +3731,7 @@ for (const width of [1280, 390]) {
         ),
       ),
     )
-    await expect(page.getByText("Жду Loginom 1 мин 40 с", { exact: true })).toBeVisible()
+    await expect(page.getByText("Жду Loginom 2 мин 0 с", { exact: true })).toBeVisible()
     await expect(elapsed).toBeVisible()
     await expect(delay).toBeVisible()
 
@@ -3751,7 +3753,9 @@ for (const width of [1280, 390]) {
     await expect(elapsed).toBeVisible()
 
     const readCount = reads.length
-    await timeline.send(partUpdated(toolPart(callID, tool, "completed", {}, { metadata: receipts.pending })))
+    const pending = toolPart(callID, tool, "completed", {}, { metadata: receipts.pending })
+    await timeline.send(partUpdated(pending))
+    messages = [user, assistantMessage([pending], { completed: false })]
     await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
     await expect.poll(() => reads.length).toBeGreaterThan(readCount)
     await expect(elapsed).toHaveCount(0)
@@ -3782,7 +3786,7 @@ for (const width of [1280, 390]) {
     await expect(warning).toHaveCount(0)
   })
 
-  test(`Loginom ends protected work from live progress even when RPC fails at ${width}px`, async ({
+  test(`Loginom ends protected work from progress batched with a result when RPC fails at ${width}px`, async ({
     page,
   }, testInfo) => {
     const callID = "prt_ending_protected_step"
@@ -3806,6 +3810,9 @@ for (const width of [1280, 390]) {
         userMessage([userText("Дождись результата продаж.")]),
         assistantMessage(
           [
+            toolPart("prt_earlier_pending_step", "loginom_dock_node_apply", "completed", {}, {
+              metadata: receipts.pending,
+            }),
             toolPart(
               callID,
               tool,
@@ -3821,28 +3828,28 @@ for (const width of [1280, 390]) {
       ],
     })
 
-    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const warningText = "Агент работает в окне Loginom — не меняйте схему до конца шага"
+    const step = page.locator(`[data-timeline-part-id="${callID}"]`)
+    const warning = step.getByText(warningText, { exact: true })
     await expect(warning).toBeVisible()
+    await expect(page.getByText(warningText, { exact: true })).toHaveCount(1)
     unavailable = true
     await expect.poll(() => failedReads).toBeGreaterThan(0)
     await expect(warning).toBeVisible()
 
-    await timeline.send(
-      partUpdated(
-        toolPart(
-          callID,
-          tool,
-          "running",
-          {},
-          {
-            metadata: { loginom: receipts.busyProgressEnd, loginomStep: receipts.resumed },
-          },
-        ),
+    const { busy: _settledBusy, ...readWithoutBusy } = receipts.readAfterBusy
+    const result = width === 1280 ? receipts.readAfterBusy : readWithoutBusy
+    await timeline.send([
+      ...partUpdated(
+        toolPart(callID, tool, "running", {}, {
+          metadata: { loginom: receipts.busyProgressEnd, loginomStep: receipts.resumed },
+        }),
       ),
-    )
-    await expect(page.getByText("Выполняю шаг в Loginom…", { exact: true })).toBeVisible()
-    await expect(page.getByText("Шаг идёт 2 мин 2 с", { exact: true })).toBeVisible()
-    await expect(warning).toHaveCount(0)
+      ...partUpdated(toolPart(callID, tool, "completed", {}, { metadata: { loginom: result } })),
+    ])
+    await expect(step.getByText("Прочитал результат узла «Продажи»", { exact: true })).toBeVisible()
+    await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+    await expect(page.getByText(warningText, { exact: true })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-confirmed-end-${width}.png`), animations: "disabled" })
   })
 

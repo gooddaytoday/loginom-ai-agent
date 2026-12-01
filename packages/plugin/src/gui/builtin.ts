@@ -365,8 +365,6 @@ export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-it
 export interface BuiltinSlotMap extends SlotMap {
   /** Actions beside the session location on narrow screens, while the conversation is visible. */
   readonly "session.header.mobile": Pick<SlotMap["session.header"], "session" | "screen">
-  /** A conversation-wide status above the timeline, including between turns. */
-  readonly "session.timeline.notice": Pick<SlotMap["session.header"], "session">
   /** Items after Copy branch name in the branch submenu. Only rendered for a named branch with an owning screen. */
   readonly "session.location.branch.menu": SlotMap["session.location.menu"]
   /** Items after the host's copy and reveal actions in the session directory's path submenu. Requires an owning screen. */

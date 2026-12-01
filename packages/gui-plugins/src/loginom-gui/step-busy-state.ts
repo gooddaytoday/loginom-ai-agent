@@ -10,13 +10,14 @@ export type Protection = {
 
 type Observation = { session: string } & (
   | { source: "rpc"; busy: BusySnapshot | null }
-  | { source: "progress"; busy: BusySnapshot }
+  | { source: "event"; busy: BusySnapshot }
 )
 
 export function observeProtection(current: Protection | undefined, { session, source, busy }: Observation) {
-  if (busy?.active) return { session, windowId: busy.windowId, operationId: busy.operationId }
-  if (current?.session !== session) return current
+  const sameSession = current?.session === session
+  const sameOperation = sameSession && busy?.windowId === current.windowId && busy.operationId === current.operationId
 
-  if (source === "rpc" || (busy?.windowId === current.windowId && busy.operationId === current.operationId)) return
+  if (busy?.active) return sameOperation ? current : { session, windowId: busy.windowId, operationId: busy.operationId }
+  if (sameSession && (source === "rpc" || sameOperation)) return
   return current
 }

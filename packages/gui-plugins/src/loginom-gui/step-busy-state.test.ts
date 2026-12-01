@@ -12,7 +12,7 @@ const busy = {
 test("live progress can finish an RPC-confirmed operation", () => {
   const current = observeProtection(undefined, { session, source: "rpc", busy })
 
-  expect(observeProtection(current, { session, source: "progress", busy: { ...busy, active: false } })).toBeUndefined()
+  expect(observeProtection(current, { session, source: "event", busy: { ...busy, active: false } })).toBeUndefined()
 })
 
 test.each([
@@ -20,15 +20,15 @@ test.each([
   { name: "another window", session, busy: { ...busy, windowId: "3416f058-50f8-49ba-8033-2d19d844c778" } },
   { name: "another operation in the same window", session, busy: { ...busy, operationId: "read" } },
 ])("live progress from $name cannot finish protected work", (other) => {
-  const current = observeProtection(undefined, { session, source: "progress", busy })
+  const current = observeProtection(undefined, { session, source: "event", busy })
 
   expect(
-    observeProtection(current, { session: other.session, source: "progress", busy: { ...other.busy, active: false } }),
+    observeProtection(current, { session: other.session, source: "event", busy: { ...other.busy, active: false } }),
   ).toEqual(current)
 })
 
 test("a snapshot can clear protection when its session no longer has a window", () => {
-  const current = observeProtection(undefined, { session, source: "progress", busy })
+  const current = observeProtection(undefined, { session, source: "event", busy })
 
   expect(observeProtection(current, { session, source: "rpc", busy: null })).toBeUndefined()
   expect(observeProtection(current, { session: "orders", source: "rpc", busy: null })).toEqual(current)

@@ -213,10 +213,9 @@ the rendering props. A renderer can provide `handlesFailure(metadata)` to render
 facts it understands. The host keeps the standard error card for other failures.
 
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
-`session.header.mobile` slot via `BuiltinSlot`. Use `session.timeline.notice` for conversation-wide status that can
-outlast an individual tool row. The notice receives the mounted session and follows its location. Use
-`builtinContext(ctx).timeline` for the persisted compact or detailed preset. The host restricts the narrow header,
-timeline notice, preset access and `ToolRenderer` to built-in plugins.
+`session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
+compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+built-in plugins.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
