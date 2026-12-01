@@ -496,6 +496,7 @@ for (const width of [1280, 390]) {
     const password = form.getByLabel("Password", { exact: true })
     const save = form.getByRole("button", { name: "Save", exact: true })
     await expect(form.getByRole("alert")).toContainText("unlock your session’s keyring, then click Reload connection.")
+    await expect(form.getByText("Loginom service unavailable", { exact: true })).toHaveCount(0)
     await expect(save).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath("keyring-locked.png"), animations: "disabled" })
 

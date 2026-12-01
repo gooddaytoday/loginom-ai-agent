@@ -355,7 +355,7 @@ function message(state: State) {
 
   if (state.type === "refreshing") return "loading"
 
-  if (state.type === "unavailable") return "serviceUnavailable"
+  if (state.type === "unavailable") return state.issue ? undefined : "serviceUnavailable"
 
   if (state.type === "verified") return "verified"
 
