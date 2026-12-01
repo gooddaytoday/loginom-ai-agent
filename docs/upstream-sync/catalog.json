@@ -347,8 +347,14 @@
         "packages/desktop/src/main/loginom/quit-dialog.ts",
         "packages/desktop/src/main/windows/index.ts",
         "packages/desktop/test/system-proxy.fixture.ts",
+        "packages/desktop/test/loginom/desktop-window.mjs",
         "packages/app/src/runtime/i18n/desktop-native.ts"
-      ]
+      ],
+      "notes": {
+        "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. Offer explicit quit without checking when inventory is incomplete, after asking about known unsaved packages.",
+        "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25.",
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs."
+      }
     },
     {
       "id": "CAT-09",

@@ -11,6 +11,84 @@ const conversation = (modified: boolean | null) => ({
   state: { open: true, path, modified, targetId: "original" },
 })
 
+test("Desktop quits without a dialog when package inventory becomes available with no packages", async () => {
+  let initializing = true
+  const allowed = await confirmPackageQuit({
+    rpc: {
+      call: async ({ method }) => {
+        if (method === "prepareQuit") return { output: true }
+        expect(method).toBe("active")
+        if (!initializing) return { output: [] }
+        initializing = false
+        throw Object.assign(new Error("RPC is unavailable"), { type: "rpc.unavailable" })
+      },
+    },
+    ask: async () => { throw Error("Unexpected quit dialog") },
+    failed: async (key) => { throw Error(key) },
+  })
+
+  expect(allowed).toBe(true)
+})
+
+test.each(["quitUnchecked", "cancel"] as const)("Desktop honors %s when package inventory fails", async (decision) => {
+  const allowed = await confirmPackageQuit({
+    rpc: {
+      call: async ({ method }) => {
+        expect(method).toBe("active")
+        throw Error("Inventory failed")
+      },
+    },
+    ask: async (prompt, choices) => {
+      expect(prompt).toEqual({ kind: "unknown" })
+      expect(choices).toEqual(["quitUnchecked", "cancel"])
+      return decision
+    },
+    failed: async (key) => { throw Error(key) },
+  })
+
+  expect(allowed).toBe(decision === "quitUnchecked")
+})
+
+test.each([
+  { name: "cancel", choice: "cancel", newPackage: false, allowed: false },
+  { name: "discard and quit unchecked", choice: "discard", newPackage: false, allowed: true },
+  { name: "a new package after confirmation", choice: "discard", newPackage: true, allowed: false },
+] as const)("incomplete inventory protects known unsaved packages: $name", async (row) => {
+  const prompts: string[] = []
+  const inventory = [
+    { ...conversation(true), sessionID: "ses_other", state: null },
+    conversation(true),
+  ]
+  const closed: unknown[] = []
+  const notices: string[] = []
+  const allowed = await confirmPackageQuit({
+    rpc: {
+      call: async ({ method, input }) => {
+        if (method === "active") return { output: inventory }
+        expect(method).toBe("close")
+        closed.push(input)
+        return { output: { status: "closed" } }
+      },
+    },
+    ask: async ({ kind }, choices) => {
+      prompts.push(kind)
+      if (kind === "unsaved") {
+        expect(choices).toEqual(["save", "discard", "cancel"])
+        return row.choice
+      }
+      expect(choices).toEqual(["quitUnchecked", "cancel"])
+      if (row.newPackage) inventory.push({ ...conversation(true), sessionID: "ses_new" })
+      return "quitUnchecked"
+    },
+    failed: async (key) => { notices.push(key) },
+  })
+
+  expect(allowed).toBe(row.allowed)
+  expect(prompts).toEqual(row.choice === "cancel" ? ["unsaved"] : ["unsaved", "unknown"])
+  expect(closed).toEqual(row.allowed ? [{ sessionID: "ses_chat", path, targetId: "original", decision: "discard" }] : [])
+  expect(notices).toEqual(row.newPackage ? ["changed"] : [])
+})
+
 test.each([
   { name: "clean", modified: false, decision: "cancel", output: null, allow: true, requests: ["active", "prepareQuit"], dialogs: [] },
   {
@@ -41,7 +119,7 @@ test.each([
     dialogs: ["unsaved", "discardFailed"],
   },
   {
-    name: "unknown package can only cancel",
+    name: "cancel for an unknown package",
     modified: null,
     decision: "cancel",
     output: null,
@@ -106,7 +184,7 @@ test.each([
     },
     ask: async ({ kind }, choices) => {
       dialogs.push(kind)
-      expect(choices).toEqual(kind === "unknown" ? ["cancel"] : ["save", "discard", "cancel"])
+      expect(choices).toEqual(kind === "unknown" ? ["quitUnchecked", "cancel"] : ["save", "discard", "cancel"])
 
       return row.decision
     },
@@ -149,7 +227,7 @@ test.each(["during-dialog", "replacement", "after-close", "after-clean-inventory
       ask: async ({ kind }, choices) => {
         if (when === "foreign") {
           expect(kind).toBe("unknown")
-          expect(choices).toEqual(["cancel"])
+          expect(choices).toEqual(["quitUnchecked", "cancel"])
           return "cancel"
         }
         if (when === "during-dialog") inventory = [...inventory, { ...conversation(true), sessionID: "new_session" }]
