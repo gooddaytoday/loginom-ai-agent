@@ -61,7 +61,7 @@ import { terminalFontFamily, useSettings } from "@/settings/model"
 import { useSettingsSurface } from "@/settings/surface"
 import { formatKeybindParts, useCommand } from "@/shell/commands/command"
 import { createMediaQuery } from "@solid-primitives/media"
-import { useIsRouting, useLocation, useNavigate } from "@solidjs/router"
+import { useIsRouting, useLocation } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   createHostApiAttachState,
@@ -89,6 +89,7 @@ import {
 } from "./host-layout-machine"
 import { usePluginHost, type HostApiFactories } from "./host"
 import { createLocatedWrites } from "./located"
+import { usePluginPageNavigation } from "./pages"
 import { createSessionPanelMenu } from "./panel-menu"
 import type { Region } from "./panels"
 import {
@@ -536,7 +537,7 @@ export function createPluginAttachment(apis: HostApis) {
   const host = usePluginHost()
   const command = useCommand()
   const location = useLocation()
-  const navigate = useNavigate()
+  const pages = usePluginPageNavigation()
   const platform = usePlatform()
   const theme = useTheme()
   const menu = createSessionPanelMenu()
@@ -1204,12 +1205,7 @@ export function createPluginAttachment(apis: HostApis) {
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
     routing: useIsRouting(),
     path: () => `${location.pathname}${location.search}`,
-    page: (plugin, id, query) => {
-      const path = `/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`
-      const search = query?.toString()
-
-      navigate(search ? `${path}?${search}` : path)
-    },
+    page: pages.openPage,
     keybind: command.keybindParts,
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),
