@@ -11,6 +11,7 @@ import { useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
 import { formatServerError } from "@/runtime/server/errors"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { permissionAutoApproveEnabled } from "@/settings/pages"
 import { showToast } from "@/shell/notifications/toast"
 import { useSessionExporter } from "@/session/commands/export-session"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -730,6 +731,6 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     ...viewCmds(),
     ...messageCmds(),
     ...mcpCmds(),
-    ...permissionsCmds(),
+    ...(permissionAutoApproveEnabled ? permissionsCmds() : []),
   ])
 }
