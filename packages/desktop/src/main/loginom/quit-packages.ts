@@ -20,6 +20,8 @@ const Inventory = Schema.Array(
   }),
 )
 
+const isRpcUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
+
 const SaveReply = Schema.Union([
   Schema.Struct({ status: Schema.Literals(["clean", "not_attempted", "needs_destination", "blocked", "unknown"]) }),
   Schema.Struct({
@@ -53,15 +55,18 @@ export async function confirmPackageQuit(input: {
 
   const read = async () => {
     const signal = AbortSignal.timeout(6000)
+
     while (!signal.aborted) {
       try {
         const { output } = await input.rpc.call({ rpcID, method: "active", input: {} }, { signal })
+
         return Schema.decodeUnknownSync(Inventory)(output).filter(
           ({ state }) => state?.open !== false && state?.modified !== false,
         )
       } catch (error) {
         // The first request to a cold Location can arrive before its Loginom plugin registers.
-        if (!(error && typeof error === "object" && "type" in error && error.type === "rpc.unavailable")) return
+        if (!isRpcUnavailable(error)) return
+
         await setTimeout(100, undefined, { signal }).catch(() => undefined)
       }
     }
@@ -79,21 +84,28 @@ export async function confirmPackageQuit(input: {
 
   const quitUnchecked = async () =>
     await input.ask({ kind: "unknown" }, ["quitUnchecked", "cancel"]) === "quitUnchecked"
+
   const inventory = await read()
+
   if (!inventory) return quitUnchecked()
+
   const candidates = inventory.map(packageTarget).filter((target) => target !== undefined)
   const unchecked = inventory.filter((entry) => !packageTarget(entry))
 
   const choices = []
+
   for (const target of candidates) {
     const decision = await input.ask({
       kind: "unsaved",
       name: target.input.path?.split(/[/\\]/).at(-1) || null,
       conversation: target.title,
     }, ["save", "discard", "cancel"])
+
     if (decision !== "save" && decision !== "discard") return false
+
     choices.push({ target, decision })
   }
+
   if (unchecked.length && !(await quitUnchecked())) return false
 
   for (const { target, decision } of choices) {
@@ -117,9 +129,12 @@ export async function confirmPackageQuit(input: {
   const discards = choices.filter(({ decision }) => decision === "discard")
   if (discards.length) {
     const current = await read()
+
     if (!current || !current.every((entry) => {
       const target = packageTarget(entry)
+
       if (target) return candidates.some((candidate) => samePackage(candidate, target))
+
       return unchecked.some((previous) => previous.sessionID === entry.sessionID &&
         previous.directory === entry.directory && previous.workspaceID === entry.workspaceID)
     })) {
@@ -128,7 +143,7 @@ export async function confirmPackageQuit(input: {
     }
 
     const currentTargets = current.map(packageTarget)
-    const results = await Promise.allSettled(discards
+    const results = await Promise.allSettled(discards.values()
       .filter(({ target }) => currentTargets.some((entry) => entry && samePackage(entry, target)))
       .map(async ({ target: { location, input: action }, decision }) => {
         const { output } = await input.rpc.call(
