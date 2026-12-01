@@ -758,9 +758,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             typeof callArgs === "object" && callArgs !== null && "intent" in callArgs &&
             (callArgs.intent === "open_package" || callArgs.intent === "existing_workflow")
           const opensSavedPackage = reopensWorkflow && callArgs.intent === "open_package"
+          const readCall = isReadCall({ name: input.name, arguments: callArgs, packageArtifact })
           // A lost write reply can leave agent changes in the graph.
-          if (!isReadCall({ name: input.name, arguments: callArgs, packageArtifact }))
-            graph.invalidateComparison()
+          if (!readCall) graph.invalidateComparison()
           const result = await runtime.request(
             "call",
             {
@@ -822,7 +822,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const graphBefore = "graphBefore" in result
             ? result.graphBefore
             : reopensWorkflow && !opensSavedPackage ? graphAfter : undefined
-          const pendingEdits = graph.settle(graphBefore, graphAfter, opensSavedPackage)
+          const pendingEdits = graph.settle(graphBefore, graphAfter, {
+            openedSavedPackage: opensSavedPackage,
+            stableRead: readCall && !reopensWorkflow && !result.recoveryPending,
+          })
           const candidate = input.name === prepareTool.name && "packagePath" in result
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined

@@ -168,10 +168,17 @@ export function graphSteps() {
       invalidateComparison() {
         remember(current.checkpoint)
       },
-      settle(before: unknown, after: unknown, openedSavedPackage = false): Edits | undefined {
-        const settled = snapshot(after)
+      settle(before: unknown, after: unknown, { openedSavedPackage = false, stableRead = false } = {}): Edits | undefined {
+        const observedBefore = baseline && snapshot(before)
+        const settled = snapshot(after) ?? (stableRead ? observedBefore : undefined)
+        if (stableRead && !settled && previous && checkpoint) {
+          // A blind read leaves the last observation and any undelivered edits intact.
+          current.task = previous.task
+          current.saved = saved
+          return remember(checkpoint)
+        }
         let comparison = baseline
-        let fresh = baseline && snapshot(before)
+        let fresh = observedBefore ?? (stableRead && baseline ? settled : undefined)
         let queued = pending
         let savedAtReopen: Graph | undefined
         if (openedSavedPackage && previousGraph && settled &&

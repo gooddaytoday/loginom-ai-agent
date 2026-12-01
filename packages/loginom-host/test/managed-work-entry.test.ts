@@ -216,7 +216,7 @@ async function managedFixture() {
         hasReadCleanupPending: () => work().readCleanupPending === true,
         graphSnapshot: async () => {
           const state = work();
-          return state.requirePreparation && !session.metadata.workspaceReady ? null : state.graph ?? null;
+          return state.graphUnavailable || (state.requirePreparation && !session.metadata.workspaceReady) ? null : state.graph ?? null;
         },
         schemaSnapshot: async signal => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
@@ -966,15 +966,17 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
 }, 30_000)
 
 test.each([
-  { first: "NOT_APPLIED", turn: "same message" },
-  { first: "FAILED", turn: "same message" },
-  { first: "USER_RESPONSE_BUDGET", turn: "same message" },
-  { first: "dock_action_describe", turn: "same message" },
-  { first: "USER_RESPONSE_BUDGET", turn: "next message" },
-  { first: "dock_action_describe", turn: "next message" },
+  { first: "NOT_APPLIED", turn: "same message", snapshot: "available" },
+  { first: "FAILED", turn: "same message", snapshot: "available" },
+  { first: "USER_RESPONSE_BUDGET", turn: "same message", snapshot: "available" },
+  { first: "dock_action_describe", turn: "same message", snapshot: "available" },
+  { first: "USER_RESPONSE_BUDGET", turn: "next message", snapshot: "available" },
+  { first: "dock_action_describe", turn: "next message", snapshot: "available" },
+  { first: "FAILED", turn: "same message", snapshot: "unavailable (LAB-2689)" },
+  { first: "dock_action_describe", turn: "same message", snapshot: "unavailable (LAB-2689)" },
 ])(
-  "manual edits reach the first successful receipt after $first ($turn)",
-  async ({ first, turn }) => {
+  "manual edits reach the first successful receipt after $first ($turn, snapshot $snapshot)",
+  async ({ first, turn, snapshot }) => {
     const { node, directory, work } = await managedFixture()
     const { host, close } = await managedHost(directory, node, false)
     try {
@@ -985,7 +987,7 @@ test.each([
       let run = await LoginomHost.acquire(sessionID)
       if (!run) throw Error("Adapter unavailable")
       const fixture = await managedDock(directory, async () => run, async () => task)
-      const graph = (label: string, observation?: string) =>
+      const graph = (label: string, observation?: string, graphUnavailable = false) =>
         Bun.write(work, JSON.stringify({
           activeWork: false,
           unsettledWork: false,
@@ -997,6 +999,7 @@ test.each([
             links: [],
           },
           observation,
+          graphUnavailable,
         }))
       await graph("Импорт")
       await fixture.dock.refresh(sessionID, "loginom-automation", undefined, baseline)
@@ -1013,7 +1016,7 @@ test.each([
         sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
         signal: new AbortController().signal, progress: async () => undefined,
       })
-      await graph("Продажи", first)
+      await graph("Продажи", first, snapshot !== "available")
       if (first === "dock_action_describe") {
         const description = await describe.execute({}, call("describe"))
         expect(description.metadata).toEqual({ generation: 1 })

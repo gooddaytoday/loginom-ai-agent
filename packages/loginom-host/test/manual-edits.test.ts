@@ -86,6 +86,25 @@ test("a lost write reply keeps queued edits but invalidates the comparison graph
   })
 })
 
+test("reads with one usable snapshot still detect manual edits once", () => {
+  const step = graphSteps()
+  step("chat", "one", 1).settle(null, graph)
+  const edited = { ...graph, nodes: [{ ...imported, label: "Продажи" }, grouped] }
+  const first = step("chat", "two", 1)
+  expect(first.settle(null, edited, { stableRead: true })).toEqual({
+    edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }],
+    omitted: 0,
+  })
+
+  const editedAgain = { ...edited, nodes: [edited.nodes[0], grouped, sorted] }
+  const next = step("chat", "three", 1)
+  expect(next.settle(editedAgain, null, { stableRead: true })?.edits.map((edit) => edit.kind)).toEqual([
+    "node_renamed", "node_added",
+  ])
+  next.delivered()
+  expect(step("chat", "four", 1).settle(editedAgain, editedAgain, { stableRead: true })).toBeUndefined()
+})
+
 test.each([
   { condition: "a verified reopen", opened: true, guid: "import", carried: true },
   { condition: "an ordinary call", opened: false, guid: "import", carried: false },
@@ -101,7 +120,7 @@ test.each([
   const expected: typeof ManualEdits.Type | undefined = carried
     ? { edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }], omitted: 0 }
     : undefined
-  expect(reopenedStep.settle(null, reopened, opened)).toEqual(expected)
+  expect(reopenedStep.settle(null, reopened, { openedSavedPackage: opened })).toEqual(expected)
   expect(step("chat", "three", 1).settle(null, reopened)).toEqual(expected)
 })
 
@@ -116,7 +135,7 @@ test("reopening a saved graph ignores rollback of unsaved nodes, positions and l
   }
   step("chat", "two", 1).settle(saved, dirty)
   const reopened = { ...saved, document: "other", workflow: "other" }
-  expect(step("chat", "three", 1).settle(null, reopened, true)).toBeUndefined()
+  expect(step("chat", "three", 1).settle(null, reopened, { openedSavedPackage: true })).toBeUndefined()
 })
 
 test("a later confirmed save replaces the saved graph used after reopen", () => {
@@ -128,7 +147,7 @@ test("a later confirmed save replaces the saved graph used after reopen", () => 
   const dirty = { ...savedAgain, matchesSaved: false, nodes: [{ ...imported, label: "Несохранённое имя" }, grouped] }
   step("chat", "three", 1).settle(savedAgain, dirty)
   const reopened = { ...savedAgain, document: "other", workflow: "other" }
-  expect(step("chat", "four", 1).settle(null, reopened, true)).toBeUndefined()
+  expect(step("chat", "four", 1).settle(null, reopened, { openedSavedPackage: true })).toBeUndefined()
 })
 
 test("a reopen without a confirmed saved graph only carries edits already observed", () => {
@@ -138,7 +157,7 @@ test("a reopen without a confirmed saved graph only carries edits already observ
   const edited = { ...unknown, nodes: [{ ...imported, label: "Продажи" }, grouped] }
   step("chat", "two", 1).settle(edited, edited)
   const reopened = { ...unknown, document: "other", workflow: "other", matchesSaved: true }
-  expect(step("chat", "three", 1).settle(null, reopened, true)).toEqual({
+  expect(step("chat", "three", 1).settle(null, reopened, { openedSavedPackage: true })).toEqual({
     edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }],
     omitted: 0,
   })
