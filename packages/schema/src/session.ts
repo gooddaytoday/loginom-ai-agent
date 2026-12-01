@@ -75,6 +75,9 @@ const ListFilterFields = {
   order: Schema.Literals(["asc", "desc"]).pipe(Schema.optional).annotate({
     description: "Session order for the first page. Use desc for newest first or asc for oldest first.",
   }),
+  "experimental.sortBy": Schema.Literal("created").pipe(Schema.optional).annotate({
+    description: "Sort by creation time instead of last update. Experimental: may change without compatibility guarantees.",
+  }),
   search: Schema.String.pipe(Schema.optional),
   searchField: Schema.Literals(["title", "project", "prompt"]).pipe(Schema.optional).annotate({
     description:

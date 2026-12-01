@@ -12,6 +12,7 @@ export function MobileDrawer(
     returnFocus?: () => HTMLElement | undefined
     onFinalFocus?: (event: Event) => void
     closeOnOutsideFocus?: boolean
+    side?: "bottom" | "left"
   }>,
 ) {
   return (
@@ -19,11 +20,14 @@ export function MobileDrawer(
       open={props.open}
       onOpenChange={props.onOpenChange}
       onContentPresentChange={props.onContentPresentChange}
-      side="bottom"
+      side={props.side ?? "bottom"}
       initialFocusEl={props.initialFocus?.()}
       finalFocusEl={props.returnFocus?.()}
       onFinalFocus={props.onFinalFocus}
       closeOnOutsideFocus={props.closeOnOutsideFocus}
+      // The overlay already covers the page, so only Kobalte blocks pointer input on the body. Each library restores the
+      // body value it saw first: a dialog opened from the drawer that closed after it would bring the drawer's block back.
+      noOutsidePointerEvents={false}
     >
       {props.children}
     </Drawer>
