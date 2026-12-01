@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
+import { sessionHref } from "../utils/app"
 import {
   assistantMessage,
   inboxDelivered,
@@ -16,6 +17,7 @@ import {
   userMessage,
   userText,
 } from "../utils/timeline"
+import { mockWorkspace } from "../utils/workspace"
 
 test("keeps shell and question failures in their Used group", async ({ page }) => {
   const shellID = "prt_transition_error_shell"
@@ -669,6 +671,117 @@ test("Loginom: parallel read confirmation keeps timeouts of distinct reads separ
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath("distinct-reads-390.png"), animations: "disabled" })
+})
+
+test("Loginom: a late Execute receipt keeps distinct reads separate", async ({ page }, testInfo) => {
+  const source = { source_operation_id: "orders" }
+  const error = { error: "LOGINOM_RUNTIME_TIMEOUT" }
+  const running = { v: 1, operationId: "execute", state: "running", kind: "read" }
+  const settled = {
+    ...running,
+    state: "settled",
+    status: "SUCCEEDED",
+    readSelection: { ports: [1], variablePorts: [], defaults: { ports: [0, 1], variablePorts: [] } },
+  }
+  const answer = "Ход продолжился после квитанции Execute."
+
+  await setupTimeline(page, {
+    messages: [
+      userMessage(),
+      assistantMessage([toolPart("prt_execute_all", readTool, "error", { ...source, operation_id: "all" }, error)]),
+      assistantMessage(
+        [
+          toolPart(
+            "prt_execute_start",
+            readTool,
+            "completed",
+            { ...source, execution: "execute", operation_id: "execute", read: { ports: [1] } },
+            { metadata: { loginom: running, loginomPending: true } },
+          ),
+        ],
+        { id: "msg_execute_start", created: 1700000003000 },
+      ),
+      assistantMessage(
+        [
+          toolPart("prt_execute_subset", readTool, "error", { ...source, read: { ports: [0] } }, error),
+          toolPart(
+            "prt_execute_wait",
+            "loginom_dock_node_wait",
+            "completed",
+            { operation_id: "execute" },
+            { metadata: { loginom: settled } },
+          ),
+        ],
+        { id: "msg_execute_wait", created: 1700000005000 },
+      ),
+      assistantMessage([textPart("prt_execute_answer", answer)], {
+        id: "msg_execute_answer",
+        created: 1700000007000,
+      }),
+    ],
+    locale: "ru",
+    viewport: { width: 1280, height: 860 },
+    tabs: [sessionID],
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
+  })
+
+  const result = page.getByText(answer, { exact: true })
+  const attention = page.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })
+  const failure = page.getByRole("heading", { name: "Шаг не выполнен", exact: true })
+  await expect(result).toBeVisible()
+  await expect(attention).toHaveCount(0)
+  await expect(failure).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("execute-receipt-1280.png"), animations: "disabled" })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(result).toBeVisible()
+  await expect(failure).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("execute-receipt-390.png"), animations: "disabled" })
+})
+
+test("Loginom: marks a failed conversation in the Desktop project sidebar", async ({ page }, testInfo) => {
+  const title = "Чтение с ошибкой"
+  const otherTitle = "Другой разговор"
+  const error = { error: "LOGINOM_RUNTIME_TIMEOUT" }
+  const input = { source_operation_id: "orders" }
+  const messages = [
+    userMessage(),
+    assistantMessage([toolPart("prt_sidebar_first_read", readTool, "error", input, error)]),
+    assistantMessage([toolPart("prt_sidebar_second_read", readTool, "error", input, error)], {
+      id: "msg_sidebar_second_read",
+      created: 1700000003000,
+    }),
+  ]
+  const workspace = await mockWorkspace(page, {
+    name: "Отчёты",
+    project: { id: "proj_recovery" },
+    sessions: [
+      { id: sessionID, title },
+      { id: "ses_other_recovery", title: otherTitle },
+    ],
+    pageMessages: (id) => ({ items: id === sessionID ? messages : [] }),
+    seed: { locale: "ru", storage: { "opencode.e2e.loginom-navigation": "1" } },
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
+  })
+  await page.setViewportSize({ width: 1280, height: 860 })
+  await page.goto(
+    `/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: workspace.server,
+      mode: "stopped",
+      path: sessionHref(sessionID, "sidecar"),
+    })}`,
+  )
+
+  const projects = page.getByRole("navigation", { name: "Навигация по разговорам", exact: true })
+  const row = projects.getByRole("button", { name: /^Чтение с ошибкой/ })
+  const other = projects.getByRole("button", { name: otherTitle, exact: true })
+  await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
+  await expect(row).toBeVisible()
+  await expect(other).toBeVisible()
+  await expect(row.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toBeVisible()
+  await expect(other.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("desktop-recovery-sidebar.png"), animations: "disabled" })
 })
 
 test("Loginom: an unknown write survives unrelated success and the next user message", async ({ page }) => {

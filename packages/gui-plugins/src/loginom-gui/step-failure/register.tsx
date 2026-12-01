@@ -153,41 +153,46 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
     },
   })
 
-  ctx.add(BuiltinSlot, {
-    at: "session.sidebar.status",
-    render(input) {
-      const attention = createMemo(() => {
-        const server = ctx.servers.get(input.server)
-        const id = input.sessionID
+  function Attention(props: { server?: string; sessionID?: string; busy: boolean }) {
+    const attention = createMemo(() => {
+      const id = props.sessionID
+      const server = props.server && ctx.servers.get(props.server)
 
-        if (!server || !id) return false
-        const key = `${server.id}\n${id}`
+      if (!server || !id) return false
+      const key = `${server.id}\n${id}`
 
-        const history = histories[key]?.() ?? recoveryHistory(server.data.session.message.list(id))
-        const current = currentRecovery(history, (failure) => stateFor(key, failure))
+      const history = histories[key]?.() ?? recoveryHistory(server.data.session.message.list(id))
+      const current = currentRecovery(history, (failure) => stateFor(key, failure))
 
-        if (!current) return false
+      if (!current) return false
 
-        const state = stateFor(key, current.failure)
-
-        return (
-          checkedOperation(current.failure, state)?.kind !== "applied" &&
-          (current.failure.kind === "write" || !input.busy || !!current.retry || pending(state))
-        )
-      })
+      const state = stateFor(key, current.failure)
 
       return (
-        <Show when={attention()}>
-          <span
-            role="img"
-            aria-label={ctx.t("failure.attention")}
-            title={ctx.t("failure.attention")}
-            class="size-1.5 shrink-0 rounded-full bg-v2-state-fg-warning"
-          />
-        </Show>
+        checkedOperation(current.failure, state)?.kind !== "applied" &&
+        (current.failure.kind === "write" || !props.busy || !!current.retry || pending(state))
       )
-    },
+    })
+
+    return (
+      <Show when={attention()}>
+        <span
+          role="img"
+          aria-label={ctx.t("failure.attention")}
+          title={ctx.t("failure.attention")}
+          class="size-1.5 shrink-0 rounded-full bg-v2-state-fg-warning"
+        />
+      </Show>
+    )
+  }
+
+  ctx.add(BuiltinSlot, {
+    at: "session.sidebar.status",
+    render: (input) => <Attention {...input} />,
   })
 
-  return (sessionKey: string, id: string) => histories[sessionKey]?.().confirmed.has(id) === true
+  return {
+    Attention,
+    confirmed: (sessionKey: string, id: string) => histories[sessionKey]?.().confirmed.has(id) === true,
+  }
 }
