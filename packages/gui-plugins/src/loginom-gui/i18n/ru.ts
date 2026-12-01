@@ -83,6 +83,7 @@ export default {
   filter: "Фильтр строк",
   group: "Группировка",
   textImport: "Импорт из текстового файла",
+  textExport: "Экспорт в текстовый файл",
   join: "Объединение",
   excelExport: "Экспорт в Excel-файл",
   condition: "Условие",

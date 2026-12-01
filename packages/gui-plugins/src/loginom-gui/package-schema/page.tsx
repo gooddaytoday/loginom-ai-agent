@@ -187,16 +187,17 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   const path = () => props.state.path
   const workflow = () => path().at(-1)
 
-  const graph = () => {
+  const graph = createMemo(() => {
     const current = snapshot()
 
     return current.source === "window" ? current.workflow : workflow()
-  }
+  })
 
-  const parent = () =>
+  const parent = createMemo(() =>
     path()
       .at(-2)
-      ?.nodes.find((node) => node.guid === workflow()?.key.at(-1))
+      ?.nodes.find((node) => node.guid === workflow()?.key.at(-1)),
+  )
 
   const diagram = createMemo(() => {
     const current = graph()

@@ -81,6 +81,7 @@ export default {
   filter: "Row filter",
   group: "Grouping",
   textImport: "Import from text file",
+  textExport: "Export to text file",
   join: "Join",
   excelExport: "Export to Excel file",
   condition: "Condition",

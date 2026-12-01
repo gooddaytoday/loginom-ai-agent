@@ -112,6 +112,32 @@ test("browser Back and Forward reopen the finding's diagram and return action", 
   await expect(page).toHaveURL(sessionHref(conversation.session.id))
 })
 
+test("keyboard selection keeps the Loginom diagram scroll position and focus", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openLoginomSchemaConversation(page, "saved")
+  await openConversationDiagram(page)
+  const graph = page.getByRole("region", { name: "Схема пакета" })
+  const node = graph.getByRole("button", { name: "Без координат" })
+
+  const viewport = () =>
+    graph.evaluate((element) => ({
+      scrollLeft: element.scrollLeft,
+      focus: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName,
+    }))
+
+  await node.focus()
+  await expect(node).toBeFocused()
+  const before = await viewport()
+
+  expect(before.scrollLeft).toBeGreaterThan(0)
+  await node.press("Enter")
+  await expect(node).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByRole("heading", { name: "Без координат" })).toBeVisible()
+  await expect.poll(viewport).toEqual(before)
+  await expect(node).toBeFocused()
+  await page.screenshot({ path: testInfo.outputPath("loginom-schema-keyboard-390.png") })
+})
+
 test("selecting a node on a short phone brings its details into view", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 560 })
   await openLoginomSchemaConversation(page, "saved")

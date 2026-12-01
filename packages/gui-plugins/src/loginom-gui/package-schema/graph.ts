@@ -151,6 +151,8 @@ const components = [
   ["transform.group_data", "group"],
   ["TBGImportTextFile", "textImport"],
   ["imports.text", "textImport"],
+  ["TBGExportTextFile", "textExport"],
+  ["exports.text", "textExport"],
   ["TBGJoinEngine", "join"],
   ["TBGJoinDataEngine", "join"],
   ["transform.join", "join"],

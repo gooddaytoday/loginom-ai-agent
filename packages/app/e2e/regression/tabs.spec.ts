@@ -63,7 +63,9 @@ for (const viewport of [
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
     const graph = page.getByRole("region", { name: "Схема пакета" })
+    const exporter = graph.getByRole("button", { name: "Export", exact: true })
 
+    await expect(exporter).toContainText("Экспорт в текстовый файл")
     await graph.getByRole("button", { name: "Filter", exact: false }).click()
     await expect(page.getByRole("heading", { name: "Filter", exact: true })).toBeVisible()
     await expect(page.getByText("Условие", { exact: true }).locator("..")).toContainText("Active")
