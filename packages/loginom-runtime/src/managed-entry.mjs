@@ -280,7 +280,8 @@ async function handle(message) {
         onWindowPage: async (page) => {
           state.windowPage = page
           if (state.windowControl)
-            state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
+            state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal,
+              transition => { state.windowRestore = transition })
         },
         onContextCreated: context => {
           openedAt = Date.now()

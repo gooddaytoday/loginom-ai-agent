@@ -886,7 +886,7 @@ for (const [file, serverName, action] of [
           state: {
             status: "completed",
             input: {},
-            content: [],
+            content: [{ type: "text", text: "Upload confirmed." }],
             metadata: { loginom: {
               v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId,
               upload: { operationId, name: file, folder: "/user", destination },
