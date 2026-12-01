@@ -389,7 +389,7 @@ async function handle(message) {
           busy: () => !!state.controller || state.bridge.hasActiveWork(),
           async readPackage() {
             // C3.5 owns the live package-open observation.
-            const read = state.packageStateRead ??= state.bridge.packageState(state.browser, false)
+            const read = state.packageStateRead ??= state.bridge.packageState(state.windowPage, false)
               .finally(() => { state.packageStateRead = undefined })
             const observation = await read
             if (observation?.open === false) return null
@@ -551,7 +551,11 @@ async function handle(message) {
     if (message.operation === "preparePackageQuit") {
       const page = state.windowPage
       const browser = state.browser
-      if (!page || page.isClosed() || browser.pages().length !== 1 || state.controller || state.packageAction
+      const ownsAllPages = () => {
+        const pages = browser.pages()
+        return page.isClosed() ? pages.length === 0 : pages.length === 1 && pages.includes(page)
+      }
+      if (!page || !ownsAllPages() || state.controller || state.packageAction
         || state.packageReleased || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()) {
         send({ id: message.id, result: false })
         return
@@ -563,17 +567,18 @@ async function handle(message) {
         page,
         closeNewPage,
         acquisition: Promise.resolve().then(async () => {
+          if (page.isClosed()) return
           const session = await browser.newCDPSession(page)
           lock.session = session
           await session.send("Input.setIgnoreInputEvents", { ignore: true })
+          lock.inputLocked = true
         }),
       }
       const ready = lock.acquisition.then(async () => {
         await state.packageStateRead
         if (lock.cancelled) return false
         const snapshot = await state.bridge.packageState(page, false, true)
-        const pages = browser.pages()
-        return !lock.cancelled && !page.isClosed() && pages.length === 1 && pages.includes(page)
+        return !lock.cancelled && ownsAllPages() && (page.isClosed() || lock.inputLocked === true)
           && (snapshot?.open === false || snapshot?.modified === false)
       })
       send({ id: message.id, result: await ready.catch(() => false) })

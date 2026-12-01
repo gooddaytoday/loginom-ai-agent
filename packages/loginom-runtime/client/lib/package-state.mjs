@@ -106,7 +106,9 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
     });
     let observation = evaluation ? browserPending : null;
     if (!preparation && !busy && !inventory) observation = { open: false, path: null, modified: null };
-    if (!busy && !evaluation && (stillPrepared() || inventory && !preparation)) {
+    if (!busy && page?.isClosed() && page.context().pages().length === 0) {
+      observation = { open: false, path: null, modified: null };
+    } else if (!busy && !evaluation && (stillPrepared() || inventory && !preparation)) {
       const target = packageTarget(metadata, page, origin);
       if (target || inventory && !preparation && page && !page.isClosed()) {
         let timer;
