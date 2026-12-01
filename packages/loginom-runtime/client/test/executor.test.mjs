@@ -1426,6 +1426,104 @@ test(action+' REST normalization observes '+redraw+' redraw'+(changed?' with a n
  }else assert.equal(outcome.trace.find(e=>e.event==='save_continuations_observed')?.continuations[0]?.workflow_ref.workflow_id,'workflow');
 });
 
+for(const action of ['package.save_checkpoint','package.save_as'])
+for(const redraw of ['linked-port','guid-shape','session-change',
+ ...(action==='package.save_checkpoint'?['linked-port-stalled','linked-port-foreign','guid-shape-stalled']:[])])
+test(action+' REST Save redraw proof: '+redraw,async()=>{
+ const page=await restSavePage([true,false]),diagram=page.model.FDiagram;
+ const {receipts}=page.context.__loginomDockPreparationV1,original=receipts.get('prepared');
+ const crumbs=page.elements().filter(e=>['save_crumb','save_nav_parent'].includes(e.kind))
+  .map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent}));
+ original.crumbs=structuredClone(crumbs);
+ const {tab,packageNode,nodeTargetWorkflowNode}=original;
+ const link='Источник|Output_Data-0|Приёмник|Input_Data-0';
+ if(redraw.startsWith('linked-port'))page.edges=[link];
+ let missingShape=false;
+ if(redraw.startsWith('guid-shape')){
+  diagram.FNodes.FCollection.slice(0,2).forEach((node,index)=>{
+   node.FCell={index};
+   node.FLabel={FRawValue:page.nodes[index].label,parent:node,FCell:{parent:node.FCell}};
+  });
+  diagram.FmxGraph.view.getState=cell=>({shape:{node:missingShape&&cell.index===0?undefined:
+   diagram.FmxGraph.container.children.find(e=>e.tid===page.prefix+';Graph;'+page.nodes[cell.index].label)}});
+ }
+ const connection=page.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+ const session=connection.Session,readModified=session.IsPackageModified;
+ let finishRedraw;
+ session.IsPackageModified=async()=>{
+  const modified=await readModified();
+  if(!modified){
+   const graph=diagram.FmxGraph.container,children=graph.children;
+   const source=page.prefix+';Graph;Источник';
+   if(redraw.startsWith('linked-port'))graph.children=children.filter(e=>e.tid!==source+';Output_Data-0');
+   if(redraw==='linked-port-foreign')graph.children=graph.children.map(e=>e.tid===page.prefix+';Graph;'+link
+    ?{...e,tid:e.tid.replace('|Output_Data-0|','|Output_Var-0|')}:e);
+   if(redraw==='session-change')graph.children=children.filter(e=>e.tid===source||e.tid.startsWith(source+';'));
+   missingShape=true;
+   finishRedraw=()=>{
+    graph.children=children;missingShape=false;
+    if(redraw==='session-change')connection.Session={...session};
+   };
+  }
+  return modified;
+ };
+ const wait=page.waitForTimeout.bind(page);
+ const stalled=redraw.endsWith('stalled');
+ const foreign=redraw==='linked-port-foreign';
+ page.waitForTimeout=async ms=>{await wait(ms);if(!stalled&&finishRedraw){finishRedraw();finishRedraw=undefined;}};
+ const deadline=page.clock+1500;
+ const outcome=await run(page,action,{path:'/user/data/packages/rest-draw-proof.lgp',conflict_policy:'fail'},{deadline_at:deadline});
+ const refusal=stalled||foreign||redraw==='session-change';
+ assert.equal(outcome.status,refusal?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(outcome));
+ assert.equal(page.saveWrites,2);
+ assert.ok(page.clock<=deadline);
+ assert.equal(outcome.trace.find(e=>e.event==='rest_package_normalization').modified_after,false);
+ const continuation=outcome.trace.find(e=>e.event==='save_continuations_observed');
+ if(refusal){
+  assert.equal(continuation,undefined);
+  assert.equal(original.tab,tab);
+  assert.equal(original.packageNode,packageNode);
+  assert.equal(original.nodeTargetWorkflowNode,nodeTargetWorkflowNode);
+  assert.deepEqual(original.crumbs,crumbs);
+  if(stalled||foreign){
+   const mismatch=outcome.trace.find(e=>e.event==='saved_graph_mismatch');
+   assert.ok(mismatch);
+   if(redraw.startsWith('linked-port')){
+    assert.equal(mismatch.incomplete_link_endpoints,true);
+    assert.equal(mismatch.actual_graph.links[0],`Источник|Output_${foreign?'Var':'Data'}-0|Приёмник|Input_Data[0]`);
+   }
+   else assert.ok(mismatch.actual_graph.nodes.includes('Источник'));
+   if(foreign)assert.equal(typeof finishRedraw,'function');
+  }else{
+   assert.notEqual(connection.Session,session);
+   assert.match(outcome.error.message,/Saved reopen native owner changed/);
+  }
+ }else{
+  assert.equal(continuation.continuations[0].workflow_ref.tab_tid,page.tabTid);
+  assert.equal(original.tab.getAttribute('data-tid'),page.tabTid);
+  assert.equal(finishRedraw,undefined);
+ }
+});
+
+test('REST normalization refuses a replaced session before reading the dirty flag',async()=>{
+ const page=await restSavePage([true,false]);
+ const path='/user/data/packages/rest-session.lgp';
+ const connection=page.app.Application.FInstance.FMainForm.FMapTree.FServerConnection;
+ const evaluate=page.evaluate.bind(page);
+ let replacementReads=0;
+ page.evaluate=async(fn,arg)=>{
+  if(arg?.packagePath===path&&arg.sessionId===page.storageBinding.session_id)
+   connection.Session={IsPackageModified:async()=>{replacementReads++;return false;}};
+  return evaluate(fn,arg);
+ };
+ const outcome=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'});
+ assert.equal(outcome.status,'AMBIGUOUS');
+ assert.match(outcome.error.message,/Saved reopen native owner changed/);
+ assert.equal(replacementReads,0);
+ assert.equal(page.saveWrites,1);
+ assert.equal(outcome.trace.some(e=>e.event==='save_continuations_observed'),false);
+});
+
 for(const budget of [60000,7000,1000])
 test('REST normalization bounds dirty-state polling and reserves continuation time: '+budget,async()=>{
  const page=await restSavePage([true,true]),deadline=page.clock+budget;
