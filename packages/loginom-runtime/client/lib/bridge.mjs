@@ -945,10 +945,6 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (!(request.params.name === 'dock_workspace_observe' && args.scope === 'bootstrap')) requirePreparedWorkspace(session.metadata);
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
-            if(saveRequest&&savedFileRead&&args.operation_id!==savedFileRead.operationId&&!(await savedFileReleased()))
-              return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
-                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
-                error:savedFileCleanupError(),output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
             let createsOwnedPackage = false;
             if (copies && !copyAction && saveRequest) {
               const prepared = session.metadata.workspacePreparation?.state;
@@ -965,6 +961,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                 createsOwnedPackage = true;
               }
             }
+            if(saveRequest&&savedFileRead&&args.operation_id!==savedFileRead.operationId&&!(await savedFileReleased()))
+              return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
+                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+                error:savedFileCleanupError(),output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
             if(userProfile&&saveRequest&&args.action_key==='package.save_checkpoint'
               &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
               return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',

@@ -93,7 +93,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
         const page = Object.assign(new EventEmitter(), {
           isClosed: () => false, context: () => context,
-          evaluate: async (_fn, input) => input.mode === 'exists' ? true : ({ packages: [{ path: input.packagePath, readOnly: true }] }),
+          evaluate: async (_fn, { mode, packagePath }) =>
+            mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
         onContextCreated?.(context);
@@ -325,9 +326,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   const startRuntime = (
     chat: string,
     window: { headless?: boolean; desktopWindow?: boolean },
-    onWindow?: (value: unknown) => void,
     generation = 1,
     url = "http://example.test",
+    onWindow?: (value: unknown) => void,
   ) => supervise({
     node,
     entry: join(src, "managed-entry.mjs"),
@@ -354,7 +355,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     }
   }
   // Only the main runtime observes its window: the no-window runtimes above must not answer for it.
-  const runtime = await startRuntime("chat", { desktopWindow: true }, (value) => {
+  const runtime = await startRuntime("chat", { desktopWindow: true }, 1, "http://example.test", (value) => {
     if (Schema.is(WindowSnapshot)(value) && value.package) packageObserved.resolve(value)
   })
   try {
@@ -588,7 +589,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
-    const updated = await startRuntime("chat", { desktopWindow: true }, undefined, 2, "http://example.test/?testable=true")
+    const updated = await startRuntime("chat", { desktopWindow: true }, 2, "http://example.test/?testable=true")
     try {
       expect(await updated.request("packageCopy", { action: "save-version", revision: "a".repeat(64) })).toEqual({
         output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },

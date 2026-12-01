@@ -21,7 +21,7 @@ import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServiceHost } from "../../loginom-agent/src/host"
-import { declinedText, deniedKindsText, deniedText, policyDeniedText, table } from "../../loginom-agent/src/permissions"
+import { declinedText, deniedKindsText, deniedText, policyDeniedText } from "../../loginom-agent/src/permissions"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { createEmbeddedRoutes } from "../src/routes"
 import { dockTool, scriptedHost } from "./fixture/loginom-dock-host"
@@ -826,7 +826,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
     scriptedHost({
       catalog: () => [
         tool("dock_action_run", { action_key: { type: "string" } }),
-        tool("dock_prepare", { intent: { type: "string" } }),
+        tool("dock_prepare", { intent: { type: "string" }, package_path: { type: "string" }, copy_for_edit: { type: "boolean" } }),
       ],
     })
   const save = { tool: "loginom_dock_action_run", input: { action_key: "package.save_as" } }
@@ -837,15 +837,19 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
     () =>
       Effect.gen(function* () {
         const host = saving()
-        // The settings' «Запрещено» for the kind: a deny rule for each of its table entries.
+        // Persisted settings from before the package-copy feature.
         const test = yield* boot(host, undefined, {
-          permissions: table
-            .filter((entry) => entry.kind === "save")
-            .map((entry) => ({ action: entry.action, resource: entry.resource, effect: "deny" })),
+          permissions: [
+            { action: "loginom_dock_action_run", resource: "*", effect: "deny" },
+            { action: "loginom_dock_prepare", resource: "local_package", effect: "deny" },
+            { action: "dashboard_publish", resource: "*", effect: "deny" },
+            { action: "dashboard_delete", resource: "*", effect: "deny" },
+          ],
         })
         yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Демо.lgp"), "LGP package bytes"))
         const id = yield* test.create("save denied", true)
-        yield* test.wizard(id, script(save, upload, { text: "end" }))
+        const copy = { tool: "loginom_dock_prepare", input: { intent: "open_package", package_path: "/user/Демо.lgp", copy_for_edit: true } }
+        yield* test.wizard(id, script(save, upload, copy, { text: "end" }))
         // OpenCode does not offer the save, whose rule denies it outright; a call by name (the bundled skill names it) is
         // told why. The upload is offered: its rule denies one resource of `dock_prepare`.
         const offered = loginom((yield* test.requests(id))[0])
@@ -854,6 +858,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const said = [
           deniedText({ action: "loginom_dock_action_run", kind: "save" }),
           deniedText({ action: "loginom_dock_prepare", kind: "save" }),
+          deniedText({ action: "loginom_dock_prepare", kind: "save" }),
         ]
         expect(
           (yield* test.calls(id)).map((part) => (part.state.status === "error" ? part.state.error : part.state.status)),
@@ -861,6 +866,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         expect(host.requests("call")).toEqual([])
         expect(yield* test.told(id)).toEqual(said)
         expect(yield* test.answers(id)).toEqual([
+          { text: "", finish: "tool-calls" },
           { text: "", finish: "tool-calls" },
           { text: "", finish: "tool-calls" },
           { text: "end", finish: "stop" },
@@ -872,7 +878,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           (yield* test.calls(id)).map((part) =>
             refusalOf(part.state.status === "error" ? part.state.metadata : undefined),
           ),
-        ).toEqual(["denied", "denied"])
+        ).toEqual(["denied", "denied", "denied"])
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
