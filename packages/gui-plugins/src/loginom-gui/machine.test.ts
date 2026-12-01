@@ -37,6 +37,21 @@ test("an empty password belongs to the password field unless passwordless was se
   expect(check(passwordless).effects).toMatchObject([{ type: "check", input: { password: { operation: "empty" } } }])
 })
 
+test("settings still ask for a new password after activation fails with a lost key", () => {
+  const state = form({
+    ...fresh,
+    revision: 2,
+    state: "recoverable-error",
+    failed: true,
+    secretServiceKeyMissing: true,
+    pendingNotice: "failed-activation",
+  })
+  expect(view(state)).toMatchObject({ message: "secretServiceKeyMissing", draft: { password: "", noPassword: false } })
+  const submitted = check(state)
+  expect(submitted.effects).toEqual([])
+  expect(view(submitted.state).fieldErrors.password).toBe("passwordRequired")
+})
+
 test("a rejected password stays on its field and allows another check", () => {
   const checking = check().state
 
