@@ -393,14 +393,17 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               metadata: ctx.payload.metadata,
               delivery: ctx.payload.delivery,
               resume: ctx.payload.resume,
+              ifLastInput: ctx.payload.ifLastInput,
             })
             .pipe(
               Effect.catchTag("Session.NotFoundError", missingSession),
               Effect.catchTag("Session.SyntheticConflictError", (error) =>
                 Effect.fail(
                   new ConflictError({
-                    message: `Synthetic input ID conflicts with an existing durable record: ${error.inputID}`,
-                    resource: error.inputID,
+                    message: error.staleInput
+                      ? "The session input changed before the continuation was admitted"
+                      : `Synthetic input ID conflicts with an existing durable record: ${error.inputID}`,
+                    resource: error.staleInput ?? error.inputID,
                   }),
                 ),
               ),
