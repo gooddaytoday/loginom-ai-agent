@@ -39,8 +39,9 @@ function fixture({execute=async()=>{throw Error('Unexpected public transport')},
 
 test('interrupting Wait does not cancel Apply or clear its busy signal',async()=>{
  const tracker=createProtectedOperation(undefined,'http://loginom.test');
+ const invocation={turn:"assistant-apply",call:"call-apply"};
  const entered=Promise.withResolvers(),release=Promise.withResolvers();
- const f=fixture({protectOperation:tracker.begin,wrapDrivers:(_context,drivers)=>({...drivers,mapPorts:async(mappings,ctx)=>{
+ const f=fixture({protectOperation:id=>tracker.begin(id,invocation),wrapDrivers:(_context,drivers)=>({...drivers,mapPorts:async(mappings,ctx)=>{
   entered.resolve();await release.promise;return drivers.mapPorts(mappings,ctx);
  }})});
  assert.equal(f.runtime.startNodeApply(request()).state,'running');
@@ -53,6 +54,8 @@ test('interrupting Wait does not cancel Apply or clear its busy signal',async()=
  controller.abort();
  await assert.rejects(wait,{name:'AbortError'});
  assert.equal(tracker.snapshot().active,true);
+ assert.deepEqual(tracker.snapshotForWork(),{...tracker.snapshot(),invocation});
+ assert.equal(tracker.snapshot().invocation,undefined);
  release.resolve();
  const settled=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(settled.outcome.status,'SUCCEEDED');assert.equal(settled.cancel_requested,false);

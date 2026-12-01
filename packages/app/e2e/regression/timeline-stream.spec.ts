@@ -4010,6 +4010,53 @@ test.describe("Loginom node output review", () => {
 })
 
 for (const width of [1280, 390]) {
+  test(`Loginom restores the protected step on conversation entry at ${width}px`, async ({ page }, testInfo) => {
+    const active = "prt_active_protected_step"
+    const unrelated = "prt_queued_loginom_step"
+    const savedWithoutOperationId = width === 390
+    const tool = savedWithoutOperationId ? "loginom_dock_action_run" : "loginom_dock_node_apply"
+    const args = savedWithoutOperationId
+      ? { action_key: "package.save_checkpoint", parameters: {} }
+      : { operation_id: receipts.busyStart.operationId }
+    const busy = savedWithoutOperationId
+      ? { ...receipts.busyStart, invocation: { turn: assistantID, call: active } }
+      : receipts.busyStart
+
+    await page.clock.setFixedTime(receipts.resumed.lastReplyAt)
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.work" && method === "busy") return { output: { busy } }
+      },
+      messages: [
+        userMessage([userText("Запусти сценарии.")]),
+        assistantMessage(
+          [
+            toolPart(active, tool, "running", args),
+            toolPart(unrelated, tool, "running", { operation_id: "another-operation" }, {
+              metadata: { loginomStep: receipts.resumed },
+            }),
+          ],
+          { completed: false },
+        ),
+      ],
+    })
+
+    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const step = page.locator(`[data-timeline-part-id="${active}"]`)
+    const otherStep = page.locator(`[data-timeline-part-id="${unrelated}"]`)
+
+    await expect(page.getByText("Агент работает в окне", { exact: true }).first()).toBeVisible()
+    await expect(step.locator(warning)).toBeVisible()
+    await expect(step.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
+    await expect(otherStep).toBeVisible()
+    await expect(otherStep.locator(warning)).toHaveCount(0)
+    await expect(warning).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-protected-entry-${width}.png`), animations: "disabled" })
+  })
+
   test(`Loginom keeps a protected operation visible after pending at ${width}px`, async ({ page }, testInfo) => {
     const now = receipts.waitingRecently.lastReplyAt + 10_000
     const tool = "loginom_dock_node_apply"

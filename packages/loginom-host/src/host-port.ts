@@ -14,6 +14,7 @@ import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
+import { Invocation } from "./step-progress"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomStep: StepMetadata }) })
@@ -30,7 +31,6 @@ const PackageInput = Schema.Struct({
 const PackageAdmission = Schema.Tuple([
   Schema.Struct({ artifact_id: Schema.NonEmptyString, upload: Schema.Struct({ grant_id: Schema.NonEmptyString }) }),
 ])
-const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
 const diagnosticTool = {
   name: "dock_diagnostics",
   description:
@@ -701,6 +701,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
+          const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
@@ -711,9 +712,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
-              const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
-                : { turn: input.userMessage, call: data.id }
-              write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server })
+              write = await writes.begin({
+                ...intent,
+                ...(invocation ?? { turn: input.userMessage, call: data.id }),
+                generation: lease.generation,
+                chat: run.chat,
+                server,
+              })
             }
           } else {
             recovery.id = await service.journal.begin(run.chat, lease.generation)
@@ -760,6 +765,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
+              ...(invocation ? { invocation } : {}),
               ...(write ? { writeReceipt: write.receipt } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },

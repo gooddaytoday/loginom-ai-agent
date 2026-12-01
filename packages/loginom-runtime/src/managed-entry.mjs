@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { appendFileSync } from "node:fs"
-import { createHook } from "node:async_hooks"
+import { AsyncLocalStorage, createHook } from "node:async_hooks"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput } from "./start-input.mjs"
 import { closeManagedResources } from "./managed-resources-close.mjs"
@@ -24,6 +24,7 @@ import { withLoginomMetadata } from "../client/lib/loginom-feed-metadata.mjs"
 
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 process.umask(0o077)
+const toolInvocation = new AsyncLocalStorage()
 const state = {
   starting: false,
   startupController: new AbortController(),
@@ -337,7 +338,7 @@ async function handle(message) {
       state.protectedOperation = createProtectedOperation(state.windowPage, state.owner.origin)
       state.bridge = await createBridge(config, session, { browserTransport: browserClientTransport,
         browserSecrets: knownSecrets,
-        protectOperation: state.protectedOperation.begin,
+        protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()),
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
@@ -564,7 +565,7 @@ async function handle(message) {
           unsettledWork: state.bridge.hasUnsettledWork(),
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
-          busy: state.protectedOperation.snapshot() ?? null,
+          busy: state.protectedOperation.snapshotForWork() ?? null,
         },
       })
       return
@@ -647,7 +648,7 @@ async function handle(message) {
       controller.signal.throwIfAborted()
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
-      const result = await withStepProgress({
+      const result = await toolInvocation.run(message.input.invocation, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
@@ -660,7 +661,7 @@ async function handle(message) {
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }, controller.signal))
+      }, controller.signal)))
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
       const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before

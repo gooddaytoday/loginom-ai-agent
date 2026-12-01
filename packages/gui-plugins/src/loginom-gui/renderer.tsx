@@ -29,7 +29,8 @@ import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
 import { registerStartScreen } from "./start-screen"
-import setupSteps from "./step-renderer"
+import { createStepProtection } from "./step-busy"
+import { registerSteps } from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
 
@@ -40,9 +41,10 @@ function packageInput(selection: PackageSelection): PackageInput {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  setupSteps(ctx)
+  const protection = createStepProtection(() => ctx.sessions.current())
+  registerSteps(ctx, protection)
   windowSetup(ctx)
-  registerPackageWindows(ctx)
+  registerPackageWindows(ctx, () => protection.active() !== undefined)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { observeProtection } from "./step-busy-state"
+import { transition } from "./step-protection-machine"
 
 const session = "sales"
 const busy = {
@@ -10,9 +10,9 @@ const busy = {
 } as const
 
 test("live progress can finish an RPC-confirmed operation", () => {
-  const current = observeProtection(undefined, { session, source: "rpc", busy })
+  const current = transition(undefined, { session, type: "snapshot", busy })
 
-  expect(observeProtection(current, { session, source: "event", busy: { ...busy, active: false } })).toBeUndefined()
+  expect(transition(current, { session, type: "progress", busy: { ...busy, active: false } })).toBeUndefined()
 })
 
 test.each([
@@ -20,16 +20,16 @@ test.each([
   { name: "another window", session, busy: { ...busy, windowId: "3416f058-50f8-49ba-8033-2d19d844c778" } },
   { name: "another operation in the same window", session, busy: { ...busy, operationId: "read" } },
 ])("live progress from $name cannot finish protected work", (other) => {
-  const current = observeProtection(undefined, { session, source: "event", busy })
+  const current = transition(undefined, { session, type: "progress", busy })
 
   expect(
-    observeProtection(current, { session: other.session, source: "event", busy: { ...other.busy, active: false } }),
+    transition(current, { session: other.session, type: "progress", busy: { ...other.busy, active: false } }),
   ).toEqual(current)
 })
 
 test("a snapshot can clear protection when its session no longer has a window", () => {
-  const current = observeProtection(undefined, { session, source: "event", busy })
+  const current = transition(undefined, { session, type: "progress", busy })
 
-  expect(observeProtection(current, { session, source: "rpc", busy: null })).toBeUndefined()
-  expect(observeProtection(current, { session: "orders", source: "rpc", busy: null })).toEqual(current)
+  expect(transition(current, { session, type: "snapshot", busy: null })).toBeUndefined()
+  expect(transition(current, { session: "orders", type: "snapshot", busy: null })).toEqual(current)
 })

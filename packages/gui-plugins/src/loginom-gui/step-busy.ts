@@ -3,7 +3,7 @@ import type { OpenCodeEvent } from "@opencode/client/promise"
 import { createKeyed, type MountedSession } from "@opencode/plugin/gui"
 import { SessionID } from "@opencode/schema/session-id"
 import { createMemo, createSignal, onCleanup } from "solid-js"
-import { observeProtection, type Protection } from "./step-busy-state"
+import { transition, type Protection } from "./step-protection-machine"
 import { busySnapshot } from "./step-phrase"
 
 const pollDelay = 2_000
@@ -13,13 +13,21 @@ type SettledToolEvent = Extract<OpenCodeEvent, { type: "session.tool.success" | 
 export function createStepProtection(session: () => MountedSession | undefined) {
   const [protection, setProtection] = createSignal<Protection>()
 
+  const active = createMemo(() => {
+    const current = protection()
+
+    if (current?.session === session()?.key) return current
+  })
+
   createKeyed(
     () => {
       const current = session()
 
-      if (current && !current.pending) return current
+      const location = current?.location
+
+      if (current && !current.pending && location) return { key: current.key, id: current.id, server: current.server, location }
     },
-    ({ key, id, server, directory }) => {
+    ({ key, id, server, location }) => {
       let timer: ReturnType<typeof setTimeout> | undefined
       let request: AbortController | undefined
 
@@ -35,11 +43,15 @@ export function createStepProtection(session: () => MountedSession | undefined) 
             .rpc(LoginomWorkRpc)
             .busy(
               { sessionID: SessionID.make(id) },
-              { location: { directory }, signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) },
+              {
+                location,
+                headers: { "x-opencode-session": id },
+                signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+              },
             )
 
           if (!signal.aborted)
-            setProtection((current) => observeProtection(current, { session: key, source: "rpc", busy }))
+            setProtection((current) => transition(current, { session: key, type: "snapshot", busy }))
         } catch {
           // A failed read does not settle the protected operation.
         } finally {
@@ -49,7 +61,7 @@ export function createStepProtection(session: () => MountedSession | undefined) 
 
       const observeBusy = (busy: NonNullable<ReturnType<typeof busySnapshot>>) => {
         const previous = protection()
-        const next = observeProtection(previous, { session: key, source: "event", busy })
+        const next = transition(previous, { session: key, type: "progress", busy })
 
         if (previous !== next) setProtection(next)
 
@@ -87,14 +99,20 @@ export function createStepProtection(session: () => MountedSession | undefined) 
         request?.abort()
       })
     },
-    { equals: (a, b) => a.key === b.key && a.server === b.server && a.directory === b.directory },
+    {
+      equals: (a, b) =>
+        a.key === b.key &&
+        a.server === b.server &&
+        a.location.directory === b.location.directory &&
+        a.location.workspaceID === b.location.workspaceID,
+    },
   )
 
-  return createMemo(() => {
+  const row = createMemo(() => {
     const current = session()
-    const active = protection()
+    const protectedOperation = active()
 
-    if (!active || current?.key !== active.session) return
+    if (!current || !protectedOperation) return
 
     // A follow-up wait may report the same operation as the earlier pending row. Show it on the latest step.
     const messages = current.server.data.session.message.list(current.id)
@@ -119,9 +137,17 @@ export function createStepProtection(session: () => MountedSession | undefined) 
 
         const busy = busySnapshot(metadata.loginom)
 
-        if (busy?.active && busy.windowId === active.windowId && busy.operationId === active.operationId)
-          return metadata
+        // Running history keeps the submitted operation ID when the ephemeral progress metadata is absent.
+        const matches = busy
+          ? busy.active && busy.windowId === protectedOperation.windowId && busy.operationId === protectedOperation.operationId
+          : state.status === "running" &&
+            (state.input.operation_id === protectedOperation.operationId ||
+              (protectedOperation.invocation?.turn === message.id && protectedOperation.invocation.call === part.id))
+
+        if (matches) return { metadata, messageID: message.id, toolCallID: part.id }
       }
     }
   })
+
+  return { active, row }
 }

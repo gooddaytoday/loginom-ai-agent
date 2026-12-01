@@ -8,7 +8,7 @@ import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } fro
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
 import { NodeOutputPort } from "./node-output-view"
-import { createStepProtection } from "./step-busy"
+import type { createStepProtection } from "./step-busy"
 import {
   busySnapshot,
   decodeFacts,
@@ -27,9 +27,17 @@ type OutputSelection = {
   toggle(turn: string, port: string): void
 }
 
-const setup: Plugin.Setup<typeof definition> = (ctx) => {
+export function registerSteps(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  protection: ReturnType<typeof createStepProtection>,
+) {
   const timeline = builtinContext(ctx).timeline
-  const protectedMetadata = createStepProtection(() => ctx.sessions.current())
+
+  function isProtected(call: ToolRendererProps["call"]) {
+    const row = protection.row()
+
+    return row !== undefined && call?.messageID === row.messageID && call.toolCallID === row.toolCallID
+  }
 
   const [openPorts, setOpenPorts] = createSignal(new Map<string, string>())
   createKeyed(
@@ -80,11 +88,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     separate: true,
     matches: (status, metadata, stopped) =>
+      (status === "running" && protection.row()?.metadata === metadata) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((stopped || status === "running" || status === "streaming") &&
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
-    render: (props) => <Step {...props} selection={selection} showProtection={protectedMetadata() === props.metadata} />,
+    render: (props) => <Step {...props} selection={selection} showProtection={isProtected(props.call)} />,
   })
 }
 
@@ -285,5 +294,3 @@ function Step(props: ToolRendererProps & { selection: OutputSelection; showProte
     </div>
   )
 }
-
-export default setup
