@@ -1696,7 +1696,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (!Array.isArray(roots) || !roots.some(root => value === root || value.startsWith(root + '/'))) throw new Error('Package path is outside the allowed Loginom storage root');
     return value;
   };
-  const packageIdentity = async () => page.evaluate(() => {
+  const packageIdentity = async expected => page.evaluate(expected => {
     // Pinned read-only probe of cached navigation records. PackageFileName is a
     // local getter (MapTree.js:2151-2154), not a server proxy or RPC operation.
     const app = globalThis.bg?.app;
@@ -1706,6 +1706,13 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       seen.add(node);
       if (app.PackageTreeNode && node instanceof app.PackageTreeNode) {
         const path = node.PackageFileName;
+        if (expected) {
+          const preparation = globalThis.__loginomDockPreparationV1;
+          if (preparation?.document !== document || preparation.id !== expected.documentId
+            || preparation.packageStateIdentity?.id !== expected.packageId || preparation.packageStateIdentity.node !== node
+            || typeof path !== 'string' || '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') !== expected.path)
+            throw Error('Package no longer matches the confirmed Save target');
+        }
         const diagrams = [app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController?.FDiagram];
         const pending = [node], seen = new Set();
         while (pending.length) {
@@ -1727,7 +1734,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       node = node.ParentNode;
     }
     throw new Error('Active navigation has no verified cached package identity. Call dock_prepare with intent:"existing_workflow" and the latest runtime workflow_ref including document_id (use saved workflow_continuations after Save), then retry Save with a new operation_id. After LOGINOM_FILE_CHANGED this restores navigation only; full-source execution still requires a new download and exact scan.');
-  });
+  }, expected);
   const normalizeStoredPath = value => {
     if (typeof value !== 'string' || !value.trim()) return null;
     value = value.replaceAll('\\', '/').replace(/\/+/g, '/');
@@ -1901,7 +1908,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     const prefix = await ensureReady();
     const tab = await resolve('workspace.active_tab', {}, { stable: false });
     const workflow_ref={...workflow},path=normalizedPackagePath();
-    const identity=(await tab.innerText()).trim(),package_identity=await packageIdentity();
+    const identity=(await tab.innerText()).trim(),package_identity=await packageIdentity(task.quit_package);
     const {snapshot:graph,bound_node_keys:graph_bound_node_keys}=await ownedGraph(prefix,true);
     return { workflow_ref, path, identity, package_identity, graph, graph_bound_node_keys,
       continuations: await packageContinuations(workflow) };
@@ -1997,6 +2004,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     } catch { arrangement.reason = 'arrangement_unconfirmed'; }
     record('package_arrangement', { ...arrangement, warning: true });
     const click = async (symbol, effect = false) => interact(timeout => resolve(symbol).then(item => item.click({ timeout })), effect);
+    const submit = async symbol => {
+      if (!task.quit_package) return click(symbol, true);
+      const control = await resolve(symbol);
+      await packageIdentity(task.quit_package);
+      return interact(timeout => control.click({ timeout }), true);
+    };
     transientDialog = true;
     if (!(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne' }))) await click('packages.menu');
     await click('packages.save_as');
@@ -2013,7 +2026,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       catch { saveGraph = null; }
     };
     await captureSaveGraph();
-    await click('file_dialog.confirm', true);
+    await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
     const expectedConflict = '"' + before.path + '" уже существует. Вы хотите заменить его?';
     const saved = await poll(async () => {
@@ -2039,7 +2052,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         throw new Error('Save confirmation answer labels differ');
       if (task.parameters.conflict_policy === 'replace') {
         await captureSaveGraph();
-        await click('message.yes', true);
+        await submit('message.yes');
         record('overwrite_confirmed');
       } else {
         const no = await resolve('message.no', {}, { cardinality: 'zeroOrOne', stable: false });
@@ -2681,6 +2694,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (mutation) operation.lastReceipt.operation_id = operation.id;
     const outcome = await execute(makeCapabilityCode(operation.action, pinned.selectors, operation.parameters, {
       operation_id: operation.id, mode, checkpoint: operation.checkpoint, expected_build: targetBuild,
+      ...(['prepare', 'apply'].includes(mode) && operation.quitPackage ? { quit_package: operation.quitPackage } : {}),
       ...(saveReconciliation ? { save_receipt: operation.saveReceipt } : {}),
       ...(operation.action.effect?.destination_policy==='session_storage'||['package.save_as','package.save_checkpoint'].includes(operation.action.action_key)
         ?{storage_binding:getStorageBinding()}:{}),
@@ -5120,7 +5134,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return structuredClone(operation.outcome);
       }finally{running=false;}
     },
-    async run(actionKey, parameters, { signal, operationId, deadlineAt, sharedPackageDestination } = {}) {
+    async run(actionKey, parameters, { signal, operationId, deadlineAt, quitPackage, sharedPackageDestination } = {}) {
       signal?.throwIfAborted();
       // Host-only ceiling: preflight and evidence writes consume the caller's
       // original budget. No new full action allowance at mutation admission.
@@ -5128,11 +5142,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         throw new Error('Action parent deadline must be a future safe integer');
       const action = find(actionKey);
       validateActionParameters(action.input_schema, parameters);
+      if (quitPackage !== undefined && (actionKey !== 'package.save_checkpoint'
+        || typeof quitPackage?.documentId !== 'string' || !quitPackage.documentId
+        || !Number.isSafeInteger(quitPackage.packageId) || quitPackage.packageId < 1 || quitPackage.path !== parameters.path))
+        throw Error('Invalid quit Save target');
       if (operationId !== undefined && (typeof operationId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(operationId))) {
         throw new Error('operation_id must be a stable identifier with at most 128 characters');
       }
       if (running) throw new Error('Another Dock action is still running');
-      const signature = fingerprint(actionKey, sharedPackageDestination ? [parameters, sharedPackageDestination] : parameters);
+      const bindings = [quitPackage, sharedPackageDestination].filter(Boolean);
+      const signature = fingerprint(actionKey, bindings.length ? [parameters, ...bindings] : parameters);
       if (operationId && auxiliary.has(operationId)) throw new Error('Operation ID conflicts with a recovery or UI operation');
       if (operationId && operations.has(operationId) && operations.get(operationId).signature !== signature) {
         throw new Error('operation_id was already used with different parameters');
@@ -5158,6 +5177,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return structuredClone(previous.outcome);
         }
         const operation = { id: operationId ?? randomUUID(), action, signature, parameters: structuredClone(parameters),
+          ...(quitPackage ? { quitPackage: structuredClone(quitPackage) } : {}),
           ...(sharedPackageDestination && {sharedPackageDestination}),
           ...(deadlineAt !== undefined ? {parentDeadline: deadlineAt, deadline: Math.min(deadlineAt, now() + action.timeout_ms)} : {}) };
         if (deadlineAt !== undefined && now() >= operation.deadline) throw new Error('Action parent deadline expired');
