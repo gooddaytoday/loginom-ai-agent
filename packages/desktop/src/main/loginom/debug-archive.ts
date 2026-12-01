@@ -18,9 +18,10 @@ export async function build(input: {
   extra: string[]
   logs: NonNullable<Parameters<typeof buildDiagnosticsArchive>[0]["logs"]>
   attachDumps: boolean
-  manifest: Record<string, unknown>
+  manifest: NonNullable<Parameters<typeof buildDiagnosticsArchive>[0]["manifest"]>
 }) {
   const loginom = path.join(input.data, "loginom")
+
   const known = await profileSecrets({
     loginom,
     data: input.data,
