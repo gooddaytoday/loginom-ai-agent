@@ -51,7 +51,7 @@ export const PUBLIC_HOSTS = Object.freeze([
   "opencode.ai",
 ])
 
-export type DiagnosticsEntry = { name: string; path: string; size: number; mtime: number }
+export type DiagnosticsEntry = { name: string; path: string; size: number; mtime: number; birth: number }
 
 export type DiagnosticsInput = {
   /** `<root>/runtime` of the Loginom profile. */
@@ -69,8 +69,6 @@ export type DiagnosticsInput = {
     /** Only the newest run directories `<dir>/<stamp>/…`, whatever their age, instead of the 24-hour window. */
     runs?: number
   }[]
-  /** Values that must never appear in the archive. */
-  knownSecrets?: string[]
   /** Login names replaced by `[user]`. */
   users?: string[]
   publicHosts?: string[]
@@ -82,7 +80,18 @@ export type DiagnosticsInput = {
    * process memory and cannot be redacted, so only an explicit user choice sets this.
    */
   attachDumps?: boolean
-}
+} & (
+  | { knownSecrets?: undefined; secretsRetiredAt?: undefined }
+  | {
+    /** Values that must never appear in the archive. */
+    knownSecrets: string[]
+    /**
+     * `retiredAt` of `profileSecrets`: secrets erased then are missing from `knownSecrets`, so a source that may have been
+     * written before it (a file created earlier or at an unknown time, the chat) is omitted rather than exported unmasked.
+     */
+    secretsRetiredAt: number | undefined
+  }
+)
 
 type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown }
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
@@ -123,7 +132,7 @@ export function collectDiagnosticFiles(dir: string, prefix: string, pattern?: Re
       if (!info.isFile()) continue
       const relative = file.slice(dir.length + 1).replace(/\\/g, "/")
       if (pattern ? !pattern.test(relative) : info.mtimeMs < cutoff) continue
-      result.push({ name: `${prefix}/${relative}`, path: file, size: info.size, mtime: info.mtimeMs })
+      result.push({ name: `${prefix}/${relative}`, path: file, size: info.size, mtime: info.mtimeMs, birth: info.birthtimeMs })
     }
   }
   try {
@@ -429,6 +438,11 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
       record.reason = "secret-in-path"
       continue
     }
+    // A file begun before the secrets were erased may hold them; a later modification time proves nothing.
+    if (input.secretsRetiredAt !== undefined && !((source.entry?.birth ?? 0) > input.secretsRetiredAt)) {
+      record.reason = "retired-secret"
+      continue
+    }
     const dump = input.attachDumps === true && !!source.entry && /\.dmp$/i.test(source.entry.path)
     const expected = dump ? source.entry!.size : Math.min(source.entry?.size ?? 0, limits.fileBytes)
     if (dump && expected > MAX_DUMP_BYTES) {
@@ -556,6 +570,8 @@ export async function profileSecrets(input: {
   const secrets: string[] = [...(input.extra ?? [])]
   const users: string[] = []
   let status: "ok" | "unavailable" = "ok"
+  // When generations of the profile lost secrets that `secrets` therefore lacks: `secretsRetiredAt` of the archive.
+  let retiredAt: number | undefined
   if (input.loginom) {
     const directory = join(input.loginom, "connection")
     const generations = join(directory, "generations")
@@ -591,6 +607,12 @@ export async function profileSecrets(input: {
           status = "unavailable"
         }
       }
+      const retired = await store?.retired().catch(() => {
+        status = "unavailable"
+        return undefined
+      })
+      retiredAt = retired?.at
+      users.push(...(retired?.users ?? []))
     }
   }
   if (input.data) {
@@ -626,7 +648,12 @@ export async function profileSecrets(input: {
       }
     }
   }
-  return { secrets: [...new Set(secrets.filter((value) => typeof value === "string" && value.length >= 4))], users, status }
+  return {
+    secrets: [...new Set(secrets.filter((value) => typeof value === "string" && value.length >= 4))],
+    users,
+    status,
+    retiredAt,
+  }
 }
 
 // Credential fields of opencode `auth.json` (auth/index.ts) and `mcp-auth.json` (mcp/auth.ts), and of an OpenCode 2
@@ -641,9 +668,8 @@ function collectStrings(value: unknown, out: string[], depth = 0) {
   }
 }
 
-// The credential values (`credential`) and account tokens of an OpenCode 2 database (core/src/{credential,account}/sql.ts),
-// Use PRAGMA query_only on a read-write connection. macOS system SQLite needs that open mode to read a WAL
-// database when its -wal and -shm files are absent.
+// Read credential values and account tokens with query_only enabled. Node opens the database read-only.
+// Bun opens it read-write because macOS system SQLite needs that mode to read a WAL database without -wal and -shm files.
 async function databaseSecrets(file: string) {
   const db = await openCredentialDatabase(file)
   try {

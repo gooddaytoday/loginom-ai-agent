@@ -1,3 +1,4 @@
+import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { expect, test, type Page } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -86,6 +87,8 @@ for (const viewport of [
       name: "Packages",
       directory,
       seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+      skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
+      onFileWrite: () => {},
       provider: {
         all: [
           {
@@ -203,7 +206,25 @@ for (const viewport of [
     await result.click()
     await expect(page).toHaveURL(draftUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
+    const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
+    const cardAction = actions.getByRole("button", { name: "Example package action" })
+    await expect(actions.getByText(/Скачайте пакет из Loginom/)).toBeVisible()
+    await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toHaveCount(0)
+    await expect(workspace.editor).toHaveText("")
     await page.screenshot({ path: testInfo.outputPath("composer-card.png") })
+    await cardAction.click()
+    await expect(page.getByText("Package action 1: /user/Архив/Архив.lgp")).toBeVisible()
+    await expect(workspace.editor).toHaveText("")
+    const chooser = page.waitForEvent("filechooser")
+    await actions.getByRole("button", { name: "Выбрать файл с компьютера" }).click()
+    const localName = "Архив с компьютера.lgp"
+    await (await chooser).setFiles({ name: localName, mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
+    const removeLocal = page.getByRole("button", { name: `Убрать пакет ${localName}`, exact: true })
+    await expect(removeLocal).toBeVisible()
+    await expect(page.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
+    await expect(cardAction).toHaveCount(2)
+    await removeLocal.click()
+    await expect(cardAction).toHaveCount(1)
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
@@ -217,7 +238,14 @@ for (const viewport of [
     await page.goBack()
     await expect(page).toHaveURL(draftUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
-    await page.getByRole("button", { name: "Схема пакета" }).click()
+    // Another account behind the same Loginom address drops the package chosen under the first one.
+    username = "another-user"
+    generation = 2
+    await expect(page.getByText("Архив.lgp", { exact: true })).toHaveCount(0, { timeout: 15_000 })
+    await expect(cardAction).toHaveCount(0)
+    username = "analyst"
+    generation = 1
+    await page.goForward()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
 
     await page.getByRole("button", { name: "Из Loginom" }).click()
@@ -2927,6 +2955,7 @@ test("the inbox waits for initial requests and orders attention by waiting age r
 })
 
 test("an inactive tab shows attention once auto-accept gives up on its permission", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const reply = await mockGaveUpPermission(page, "horizontal")
   await page.goto(sessionHref(a.id))
   const tab = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
@@ -2944,6 +2973,7 @@ test("an inactive tab shows attention once auto-accept gives up on its permissio
 })
 
 test("the inbox moves a session to Needs attention once auto-accept gives up on its permission", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
   const reply = await mockGaveUpPermission(page, "inbox")
   await page.goto(sessionHref(a.id))
 

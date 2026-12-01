@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata, loginomSaveMetadata} from '../lib/user-results.mjs';
+import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
@@ -58,7 +59,24 @@ test('save proves only the path unless the reopened workflow graph was checked',
   assert.deepEqual(loginomSaveMetadata({...save, output:{...save.output, reopened:true}, trace:[
     {event:'reopened_package_observed', actual_path:path, path_matches:true, graph_matches:true, graph:{nodes:['first','second']}},
   ]}).evidence, [{kind:'saved', path}, {kind:'reopenedGraphRead', nodeCount:2, scope:'activeWorkflow'}]);
-  assert.equal(loginomSaveMetadata({...save, status:'AMBIGUOUS'}), undefined);
+  assert.equal(loginomSaveMetadata({...save,status:'AMBIGUOUS'}),undefined);
+});
+
+test('a 200-port result over the wire limit keeps its settled receipt and execution proof', () => {
+  const tool = 'dock_node_wait';
+  const ports = Array.from({length:200}, (_, index) => ({...port([[cell('value')]], index),
+    port_guid:'port-'+index+'Ж'.repeat(100)}));
+  const reply = {content:[{type:'text',text:'Result'}], structuredContent:{result_version:'user-v1',
+    operation_id:'operation', state:'settled', status:'SUCCEEDED', node,
+    execution:{status:'completed',execution_id:'exec'},output:{ports}}};
+  const receipt = loginomFeedMetadata(reply, {tool, facts:{...facts,launchedExecutionId:'exec'}});
+  const delivered = withLoginomMetadata(reply, {receipt})._meta.loginom;
+  assert.equal(delivered.state,'settled');
+  assert.equal(delivered.operationId,'operation');
+  assert.equal(delivered.status,'SUCCEEDED');
+  assert.deepEqual(delivered.evidence[0],{kind:'executed',executionId:'exec',scope:'activeWorkflow'});
+  assert.ok(delivered.omitted.evidence > 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(delivered)) <= 16 * 1024);
 });
 
 test('feed describes the admitted variable snapshot before the node produces any output', async () => {
@@ -332,6 +350,42 @@ test('the block budget also applies to results without previews', () => {
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
 });
 
+test('the Save projector distinguishes confirmed absence from unknown presence without changing the receipt', () => {
+  const reply={content:[{type:'text',text:'Save succeeded'}]};
+  const path='/account/result.lgp', operationId='save-id';
+  const save={action_key:'package.save_checkpoint',operation_id:operationId,status:'SUCCEEDED',
+    output:{package_ref:{path,active_identity:path}}};
+  for (const fileExists of [false,null,true]) {
+    const receipt=loginomSaveMetadata(save,{savedFile:{fileExists}});
+    const projected=withLoginomMetadata(reply,{receipt});
+    assert.deepEqual(projected.content,reply.content);
+    assert.equal(projected._meta.loginom.status,'SUCCEEDED');
+    assert.deepEqual(projected._meta.loginom.evidence,[{kind:'saved',path},{kind:'savedFilePresence',fileExists}]);
+  }
+  assert.deepEqual(loginomSaveMetadata(save).evidence,[{kind:'saved',path}]);
+});
+
+test('one Save receipt keeps both graph evidence kinds and masks only recognized secrets in the path', () => {
+  const reply={content:[{type:'text',text:'Save succeeded'}]};
+  const packagePath='/account/x/credential-example.lgp', operationId='save-id';
+  const save={action_key:'package.save_as',operation_id:operationId,status:'SUCCEEDED',
+    output:{package_ref:{path:packagePath,active_identity:packagePath},reopened:true},trace:[{
+      event:'reopened_package_observed',actual_path:packagePath,path_matches:true,graph_matches:true,graph:{nodes:['node-199']},
+    }]};
+  const receiptWindow={runtimeId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',documentId:'document',startSequence:1,confirmedSequence:2};
+  const savedFileRead={kind:'savedFileRead',scope:'package',nodeCount:200,workflowGuidMatch:true,
+    file:{mtime:'2026-11-27T15:00:00.000Z',size:10157,hash:'a'.repeat(64)}};
+  const savedFile={fileExists:true,evidence:savedFileRead};
+  const knownSecrets=['x','credential-example'];
+  const receipt=loginomSaveMetadata(save,{savedFile,receiptWindow,knownSecrets});
+  const metadata=withLoginomMetadata(reply,{receipt})._meta.loginom;
+  assert.equal(metadata.v,1);
+  assert.deepEqual(metadata.receiptWindow,receiptWindow);
+  assert.deepEqual(metadata.evidence,[{kind:'saved',path:'/account/x/[redacted].lgp'},
+    {kind:'reopenedGraphRead',nodeCount:1,scope:'activeWorkflow'},{kind:'savedFilePresence',fileExists:true},savedFileRead]);
+  assert.equal(loginomSaveMetadata({...save,output:{package_ref:{path:packagePath,active_identity:'/other.lgp'}}},
+    {savedFile,receiptWindow}),undefined);
+});
 
 test('feed reports a whole files field discarded by the runtime projection budget', () => {
   const tool = 'dock_node_apply';
@@ -364,4 +418,29 @@ test('a full block makes room for a step by shortening its largest scenario list
   assert.equal(loginom.omitted['packageVariables.definitions'], definitions.length - loginom.packageVariables.definitions.length);
   assert.equal(loginom.packageVariables.definitionsCoverage, 'partial');
   assert.ok(Buffer.byteLength(JSON.stringify(loginom)) <= 16 * 1024);
+});
+
+test('saved package graph preserves host fields, redacts labels and marks omitted items', () => {
+  const packagePath='/account/result.lgp', operationId='save-id';
+  const save={action_key:'package.save_checkpoint',operation_id:operationId,status:'SUCCEEDED', output:{package_ref:{path:packagePath}}};
+  const busy={version:1,windowId:'09a4db75-00cf-4ee0-912d-c252afbaba0f',operationId,active:false};
+  const packageAccess={kind:'writable',packagePath};
+  const reply={content:[{type:'text',text:'Save succeeded'}],_meta:{loginomFields:{busy,packageAccess}}};
+  const saved_labels=Array.from({length:200},(_,index)=>({node_id:'node-'+index,label:index===199?'Левое':'credential-example'+'Ж'.repeat(200)}));
+  const savedPackageGraph={status:'compared',package_path:packagePath,save_operation_id:operationId,
+    unchecked_sorting:[],saved_labels,changes:[{kind:'node_renamed',node_id:'node-199',before:'Слияние',saved:'Левое',
+      observed_before_save:'Слияние',repair:{label:'Попросить исправить',prompt:'Проверить узел node-199'}}]};
+  const mask=createRedactor(['credential-example']).text;
+  const {loginomFields}=withSavedPackageGraph(reply,save,savedPackageGraph,mask)._meta;
+  assert.deepEqual(loginomFields.busy,busy);
+  assert.deepEqual(loginomFields.packageAccess,packageAccess);
+  const graph=loginomFields.savedPackageGraph;
+  assert.equal(graph.scope,'activeWorkflow');
+  assert.equal(loginomFields.omitted['savedPackageGraph.savedLabels'],200-graph.savedLabels.length);
+  assert.ok(graph.savedLabels.length<=32);
+  assert.deepEqual(graph.savedLabels[0],{nodeId:'node-199',label:'Левое'});
+  assert.equal(graph.changes[0].repair.label,'Попросить исправить');
+  assert.doesNotMatch(JSON.stringify(graph),/credential-example/);
+  assert.ok(Buffer.byteLength(JSON.stringify(graph))<=8*1024);
+  assert.equal(withSavedPackageGraph(reply,save,{...savedPackageGraph,save_operation_id:'other'},mask),reply);
 });

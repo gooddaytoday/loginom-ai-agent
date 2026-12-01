@@ -1,6 +1,6 @@
 import type { WslOpencodeCheck, WslServersState } from "./contract"
 
-/** A configured distro's settings row, from main's state alone. A server still starting can be updated or removed. */
+/** A configured distro's settings row, from main's state alone. A server still starting can be stopped, updated or removed. */
 export function wslRowView(state: WslServersState | undefined, distro: string) {
   const job = state?.distroJobs[distro]
   const check = state?.opencodeChecks[distro]
@@ -10,7 +10,11 @@ export function wslRowView(state: WslServersState | undefined, distro: string) {
 
   return {
     version: check?.version ?? null,
+    installed: Boolean(check?.resolvedPath),
     button: action ? { label: job === "updating" ? "server.updating" : action, disabled: !free } : null,
+    canStop: job === "starting" || (!job && runtime === "ready"),
+    setupReady: !job && (runtime === "stopped" || runtime === "failed"),
+    reinstall: free && Boolean(check?.resolvedPath) && !action,
     retry: !job && (runtime === "failed" || runtime === "stopped"),
     removable: free,
   }
