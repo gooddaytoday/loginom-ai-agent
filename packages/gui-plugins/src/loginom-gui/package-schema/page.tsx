@@ -217,7 +217,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                 onCleanup(() => observer.disconnect())
                 queueMicrotask(() => {
                   const request = props.state.request
-                  const focused = "sessionID" in request && (request.finding || request.target)
+                  const focused = "sessionID" in request && (request.finding || request.targetGuid)
 
                   if (!element.isConnected || !focused) return
                   const initial = current.nodes.find((node) => "index" in node && node.index === props.state.selected)

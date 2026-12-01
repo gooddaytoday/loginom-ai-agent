@@ -238,6 +238,12 @@ export interface ToolRenderer {
    */
   handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
   /**
+   * Draws call notices above the timeline's standard error card while leaving its reason and controls intact.
+   * If omitted or if rendering throws, the card appears on its own.
+   * @param props - Live failed call data and the timeline's display options.
+   */
+  renderBeforeError?(props: ToolRendererProps): JSX.Element
+  /**
    * Draws a call under the plugin context. The host shows its tool error card if this throws.
    * @param props - Live call data and the timeline's display options.
    */

@@ -5,7 +5,7 @@ export type SessionRequest = {
   serverID: string
   directory: string
   finding?: Finding
-  target?: { guid: string; snapshot: Snapshot }
+  targetGuid?: string
 }
 
 export type StoredRequest = { serverID: string; path: string; generation: number }
@@ -86,10 +86,10 @@ export function transition(state: State, event: Event): State {
         return { ...state, status: "empty" }
       }
 
-      const target = "sessionID" in state.request ? state.request.target : undefined
+      const targetGuid = "sessionID" in state.request ? state.request.targetGuid : undefined
 
-      if (target) {
-        const node = locateNode(snapshot, target.guid)
+      if (targetGuid) {
+        const node = locateNode(snapshot, targetGuid)
 
         return node ? { status: "ready", request: state.request, snapshot, ...node } : { ...state, status: "empty" }
       }

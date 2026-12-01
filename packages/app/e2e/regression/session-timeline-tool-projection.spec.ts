@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
-import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
+import { decodeLoginomMetadata, type LoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
 import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
@@ -112,6 +112,16 @@ function questionInput() {
 
 const wireJson = Schema.decodeUnknownSync(Schema.MutableJson)
 
+function editReceipt(manualEdits: NonNullable<LoginomMetadata["manualEdits"]>, state: LoginomMetadata["state"]) {
+  return wireJson(
+    decodeLoginomMetadata(undefined, {
+      toolCallId: "edit-step",
+      host: { manualEdits, verificationStale: true },
+      operation: { operationId: "edit-step", state },
+    }),
+  )
+}
+
 for (const mode of ["detailed", "compact"] as const) {
   test(`shows manual Loginom edits in the ${mode} timeline`, async ({ page }, testInfo) => {
     const position = { x: 10, y: 20 }
@@ -138,23 +148,8 @@ for (const mode of ["detailed", "compact"] as const) {
 
     if (!manualEdits) throw Error("The manual edits producer returned no report")
 
-    const host = { manualEdits, verificationStale: true }
-
-    const running = wireJson(
-      decodeLoginomMetadata(undefined, {
-        toolCallId: "edit-step",
-        host,
-        operation: { operationId: "edit-step", state: "running" },
-      }),
-    )
-
-    const settled = wireJson(
-      decodeLoginomMetadata(undefined, {
-        toolCallId: "edit-step",
-        host,
-        operation: { operationId: "edit-step", state: "settled" },
-      }),
-    )
+    const running = editReceipt(manualEdits, "running")
+    const settled = editReceipt(manualEdits, "settled")
 
     const editID = "prt_graph_manual_edits"
     const emptyID = "prt_graph_no_edits"
@@ -162,18 +157,18 @@ for (const mode of ["detailed", "compact"] as const) {
     const tool = "loginom_dock_action_execute"
     const save = { action_key: "package.save_checkpoint" }
 
-    const snapshot = windowPackageSchema({
+    let filterLabel = "Фильтр в окне"
+
+    const snapshot = () => windowPackageSchema({
       ...after,
       name: "Продажи.lgp",
       navigation_path: [],
       nodes: after.nodes.map((node) => ({
         ...node,
-        label: node.guid === added.guid ? "Фильтр в окне" : node.label,
+        label: node.guid === added.guid ? filterLabel : node.label,
         ports: [],
       })),
     })
-
-    if (!snapshot) throw Error("The window schema producer returned no snapshot")
 
     let submitted = 0
     let schemaReads = 0
@@ -189,7 +184,7 @@ for (const mode of ["detailed", "compact"] as const) {
         expect(body).toEqual({ input: { sessionID } })
         schemaReads += 1
 
-        return { output: { snapshot: schemaAvailable ? snapshot : null } }
+        return { output: { snapshot: schemaAvailable ? snapshot() : null } }
       },
       beforeMessagesResponse: async () => {
         if (mode === "compact") {
@@ -354,13 +349,84 @@ for (const mode of ["detailed", "compact"] as const) {
       await rename.getByRole("button", { name: "Продажи", exact: true }).click()
       await expect(diagram.getByRole("button", { name: "Продажи", exact: true })).toHaveAttribute("aria-pressed", "true")
       await page.goBack()
+      await expect(filter).toBeVisible()
+      filterLabel = "Фильтр после правки"
       await filter.click()
-      await expect(diagram.getByRole("button", { name: "Фильтр в окне", exact: true })).toHaveAttribute(
+      await expect(diagram.getByRole("button", { name: "Фильтр после правки", exact: true })).toHaveAttribute(
         "aria-pressed",
         "true",
       )
-      await page.screenshot({ path: testInfo.outputPath("manual-edits-open-node-1280.png"), animations: "disabled" })
+      await expect(diagram.getByRole("button", { name: "Фильтр в окне", exact: true })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath("manual-edits-open-fresh-node-1280.png"), animations: "disabled" })
     } else await expect(details).toBeVisible()
+  })
+}
+
+for (const newTimeline of [false, true]) {
+  const view = newTimeline ? "new" : "classic"
+  test(`keeps manual Loginom edits above the failure card in the ${view} timeline`, async ({ page }, testInfo) => {
+    const id = "prt_manual_edits_before_failure"
+    const tool = "loginom_dock_action_execute"
+    const input = { action_key: "workflow.run" }
+    const before = { document: "sales-package", workflow: "sales", nodes: [], links: [] }
+
+    const filter = {
+      guid: "98c84fbe-ad51-491a-bc90-a8bbc87067f8",
+      label: "Фильтр",
+      type: "filter",
+      position: { x: 10, y: 20 },
+    }
+
+    const step = graphSteps()
+    step("chat", "previous-turn", 1).settle(before)
+    const manualEdits = step("chat", "current-turn", 1).edits({ ...before, nodes: [filter] })
+
+    if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+    const width = newTimeline ? 1280 : 390
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage(),
+        assistantMessage(
+          [toolPart(id, tool, "running", input, { metadata: { loginomStep: receipts.waiting } })],
+          { completed: false },
+        ),
+      ],
+    })
+
+    await timeline.waitForPart(id)
+    const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
+    const notice = row.getByText("Учёл ваши правки: добавили «Фильтр».", { exact: true })
+    await timeline.send(
+      partUpdated(toolPart(id, tool, "running", input, { metadata: { loginom: editReceipt(manualEdits, "running") } })),
+    )
+    await expect(notice).toBeVisible()
+
+    const error = "LOGINOM_RUNTIME_UNAVAILABLE"
+    await timeline.send([
+      ...partUpdated(
+        toolPart(id, tool, "error", input, {
+          error,
+          metadata: { isError: true, loginom: editReceipt(manualEdits, "settled") },
+        }),
+      ),
+      messageUpdated(assistantMessage([])),
+      status("idle"),
+    ])
+
+    const card = row.locator('[data-kind="tool-error-card"]')
+    const disclosure = card.getByRole("button", { name: /Шаг Loginom/ })
+    await expect(disclosure).toBeVisible()
+
+    if ((await disclosure.getAttribute("aria-expanded")) === "false") await disclosure.click()
+    await expect(card.getByText(error, { exact: true })).toBeVisible()
+    await expect(notice).toBeVisible()
+    await expect(row).toContainText(/^Учёл ваши правки[\s\S]*LOGINOM_RUNTIME_UNAVAILABLE/)
+    await page.screenshot({ path: testInfo.outputPath(`manual-edits-failure-${width}.png`), animations: "disabled" })
   })
 }
 
@@ -383,13 +449,7 @@ test("shows the omitted manual edits count only once in the detailed timeline", 
 
   if (!manualEdits) throw Error("The manual edits producer returned no report")
 
-  const loginom = wireJson(
-    decodeLoginomMetadata(undefined, {
-      toolCallId: "edit-step",
-      host: { manualEdits, verificationStale: true },
-      operation: { operationId: "edit-step", state: "settled" },
-    }),
-  )
+  const loginom = editReceipt(manualEdits, "settled")
 
   const id = "prt_omitted_manual_edits"
 

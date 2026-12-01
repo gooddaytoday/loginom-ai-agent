@@ -3,7 +3,7 @@ import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { uuid } from "@opencode/util/uuid"
 import { lazy, Suspense, untrack } from "solid-js"
-import { PackageSchema, readFinding, type Snapshot } from "./contract"
+import { PackageSchema, readFinding } from "./contract"
 import type { SessionRequest } from "./machine"
 import { createSchemaModel } from "./model"
 import type definition from "../index"
@@ -18,7 +18,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const router = builtinContext(ctx).router
   const visits = new Map<string, SessionRequest>()
 
-  const open = (session: MountedSession, selection?: Pick<SessionRequest, "finding" | "target">) => {
+  const open = (session: MountedSession, selection?: Pick<SessionRequest, "finding" | "targetGuid">) => {
     const visit = uuid()
     visits.set(visit, {
       sessionID: session.id,
@@ -33,8 +33,6 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   }
 
   const read = async (request: SessionRequest, signal: AbortSignal) => {
-    if (request.target) return request.target.snapshot
-
     const server = ctx.servers.get(request.serverID)
 
     if (!server) throw Error("Server unavailable")
@@ -121,8 +119,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   return {
     preview: (session: MountedSession, signal: AbortSignal) =>
       read({ sessionID: session.id, serverID: session.server.id, directory: session.directory }, signal),
-    openNode: (session: MountedSession, guid: string, snapshot: Snapshot) =>
-      open(session, { target: { guid, snapshot } }),
+    openNode: (session: MountedSession, guid: string) => open(session, { targetGuid: guid }),
   }
 }
 

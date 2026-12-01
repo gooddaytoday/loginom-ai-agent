@@ -78,8 +78,18 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
         Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+
       return Boolean(completedUpload(facts) || failureReason(ctx, facts))
     },
+    renderBeforeError: (props) => (
+      <GraphNotices
+        ctx={ctx}
+        metadata={props.metadata}
+        detailed={timeline.detail() === "detailed"}
+        canInspect
+        schema={schema}
+      />
+    ),
     render: (props) => <Step {...props} selection={selection} schema={schema} />,
   })
 }

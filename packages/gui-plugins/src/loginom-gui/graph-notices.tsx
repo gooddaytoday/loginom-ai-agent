@@ -30,6 +30,7 @@ const attribution = Schema.Literals(["observed_during_save", "unconfirmed"])
 const decodeSavedGraph = Schema.decodeUnknownOption(Schema.Struct({ ...comparedGraph, renameAttribution: attribution }))
 
 const decodeManualEdits = Schema.decodeUnknownOption(ManualEdits)
+
 type Edit = typeof ManualEdits.Type.edits[number]
 
 const readGraphFields = Schema.decodeUnknownOption(
@@ -105,12 +106,10 @@ export function GraphNotices(props: {
 
     if (!current || preview.loading || !result?.snapshot || result.key !== current.key) return
 
-    const { snapshot } = result
-
-    if (!locateNode(snapshot, guid)) return
+    if (!locateNode(result.snapshot, guid)) return
 
     return () => {
-      if (inspection() === current) props.schema.openNode(current.session, guid, snapshot)
+      if (inspection() === current) props.schema.openNode(current.session, guid)
     }
   }
 
