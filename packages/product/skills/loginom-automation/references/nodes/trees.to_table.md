@@ -13,7 +13,8 @@ Dock проверяет схему того же завершённого вып
 Если пользователь просил дерево, не подменяй дерево JavaScript.
 
 На новом узле укажи `mode:"selected_nodes"` и параметры `selected_paths`,
-`repeat_parents`, `composite_names`, `composite_labels`, `label_separator`.
+`repeat_parents`, `composite_names`, `composite_labels`. При `composite_labels:true`
+укажи `label_separator`, при `false` опусти его.
 Указывай пути листьев в порядке нативной схемы и без индексов массива. Например,
 для `carts[].products[]` выбери `["/carts/id","/carts/products/id","/carts/products/quantity"]`,
 `repeat_parents:true`, `composite_names:true`, `composite_labels:true` и
@@ -25,6 +26,8 @@ Dock проверяет схему того же завершённого вып
 Составные имена объединяют корень и путь через `_`. Без них имена берутся из
 листьев. Выбранные технические имена должны быть уникальны. Составные метки
 объединяют путь через `label_separator` (`.`, `|`, пробел, `-`, `_`).
+На существующем узле можно передать только `label_separator`, если составные
+метки уже включены.
 Имя и порядок проверь на выходе 0. `global_index_paths:["/items"]` добавляет
 нативную целочисленную колонку «Глобальный индекс узла» для одного массива
 объектов. Колонка встаёт первой в ветви массива, имя читай из выхода.
