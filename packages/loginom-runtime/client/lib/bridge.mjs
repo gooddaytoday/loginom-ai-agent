@@ -1189,10 +1189,11 @@ export async function createBridge(config, session, { browserTransport: managedB
           } finally {clearTimeout(timer);}
         };
         const writeCloseAudit=event=>writeBeforeDeadline(()=>recordExecution(event),auditDeadline);
-        const writeTerminalAudit=async event=>{
+        const prepareTerminalAudit=async event=>{
           const controller=new AbortController();
-          let publication,renameAcknowledged=false;
-          const publish=(commit,confirm)=>{
+          const staged=Promise.withResolvers(), decision=Promise.withResolvers();
+          let publication,renameAcknowledged=false,accepted=false;
+          const publish=(commit,confirm,project)=>{
             let renamed;
             publication=writeBeforeDeadline(()=>renamed=commit().then(()=>{
               renameAcknowledged=performance.now()<closeDeadline;
@@ -1202,21 +1203,30 @@ export async function createBridge(config, session, { browserTransport: managedB
               const committed=await Promise.any([renamed.then(()=>true),confirm()]).catch(()=>false);
               if(!committed)throw error;
             });
-            return publication;
+            staged.resolve(publication);
+            // Keep the execution journal queue held until the selected projection settles.
+            return publication.then(async()=>{if(await decision.promise)await project();});
           };
+          let writing;
           try {
-            await writeBeforeDeadline(()=>recordExecution(event,{terminal:true,signal:controller.signal,publish}),auditDeadline);
-          } catch(error) {
-            // A timed-out queue or draft cannot publish. A started rename
-            // can still be resolved within the remaining close budget.
-            if(!publication)throw error;
-            try { await writeBeforeDeadline(()=>publication,closeDeadline); }
-            catch(error) {
-              // The acknowledgement can arrive before the deadline even if
-              // forwarding it through the journal queue crosses the cutoff.
-              if(!renameAcknowledged)throw error;
-            }
-          } finally {controller.abort();}
+            await writeBeforeDeadline(()=>{
+              writing=recordExecution(event,{terminal:true,signal:controller.signal,publish});
+              return Promise.race([staged.promise,writing]);
+            },auditDeadline).catch(async error=>{
+              if(!publication)throw error;
+              try { await writeBeforeDeadline(()=>publication,closeDeadline); }
+              catch(error) {
+                // The acknowledgement can arrive before the deadline even if
+                // forwarding it through the journal queue crosses the cutoff.
+                if(!renameAcknowledged)throw error;
+              }
+            });
+            accepted=true;
+            return {writing};
+          } finally {
+            decision.resolve(accepted);
+            controller.abort();
+          }
         };
         let lifecycleCleanupFailed=false;
         let artifactVerificationExpired=false;
@@ -1400,7 +1410,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               const draft=receiptPath+'.'+randomUUID()+'.tmp';
               let writing;
               try {
-                await writeBeforeDeadline(()=>writing=writeFile(draft,JSON.stringify(cleanup,null,2)+'\n',{mode:0o600,flag:'wx'}),expiresAt);
+                await writeBeforeDeadline(()=>writing=writeFile(draft,JSON.stringify(cleanup,null,2)+'\n',{mode:0o600,flag:'wx',flush:true}),expiresAt);
                 return draft;
               } catch(error) {
                 // A write that times out can finish later, but it only owns the draft.
@@ -1413,39 +1423,35 @@ export async function createBridge(config, session, { browserTransport: managedB
               auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
               cleanup={...cleanup,status:'BLOCKED',reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
             };
-            let draft, publicationStarted=false;
-            const publishReceipt=async expiresAt=>{
-              draft=await stageReceipt(expiresAt);
-              await writeBeforeDeadline(()=>{
-                publicationStarted=true;
-                return rename(draft,receiptPath);
-              },expiresAt);
-              draft=undefined;
+            const publishReceipt=async (destination,expiresAt)=>{
+              const draft=await stageReceipt(expiresAt);
+              try {await writeBeforeDeadline(()=>rename(draft,destination),expiresAt);}
+              finally {discardDraft(draft);}
             };
+            const receiptCandidate=receiptPath+'.'+randomUUID()+'.ready';
+            let prepared;
             try {
               await writeTimelineAudit();
               // Expired verification or terminal audit can still occupy the queue.
               if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
                 if(bindingAudit)await writeCloseAudit(bindingAudit);
-                await publishReceipt(auditDeadline);
-                await writeTerminalAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
-                return;
+                await publishReceipt(receiptCandidate,auditDeadline);
+                prepared=await prepareTerminalAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
               }
             } catch (error) {
-              // Revoke the source before removing any published receipt: a late rename then cannot recreate it.
-              const rollback=(async()=>{
-                if(draft)await rm(draft,{force:true});
-                if(publicationStarted)await rm(receiptPath,{force:true});
-              })().then(()=>true,()=>false);
-              const revoked=await writeBeforeDeadline(()=>rollback,closeDeadline).catch(()=>false);
-              draft=undefined;
+              discardDraft(receiptCandidate);
               failAudit(error);
-              if(!revoked)return;
             }
-            try {
-              await publishReceipt(closeDeadline);
-            } catch (error) { failAudit(error); }
-            finally { discardDraft(draft); }
+            if(prepared){
+              // Confirmed audit evidence fixes the reply before any final name
+              // is exposed. Late projections can only publish that verdict.
+              const receipt=Promise.resolve().then(()=>rename(receiptCandidate,receiptPath));
+              const projections=Promise.allSettled([prepared.writing,receipt]);
+              await writeBeforeDeadline(()=>projections,closeDeadline).catch(()=>{});
+              return;
+            }
+            try { await publishReceipt(receiptPath,closeDeadline); }
+            catch (error) { failAudit(error); }
           };
           if (!normalCleanup) await persistCleanup();
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {

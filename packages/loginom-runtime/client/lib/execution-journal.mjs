@@ -13,11 +13,14 @@ export function journalCopy(event){
 
 // Readers may see an append before fsync. Seal the terminal row in a private
 // copy so a failed or still-pending sync leaves the published journal intact.
-async function sealJournal(path, line, { signal, publish = commit => commit() }) {
+async function sealJournal(path, line, { signal, publish }) {
   const draft = path + '.' + randomUUID() + '.tmp';
-  const discard = () => { void rm(draft, { force: true }).catch(() => {}); };
+  const candidate = draft + '.ready';
+  const discard = file => { void rm(file, { force: true }).catch(() => {}); };
+  const discardDraft = () => discard(draft);
+  let projecting = false;
   let identity;
-  signal?.addEventListener('abort', discard, { once: true });
+  signal?.addEventListener('abort', discardDraft, { once: true });
   try {
     signal?.throwIfAborted();
     const handle = await open(draft, 'wx', 0o600);
@@ -37,15 +40,19 @@ async function sealJournal(path, line, { signal, publish = commit => commit() })
       await handle.writeFile(line);
       signal?.throwIfAborted();
       await handle.sync();
-      identity = await handle.stat({ bigint: true });
+      if (publish) identity = await handle.stat({ bigint: true });
     } finally { await handle.close(); }
     signal?.throwIfAborted();
-    signal?.removeEventListener('abort', discard);
-    await publish(() => rename(draft, path), () => {
-      // A synced inode at the destination proves commit even if rename's reply
-      // is lost. Otherwise revoking the exclusive draft fences a pending rename.
+    signal?.removeEventListener('abort', discardDraft);
+    if (!publish) {
+      await rename(draft, path);
+      return;
+    }
+    // Uncertain I/O can only publish a candidate. The public journal becomes
+    // eligible for replacement once Bridge has fixed the audit verdict.
+    await publish(() => rename(draft, candidate), () => {
       return Promise.any([
-        lstat(path, { bigint: true }).then(destination => {
+        lstat(candidate, { bigint: true }).then(destination => {
           if (identity.ino !== 0n && destination.dev === identity.dev && destination.ino === identity.ino) return true;
           throw Error('Terminal journal publication is unconfirmed');
         }),
@@ -54,11 +61,17 @@ async function sealJournal(path, line, { signal, publish = commit => commit() })
           throw error;
         }),
       ]);
+    }, () => {
+      projecting = true;
+      return rename(candidate, path);
     });
   } catch (error) {
-    discard();
+    discardDraft();
     throw error;
-  } finally { signal?.removeEventListener('abort', discard); }
+  } finally {
+    signal?.removeEventListener('abort', discardDraft);
+    if (publish && !projecting) discard(candidate);
+  }
 }
 
 // The caller awaits this record before applying a mutation. This is independent
