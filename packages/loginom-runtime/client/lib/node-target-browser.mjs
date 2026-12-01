@@ -338,13 +338,27 @@ export async function readGraph(page, task) {
   },{...task,finishes});
 }
 
+function nativeMovePositionMatches(actual,original,requested,{before,after}) {
+  if(!before||JSON.stringify(before)!==JSON.stringify(after)||before.grid_enabled!==true||typeof before.scale_grid!=='boolean'
+    ||![before.scale,before.grid_size,before.scroll?.x,before.scroll?.y,before.translate?.x,before.translate?.y].every(Number.isFinite)
+    ||before.scale<=0||before.grid_size<=0)return false;
+  // Loginom's native handler snaps screen deltas unless scaleGrid is set.
+  const grid=before.grid_size,step=grid*(before.scale_grid?before.scale:1);
+  return ['x','y'].every(axis=>{
+    const expected=Math.round(original[axis]/grid)*grid
+      +Math.round((Math.round(requested[axis]/grid)*grid-original[axis])*before.scale/step)*step/before.scale;
+    return Math.abs(actual[axis]-expected)<0.1;
+  });
+}
+
 // Fixed UI gestures used only through the enclosing graph phase. The complete
 // pre-effect graph must still match immediately before the gesture.
-export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph=samePlacementGraph, overflow, gap, addOnlyWindow) {
+export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph=samePlacementGraph, overflow, gap, addOnlyWindow, matchesNativeMove=nativeMovePositionMatches) {
   const graphConflict=message=>Object.assign(Error(message),{code:'NODE_GRAPH_CONFLICT'});
   let effectPossible=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion;
   let gestureBefore=task.effect.before;
   let dropBinding,ownedWindowNodeId;
+  let moveSnapsToOrigin=false;
   const addOnly=task.effect.kind==='create'&&task.effect.parameters.add_only===true;
   const remaining=()=>{if(page[Symbol.for('loginom-dock.node-target-cancel')]?.has(task.effect.id))throw new Error('Node target cancelled');const value=task.deadline-Date.now();if(value<=0)throw new Error('Graph deadline');return value;};
   const ensureContext=()=>page.evaluate(({request,epoch})=>{
@@ -514,6 +528,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       if(!Number.isFinite(scale)||scale<=0||!Number.isFinite(grid)||grid<=0)throw Error('Native move grid unavailable');
       await drag(source,{x:from.x+(Math.round(p.position.x/grid)*grid-old.x)*scale,y:from.y+(Math.round(p.position.y/grid)*grid-old.y)*scale});
       moveGeometry.after=await geometry();
+      moveSnapsToOrigin=matchesNativeMove(old,old,p.position,moveGeometry);
     }else if(kind==='reveal_control'){
       const inspect=mode=>page.evaluate(({task,mode})=>{
         const b=task.request,a=bg.app,prep=globalThis.__loginomDockPreparationV1,card=a.Application.FInstance.FMainForm.Items.Workspace.getActiveTab(),m=card.Controller.FController;
@@ -745,9 +760,10 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       },
     }):await wait('graph_effect_visible_and_drag_idle',async()=>{
       try{
-        // The idle canvas can repaint before Loginom publishes the graph effect.
+        // The idle canvas can repaint before Loginom publishes the effect. A
+        // completed drag can also round back to its original model position.
         const graph=await read(page,task);
-        return graph.interaction_ready&&!sameGraph(before,graph,{allowOutputBoundaryRelayout:!movingOutputBoundary})?graph:null;
+        return graph.interaction_ready&&(!sameGraph(before,graph,{allowOutputBoundaryRelayout:!movingOutputBoundary})||moveSnapsToOrigin)?graph:null;
       }
       catch(error){
         if(!settleJavascript)return null;
@@ -1138,23 +1154,14 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       if(value.target.kind==='existing')for(const input of [...value.inputs,...value.variable_inputs??[]]){const seen=new Set(),queue=[value.target.ref.node_id];while(queue.length){const id=queue.pop();if(id===input.source.node_id)throw new Error('Requested link would create a cycle');if(seen.has(id))continue;seen.add(id);queue.push(...[...graph.links,...graph.variable_links??[]].filter(e=>e.source===id).map(e=>e.target));}}
     },
     positionMatches:(node,position,effect)=>{
-      const geometry=effect?.receipt?.move_geometry,before=geometry?.before;
+      const geometry=effect?.receipt?.move_geometry;
       if(Math.abs(node.position.x-Math.round(position.x/8)*8)<0.1&&Math.abs(node.position.y-Math.round(position.y/8)*8)<0.1)return true;
       if(!geometry)return false;
       const original=effect.before.nodes.find(n=>n.ref.node_id===node.ref.node_id);
       if(effect.kind!=='move'||effect.receipt.status!=='SUCCEEDED'||effect.receipt.cleanup_complete!==true
         ||JSON.stringify(effect.parameters.ref)!==JSON.stringify(node.ref)||JSON.stringify(effect.parameters.position)!==JSON.stringify(position)
-        ||!original||JSON.stringify(before)!==JSON.stringify(geometry.after)||before.grid_enabled!==true||typeof before.scale_grid!=='boolean'
-        ||![before.scale,before.grid_size,before.scroll?.x,before.scroll?.y,before.translate?.x,before.translate?.y].every(Number.isFinite)
-        ||before.scale<=0||before.grid_size<=0)return false;
-      // Loginom's native handler snaps screen deltas unless scaleGrid is set.
-      // Verify that exact landing; a wider distance tolerance could hide a miss.
-      const grid=before.grid_size,step=grid*(before.scale_grid?before.scale:1);
-      return ['x','y'].every(axis=>{
-        const expected=Math.round(original.position[axis]/grid)*grid
-          +Math.round((Math.round(position[axis]/grid)*grid-original.position[axis])*before.scale/step)*step/before.scale;
-        return Math.abs(node.position[axis]-expected)<0.1;
-      });
+        ||!original)return false;
+      return nativeMovePositionMatches(node.position,original.position,position,geometry);
     },
     async mutate(effect,deadline,signal){
       signal?.throwIfAborted();let cancellation;
@@ -1229,7 +1236,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       }
       const options={receipt_namespace:'node-target:'+request.document_id,receipt_id:effect.id,
         operation_id:effect.id,receipt_signature:createHash('sha256').update(JSON.stringify(effect)).digest('hex')};
-      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}})`,options),deadline);
+      return await call(withBrowserReceipt(`(${mutateGraph.toString()})(page,${JSON.stringify(t)},${readGraph.toString()},${exportPaletteScroll.toString()},${nodePlacementViewport.toString()},${nodePlacementPoint.toString()},${revealNodePlacement.toString()},${samePlacementGraph.toString()},${nodePlacementOverflow.toString()},${nodePlacementGap.toString()},{bind:${bindAddOnlyDrop.toString()},read:${readAddOnlyDrop.toString()},settle:${settleAddOnlyDrop.toString()}},${nativeMovePositionMatches.toString()})`,options),deadline);
       }finally{signal?.removeEventListener('abort',cancel);if(cancellation){await cancellation;await call(`async page=>{page[Symbol.for('loginom-dock.node-target-cancel')]?.delete(${JSON.stringify(effect.id)});return true;}`,Date.now()+3000);}}
     },
     async verifyAddOnlyCleanup(graph,deadline){
