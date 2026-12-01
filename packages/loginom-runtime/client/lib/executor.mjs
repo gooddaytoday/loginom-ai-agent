@@ -1057,27 +1057,28 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         const outputKey=sourcePort??output,inputKey=targetPort??input;
         // Only redraw detection may use a link's names for nodes absent from the snapshot.
         endpointDiagnostics?.comparisonLinks?.push(`${from}|${outputKey}|${to}|${inputKey}`);
-        return `${sourcePorts?from:'[redacted]'}|${outputKey}|${targetPorts?to:'[redacted]'}|${inputKey}`;
+        return `${sourcePorts?from:''}|${outputKey}|${targetPorts?to:''}|${inputKey}`;
       });
       const ordered=sorted(nodes.map(key));
-      return { nodes:ordered, ports:ordered.map(node=>canonicalPorts.get(node)), links:sorted(canonicalLinks) };
+      return {graph:{nodes:ordered,ports:ordered.map(node=>canonicalPorts.get(node)),links:sorted(canonicalLinks)},
+        bound_node_keys:sorted(nodeKeys.values())};
     };
     if(scanOptions){
       const data=scan(target,scanOptions);
       if(!scanOptions.saveSnapshot)return data;
       const endpoints=scanOptions.allowIncompleteSnapshot?{missingEndpoints:false}:null;
-      const graph=snapshot(data,endpoints);
-      return {...data,snapshot:graph,incomplete_link_endpoints:endpoints?.missingEndpoints===true};
+      const {graph,bound_node_keys}=snapshot(data,endpoints);
+      return {...data,snapshot:graph,bound_node_keys,incomplete_link_endpoints:endpoints?.missingEndpoints===true};
     }
     const snapshotMismatch=(element,ownerPrefix,expectedGraph,nativePrefix,allowPartialRedraw)=>{
       const redraw=allowPartialRedraw?{nodeKeys:[],comparisonLinks:[],missingEndpoints:false}:null;
       const current=scan(element,{ownerPrefix,saveSnapshot:true,redraw});
-      const actualGraph=snapshot(current,redraw);
+      const {graph:actualGraph,bound_node_keys}=snapshot(current,redraw);
       if(!redraw?.missingEndpoints&&(nativePrefix===null||current.native_prefix===nativePrefix)
         &&JSON.stringify(actualGraph)===JSON.stringify(expectedGraph))return null;
       return {graph_mismatch:{expected_graph:expectedGraph,actual_graph:actualGraph,
         expected_native_prefix:nativePrefix,actual_native_prefix:current.native_prefix,
-        ...(redraw?.missingEndpoints?{incomplete_link_endpoints:true}:{})},redraw};
+        ...(redraw?.missingEndpoints?{incomplete_link_endpoints:true}:{})},bound_node_keys,redraw};
     };
     if(target.reopen){
       const {current,path,binding,mode,graph:expectedGraph,nativePrefix,deferNavigationChange,restNormalization,allowPartialRedraw}=target.reopen;
@@ -1215,7 +1216,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if(!box || box.x+box.width<=0 || box.y+box.height<=0 || viewport && (box.x>=viewport.width || box.y>=viewport.height))throw new Error('Graph container is outside the visible viewport');
     const data=await container.evaluate(inspectCapabilityGraph,{ownerPrefix:prefix,saveSnapshot,allowIncompleteSnapshot});
     const binding={container_tid:containerTid,native_prefix:data.native_prefix};
-    return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot,
+    return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot,bound_node_keys:data.bound_node_keys,
       incomplete_link_endpoints:data.incomplete_link_endpoints};
   };
   const matchesGraphBinding = binding => !graphBinding || (graphBinding.container_tid===binding.container_tid
@@ -1755,26 +1756,53 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     }
     if(!observed?.graph_mismatch)return observed;
     const stage=target.reopen?.mode??'publication';
-    record('saved_graph_mismatch',{stage,...observed.graph_mismatch});
+    recordSavedGraphMismatch(stage,observed.graph_mismatch,(target.reopen??target.publication)?.boundNodeKeys,observed.bound_node_keys);
     if(stage==='recover')return null;
     throw Error(stage==='publication'?'Saved graph changed while refreshing navigation':'Saved graph changed before rebinding');
   };
   const packageContinuations = (binding, publication = null) => inspectSavedContinuations({binding,publication});
   const bindSavedContinuations = (before, previous, mode, {deferNavigationChange=false,redrawDeadline,restNormalization} = {}) => inspectSavedContinuations({reopen:{
     previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,deferNavigationChange,
-    graph:before.graph,nativePrefix:graphBinding?.native_prefix??null,restNormalization,allowPartialRedraw:!!redrawDeadline}},redrawDeadline);
+    graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding?.native_prefix??null,
+    restNormalization,allowPartialRedraw:!!redrawDeadline}},redrawDeadline);
 
-  const verifyRefreshedSavedGraph = async expectedGraph => {
-    const {binding,snapshot:actualGraph,incomplete_link_endpoints:incomplete}=await captureOwnedGraph(workflow.prefix,
+  const recordSavedGraphMismatch = (stage,mismatch,expectedKeys,actualKeys) => {
+    // Share aliases across both graphs so a diagnostic retains the graph topology.
+    const aliases=new Map();
+    const diagnosticGraph=(graph,boundNodeKeys)=>{
+      const bound=new Set(boundNodeKeys);
+      const labels=new Map(graph.nodes.map(key=>{
+        if(bound.has(key))return [key,key];
+        if(!aliases.has(key))aliases.set(key,`[node ${aliases.size+1}]`);
+        return [key,aliases.get(key)];
+      }));
+      const label=key=>labels.get(key)??'[redacted]';
+      return {
+        nodes:graph.nodes.map(label),
+        ports:graph.ports.map(({node_label,tids})=>({node_label:label(node_label),
+          tids:tids.map(tid=>label(node_label)+tid.slice(node_label.length))})),
+        links:graph.links.map(link=>{
+          const [source,output,target,input]=link.split('|');
+          return `${label(source)}|${output}|${label(target)}|${input}`;
+        }),
+      };
+    };
+    record('saved_graph_mismatch',{stage,...mismatch,
+      expected_graph:diagnosticGraph(mismatch.expected_graph,expectedKeys),
+      actual_graph:diagnosticGraph(mismatch.actual_graph,actualKeys)});
+  };
+  const verifyRefreshedSavedGraph = async before => {
+    const {graph:expectedGraph,graph_bound_node_keys:expectedKeys}=before;
+    const {binding,snapshot:actualGraph,bound_node_keys:actualKeys,incomplete_link_endpoints:incomplete}=await captureOwnedGraph(workflow.prefix,
       {saveSnapshot:true,allowIncompleteSnapshot:true});
     const bindingMatches=matchesGraphBinding(binding);
     if(!incomplete&&bindingMatches&&same(actualGraph,expectedGraph)){
       graphBinding=binding;
       return;
     }
-    record('saved_graph_mismatch',{stage:'navigation_refresh',expected_graph:expectedGraph,actual_graph:actualGraph,
+    recordSavedGraphMismatch('navigation_refresh',{expected_graph:expectedGraph,actual_graph:actualGraph,
       expected_native_prefix:graphBinding?.native_prefix??null,actual_native_prefix:binding.native_prefix,
-      ...(incomplete?{incomplete_link_endpoints:true}:{})});
+      ...(incomplete?{incomplete_link_endpoints:true}:{})},expectedKeys,actualKeys);
     if(incomplete)throw Error('Graph link endpoint is absent from its node port snapshot');
     throw Error(bindingMatches?'Saved graph changed while refreshing navigation':'Native graph binding changed after preflight');
   };
@@ -1832,8 +1860,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   const packageCheckpoint = async () => {
     const prefix = await ensureReady();
     const tab = await resolve('workspace.active_tab', {}, { stable: false });
-    return { workflow_ref: { ...workflow }, path: normalizedPackagePath(),
-      identity: (await tab.innerText()).trim(), package_identity: await packageIdentity(), graph: await graphSnapshot(prefix),
+    const workflow_ref={...workflow},path=normalizedPackagePath();
+    const identity=(await tab.innerText()).trim(),package_identity=await packageIdentity();
+    const {snapshot:graph,bound_node_keys:graph_bound_node_keys}=await ownedGraph(prefix,true);
+    return { workflow_ref, path, identity, package_identity, graph, graph_bound_node_keys,
       continuations: await packageContinuations(workflow) };
   };
   const verifyReopenedPackage = async before => {
@@ -2011,10 +2041,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
         await refreshSavedNavigation(continuationsAfter[0]);
         await ensureReady();
-        await verifyRefreshedSavedGraph(before.graph);
+        await verifyRefreshedSavedGraph(before);
       }
       const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
-        {previous:continuationsBefore,path:before.path,graph:before.graph,nativePrefix:graphBinding.native_prefix});
+        {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
       record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
       transientDialog = false; phase = 'verified';
       record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
@@ -2170,7 +2200,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // a variable wizard returns to the graph and rebuilds those keys itself.
       await refreshSavedNavigation(continuations[0]);
       await ensureReady();
-      await verifyRefreshedSavedGraph(before.graph);
+      await verifyRefreshedSavedGraph(before);
       continuations = await bindSavedContinuations(before, before.continuations, 'reconcile');
     }
     record('save_continuations_observed', { continuations, reopened, native_identity_verified: true });
@@ -2645,8 +2675,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         Object.assign(event, { expected_graph: maskGraph(event.expected_graph), actual_graph: maskGraph(event.actual_graph) });
   };
   const remember = async (operation, phase, outcome) => {
+    const checkpoint=structuredClone(operation.checkpoint ?? null);
+    if(checkpoint)delete checkpoint.graph_bound_node_keys;
     return onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
-      phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
+      phase, parameters: structuredClone(operation.parameters), checkpoint,
       deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
   };
   const readReceipt = async (operation,reference=operation.lastReceipt) => {

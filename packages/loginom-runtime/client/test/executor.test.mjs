@@ -25,6 +25,14 @@ import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
 
+const unboundSaveGraph={
+ nodes:['[node 1]','[node 2]'],
+ ports:[{node_label:'[node 1]',tids:['[node 1];Output_Data[0]']},
+  {node_label:'[node 2]',tids:['[node 2];Input_Add','[node 2];Input_Data[0]']}],
+ links:[],
+};
+const unboundSaveLink='[node 1]|Output_Data[0]|[node 2]|Input_Data[0]';
+
 test('an independent readback opens only the exact saved package, in read mode',async()=>{
  const saved=new Uint8Array([0,255,3]);
  const target='/fixture/packages/target.lgp';
@@ -139,7 +147,17 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   t.after(()=>rm(journalDirectory,{recursive:true,force:true}));
   onRecord=createExecutionJournal({directory:journalDirectory,metadata:{sessionId:'save-session'},knownSecrets:[privateLabel]});
   if(fault==='inspect-private-label')page.addNode(privateLabel,104,220,['Output_Data-0']);
-  else for(let i=0;i<115;i++)page.addNode('Узел_'+i+'_'+ 'Данные'.repeat(14),104,220,['Output_Data-0']);
+  else {
+   for(let i=0;i<115;i++)page.addNode('Узел_'+i+'_'+ 'Данные'.repeat(14),104,220,['Output_Data-0']);
+   const diagram=page.model.FDiagram;
+   diagram.FNodes={FCollection:page.nodes.map(({label},index)=>{
+    const node={FGuid:'save-node-'+index,FIconCls:'source',FCell:{label}};
+    node.FLabel={FRawValue:label,parent:node,FCell:{parent:node.FCell}};
+    return node;
+   })};
+   diagram.FmxGraph.view.getState=cell=>({shape:{node:diagram.FmxGraph.container.children
+    .find(element=>element.tid===page.prefix+';Graph;'+cell.label)}});
+  }
  }
  page.staleSavedNavigation=['stale-navigation','second-reconcile-link','navigation-return-link'].includes(fault);
  const prepared=page.context.__loginomDockPreparationV1.receipts.get('prepared'),nativePort={};
@@ -262,7 +280,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
    assert.ok(mismatch);
    assert.equal(mismatch.stage,'navigation_refresh');
    assert.deepEqual(mismatch.expected_graph.links,[]);
-   assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']});
+   assert.deepEqual(mismatch.actual_graph,{...unboundSaveGraph,links:[unboundSaveLink]});
   }
   if(checkDelivery){
    const options={userProfile:true},tool='dock_operation_inspect',operationId='lost-save';
@@ -278,8 +296,9 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
     assert.deepEqual(savedTrace,rawTrace);
     assert.ok(wireSize(inspected)>46000);
    }else{
-    assert.ok(rawTrace.actual_graph.nodes.includes(privateLabel));
-    assert.ok(savedTrace.actual_graph.nodes.includes('[redacted]'));
+    assert.equal(rawTrace.actual_graph.nodes.length,3);
+    assert.deepEqual(savedTrace,rawTrace);
+    assert.ok(!JSON.stringify(rawTrace).includes(privateLabel));
     assert.ok(!journal.includes(privateLabel));
    }
    const compact=compactActionResult(inspected,{wireSize});
@@ -1201,13 +1220,9 @@ test('ordinary Save As refuses a link added while rebinding the reopened workflo
  assert.equal(saved.trace.some(event=>event.event==='save_continuations_observed'),false);
  const graphMismatch=saved.trace.find(event=>event.event==='saved_graph_mismatch');
  assert.ok(graphMismatch,JSON.stringify(saved.trace));
- const expectedGraph={nodes:['Источник','Приёмник'],ports:[
-  {node_label:'Источник',tids:['Источник;Output_Data[0]']},
-  {node_label:'Приёмник',tids:['Приёмник;Input_Add','Приёмник;Input_Data[0]']},
- ],links:[]};
  assert.equal(graphMismatch.stage,'rebind');
- assert.deepEqual(graphMismatch.expected_graph,expectedGraph);
- assert.deepEqual(graphMismatch.actual_graph,{...expectedGraph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']});
+ assert.deepEqual(graphMismatch.expected_graph,unboundSaveGraph);
+ assert.deepEqual(graphMismatch.actual_graph,{...unboundSaveGraph,links:[unboundSaveLink]});
  assert.equal(receipt.tab,tab);
  assert.equal(receipt.packageNode,packageNode);
  assert.equal(receipt.nodeTargetWorkflowNode,nodeTargetWorkflowNode);
@@ -1485,9 +1500,9 @@ test(action+' REST normalization observes '+redraw+' redraw'+(changed?' with a n
   const mismatch=outcome.trace.find(e=>e.event==='saved_graph_mismatch');
   assert.ok(mismatch);
   if(redraw.startsWith('partial')){
-   assert.deepEqual(mismatch.actual_graph.nodes,[redraw==='partial-foreign'?'Посторонний':'Источник']);
+   assert.deepEqual(mismatch.actual_graph.nodes,[redraw==='partial-foreign'?'[node 3]':'[node 1]']);
   }else assert.deepEqual(mismatch.actual_graph,changed
-   ? {...mismatch.expected_graph,links:['Источник|Output_Data[0]|Приёмник|Input_Data[0]']}
+   ? {...mismatch.expected_graph,links:[unboundSaveLink]}
    : {nodes:[],ports:[],links:[]});
   assert.equal(outcome.trace.some(e=>e.event==='save_continuations_observed'),false);
  }else assert.equal(outcome.trace.find(e=>e.event==='save_continuations_observed')?.continuations[0]?.workflow_ref.workflow_id,'workflow');
@@ -1569,7 +1584,7 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
    assert.ok(mismatch);
    if(redraw.startsWith('linked-port')){
     assert.equal(mismatch.incomplete_link_endpoints,true);
-    assert.equal(mismatch.actual_graph.links[0],`Источник|Output_${foreign?'Var':'Data'}-0|Приёмник|Input_Data[0]`);
+    assert.equal(mismatch.actual_graph.links[0],`[node 1]|Output_${foreign?'Var':'Data'}-0|[node 2]|Input_Data[0]`);
    }
    else if(linkedNode){
     assert.equal(mismatch.incomplete_link_endpoints,true);
@@ -1578,7 +1593,7 @@ test(action+' REST Save redraw proof: '+redraw,async()=>{
    else if(redraw==='ordinal-wrong'){
     assert.ok(mismatch.actual_graph.links[0].endsWith('Input_Data[0]'));
     assert.ok(mismatch.expected_graph.links[0].endsWith('Input_Data[1]'));
-   }else assert.ok(mismatch.actual_graph.nodes.includes('Источник'));
+   }else assert.ok(mismatch.actual_graph.nodes.includes('[node 1]'));
    if(foreign)assert.equal(typeof finishRedraw,'function');
   }else{
    assert.notEqual(connection.Session,session);
@@ -2139,19 +2154,23 @@ test('keep-open Save records both graphs on navigation return with changed '+cha
  assert.equal(mismatch.expected_native_prefix,'MF;TF-1;Graph;');
  assert.equal(mismatch.actual_native_prefix,(page.graphPrefix??page.prefix)+';Graph;');
  assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,
-  links:change.includes('link')?['Источник|Output_Data[0]|Приёмник|Input_Data[0]']:[]});
+  links:change.includes('link')?[unboundSaveLink]:[]});
 });
 
 const privateGraphCaption='https://example.invalid/data?token=fixture-caption-token-4821';
 const fixtureBearer='fixture-bearer-8135';
 const bearerCaption='Bearer '+fixtureBearer;
+const unboundGuidLikeCaption='@caption-guid:unconfirmed-caption-fixture';
 for(const [kind,caption] of [
  ['token',privateGraphCaption],['plain','Клиенты'],['missing port',privateGraphCaption],['recovered receipt',privateGraphCaption],
  ['visible bearer',bearerCaption],['missing source',bearerCaption],['missing target',bearerCaption],
+ ['unbound missing port',bearerCaption],['unbound recovered receipt',bearerCaption],['unbound GUID-like caption',unboundGuidLikeCaption],
 ])
 test('keep-open Save journals a navigation return mismatch with a masked native caption: '+kind,async t=>{
  const {page}=await continuationPage();
- const missingPort=kind==='missing port',recoverReceipt=kind==='recovered receipt';
+ const unbound=kind.startsWith('unbound ');
+ const missingPort=kind.endsWith('missing port')||kind==='unbound recovered receipt',recoverReceipt=kind.endsWith('recovered receipt');
+ const visiblePorts=missingPort?(unbound?['Output_Data-1']:[]):['Output_Data-0'];
  const missingSource=kind==='missing source',missingNode=missingSource||kind==='missing target';
  const incomplete=missingPort||missingNode;
  // Loginom converts spaces in the caption to underscores in graph TIDs.
@@ -2183,8 +2202,9 @@ test('keep-open Save journals a navigation return mismatch with a masked native 
    return;
   }
   // The GUID-bound node appears only after Save, so no earlier evidence names it.
-  page.addNode(captionTid,256,256,missingPort?[]:['Output_Data-0']);
+  page.addNode(captionTid,256,256,visiblePorts);
   page.edges.push(captionTid+'|Output_Data-0|Приёмник|Input_Data-0');
+  if(unbound)return;
   const diagram=page.model.FDiagram,graph=diagram.FmxGraph.container;
   graph.children=page.elements().find(element=>element.symbol==='workflow.graph').children;
   for(const child of graph.children)child.parentElement=graph;
@@ -2207,7 +2227,7 @@ test('keep-open Save journals a navigation return mismatch with a masked native 
    :'Saved graph changed while refreshing navigation');
  }
  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
- const secret=caption===bearerCaption?fixtureBearer:'fixture-caption-token-4821';
+ const secret=caption===bearerCaption?fixtureBearer:unbound?unboundGuidLikeCaption:'fixture-caption-token-4821';
  assert.deepEqual({trace:JSON.stringify(saved.trace).includes(secret),journal:journal.includes(secret)},
   {trace:false,journal:false},'Save must not disclose the caption credential');
  const journaled=journal.trim().split('\n').map(line=>JSON.parse(line))
@@ -2217,23 +2237,20 @@ test('keep-open Save journals a navigation return mismatch with a masked native 
   const mismatch=trace.find(event=>event.event==='saved_graph_mismatch');
   assert.ok(mismatch,'Save must record both graphs before refusing to publish navigation');
   assert.equal(mismatch.stage,'navigation_refresh');
-  assert.deepEqual(mismatch.expected_graph,{
-   nodes:['Источник','Приёмник'],
-   ports:[{node_label:'Источник',tids:['Источник;Output_Data[0]']},
-    {node_label:'Приёмник',tids:['Приёмник;Input_Add','Приёмник;Input_Data[0]']}],
-   links:[],
-  });
+  assert.deepEqual(mismatch.expected_graph,unboundSaveGraph);
   assert.equal(mismatch.incomplete_link_endpoints??false,incomplete);
   if(missingNode){
    assert.deepEqual(mismatch.actual_graph,{...mismatch.expected_graph,links:[missingSource
-    ?'[redacted]|Output_Data-0|Приёмник|Input_Data[0]'
-    :'Источник|Output_Data[0]|[redacted]|Input_Data-0']});
+    ?'[redacted]|Output_Data-0|[node 2]|Input_Data[0]'
+    :'[node 1]|Output_Data[0]|[redacted]|Input_Data-0']});
    continue;
   }
-  const key=mismatch.actual_graph.nodes.find(node=>node.startsWith('@caption-guid:'));
+  const key=unbound?'[node 3]':mismatch.actual_graph.nodes.find(node=>node.startsWith('@caption-guid:'));
   assert.ok(key,JSON.stringify(mismatch.actual_graph));
-  assert.deepEqual(mismatch.actual_graph.ports.find(port=>port.node_label===key).tids,missingPort?[]:[key+';Output_Data[0]']);
-  assert.deepEqual(mismatch.actual_graph.links,[key+(missingPort?'|Output_Data-0':'|Output_Data[0]')+'|Приёмник|Input_Data[0]']);
+  assert.deepEqual(new Set(mismatch.actual_graph.nodes),new Set([...unboundSaveGraph.nodes,key]));
+  assert.deepEqual(mismatch.actual_graph.ports.find(port=>port.node_label===key)?.tids,visiblePorts.length?[key+';Output_Data[0]']:[]);
+  assert.deepEqual(mismatch.actual_graph.links,[key+(missingPort?'|Output_Data-0':'|Output_Data[0]')+'|[node 2]|Input_Data[0]']);
+  if(unbound)continue;
   if(kind==='plain')assert.equal(key,'@caption-guid:'+encodeURIComponent(caption));
   else if(kind==='visible bearer')assert.equal(decodeURIComponent(key.slice('@caption-guid:'.length)),'[redacted]');
   else assert.equal(new URL(decodeURIComponent(key.slice('@caption-guid:'.length))).searchParams.get('token'),'[redacted]');
