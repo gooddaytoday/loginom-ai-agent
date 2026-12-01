@@ -70,6 +70,8 @@ test.describe("application verification", () => {
   const completedSave = "Сохранение пакета завершено"
   const saveTitle = `Пакет сохранён по пути ${path}`
   const missingFile = "Файл сохранённого пакета отсутствует по пути сохранения"
+  const foundFile = "Файл сохранённого пакета найден"
+  const readFileTitle = "Сохранённый файл пакета прочитан · узлов 4"
   const unreadFile = "чтение файла сохранённого пакета (нет подтверждения)"
   const graphTitle = "Граф активного сценария перечитан после открытия · узлов 4"
   const failedRun = "запуск в рабочем пакете (нет подтверждения)"
@@ -192,9 +194,20 @@ test.describe("application verification", () => {
     )
   }
 
+  async function readSavedFileFixture() {
+    const bytes = await readFile(
+      new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
+    )
+
+    return readSavedPackageFacts({
+      file: { fileExists: true, mtime: "2026-11-27T15:00:00.000Z", bytes },
+      before: undefined,
+    })
+  }
+
   type Scenario = {
     name: string
-    kind: "read" | "run" | "save" | "all" | "none" | "failed" | "mixed"
+    kind: "read" | "run" | "save" | "checkpoint" | "all" | "none" | "failed" | "mixed"
     phrases: string[]
     unchecked?: string
     scroll?: boolean
@@ -210,8 +223,8 @@ test.describe("application verification", () => {
     resultTitle,
     saveTitle,
     graphTitle,
-    "Файл сохранённого пакета найден",
-    "Сохранённый файл пакета прочитан · узлов 4",
+    foundFile,
+    readFileTitle,
     `${runTitle} · после сохранения`,
   ]
 
@@ -234,6 +247,14 @@ test.describe("application verification", () => {
       kind: "save",
       phrases: [completedSave, missingFile],
       unchecked: unreadFile,
+      narrow: width === 390,
+      screenshot: true,
+    })),
+    ...[1280, 390].map((width): Scenario => ({
+      name: `checkpoint with a file read and no reopening at ${width}px`,
+      kind: "checkpoint",
+      phrases: [completedSave, foundFile],
+      unchecked: "чтение графа после повторного открытия (не было запроса)",
       narrow: width === 390,
       screenshot: true,
     })),
@@ -308,23 +329,14 @@ test.describe("application verification", () => {
             return [nodeStep({ kind: "execute" })]
           case "save":
             return [saveStep(false, { fileExists: false })]
-          case "all": {
-            const bytes = await readFile(
-              new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
-            )
-
-            const savedFile = await readSavedPackageFacts({
-              file: { fileExists: true, mtime: "2026-11-27T15:00:00.000Z", bytes },
-              before: undefined,
-            })
-
+          case "checkpoint":
+            return [saveStep(false, await readSavedFileFixture())]
+          case "all":
             return [
               nodeStep({ kind: "execute", counts: { read: 80, total: 80 }, startSequence: 1 }),
-              saveStep(true, savedFile),
+              saveStep(true, await readSavedFileFixture()),
               nodeStep({ kind: "execute", startSequence: 12 }),
             ]
-          }
-
           case "failed":
             return [nodeStep({ kind: "execute", failed: true })]
           case "mixed":
@@ -419,6 +431,11 @@ test.describe("application verification", () => {
       }
 
       if (scenario.complete) await expect(card.getByText("Не проверено", { exact: true })).toHaveCount(0)
+
+      if (scenario.kind === "checkpoint") {
+        await expect(card).not.toContainText(path)
+        await expect(card).not.toContainText(unreadFile)
+      }
 
       if (scenario.kind === "save") {
         await expect(card).not.toContainText(path)

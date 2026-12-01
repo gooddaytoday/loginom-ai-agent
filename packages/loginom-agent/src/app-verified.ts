@@ -192,14 +192,15 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
   const saves = entries
     .filter(({ fact, order }) => fact.evidence.kind === "saved" && order !== undefined)
     .sort((left, right) => (right.order?.confirmedSequence ?? 0) - (left.order?.confirmedSequence ?? 0))
-  const linked = entries.map(({ fact, order, saveAdmission }): typeof summaryFact.Type => {
-    if (
-      fact.evidence.kind === "saved" &&
-      saveAdmission &&
-      savesWithExistingFile.has(saveAdmission) &&
-      saveAttempts.get(saveAdmission)?.has("reopenedGraphRead")
-    )
-      return { ...fact, savePathConfirmed: true }
+  const confirmedSave = (admission: string | undefined) =>
+    admission !== undefined &&
+    savesWithExistingFile.has(admission) &&
+    saveAttempts.get(admission)?.has("reopenedGraphRead") === true
+  const visible = entries.filter(
+    ({ fact, saveAdmission }) => fact.evidence.kind !== "savedFileRead" || confirmedSave(saveAdmission),
+  )
+  const linked = visible.map(({ fact, order, saveAdmission }): typeof summaryFact.Type => {
+    if (fact.evidence.kind === "saved" && confirmedSave(saveAdmission)) return { ...fact, savePathConfirmed: true }
     if (fact.evidence.kind !== "executed" || !order) return fact
     for (const save of saves) {
       if (save.order?.runtimeId !== order.runtimeId || save.order.documentId !== order.documentId) continue
@@ -227,7 +228,8 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       })
   }
   for (const [check, reason] of Object.entries(checks)) {
-    if (linked.some(({ evidence }) => evidence.kind === check)) continue
+    // A read omitted from the card still counts as an observed receipt.
+    if (entries.some(({ fact }) => fact.evidence.kind === check)) continue
     if (attempts.some((attempt) => attempt.checks.some((wanted) => wanted === check))) continue
     notVerified.push({ reason, status: "notRequested" })
   }
