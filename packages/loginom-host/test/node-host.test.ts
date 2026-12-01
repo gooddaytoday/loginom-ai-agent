@@ -377,7 +377,7 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
 }, 15_000)
 
-test("the Node Host checks live Loginom independently of configured connection status", async () => {
+test("the Node Host checks live Loginom directly with an environment proxy", async () => {
   const directory = await mkdtemp(join(fixture.directory, "connection-probe-"))
   const root = join(directory, "profile")
   const resources = join(directory, "resources")
@@ -397,6 +397,15 @@ test("the Node Host checks live Loginom independently of configured connection s
       return new Response(null, { status })
     },
   })
+  let proxiedRequests = 0
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      proxiedRequests++
+      return new Response(null, { status: 503 })
+    },
+  })
   try {
     await mkdir(join(resources, "bin"), { recursive: true })
     await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
@@ -407,10 +416,17 @@ test("the Node Host checks live Loginom independently of configured connection s
     await store.activate(1)
     const host = await launchNodeHost({
       node: fixture.node, entry: fixture.entry, root, resources, headless: true,
-      environment: { ...process.env, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
+      environment: {
+        ...process.env,
+        NODE_USE_ENV_PROXY: "1",
+        HTTP_PROXY: proxy.url.href,
+        http_proxy: proxy.url.href,
+        NO_PROXY: "",
+        no_proxy: "",
+      },
     })
     try {
-      expect(await host.request("connection.status", {})).toMatchObject({ state: "ready" })
+      expect(await host.request("connection.ready", {})).toMatchObject({ state: "ready" })
       expect(requests).toEqual([])
       expect(await host.request("connection.probe", {})).toEqual({ reachable: true })
       status = 503
@@ -423,10 +439,12 @@ test("the Node Host checks live Loginom independently of configured connection s
         ["/app", "/app/", "/app", "/app/", "/app", "/app/"].map((path) =>
           ({ method: "GET", path, authorization: null, cookie: null })),
       )
+      expect(proxiedRequests).toBe(0)
     } finally {
       await host.close()
     }
   } finally {
+    proxy.stop(true)
     server.stop(true)
   }
 }, 15_000)
