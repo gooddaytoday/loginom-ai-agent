@@ -55,8 +55,8 @@ const additionalNativeSpan = new RegExp([
   String.raw`(?<query>[?&#][^\s?&#=]+=)`,
 ].join('|'), 'giu');
 const nextPathRoot = new RegExp(pathRoot, 'giu');
-const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?)[^\S\r\n]+["'`«‘“]?$/iu;
-const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”]|[.:](?:\s|$))/iyu;
+const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?|не удалось открыть)[^\S\r\n]+["'`«‘“„]?$/iu;
+const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”“]|[.:](?:\s|$))/iyu;
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
 const nativeCredentialKey = key => secretField(key) || driverKey.test(key) ||
   /(?:token|secret)$|(?:api|access|account|master|secret|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
@@ -206,6 +206,22 @@ function isOrdinaryToken(raw, start, key, separator, value) {
     /^(['"])[\p{P}\p{S}]\1/u.test(raw.slice(value, value + 4));
 }
 
+// Ordinary diagnostics can keep a verified identifier prefix. The legacy scan
+// still claims the rest of its span, including adjacent fields in compact JSON.
+function ordinaryNativePrefix(raw, start, key, separator, value, end, json) {
+  const contents = raw.slice(value,end);
+  if (raw[start - 1] !== '-' && relationalKey.test(key)) {
+    if (json) {
+      return contents.match(/^"[\p{L}_][\p{L}\p{N}_.-]*"(?:\s*,\s*"(?:primary|foreign)[_-]?key"\s*:\s*"[\p{L}_][\p{L}\p{N}_.-]*")*[}\]]*/iu)?.[0].length ?? 0;
+    }
+    return contents.match(/^[\p{L}_][\p{L}\p{N}_.-]*(?=$|[\s;,}\]])(?:;(?=$|\s))?/u)?.[0].length ?? 0;
+  }
+  if (isOrdinaryToken(raw, start, key, separator, value)) {
+    return contents.match(/^(['"])[\p{P}\p{S}]\1/u)?.[0].length ?? 0;
+  }
+  return 0;
+}
+
 // Look for the base scheme delimiter once per run of scheme characters. A
 // failed delimiter search from each hyphen in a long run is quadratic.
 function nextBaseUrl(raw) {
@@ -262,47 +278,45 @@ function baseNativeEdits(raw) {
     };
     const {path, url, driver, field, query} = groups;
     from = value;
-    let end, replacement, kind, json;
+    let end, replacement, maskStart = start;
     if (path) {
-      kind = 'path';
       replacement = '[путь скрыт]';
       end = pathEnd(start, value);
     } else if (url) {
-      kind = 'url';
       replacement = '[URL скрыт]';
       end = withInnerPath(start + 1, urlEnd(start, start, raw.length));
     } else if (driver) {
-      replacement = /^pwd/i.test(driver) ? marker : driver.trimEnd() + ' ' + marker;
+      const bare = /^pwd/i.test(driver);
+      if (!bare) maskStart = start + driver.trimEnd().length;
+      replacement = bare ? marker : ' ' + marker;
       end = driverValueEnd(raw, value, endOfLine, findCloser);
     } else if (field) {
       const name = field.match(/^[^"'=:]+/)?.[0].trim();
       const separator = field.trimEnd().at(-1);
       const quote = separator === ':' && field.trimEnd().slice(0, -1).trimEnd().endsWith('"');
-      // Check the whole JSON property name, even if the base matched a suffix
-      // after a hyphen. Render just the value, then continue with the sibling.
+      // Check the whole property name even if the base matched a suffix.
       let keyStart = start;
       if (quote) while (/[\p{L}\p{N}_-]/u.test(raw[keyStart - 1] ?? '')) keyStart--;
       const jsonProperty = quote && raw[keyStart - 1] === '"' &&
         /[{,]\s*$/u.test(raw.slice(Math.max(0, keyStart - 64), keyStart - 1));
-      if ((raw[start - 1] !== '-' && relationalKey.test(name)) ||
-          isOrdinaryToken(raw, start, name, separator, value)) continue;
-      const label = field.replace(/([:=])\s*$/, '$1 ');
-      replacement = label + marker;
-      if (jsonProperty) json = {start, end:jsonValueEnd(raw, value, '"'), replacement:label + '"' + marker + '"', wrapped:'json'};
       end = withInnerPath(value, valueEnd(value, /\s/));
+      const ordinary = ordinaryNativePrefix(raw, start, name, separator, value, end, jsonProperty);
+      maskStart = ordinary ? value + ordinary : start + field.trimEnd().length;
+      replacement = jsonProperty && !ordinary ? ' "' + marker + '"' : ' ' + marker;
     } else {
       const key = new URLSearchParams(query.slice(1)).keys().next().value;
       if (!key || !secretParam(key)) continue;
-      replacement = query + marker;
+      maskStart = value;
+      replacement = marker;
       end = withInnerPath(value, valueEnd(value, /[\s&#]/));
     }
     from = Math.max(end, value);
-    edits.push({start, end: from, replacement, kind, json});
+    if (maskStart < from) edits.push({start:maskStart, end:from, replacement});
   }
   return edits;
 }
 
-function maskAdditionalNative({raw,fields,tokens}) {
+function additionalNativeEdits({raw,tokens}) {
   const {endOfLine, nextPath, findCloser, pathEnd, withInnerPath, urlEnd} = nativeScanBounds(raw);
   // A quoted or braced connection property after a semicolon starts a new value.
   const userInfoStop = /[\s/@\\]|;(?=[a-z][a-z0-9_-]*(?:=>|:=|[:=])(?:["{]|'[^'\s]*[ \t]))/gi;
@@ -347,6 +361,7 @@ function maskAdditionalNative({raw,fields,tokens}) {
       continue;
     }
     const matchEnd = additionalNativeSpan.lastIndex;
+    let maskStart;
     const {path, scheme, oracle, oracleBare, oracleEasy, query, key, keyQuote, separator, colonUser} = match.groups;
     // Find the driver property boundary before interpreting anything inside its value.
     if (start >= addressEnd && key && !keyQuote && separator === '=' && connectionAddressKey.test(key)) {
@@ -355,6 +370,8 @@ function maskAdditionalNative({raw,fields,tokens}) {
       // An absolute path can include a semicolon in its name.
       if (nextPath(pathStart, false)?.index !== pathStart) {
         addressEnd = driverValueEnd(raw, value, endOfLine, findCloser);
+        const closer = closers[raw[value]];
+        if (closer && addressEnd > value + 1 && closer.includes(raw[addressEnd - 1])) addressEnd--;
       }
       continue;
     }
@@ -366,7 +383,7 @@ function maskAdditionalNative({raw,fields,tokens}) {
     const field = key && nativeCredentialKey(key);
     const driverAssignment = field && driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key));
     const hostEnd = driverAssignment ? undefined : userInfoHostEnd(start, colonUser ?? key, field, bound);
-    let replacement, end, wrapped;
+    let replacement, end;
     if (scheme) {
       const offset = scheme.search(/\b[a-z]/iu);
       if (offset < 0) continue;
@@ -383,13 +400,13 @@ function maskAdditionalNative({raw,fields,tokens}) {
         if (fileNameTail.test(raw)) continue;
       }
       replacement = '[URL скрыт]';
-      wrapped = scheme && start < addressEnd ? 'driver-url' : oracle && !oracleBare ? 'oracle' : undefined;
       const authorityEnd = hostEnd ?? matchEnd;
       end = withInnerPath(scheme ? start + 1 : authorityEnd, urlEnd(start, authorityEnd, bound));
     } else if (query) {
       const param = new URLSearchParams(query.slice(1)).keys().next().value;
       if (!param || !(secretParam(param) || nativeCredentialKey(param) || /^code$/i.test(param))) continue;
-      replacement = query + marker;
+      maskStart = matchEnd;
+      replacement = marker;
       end = withInnerPath(matchEnd, valueEnd(matchEnd, /[\s&#]/g));
     } else {
       if (!field) continue;
@@ -403,13 +420,13 @@ function maskAdditionalNative({raw,fields,tokens}) {
       const driver = !json && driverAssignment;
       const value = skipSpace(raw, matchEnd, escapedJson ? escapedJsonSpace : driver ? horizontalSpace : whitespace);
       if (!json && isOrdinaryToken(raw, start, key, separator, value)) continue;
-      replacement = raw.slice(start, matchEnd) + ' ' + marker;
+      maskStart = matchEnd;
+      replacement = ' ' + marker;
       if (json && raw.startsWith(keyQuote, start - keyQuote.length)) {
-        wrapped = escapedJson ? undefined : 'json';
-        replacement = raw.slice(start, matchEnd) + ' ' + keyQuote + marker + keyQuote;
+        replacement = ' ' + keyQuote + marker + keyQuote;
         end = jsonValueEnd(raw, value, keyQuote);
       } else if (driver) {
-        if (/^pwd$/i.test(key)) replacement = marker;
+        if (/^pwd$/i.test(key)) { maskStart = start; replacement = marker; }
         end = driverValueEnd(raw, value, endOfLine, findCloser);
       } else if (header) {
         end = endOfLine(value);
@@ -418,78 +435,21 @@ function maskAdditionalNative({raw,fields,tokens}) {
       }
     }
     additionalNativeSpan.lastIndex = Math.min(Math.max(end, matchEnd), bound);
-    edits.push({start, end: additionalNativeSpan.lastIndex, replacement, wrapped});
+    edits.push({start:maskStart ?? start, end:additionalNativeSpan.lastIndex, replacement});
   }
-  const json = fields.flatMap(edit => edit.json ? [edit.json] : []);
-  return combineNativeEdits(raw, fields, mergeByStart(edits, json), tokens);
+  return edits;
 }
 
-function mergeByStart(first, second) {
-  const result = [];
-  let a = 0, b = 0;
-  while (a < first.length || b < second.length) {
-    if (!second[b] || first[a] && first[a].start <= second[b].start) result.push(first[a++]);
-    else result.push(second[b++]);
+// Each edit replaces only its protected source range. Overlaps keep a constant
+// marker from the first edit and extend its end to cover both ranges.
+function unionNativeIntervals(...passes) {
+  const merged = [];
+  for (const edit of passes.flat().sort((a,b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    if (last && edit.start <= last.end) last.end = Math.max(last.end, edit.end);
+    else merged.push({...edit});
   }
-  return result;
-}
-
-function safeWrappedGap(gap, form, next) {
-  if (form === 'oracle') return /^[ \t]*(?:[—–][ \t]+[\p{Script=Cyrillic} \t.!?]+)?$/u.test(gap);
-  if (form === 'json') return /^[\s,{}[\]"]*(?:"?status"\s*:\s*[1-5][0-9]{2}[\s,}[\]"]*)?$/i.test(gap);
-  if (/^["']?;?$/u.test(gap)) return true;
-  if (next?.wrapped === 'driver-url' && /^["']?;\s*(?:server|host(?:[ _]?name)?|addr(?:ess)?|network[ _]address|data[ _]source)\s*=\s*["']?$/i.test(gap)) return true;
-  return /^["']?(?:;\s*(?:uid|user[ _]?id|username|database|initial catalog)\s*=\s*[\p{L}\p{N}_.-]+)+;?$/iu.test(gap);
-}
-
-// Keep a base mask if the extension cannot account for all text it covered.
-// Only known layout and ordinary metadata may be shown between narrower masks.
-function coveredWrappedTail(raw, additional, index, stop) {
-  const {end, wrapped} = additional[index];
-  let from = end;
-  for (let nextIndex = index + 1; from < stop; nextIndex++) {
-    const next = additional[nextIndex];
-    if (!next || next.start >= stop) return safeWrappedGap(raw.slice(from, stop), wrapped, next);
-    if (next.end <= from) continue;
-    if (next.start > from && !safeWrappedGap(raw.slice(from, next.start), wrapped, next)) return false;
-    from = next.end;
-  }
-  return true;
-}
-
-function* boundWrappedEdits(raw, base, additional) {
-  let index = 0;
-  for (const edit of base) {
-    while (additional[index]?.end <= edit.start) index++;
-    const enclosing = additional[index];
-    if (enclosing && enclosing.start <= edit.start && enclosing.end < edit.end &&
-        (enclosing.wrapped === 'driver-url' && edit.kind === 'url' && enclosing.start === edit.start ||
-         enclosing.wrapped === 'oracle' && edit.kind === 'path' && enclosing.start < edit.start ||
-         enclosing.wrapped === 'json' && edit.json) &&
-        coveredWrappedTail(raw, additional, index, edit.end)) {
-      yield {...edit, end: enclosing.end};
-    } else yield edit;
-  }
-}
-
-function combineNativeEdits(raw, base, additional, tokens) {
-  const baseline = boundWrappedEdits(raw, base, additional);
-  let output = '', copied = 0, a = 0, t = 0, nextBase = baseline.next().value;
-  while (nextBase || a < additional.length || t < tokens.length) {
-    const nextAdditional = additional[a];
-    const token = tokens[t];
-    let edit;
-    if (token && token.start <= (nextBase?.start ?? Infinity) && token.start <= (nextAdditional?.start ?? Infinity)) {
-      edit = tokens[t++];
-    } else if (!nextBase || nextAdditional && nextAdditional.start <= nextBase.start) edit = additional[a++];
-    else {
-      edit = nextBase;
-      nextBase = baseline.next().value;
-    }
-    if (edit.start >= copied) output += raw.slice(copied, edit.start) + edit.replacement;
-    copied = Math.max(copied, edit.end);
-  }
-  return output + raw.slice(copied);
+  return merged;
 }
 
 // A JSON escape layer uses one backslash for a delimiter and three for an
@@ -611,12 +571,13 @@ function baseNativePlan(raw) {
     if (index >= offset.to) return offset.end + index - offset.to;
     return last ? offset.end - 1 : offset.start;
   }
-  const regexSpans = (pattern, replacement) => Array.from(visible.matchAll(pattern), match => ({
-    start: match.index, end: match.index + match[0].length, replacement: replacement(match[0]),
+  const regexSpans = (pattern, replacement, prefix = () => 0) => Array.from(visible.matchAll(pattern), match => ({
+    start:match.index + prefix(match[0]), end:match.index + match[0].length, replacement,
   }));
-  const tokens = [...privateKeySpans(visible), ...regexSpans(providerToken, () => marker),
-    ...regexSpans(authToken, () => marker), ...regexSpans(headerValue, maskHeader),
-    ...regexSpans(binaryValue, () => '[binary omitted]'), ...jwtSpans(visible)]
+  const headerPrefix = value => value.indexOf(':') + 1;
+  const tokens = [...privateKeySpans(visible), ...regexSpans(providerToken, marker),
+    ...regexSpans(authToken, marker), ...regexSpans(headerValue, ' ' + marker, headerPrefix),
+    ...regexSpans(binaryValue, '[binary omitted]'), ...jwtSpans(visible)]
     .map(edit => ({...edit, start:sourceIndex(edit.start, false), end:sourceIndex(edit.end - 1, true) + 1}))
     .sort((a,b) => a.start - b.start);
   return {raw, fields, tokens};
@@ -682,7 +643,7 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     let value = raw;
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
-        value = value.replaceAll(variant, replacement);
+        value = value.replaceAll(variant, replacement === knownMark ? knownMark.repeat(variant.length) : replacement);
       }
     }
     return value;
@@ -707,15 +668,20 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       } catch { return '[URL omitted: invalid]'; }
     });
   }
-  function nativeText(raw) {
+  function nativeIntervals(raw) {
     if(shortKnown.some(value=>raw.includes(value)||raw.includes(encodeURIComponent(value))||raw.includes(JSON.stringify(value).slice(1,-1))))
-      return '[сообщение скрыто]';
-    // maskNative already covers URLs, queries, driver passwords and key fields.
-    // An auth scheme token goes first, as part of any key value around it.
+      return [{start:0,end:raw.length,replacement:'[сообщение скрыто]'}];
+    // Keep source offsets while shielding known values and schemes for both scanners.
     const schemed = replaceKnown(raw, knownMark)
-      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, knownMark);
-    const masked = tokens(maskAdditionalNative(baseNativePlan(schemed)).replaceAll(knownMark, marker));
-    return renderEdits(masked, jwtSpans(masked))
+      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, match=>knownMark.repeat(match.length));
+    const prepared = Array.from(schemed.matchAll(/+/g), match=>({
+      start:match.index,end:match.index + match[0].length,replacement:marker,
+    }));
+    const base = baseNativePlan(schemed);
+    return unionNativeIntervals(base.tokens,additionalNativeEdits(base),base.fields,prepared);
+  }
+  function nativeText(raw) {
+    return renderEdits(raw, nativeIntervals(raw))
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 1000).trimEnd() || '[сообщение скрыто]';
   }
   function collect(value, depth = 0) {
@@ -784,5 +750,5 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
   return { redact(value, options = {}) {
     try { collect(value); return clean(value, new Set(), 0, options); }
     catch { return { type: 'redaction_failure', omitted: true, reason: 'Content omitted because redaction could not complete' }; }
-  }, prime(value) { collect(value); }, text, nativeText };
+  }, prime(value) { collect(value); }, text, nativeText, nativeIntervals };
 }

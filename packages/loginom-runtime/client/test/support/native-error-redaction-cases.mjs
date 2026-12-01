@@ -9,9 +9,13 @@ export const nativeDriverAddressCases = [
   ['IPv6 address', `Host=[2001:db8::17]:5432;Password=${driverPassword};Username=reader`,
     'Host=[2001:db8::17]:5432;Password= [redacted];Username=reader'],
   ['URL in an address field', `Server=postgres://qz7user:qz7urlsecret@fixture.example.test;Password=${driverPassword};UID=reader`,
-    'Server=[URL скрыт];Password= [redacted];UID=reader'],
+    'Server=[URL скрыт];UID=reader'],
   ['quoted URL with a semicolon in an address field', 'Server="postgres://qz7user:qz7left;param=qz7right@fixture.example.test";UID=reader',
-    'Server="[URL скрыт]";UID=reader'],
+    'Server="[URL скрыт]'],
+  ['quoted URL before separate connection metadata', 'Server="postgres://qz7user:qz7left;param=qz7right@fixture.example.test"; UID=reader',
+    'Server="[URL скрыт]"; UID=reader'],
+  ['credential field inside a quoted address', 'Data Source="Authorization=qz7left";UID=reader',
+    'Data Source="Authorization= [redacted]";UID=reader'],
 ];
 
 export const nativeRedactionRegressionCases = [
@@ -36,6 +40,16 @@ export const nativeProtectedTailCases = [
   ['base mask covers a compact JSON tail', JSON.stringify({clientKey:boundaryValue,auth:boundaryValue,status:403}), [boundaryValue]],
   ['base mask covers a tail beyond quoted Oracle userinfo',
     'CONNECT reader/"fixture /private/path@ other"@//fixture:1521/db auth:'+boundaryValue, [boundaryValue]],
+];
+
+export const nativeIntervalRegressionCases = [
+  ...['Data Source','Server'].map(key => [
+    'URL token with a semicolon in '+key,
+    key+'=https://fixture.test/?token=qz7intervalstart;uid=qz7intervaltail',
+    ['qz7intervalstart','qz7intervaltail'],
+  ]),
+  ['ordinary PrimaryKey and neighboring auth in compact JSON',
+    JSON.stringify({PrimaryKey:'ID',auth:'qz7intervalauth'}), ['qz7intervalauth'], '"PrimaryKey":"ID"'],
 ];
 
 // Exact expectations from earlier review rounds; each row names the round
@@ -106,6 +120,7 @@ export const nativeErrorPlainTexts = [
   'Файлы data/import@2.csv не найдены',
   'Отказано в доступе к файлам «data/import@batch.xlsx»',
   'Cannot open file "data/import@batch.xlsx"',
+  'не удалось открыть „data/import@batch.xlsx“',
   'Узел "Калькулятор 1" (группа «Подготовка/Очистка») завершился с ошибкой',
   'Значение ‘A/B’ не найдено в справочнике “Регионы”',
   'Строка 5: ожидалось ";" после значения',
@@ -210,25 +225,26 @@ export const nativeErrorRedactionClasses = {
     ['alternate header separator', 'Authorization=>Token qz7left qz7right\n— отказ'],
     ['cookie with a user address', 'Cookie:user=qz7left@example.test; second=qz7right\n— отказ'],
     ['Oracle Easy Connect', 'Oracle qz7user/qz7left=qz7right@//qz7host:1521/qz7path — отказ'],
-    ['JSON credentials', '{"Authorization":"Token qz7left qz7right","pass":"qz7left","Cookie":"qz7right","credentials":{"user":"qz7left","password":"qz7right"},"session_id":"qz7left","status":403} — отказ'],
+    ['JSON credentials', '{"Authorization":"Token qz7left qz7right","pass":"qz7left","Cookie":"qz7right","credentials":{"user":"qz7left","password":"qz7right"},"session_id":"qz7left","status":403} — отказ', sides, ['— отказ']],
     ['escaped JSON credentials', String.raw`{\"Authorization\":\"Token qz7left qz7right\",\"Cookie\":\"qz7left\",\"credentials\":[\"qz7right\"],\"session_id\":\"qz7left\",\"status\":403} — отказ`],
     ['escaped JSON and escaped quote inside a value', String.raw`{\n\t\"credentials\"\n:\t{\"password\":\"qz7left\\\" qz7right\"},\n\"status\":403\n} — отказ`],
     ['Azure Storage account key', `DefaultEndpointsProtocol=https;AccountName=fixture;AccountKey=${sides.join('')}==;EndpointSuffix=core.windows.net — отказ`],
     ['Cosmos DB key assignments', `masterKey=${sides[0]} primaryMasterKey=${sides[1]} — отказ`],
-    ['Cosmos DB keys as JSON', `{"masterKey":"${sides[0]}","primaryMasterKey":"${sides[1]}","status":403} — отказ`],
+    ['Cosmos DB keys as JSON', `{"masterKey":"${sides[0]}","primaryMasterKey":"${sides[1]}","status":403} — отказ`, sides, ['— отказ']],
     ['joined secret key assignment', `SECRETKEY=${sides[0]} — отказ`],
-    ['joined secret key as JSON', `{"secretkey":"${sides[1]}","status":403} — отказ`],
+    ['joined secret key as JSON', `{"secretkey":"${sides[1]}","status":403} — отказ`, sides, ['— отказ']],
     ['qualified Cosmos DB key', `cfg.primaryReadonlyMasterKey:${sides[0]} — отказ`],
     ['userinfo-shaped text inside a quoted field', 'token:"qz7left:part@fixture qz7right" — отказ'],
     ['proxy Digest response', 'Proxy-Authorization: Digest username="fixture", response="qz7leftqz7right"\n— отказ'],
     ['value on the next line', 'token:\r\n\tqz7leftqz7right — отказ'],
     ['quoted Oracle Easy Connect password', 'CONNECT qz7user/"qz7left and /private/path@ qz7right"@//qz7host:1521/qz7path — отказ',
-      ['qz7user', 'qz7host', 'qz7path', ...sides]],
+      ['qz7user', 'qz7host', 'qz7path', ...sides], ['CONNECT ']],
     ['Oracle host with a file-like suffix', 'CONNECT qz7user/qz7left@qz7host.csv — отказ', ['qz7user', 'qz7host', ...sides]],
     ['Oracle port after a file-like host', 'Файл qz7user/qz7left@qz7host.csv:1521 — отказ', ['qz7user', 'qz7host', ...sides]],
     ['userinfo with a sub-delimiter pair', 'qz7user:qz7left;param=qz7right@qz7host — отказ', ['qz7user', 'qz7host', ...sides]],
-  ].map(([label, message, secrets = sides]) => ({label, message, secrets,
-    keep:['— отказ', ...message.includes('UID=') ? [';UID=reader'] : [], ...message.includes('403') ? ['status', '403'] : []]})),
+  ].map(([label, message, secrets = sides, keep = ['— отказ',
+    ...message.includes('UID=') ? [';UID=reader'] : [], ...message.includes('403') ? ['status', '403'] : []]]) => (
+    {label, message, secrets, keep})),
   authority: variants('authority', [
     ['schemeless user info', character => `qz7user:qz7left${character}qz7right@qz7host.example.test/qz7path`,
       ['qz7user', 'qz7host', 'qz7path', ...sides]],
