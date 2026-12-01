@@ -2,13 +2,20 @@ import {alignReadSchema} from './node-read-contract.mjs';
 import {USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 
 // A full native read (read.coverage=full) binds its complete exact table to the
-// execution in binding. Only the projection of delivered rows accepts it; a
-// live reread and a linked input still require the ordinary port source.
+// execution in binding. Both the delivered rows and their count use this one
+// provenance check; without it only the ordinary sample counts as read.
+export function deliveredOutputRows(port,executionId) {
+ return typeof executionId==='string'&&!!executionId&&port?.exact_table?.complete===true
+  &&port.exact_table.rows?.length===port.row_count&&port.binding?.port_guid===port.port_guid
+  &&port.binding.execution?.status==='completed'&&port.binding.execution.execution_id===executionId
+  ?port.exact_table.rows:port?.sample;
+}
+
+// Only the projection of delivered rows accepts a full read; a live reread and
+// a linked input still require the ordinary port source.
 export function confirmedTablePort(port,executionId,{fullRead=false}={}) {
  const bound=port?.freshness_basis==='completed_execution_port_source'
-  ||fullRead&&port?.exact_table?.complete===true&&port.exact_table.rows?.length===port.row_count
-   &&port.binding?.port_guid===port.port_guid&&port.binding.execution?.status==='completed'
-   &&port.binding.execution.execution_id===executionId;
+  ||fullRead&&Array.isArray(port?.exact_table?.rows)&&deliveredOutputRows(port,executionId)===port.exact_table.rows;
  return typeof executionId==='string'&&!!executionId&&port?.fresh===true&&bound&&port.execution_id===executionId
   &&typeof port.port_guid==='string'&&!!port.port_guid&&Number.isSafeInteger(port.port)&&port.port>=0
   &&Number.isSafeInteger(port.row_count)&&port.row_count>=0&&Array.isArray(port.schema)
@@ -30,11 +37,13 @@ export function sensitiveOutputColumn(column) {
 }
 
 export function redactOutputRows(rows,schema,redactor) {
- const cleaned=redactor.redact(rows,{preserveJsonText:true,preserveUrls:true});
+ const cleaned=redactor.redact(rows,{preserveJsonText:true,preserveUnredacted:true});
  if(!Array.isArray(cleaned))return null;
  const sensitive=schema.map(sensitiveOutputColumn);
  return cleaned.map((row,rowIndex)=>row.map((cell,columnIndex)=>{
-  if(sensitive[columnIndex]&&cell.is_null!==true)return {type:cell.type,is_null:false,value:'[redacted]'};
+  // A variant cell with a confirmed non-text subtype holds no credential.
+  if(sensitive[columnIndex]&&cell.is_null!==true&&!['integer','real','boolean','datetime'].includes(cell.cell_type))
+   return {type:cell.type,is_null:false,value:'[redacted]'};
   if(Object.hasOwn(cell,'native')&&JSON.stringify(cell)!==JSON.stringify(rows[rowIndex][columnIndex])){
    const {native,...visible}=cell;
    return visible;

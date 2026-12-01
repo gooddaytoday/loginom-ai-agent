@@ -55,6 +55,8 @@ test('a full Collapse read stores all delivered exact rows in Details and counts
   const unbound=loginomFeedMetadata(nodeResultReply(other,{userProfile:true,tool}),{tool});
   assert.equal(unbound.ports[0].rowCount,15);
   assert.equal(unbound.ports[0].details,undefined);
+  // Without a matching binding the exact rows are not proven delivered output.
+  assert.deepEqual(unbound.evidence.filter(fact=>fact.kind==='tableRead').map(fact=>fact.rowsRead),[10]);
  }
 });
 test('native union rejects fabricated subtype, unknown/reserved fields and false time semantics',()=>{

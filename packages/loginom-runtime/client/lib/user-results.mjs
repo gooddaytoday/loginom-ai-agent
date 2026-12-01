@@ -3,7 +3,7 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 import {createRedactor} from './redact.mjs';
-import {confirmedTablePort,redactOutputRows} from './node-output-view.mjs';
+import {confirmedTablePort,deliveredOutputRows,redactOutputRows} from './node-output-view.mjs';
 import {LOGINOM_METADATA_FIELD_MAX_BYTES, LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
@@ -357,7 +357,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     evidence.push({kind:'executed', executionId:result.executionId, scope:'activeWorkflow'});
   }
   for (const {port} of tables) {
-    const rowsRead = (port.exact_table?.rows ?? port.sample)?.length;
+    const rowsRead = deliveredOutputRows(port, result.executionId)?.length;
     if (!safeCount(rowsRead) || rowsRead > port.row_count) continue;
     evidence.push({kind:'tableRead', port:port.port, portGuid:port.port_guid, rowsRead, rowCount:port.row_count,
       executionId:result.executionId});
@@ -426,7 +426,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   }
 
   for (const {table, port} of confirmed) {
-    const rows = port.exact_table?.rows ?? port.sample;
+    const rows = deliveredOutputRows(port, result.executionId);
     const details = {
       delivered:{kind:'unavailable',reason:'projection_limit'},
       ...(rows.length < Math.min(100,port.row_count) && {sampleLimitation:'more_rows_not_delivered'}),
@@ -441,7 +441,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     const {table,port} = entry;
     const {details} = table;
     if (!details) continue;
-    const rows = port.exact_table?.rows ?? port.sample;
+    const rows = deliveredOutputRows(port, result.executionId);
     if (loginomMetadataBytes(rows) > LOGINOM_METADATA_MAX_BYTES) continue;
     const fallback = details.delivered;
     if (JSON.stringify(rows) !== JSON.stringify(redactOutputRows(rows,port.schema,redactor))) {
@@ -465,7 +465,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   for (const {table,port} of confirmed) {
     const {details} = table;
     if (!details) continue;
-    const rows = port.exact_table?.rows ?? port.sample;
+    const rows = deliveredOutputRows(port, result.executionId);
     const nullColumns = port.schema.flatMap((_,index) => rows.length && rows.every(row=>row[index]?.is_null===true) ? [index] : []);
     if (nullColumns.length) {
       details.nullColumns = nullColumns;

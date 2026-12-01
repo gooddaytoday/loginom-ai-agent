@@ -192,6 +192,37 @@ test('a plain URL and an integer counter keep every delivered row; credentials i
  }
 });
 
+test('JSON text and a numeric variant subtype keep delivered rows; redaction, not reserialization, hides a row',()=>{
+ const variant=(cell_type,value)=>({type:'variant',cell_type,is_null:false,value,precision:'exact_native'});
+ const view=({name,type,cell,knownSecrets=[]})=>{
+  const receipt=makeReceipt({values:['visible']});
+  const port=readPort(receipt);
+  port.schema=[{index:0,name,label:name,type}];
+  port.sample=[[cell]];
+  const metadata=project(receipt,{knownSecrets});
+  const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output:port},createRedactor(knownSecrets));
+  return {port,metadata,details:metadata.ports[0].details,preview:metadata.ports[0].preview.sample,sample:JSON.parse(JSON.stringify(sample.rows))};
+ };
+ for(const [name,type,cell] of [['payload','string',makeCell('{"text":"\\u0410"}')],['payload','string',makeCell('{"path":"a\\/b"}')],
+  ['payload','string',makeCell('[1.50, {"url":"https://example.com"}]')],['TOKEN_COUNT','variant',variant('integer','42')]]){
+  const result=view({name,type,cell});
+  assert.deepEqual(result.details.delivered,{kind:'preview'},cell.value);
+  assert.deepEqual(result.preview,result.port.sample,cell.value);
+  assert.deepEqual(result.sample,result.port.sample,cell.value);
+ }
+ for(const [name,type,cell,masked,knownSecrets] of [
+  ['payload','string',makeCell('{"password":"opaque"}'),'{"password":"[redacted]"}'],
+  ['payload','string',makeCell('{"note":"private-known-1","note":"ok"}'),'{"note":"ok"}',['private-known-1']],
+  ['TOKEN_COUNT','variant',variant('string','opaque'),'[redacted]'],
+ ]){
+  const result=view({name,type,cell,knownSecrets});
+  assert.deepEqual(result.details.delivered,{kind:'unavailable',reason:'rows_redacted'},cell.value);
+  assert.equal(result.preview[0][0].value,masked);
+  assert.equal(result.sample[0][0].value,masked);
+  assert.ok(!JSON.stringify(result.metadata).includes('opaque')&&!JSON.stringify(result.metadata).includes('private-known'));
+ }
+});
+
 test('rereading rejects reordered columns rather than pairing values with old headers',()=>{
  const port=readPort(makeReceipt({values:['left']}));
  port.schema.push({index:1,name:'second',label:'Second',type:'string'});

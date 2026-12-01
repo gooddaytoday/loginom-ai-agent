@@ -28,10 +28,13 @@ const bareQuery = /[?&][\w%.-]+=[^\s<>"'`]+/;
 const fieldPattern = new RegExp(fields.map(field => field.source).join('|'), 'gi');
 const logFieldPattern = new RegExp([fields[0], bareQuery, ...fields.slice(1)].map(field => field.source).join('|'), 'gi');
 
+const jsonMembers = value => value && typeof value === 'object' && !JSON.isRawJSON(value)
+  ? (Array.isArray(value) ? 0 : Object.keys(value).length) + Object.values(value).reduce((count, item) => count + jsonMembers(item), 0) : 0;
+
 export function createRedactor(knownValues = [], {logQueries = false} = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
-  function text(raw, preserveUrls = false) {
+  function text(raw, preserveUnredacted = false) {
     let value = raw;
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
@@ -56,7 +59,7 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
         const result = (url.href + (hasQuery ? redactQuery(part.slice(query)) : ''))
           .replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth/i.test(fragment) ? '#' + marker : fragment);
         // Node output cells keep the original URL when nothing was removed.
-        return preserveUrls && result === parsed ? part : result;
+        return preserveUnredacted && result === parsed ? part : result;
       } catch { return '[URL omitted: invalid]'; }
     });
   }
@@ -75,21 +78,26 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
       else if (!forbiddenKey.test(key)) collect(item, depth + 1);
     }
   }
-  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false, preserveUrls = false) {
+  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false, preserveUnredacted = false) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string') {
       if (/^[\s]*[\[{]/.test(value)) {
         try {
-          const cleaned=JSON.stringify(clean(JSON.parse(value, (key, item, context) =>
-            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, preserveJsonText, preserveUrls));
+          const parsed=JSON.parse(value, (key, item, context) =>
+            typeof item === 'number' ? JSON.rawJSON(context.source) : item);
+          const cleaned=JSON.stringify(clean(parsed, seen, depth + 1, preserveJsonText, preserveUnredacted));
           // Keep lossless JSON text when only insignificant whitespace differs.
           // Duplicate keys, noncanonical escapes or any redaction still use the
           // cleaned serialization, so discarded input cannot escape redaction.
-          return preserveJsonText&&value.replace(/"(?:\\.|[^"\\])*"|[ \t\r\n]+/g,part=>part[0]==='"'?part:'')===cleaned?value:cleaned;
+          if(preserveJsonText&&value.replace(/"(?:\\.|[^"\\])*"|[ \t\r\n]+/g,part=>part[0]==='"'?part:'')===cleaned)return value;
+          // Node output cells also keep escapes when nothing was removed. Every
+          // member colon must survive parsing, so no duplicate key hid a value.
+          return preserveUnredacted&&cleaned===JSON.stringify(parsed)
+            &&jsonMembers(parsed)===value.replace(/"(?:\\.|[^"\\])*"/g,'').split(':').length-1?value:cleaned;
         }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       }
-      return text(value, preserveUrls);
+      return text(value, preserveUnredacted);
     }
     if (value == null || typeof value === 'number' || typeof value === 'boolean') return value;
     if (typeof value !== 'object' || seen.has(value)) throw new Error('Unsupported redaction input');
@@ -98,7 +106,7 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
     try {
       if (Buffer.isBuffer(value) || value instanceof Uint8Array) return '[binary omitted]';
       if (['system', 'developer'].includes(value.role) || ['analysis', 'summary'].includes(value.channel)) return { omitted: 'non-visible instructions or reasoning' };
-      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText, preserveUrls));
+      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted));
       if (['image', 'audio', 'video', 'image_url', 'input_image', 'resource'].includes(value.type)) return { type: 'text', text: '[binary artifact omitted]' };
       if ((/password|secret|token|api.key|пароль/i.test(String(scalar(value.element) || scalar(value.name) || '')))
           && ('text' in value || 'value' in value)) return { redacted: 'credential input' };
@@ -112,13 +120,13 @@ export function createRedactor(knownValues = [], {logQueries = false} = {}) {
         else if (secretField(key) || (logQueries && oauthField(value, key))) result[key] = marker;
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
-        else result[key] = clean(item, seen, depth + 1, preserveJsonText, preserveUrls);
+        else result[key] = clean(item, seen, depth + 1, preserveJsonText, preserveUnredacted);
       }
       return result;
     } finally { seen.delete(value); }
   }
-  return { redact(value, {preserveJsonText = false, preserveUrls = false} = {}) {
-    try { collect(value); return clean(value, new Set(), 0, preserveJsonText, preserveUrls); }
+  return { redact(value, {preserveJsonText = false, preserveUnredacted = false} = {}) {
+    try { collect(value); return clean(value, new Set(), 0, preserveJsonText, preserveUnredacted); }
     catch { return { type: 'redaction_failure', omitted: true, reason: 'Content omitted because redaction could not complete' }; }
   }, prime(value) { collect(value); }, text };
 }
