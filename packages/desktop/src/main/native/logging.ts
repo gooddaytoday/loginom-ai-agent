@@ -310,35 +310,22 @@ function writeDebugArchive(fs: FileSystem.FileSystem, path: Path.Path, netLogPat
     yield* Effect.logInfo("exporting debug logs", { output })
 
     const { zip } = yield* Effect.tryPromise(async () => {
-      const { cliCredentials } = await import("@loginom-ai-agent/loginom-host/connection/cli-credentials")
+      const { DebugArchive } = await import("../loginom/debug-archive")
 
-      const { buildDiagnosticsArchive, profileSecrets } = await import(
-        "@loginom-ai-agent/loginom-host/diagnostics-export"
-      )
-
-      const data = serviceData()
-      const loginom = path.join(data, "loginom")
       const installation = LoginomResources.installation(app)
-      const resources = installation.packaged ? installation.resources : process.env.LOGINOM_AI_AGENT_RESOURCES
 
-      const known = await profileSecrets({
-        loginom,
-        data,
-        codec: cliCredentials(process.platform, resources ? { root: loginom, resources } : undefined),
+      return DebugArchive.build({
+        data: serviceData(),
+        resources: installation.packaged ? installation.resources : process.env.LOGINOM_AI_AGENT_RESOURCES,
         dockHome: process.env.LOGINOM_DOCK_HOME || path.join(homedir(), ".loginom-dock"),
         extra: serviceSecrets(),
-      })
-
-      return buildDiagnosticsArchive({
         logs: [
           { dir: logFiles().root, prefix: "desktop", match: /\.(?:log|netlog)$/ },
           ...serverLogRoots(path).map((dir, i) => ({ dir, prefix: `server-${i + 1}`, match: /\.log$/ })),
           ...(attachDumps ? [{ dir: crashDumpDirectory(path), prefix: "crashpad", match: DUMP_FILE }] : []),
         ],
         attachDumps,
-        knownSecrets: known.secrets,
-        users: known.users,
-        manifest: { ...manifest(path, netLogPath), knownSecrets: known.status },
+        manifest: manifest(path, netLogPath),
       })
     })
 

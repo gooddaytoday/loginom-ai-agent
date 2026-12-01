@@ -17,6 +17,7 @@ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { AppVerifiedRpc, Report } from "../../loginom-agent/src/app-verified-contract"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { loginomSaveMetadata } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { serveRoutes } from "./fixture/routes"
 
 it.live("the verification RPC links a failed attempt only in its workspace", () =>
@@ -108,5 +109,109 @@ it.live("the verification RPC links a failed attempt only in its workspace", () 
         notVerified: [{ reason: "promptUnavailable", status: "unconfirmed" }],
       })
     }
+  }),
+)
+
+it.live("answers an application-verified Save receipt with a Windows path over HTTP", () =>
+  Effect.gen(function* () {
+    const project = (yield* tmpdirScoped("app-verified-project-")).path
+    const routes = yield* serveRoutes({
+      app: { channel: "dev", version: "test" },
+      database: { path: ":memory:" },
+      config: { claude: false },
+      models: { fetch: false, snapshot: false },
+      fs: { filewatcher: false, fff: false },
+    })
+    yield* routes.pluginsLoaded(project)
+    const session = yield* Context.get(routes.context, Session.Service).create({
+      agent: Agent.ID.make("build"),
+      location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+    })
+    const time = { created: DateTime.makeUnsafe(0) }
+    const prompt = SessionMessage.User.make({ type: "user", id: SessionMessage.ID.create(), time, text: "Save it" })
+    const path = "C:\\Work\\Продажи.lgp"
+    const evidence = { kind: "saved", path }
+    const start = { runtimeId: "11ee1723-3fb8-4d78-9175-e0ac53bf2af2", documentId: "document", startSequence: 1 }
+    const options = {
+      knownSecrets: [],
+      verificationRequest: { kind: "save", original: true, ...start },
+      receiptWindow: { ...start, confirmedSequence: 2 },
+    }
+    const receipt = loginomSaveMetadata(
+      {
+        operation_id: "save-op",
+        action_key: "package.save_checkpoint",
+        status: "SUCCEEDED",
+        output: { package_ref: { path, active_identity: path } },
+      },
+      options,
+    )
+    const projected = withLoginomMetadata({}, { receipt })
+    const metadata = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))({
+      generation: 1,
+      loginom: projected._meta?.loginom,
+    })
+    const step = SessionMessage.Assistant.make({
+      type: "assistant",
+      id: SessionMessage.ID.create(),
+      time,
+      agent: Agent.ID.make("build"),
+      model: { providerID: Provider.ID.make("test"), id: Model.ID.make("fixture") },
+      content: [
+        {
+          type: "tool",
+          id: "save",
+          name: "loginom_dock_action_run",
+          time,
+          state: {
+            status: "completed",
+            input: { action_key: "package.save_checkpoint" },
+            metadata,
+            content: [{ type: "text", text: "Saved" }],
+          },
+        },
+      ],
+    })
+    yield* Context.get(routes.context, Database.Service)
+      .db.insert(SessionMessageTable)
+      .values(
+        [prompt, step].map((message, index) => {
+          const { id, type, ...data } = Schema.encodeSync(SessionMessage.Info)(message)
+          return { id: SessionMessage.ID.make(id), session_id: session.id, type, seq: index + 1, time_created: 0, data }
+        }),
+      )
+      .run()
+      .pipe(Effect.orDie)
+    const call = (input: unknown) =>
+      Effect.promise(async () => {
+        const response = await routes.fetch(
+          `http://opencode.local/api/rpc/loginom.appVerified/summary?location[directory]=${encodeURIComponent(project)}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ input }),
+          },
+        )
+        return { status: response.status, body: await response.json() }
+      })
+
+    expect(yield* call({ sessionID: session.id, promptID: prompt.id })).toEqual({
+      status: 200,
+      body: {
+        output: {
+          facts: [{ evidence, source: { operationId: "save-op", messageID: step.id, toolCallID: "save" } }],
+          notVerified: [
+            { reason: "noTableReadReceipt", status: "notRequested" },
+            { reason: "noExecutionReceipt", status: "notRequested" },
+            { reason: "noReopenedGraphReadReceipt", status: "notRequested" },
+            { reason: "noSavedVersionExecutionReceipt", status: "notRequested" },
+          ],
+        },
+      },
+    })
+    expect(yield* call({ sessionID: "chat", promptID: prompt.id })).toMatchObject({
+      status: 400,
+      body: { type: "rpc.invalid_input" },
+    })
   }),
 )

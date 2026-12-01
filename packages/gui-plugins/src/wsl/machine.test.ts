@@ -12,7 +12,7 @@ import { wslRowView } from "./row-view"
 
 const ubuntu: WslServerConfig = { id: "wsl:Ubuntu", distro: "Ubuntu" }
 
-const readyProbe = { name: "Debian", canExecute: true, hasBash: true, hasCurl: true, error: null }
+const readyProbe = { name: "Debian", canExecute: true, hasBash: true, hasArchiveTools: true, error: null }
 
 function check(distro: string, version: string): WslOpencodeCheck {
   return {
@@ -65,7 +65,11 @@ describe("one job per distro", () => {
     expect(toServersState(updating.state).distroJobs).toEqual({ Ubuntu: "updating" })
     expect(wslRowView(toServersState(updating.state), "Ubuntu")).toEqual({
       version: "1",
+      installed: true,
       button: { label: "server.updating", disabled: true },
+      canStop: false,
+      setupReady: false,
+      reinstall: false,
       retry: false,
       removable: false,
     })
@@ -196,7 +200,11 @@ describe("updates", () => {
     expect(updated.effects).not.toContainEqual({ type: "resolve", attempt: "u1" })
     expect(wslRowView(toServersState(updated.state), "Ubuntu")).toEqual({
       version: "2",
+      installed: true,
       button: null,
+      canStop: true,
+      setupReady: false,
+      reinstall: true,
       retry: false,
       removable: true,
     })
@@ -262,6 +270,52 @@ describe("removal and shutdown", () => {
     expect(removed.effects).toContainEqual({ type: "persist", servers: [] })
     expect(removed.effects).toContainEqual({ type: "resolve", attempt: "r1" })
     expect(toServersState(removed.state)).toMatchObject({ servers: [], opencodeChecks: {}, distroJobs: {} })
+  })
+
+  test.each([
+    { type: "stop", id: ubuntu.id, attempt: "j1" },
+    { type: "update", distro: "Ubuntu", attempt: "j1" },
+    { type: "remove", id: ubuntu.id, attempt: "j1" },
+    { type: "start", id: ubuntu.id, attempt: "j1" },
+  ] as const)("a $type whose stop runs out of time fails and keeps the running server", (job) => {
+    const server = { attempt: "s0", url: "http://127.0.0.1:4100", password: "secret" }
+
+    const failed = play(readyUbuntu(), job, {
+      type: "server.stop-failed",
+      distro: "Ubuntu",
+      attempt: "j1",
+      server,
+      message: "error.stopTimeout",
+    })
+
+    expect(failed.effects).toContainEqual({ type: "stop", distro: "Ubuntu", attempt: "j1", server: "s0" })
+    expect(failed.effects).toContainEqual({
+      type: "reject",
+      attempt: "j1",
+      failure: { kind: "error", message: "error.stopTimeout" },
+    })
+    expect(
+      failed.effects.filter(
+        (effect) => effect.type === "persist" || effect.type === "install-cli" || effect.type === "spawn",
+      ),
+    ).toEqual([])
+    expect(toServersState(failed.state)).toMatchObject({
+      servers: [{ config: ubuntu, runtime: { kind: "ready", url: server.url, password: server.password } }],
+      distroJobs: {},
+    })
+    expect(wslRowView(toServersState(failed.state), "Ubuntu")).toMatchObject({ canStop: true, setupReady: false })
+
+    // The server's exit, once it comes, is the confirmed exit the setup command waits for.
+    const exited = play(failed.state, {
+      type: "server.exited",
+      distro: "Ubuntu",
+      attempt: "s0",
+      code: 0,
+      signal: null,
+      message: "exited",
+    })
+
+    expect(wslRowView(toServersState(exited.state), "Ubuntu")).toMatchObject({ canStop: false, setupReady: true })
   })
 
   test("closing answers every running job and turns away later requests", () => {

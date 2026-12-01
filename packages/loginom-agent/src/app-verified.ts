@@ -165,7 +165,13 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
             saveAdmission: saveEvidence ? saveAdmission : undefined,
             fact: {
               evidence,
-              source: { operationId, attempt, ...reference, nodeGuid: node?.guid },
+              // The HTTP response codec refuses a key set to undefined, so a receipt field it lacks stays absent.
+              source: {
+                operationId,
+                ...(attempt === undefined ? {} : { attempt }),
+                ...reference,
+                ...(node === undefined ? {} : { nodeGuid: node.guid }),
+              },
             },
           })
       }

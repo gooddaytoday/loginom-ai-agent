@@ -3,11 +3,14 @@ import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@op
 import { Schema } from "effect"
 import { appVerifiedSummary } from "../../../loginom-agent/src/app-verified"
 import { request as verificationRequest } from "../../../loginom-agent/src/app-verified-contract"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
-import { loginomFeedMetadata, loginomSaveMetadata } from "../../../loginom-runtime/client/lib/user-results.mjs"
+import { loginomFeedMetadata, loginomSaveMetadata, withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
+import { readFile } from "node:fs/promises"
+import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
@@ -144,6 +147,12 @@ test.describe("application verification", () => {
 
     const start = { runtimeId, documentId, startSequence: 10 }
 
+    const options = {
+      knownSecrets: [],
+      verificationRequest: { kind: "save", original: true, ...start },
+      receiptWindow: { ...start, confirmedSequence: 11 },
+    }
+
     const receipt = loginomSaveMetadata({
       operation_id: "save",
       status: "SUCCEEDED",
@@ -158,10 +167,7 @@ test.describe("application verification", () => {
           graph: { nodes: [{}, {}, {}, {}] },
         },
       ],
-    }, {
-      verificationRequest: { kind: "save", original: true, ...start },
-      receiptWindow: { ...start, confirmedSequence: 11 },
-    })
+    }, options)
 
     const projected = withLoginomMetadata({}, { receipt })
 
@@ -3773,6 +3779,117 @@ function summaryDiff(index: number) {
     patch: `@@ -1 +1 @@\n-export const value = ${index}\n+export const value = ${index + 1}`,
   }
 }
+
+test("delivers the persisted Save comparison and host fields to the Loginom timeline", async ({ page }) => {
+  const packagePath = "/user/ABC-анализ.lgp"
+  const operationId = "save"
+  const nodeId = "770a65bc-5ea0-47f2-80f8-ab900e5e43c2"
+
+  const bytes = await readFile(
+    new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
+  )
+
+  const graph = await compareSavedPackageGraph({
+    bytes,
+    before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
+  })
+
+  const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
+
+  const save = {
+    action_key: "package.save_checkpoint",
+    operation_id: operationId,
+    status: "SUCCEEDED",
+    output: { package_ref: { path: packagePath, active_identity: packagePath } },
+  }
+
+  const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
+  const packageAccess = { kind: "writable", packagePath }
+
+  const raw = withSavedPackageGraph(
+    {
+      content: [{ type: "text", text: savedGraphMessage(report) }],
+      _meta: { loginomFields: { busy, packageAccess } },
+    },
+    save,
+    report,
+    (value: string) => value,
+  )
+
+  const start = { runtimeId: "11ee1723-3fb8-4d78-9175-e0ac53bf2af2", documentId: "document", startSequence: 1 }
+
+  const options = {
+    knownSecrets: [],
+    verificationRequest: { kind: "save", original: true, ...start },
+    receiptWindow: { ...start, confirmedSequence: 2 },
+  }
+
+  const receipt = loginomSaveMetadata(save, options)
+
+  const { _meta } = withLoginomMetadata(raw, { receipt })
+
+  const loginom = decodeLoginomMetadata(_meta?.loginom, {
+    toolCallId: operationId,
+    host: _meta?.loginomFields,
+  })
+
+  expect(loginom).toMatchObject({
+    v: 1,
+    operationId,
+    evidence: [{ kind: "saved", path: packagePath }],
+    busy,
+    packageAccess,
+    savedPackageGraph: {
+      saveOperationId: operationId,
+      packagePath,
+      scope: "activeWorkflow",
+      renameAttribution: "unconfirmed",
+      savedLabels: [{ nodeId, label: "По убыванию выручки" }],
+      changes: expect.arrayContaining([
+        expect.objectContaining({ kind: "node_renamed", nodeId, before: "Сортировка", saved: "По убыванию выручки" }),
+      ]),
+    },
+  })
+
+  const metadata = Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Record(Schema.String, Schema.MutableJson)),
+  )(JSON.stringify({ generation: 1, loginom }))
+
+  const decodeCall = Schema.decodeUnknownSync(Schema.Struct({ input: verificationRequest }))
+
+  const history: SessionMessageInfo[] = [
+    userMessage(),
+    assistantMessage([
+      toolPart(
+        "prt_save_comparison",
+        "loginom_dock_action_run",
+        "completed",
+        { action_key: save.action_key },
+        { metadata },
+      ),
+      textPart("prt_save_comparison_answer", "Пакет сохранён."),
+    ]),
+  ]
+
+  await setupTimeline(page, {
+    locale: "ru",
+    sessionMessages: history,
+    onRpc: ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+      const { input } = decodeCall(body)
+
+      return { output: appVerifiedSummary(history, input.promptID) }
+    },
+  })
+
+  await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+  const card = page.getByRole("region", { name: "Проверено приложением" })
+
+  await expect(card.getByRole("listitem")).toHaveText([`Пакет сохранён по пути ${packagePath}`])
+  await expect(card).toContainText("чтение графа после повторного открытия (не было запроса)")
+  await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
+})
 
 for (const width of [1280, 390]) {
   test(`Loginom shows live, completed and failed steps in both detail modes at ${width}px`, async ({
