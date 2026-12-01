@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
+import { Schema } from "effect"
 import {
   assistantMessage,
   reasoningPart,
@@ -10,7 +11,7 @@ import {
   userMessage,
   userText,
 } from "../utils/timeline"
-// Captured from loginomFeedMetadata, dockToolResult and the #1510 export producer and turn store.
+// Captured from the #1510 operation runner, feed metadata, dock tool result, and turn store.
 import receipts from "./fixtures/loginom-export-receipts.json" with { type: "json" }
 
 const exportRequest = { operation_id: "sales", finish: "execute", target: { kind: "existing", type: "exports.text" } }
@@ -27,11 +28,13 @@ const turnEndpoint = `/api/experimental/rpc/session/${sessionID}/loginom.exports
 
 const turnPath = `**${turnEndpoint}`
 
+const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message: Schema.String })
+
 async function setupExportTimeline(
   page: Page,
   input: NonNullable<Parameters<typeof setupTimeline>[1]>,
   first = receipts.single,
-  delay?: (turn: string) => Promise<void>,
+  beforeReply?: (turn: string) => Promise<typeof RpcError.Type | void>,
 ) {
   await setupTimeline(page, {
     ...input,
@@ -40,11 +43,14 @@ async function setupExportTimeline(
         if (route.request().method() !== "POST") return route.fallback()
 
         const body = route.request().postDataJSON()
-        await delay?.(body.input.messageID)
+        const headers = { "access-control-allow-origin": "*" }
+        const error = await beforeReply?.(body.input.messageID)
+
+        if (error) return route.fulfill({ status: 400, headers, json: error })
 
         const output = body.input.sessionID === sessionID && body.input.messageID === userID ? first : receipts.empty
 
-        return route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: { output } })
+        return route.fulfill({ headers, json: { output } })
       })
     },
   })
@@ -209,6 +215,31 @@ test("shows a verified resume card and opens its UNC copy", async ({ page }) => 
   await expect.poll(() => revealed).toEqual([local.path])
 })
 
+test("shows both export cards when stop and cancel return completed work", async ({ page }) => {
+  await setupExportTimeline(
+    page,
+    {
+      locale: "ru",
+      settings: { newTimeline: true },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          reasoningPart("prt_stop_cancel_reason", "Проверяю состояние выгрузок."),
+          confirmed("prt_export_stop", receipts.stopped, "loginom_dock_node_stop"),
+          confirmed("prt_export_cancel", receipts.cancelledAfterCompletion, "loginom_dock_node_cancel"),
+          answer(),
+        ]),
+      ],
+    },
+    receipts.double,
+  )
+
+  await expect(page.getByText(`Файлы этого хода: ${report.name} и ${detailReport.name}`, { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+  await expect(page.getByRole("group", { name: report.name })).toBeVisible()
+  await expect(page.getByRole("group", { name: detailReport.name })).toBeVisible()
+})
+
 test("reports a failed resume of a known export using only its operation ID", async ({ page }) => {
   await setupExportTimeline(
     page,
@@ -296,6 +327,30 @@ test("retries a timed-out export read while the footer stays mounted", async ({ 
   } finally {
     release.resolve()
   }
+})
+
+test("shows the export summary when the cold location registers its RPC", async ({ page }) => {
+  let attempts = 0
+
+  await setupExportTimeline(
+    page,
+    {
+      locale: "ru",
+      messages: [userMessage(), assistantMessage([confirmed("prt_export"), answer()])],
+    },
+    receipts.single,
+    async (turn) => {
+      if (turn !== userID) return
+
+      attempts += 1
+
+      if (attempts <= 3)
+        return RpcError.make({ type: "rpc.unavailable", message: "RPC is unavailable: loginom.exports" })
+    },
+  )
+
+  await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible({ timeout: 10_000 })
+  expect(attempts).toBe(4)
 })
 
 test("two stalled ordinary turns do not delay a confirmed export", async ({ page }) => {

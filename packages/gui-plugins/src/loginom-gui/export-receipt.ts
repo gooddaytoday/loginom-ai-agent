@@ -50,6 +50,8 @@ const isExportTool = Schema.is(
     "loginom_dock_node_wait",
     "loginom_dock_node_status",
     "loginom_dock_node_resume",
+    "loginom_dock_node_stop",
+    "loginom_dock_node_cancel",
   ]),
 )
 

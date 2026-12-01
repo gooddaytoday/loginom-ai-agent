@@ -1,6 +1,8 @@
 import {
   ClientError,
+  isRpcError,
   isRpcInternalError,
+  type RpcError,
   type RpcInternalError,
   type SessionMessageAssistantTool,
 } from "@opencode/client/promise"
@@ -18,7 +20,9 @@ const decodeFiles = Schema.decodeUnknownOption(
 
 const isTransientStatus = Schema.is(Schema.Struct({ status: Schema.Literals([408, 429, 500, 502, 503, 504]) }))
 
-function transient(error: Error | RpcInternalError) {
+const locationBackoff = Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("2 seconds")])
+
+function transient(error: Error | RpcError | RpcInternalError) {
   return (
     Cause.isTimeoutError(error) ||
     (isRpcInternalError(error) && error.type === "rpc.internal") ||
@@ -85,7 +89,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             }
           },
           catch: (error) =>
-            error instanceof Error || isRpcInternalError(error) ? error : new Error("Export read failed", { cause: error }),
+            error instanceof Error || isRpcError(error) || isRpcInternalError(error)
+              ? error
+              : new Error("Export read failed", { cause: error }),
         })
 
         return Effect.runPromise(
@@ -94,6 +100,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             .pipe(
               Effect.timeout("5 seconds"),
               Effect.retry({ times: 1, schedule: Schedule.spaced("250 millis"), while: transient }),
+              Effect.retry({
+                schedule: locationBackoff,
+                while: (error) => isRpcError(error) && error.type === "rpc.unavailable",
+              }),
+              Effect.timeout("15 seconds"),
             ),
           { signal },
         )
