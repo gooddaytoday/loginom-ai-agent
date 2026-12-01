@@ -164,7 +164,10 @@ async function managedFixture() {
         return { artifactStore: await createArtifactStore({directory:managed.directory+'/artifacts'}),
           browserConfig: ${JSON.stringify(work)}, metadata: {
           clientRevision: 'fixture',
-          get workspaceReady() { return JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).prepared === true; }
+          get workspaceReady() {
+            const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+            return state.prepared === true && (!state.requirePreparation || this.fixturePrepared === true);
+          }
         } };
       }`,
     "runtime/client/lib/artifacts.mjs": `const artifacts=await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)});
@@ -177,8 +180,10 @@ async function managedFixture() {
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
       export let saveReply;
+      export let markPrepared;
       export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
        protect = protectOperation;
+       markPrepared = () => { session.metadata.fixturePrepared = true; };
        saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
         const end = await protectOperation(operation_id);
         end();
@@ -192,7 +197,10 @@ async function managedFixture() {
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
         hasReadCleanupPending: () => work().readCleanupPending === true,
-        graphSnapshot: async () => work().graph ?? null,
+        graphSnapshot: async () => {
+          const state = work();
+          return state.requirePreparation && !session.metadata.workspaceReady ? null : state.graph ?? null;
+        },
         schemaSnapshot: async signal => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
@@ -230,7 +238,7 @@ async function managedFixture() {
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
     "runtime/client/node_modules/@modelcontextprotocol/sdk/client/index.js": `
-      const { readFileSync } = require('node:fs');
+      const { readFileSync, writeFileSync } = require('node:fs');
       let nextObservation = 0;
       exports.Client = class {
         async connect() {} async close() {}
@@ -239,6 +247,10 @@ async function managedFixture() {
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
+          if (input.name === 'dock_prepare') {
+            const { markPrepared } = await import('../../../../lib/bridge.mjs');
+            markPrepared();
+          }
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
@@ -247,6 +259,13 @@ async function managedFixture() {
             const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
             const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
             const mode = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).observation;
+            if (mode === 'hold') {
+              signal.throwIfAborted();
+              await new Promise((_, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                writeFileSync(${JSON.stringify(join(directory, "observation-entered"))}, '');
+              });
+            }
             const reply = actionReply({
               status: mode === 'NOT_APPLIED' || mode === 'FAILED' ? mode : 'SUCCEEDED',
               action_key: 'workspace.observe', operation_id: 'runtime-observe-' + ++nextObservation,
@@ -974,3 +993,88 @@ test.each([
   },
   30_000,
 )
+
+test.each([
+  { checkpoint: "without a queued edit", queued: false },
+  { checkpoint: "with a queued edit", queued: true },
+])("manual edits survive Stop and retry $checkpoint", async ({ queued }) => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, false)
+  const stop = new AbortController()
+  try {
+    await waitForKnowledge(host)
+    const sessionID = Session.ID.make("ses_manual_stop")
+    let task = SessionMessage.ID.make("msg_baseline")
+    let run = await LoginomHost.acquire(sessionID)
+    if (!run) throw Error("Adapter unavailable")
+    const fixture = await managedDock(directory, async () => run, async () => task)
+    const refresh = () => fixture.dock.refresh(sessionID, "loginom-automation", undefined, task)
+    const nextTask = async (id: string) => {
+      await run?.release()
+      run = await LoginomHost.acquire(sessionID)
+      if (!run) throw Error("Adapter unavailable")
+      task = SessionMessage.ID.make(id)
+      await refresh()
+      return run
+    }
+    const graph = (label: string, observation?: string) =>
+      Bun.write(work, JSON.stringify({
+        activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true, observation,
+        graph: {
+          document: "doc", workflow: "wf", links: [],
+          nodes: [{ guid: "import", label, type: "import", position: { x: 0, y: 0 } }],
+        },
+      }))
+    const prepare = { intent: "open_package", package_path: "/user/Sales.lgp" }
+    await graph("Импорт")
+    await refresh()
+    await run.call("dock_prepare", prepare, task)
+    await nextTask("msg_first_edit")
+    const tools = fixture.tools()
+    const observe = tools.get("loginom_dock_workspace_observe")
+    const describe = tools.get("loginom_dock_action_describe")
+    if (!observe || !describe) throw Error("Dock tools not registered")
+    const call = (id: string, signal = new AbortController().signal) => ({
+      sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
+      signal, progress: async () => undefined,
+    })
+    const rename = { kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }
+    const edits = [rename]
+    if (queued) {
+      await graph("Продажи")
+      expect((await describe.execute({}, call("describe"))).metadata).toEqual({ generation: 1 })
+      await nextTask("msg_second_edit")
+      edits.push({ ...rename, from: "Продажи", to: "Продажи за год" })
+    }
+    const label = queued ? "Продажи за год" : "Продажи"
+    await graph(label, "hold")
+    const stopped = observe.execute({ scope: "graph" }, call("stop", stop.signal)).catch((error: unknown) => error)
+    const entered = Bun.file(join(directory, "observation-entered"))
+    const deadline = AbortSignal.timeout(8_000)
+    while (!(await entered.exists())) {
+      deadline.throwIfAborted()
+      await Bun.sleep(10)
+    }
+    stop.abort()
+    expect(await stopped).toMatchObject({ message: expect.stringContaining("LOGINOM_CALL_UNCERTAIN") })
+
+    const retry = await nextTask("msg_retry")
+    expect(host.hasRuntime(1, chatId(sessionID))).toBe(false)
+    await graph(label)
+    await retry.call("dock_prepare", prepare, task)
+    await refresh()
+    expect((await observe.execute({ scope: "graph" }, call("retry"))).metadata).toEqual({
+      generation: 1,
+      loginom: {
+        v: 1, operationId: "runtime-observe-1", state: "settled",
+        manualEdits: { edits, omitted: 0 },
+        verificationStale: true,
+      },
+    })
+    expect((await observe.execute({ scope: "graph" }, call("after-retry"))).metadata).toEqual({ generation: 1 })
+    await retry.release()
+  } finally {
+    stop.abort()
+    await close()
+  }
+}, 30_000)

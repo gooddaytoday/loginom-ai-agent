@@ -70,6 +70,22 @@ test("combines carried and newer manual edits without counting tool changes", ()
   expect(step("chat", "four", 1).settle(editedAgain, editedAgain)).toBeUndefined()
 })
 
+test("a lost write reply keeps queued edits but invalidates the comparison graph", () => {
+  const step = graphSteps()
+  step("chat", "one", 1).settle(null, graph)
+  const edited = { ...graph, nodes: [{ ...imported, label: "Продажи" }, grouped] }
+  step("chat", "two", 1).settle(edited, edited)
+  step("chat", "three", 1).invalidateComparison()
+
+  const afterWrite = { ...edited, nodes: [...edited.nodes, sorted] }
+  const next = step("chat", "four", 1)
+  expect(next.readBefore).toBe(false)
+  expect(next.settle(afterWrite, afterWrite)).toEqual({
+    edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }],
+    omitted: 0,
+  })
+})
+
 test.each([
   { scope: "workflow", snapshot: { ...graph, workflow: "other" }, generation: 1 },
   { scope: "generation", snapshot: graph, generation: 2 },

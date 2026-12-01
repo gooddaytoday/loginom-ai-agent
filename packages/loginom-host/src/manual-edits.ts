@@ -138,12 +138,19 @@ export function graphSteps() {
       generation,
       checkpoint: pending ? { ...pending, after: undefined } : { kind: "settled" },
     }
-    chats.delete(chat)
-    chats.set(chat, current)
-    const oldest = chats.keys().next()
-    if (chats.size > 128 && !oldest.done) chats.delete(oldest.value)
+    function remember(next: Checkpoint) {
+      current.checkpoint = next
+      chats.delete(chat)
+      chats.set(chat, current)
+      const oldest = chats.keys().next()
+      if (chats.size > 128 && !oldest.done) chats.delete(oldest.value)
+      return next.kind === "pending" ? next.report : undefined
+    }
     return {
       readBefore: baseline !== undefined,
+      invalidateComparison() {
+        remember(current.checkpoint)
+      },
       settle(before: unknown, after: unknown): Edits | undefined {
         const fresh = baseline && snapshot(before)
         const settled = snapshot(after)
@@ -158,14 +165,12 @@ export function graphSteps() {
             const report = carry
               ? boundedEdits([...carry.report.edits, ...edits.edits], carry.report.omitted + edits.omitted)
               : edits
-            current.checkpoint = {
+            return remember({
               kind: "pending", document: fresh.document, workflow: fresh.workflow, report, after: settled,
-            }
-            return report
+            })
           }
         }
-        current.checkpoint = carry ? { ...carry, after: settled } : { kind: "settled", graph: settled }
-        return carry?.report
+        return remember(carry ? { ...carry, after: settled } : { kind: "settled", graph: settled })
       },
       delivered() {
         if (current.checkpoint.kind === "pending")

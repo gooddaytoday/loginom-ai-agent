@@ -752,6 +752,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           dispatched = true
           const graph = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
+          const reopensWorkflow =
+            input.name === prepareTool.name && packageArtifact === undefined &&
+            typeof callArgs === "object" && callArgs !== null && "intent" in callArgs &&
+            (callArgs.intent === "open_package" || callArgs.intent === "existing_workflow")
+          // A lost write reply can leave agent changes in the graph.
+          if (input.name !== "dock_workspace_observe" && input.name !== "dock_action_describe" && !reopensWorkflow)
+            graph.invalidateComparison()
           const result = await runtime.request(
             "call",
             {
@@ -809,10 +816,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
-          const pendingEdits = graph.settle(
-            "graphBefore" in result ? result.graphBefore : undefined,
-            !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined,
-          )
+          const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
+          // A replacement runtime can read the existing graph only after preparation.
+          const graphBefore = "graphBefore" in result ? result.graphBefore : reopensWorkflow ? graphAfter : undefined
+          const pendingEdits = graph.settle(graphBefore, graphAfter)
           const candidate = input.name === prepareTool.name && "packagePath" in result
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined
