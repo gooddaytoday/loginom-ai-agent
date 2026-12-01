@@ -141,9 +141,11 @@ for (const direction of ["ltr", "rtl"] as const) {
   test(`the desktop session header drags the window from the gap after the title in ${direction}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     const promptCount = 18
+
     const prompts = Array.from({ length: promptCount }, (_, index) =>
       userMessage([userText(`Prompt ${index + 1}`)], { id: `msg_drag_${index + 1}`, created: T0 + index }),
     )
+
     await mockWorkspace(page, {
       name: fixture.project.name,
       directory: fixture.directory,

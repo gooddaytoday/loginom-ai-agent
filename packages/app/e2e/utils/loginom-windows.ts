@@ -35,6 +35,7 @@ export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ r
     }
 
   if (rpcID === "loginom.work" && method === "busy") return { output: { busy: null } }
+
   if (rpcID === "loginom.windows" && method === "list") return { output: [] }
 }
 
