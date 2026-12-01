@@ -191,7 +191,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   }
   return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
     saveNodeLabels:()=>new Map(),
-    stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
+    stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepContinuationWindow:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
     savedGraphBefore:()=>f.savedFixture ? {
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
     } : undefined,

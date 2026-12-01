@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createActionRuntime,parseCapabilityResult} from '../lib/executor.mjs';
+import {createActionRuntime,parseCapabilityResult,withBrowserReceipt} from '../lib/executor.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
+import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
+import {readGraph} from '../lib/node-target-browser.mjs';
+import {readPreparedNodeContext} from '../lib/node-context.mjs';
+import {chromium} from 'playwright-core';
 import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import vm from 'node:vm';
@@ -322,6 +326,7 @@ const guardedSteps={
   f.drivers.verifyPendingFinish=async()=>({verified:true,launch_effect:false,receipts:[]});
  },
  input_mapping:f=>mappingStop(f,'input_mapping','transform.filter_data'),
+ recovery_input_mapping:f=>mappingStop(f,'input_mapping','preprocessing.data_recovery'),
  output_mapping:f=>mappingStop(f,'output_mapping','transform.calculator'),
 };
 function mappingStop(f,phase,type){
@@ -356,7 +361,7 @@ for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])tes
  const resume={operation_id:r.operation_id};
  const admitted=guard.admit('dock_node_apply',r);
  const stopped=await f.runtime.runNodeApply(r);
- assert.equal(stopped.status,'AMBIGUOUS');assert.equal(stopped.output.pending_phase,phase);
+ assert.equal(stopped.status,'AMBIGUOUS');assert.equal(stopped.output.pending_phase,phase.replace(/^recovery_/,''));
  await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
  assert.ok(guard.admit('dock_node_resume',resume).blocked);
  const inspected=await f.runtime.inspect({operationId:r.operation_id});
@@ -372,6 +377,142 @@ for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])tes
  assert.equal(f.calls.filter(call=>call==='create').length,1);
  await guard.finish('dock_node_resume',resume,reply(result),undefined,signal);
  assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'})?.step);
+});
+
+test('step guard reads the original retained node window through CLI and RPC', {
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
+},async t=>{
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true});
+ t.after(()=>browser.close());
+ const origin='http://loginom.test',build='7.4.2',sessionId='session';
+ for(const [surface,path,fault] of [
+  ['wizard','cli'],['wizard','rpc'],['dialog','rpc'],['nested','cli'],
+  ['wizard','rpc','foreign_node'],['wizard','cli','remounted_wizard'],
+  ['dialog','cli','foreign_dialog'],['nested','rpc','changed_during_check'],
+ ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
+  const page=await browser.newPage();
+  t.after(()=>page.close());
+  const r=request(),prefix=r.workflow_ref.prefix;
+  r.workflow_ref={...r.workflow_ref,navigation_path:['Server','Package','Workflow'].map((label,i)=>({label,tid:prefix+';cnrNaviMode;b.s_'+i}))};
+  const scope={document_id:r.document_id,workflow_ref:r.workflow_ref};
+  const node={document_id:r.document_id,workflow_id:r.workflow_ref.workflow_id,node_id:'new'};
+  const binding={...scope,node},wizardTid=prefix+';WizrdMCF';
+  await page.route(origin+'/app',route=>route.fulfill({contentType:'text/html',body:
+   '<div class="x-tab-active" data-tid="'+r.workflow_ref.tab_tid+'">tab</div>'
+   +r.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
+   +'<div style="display:none" data-tid="'+prefix+';ModelForm;cmpDiagram"></div>'
+   +'<div id="wizard" data-tid="'+wizardTid+'"><div id="screen">Settings</div></div>'
+   +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
+  }));
+  await page.goto(origin+'/app');
+  await page.evaluate(({binding,build,sessionId})=>{
+   class PackageTreeNode {}
+   class WorkFlowTreeNode {}
+   class ModelNodeTreeNode {}
+   class ModelForm {}
+   class WizardModelComponentForm {}
+   const tab=document.querySelector('.x-tab-active'),root=document.querySelector('#wizard');
+   const pkg=Object.assign(new PackageTreeNode(),{Package:{},PackageName:'Draft',HasRunningNodes:()=>false});
+   const owner=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
+   const node=Object.assign(new ModelNodeTreeNode(),{ParentNode:owner,FGuid:binding.node.node_id,FModelNode:{}});
+   const model=Object.assign(new WizardModelComponentForm(),{FModelNode:node.FModelNode,FView:{el:{dom:root}}});
+   const card={Controller:{Node:{data:{node}},FController:model}};
+   const connection={Connected:true,UserName:'test',Session:{IsPackageModified:async()=>true}};
+   globalThis.bg={app:{Version:build,PackageTreeNode,WorkFlowTreeNode,ModelNodeTreeNode,ModelForm,
+    Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>card}}}}}}};
+   globalThis.__loginomDockPreparationV1={document,id:binding.document_id,receipts:new Map([['prepare',{
+    phase:'verified',workflowId:binding.workflow_ref.workflow_id,tab,packageNode:pkg,nodeTargetWorkflowNode:owner,
+    request:JSON.stringify({session:sessionId}),crumbs:binding.workflow_ref.navigation_path,
+    stepSession:{connection,nativeSession:connection.Session,account:connection.UserName},
+   }]])};
+   globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]={
+    document,epoch:'ui-doc',ids:new WeakMap([[tab,'tab'],[root,'wizard'],[document.querySelector('#screen'),'screen']]),
+    refs:new Map([['screen',new WeakRef(document.querySelector('#screen'))]]),
+    captureMutations(records){this.revision+=records.length;},revision:0,
+   };
+   const ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+   ui.observer=new MutationObserver(records=>ui.captureMutations(records));
+   ui.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
+   const dialog=document.querySelector('#dialog');if(dialog)ui.ids.set(dialog,'dialog');
+   globalThis.changeOwner=()=>{node.FGuid='other';};
+   globalThis.remountWizard=()=>{const replacement=root.cloneNode(true);root.replaceWith(replacement);model.FView.el.dom=replacement;};
+  },{binding,build,sessionId});
+  const runCode=code=>vm.runInNewContext('('+code+')')(page);
+  let openReceipt,reads=0;
+  const observations=[];
+  const f=fixture({wrapDrivers:(ctx,drivers)=>({...drivers,openWizard:async()=>{
+   f.calls.push('open');
+   const ref={id:'apply:n1',signature:'sig',operation_id:'apply:n1',action_key:'ui.act'};
+   const options=ctx.receiptOptions(ref.id,ref.action_key,ref.signature);
+   const prepared=await readPreparedNodeContext(page,binding);
+   assert.equal(prepared.surface,'wizard');
+   const output={prepared_node_context:prepared,dom_epoch:{document:'ui-doc'},active_tab_ref:'tab',
+    wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
+    ...(surface==='nested'?{observation_root:{ref:'screen'}}:{})};
+   openReceipt={operation_id:ref.id,action_key:'ui.act',status:'SUCCEEDED',cleanup_complete:true,effect_possible:true,output};
+   await runCode(withBrowserReceipt('('+JSON.stringify(openReceipt)+')',options));
+   const error=Error('UI_EPOCH_CHANGED');error.receipt={error:{code:'UI_EPOCH_CHANGED'}};throw error;
+  },verifyPendingOpen:()=>inspectPendingWizardOpen({operation:ctx.operation,checkpoint:{step:0},now:Date.now,
+   channel:{lastPreparedStep:{step:1,internal_operation_id:'apply:n1',signature:'sig',action:{verb:'begin_wizard'}},
+    observe:async()=>({wizard:{status:'observed',owner_context:{status:'observed'}},prepared_node_context:await readPreparedNodeContext(page,binding)})},
+   readReceipt:async()=>({state:'completed',receipt:openReceipt})})})});
+  f.graph.workflow_ref=r.workflow_ref;
+  const guard=createStepRetry({workspace:()=>scope,observe:async(scope,signal,id)=>{
+   reads++;
+   if(reads===2&&fault==='changed_during_check')await page.locator('#screen').evaluate(e=>{e.textContent='Other page';});
+   const continuation=id&&f.runtime.stepContinuationWindow(id);
+   const value=await runCode(makeWorkspaceStepCode({loginomUrl:origin+'/app',build,sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
+    types:{},readGraph,inspectState:true,continuation}));
+   observations.push(value.output);
+   return value.output;
+  },busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
+   receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+   checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+   settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label});
+  const signal=AbortSignal.timeout(10000),args={operation_id:r.operation_id};
+  const reply=structuredContent=>({structuredContent});
+  const admitted=guard.admit('dock_node_apply',r);
+  f.runtime.startNodeApply(r);
+  const {outcome:stopped}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
+  assert.equal(stopped.output.pending_phase,'open',JSON.stringify(stopped));
+  assert.equal(stopped.error.message,'UI_EPOCH_CHANGED');
+  await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
+  const inspect=await f.runtime.inspect({operationId:r.operation_id});
+  assert.ok(inspect.output.next_steps.some(next=>next.tool==='dock_node_resume'));
+  if(fault==='foreign_node')await page.evaluate(()=>globalThis.changeOwner());
+  if(fault==='remounted_wizard')await page.evaluate(()=>globalThis.remountWizard());
+  if(fault==='foreign_dialog')await page.locator('#dialog').evaluate(e=>e.replaceWith(e.cloneNode(true)));
+  if(path==='cli')await guard.finish('dock_operation_inspect',args,reply(inspect),undefined,signal);
+  else {
+   const result=await guard.check(r.operation_id,signal);
+   if(fault)assert.equal(result.resumeAvailable,undefined);
+   else {
+    assert.equal(result.resumeAvailable,true,JSON.stringify(observations));
+    assert.deepEqual(result.window,{path:null,modified:true,nodeCount:null,linkCount:null});
+    assert.equal(result.retryAvailable,false);
+   }
+  }
+  const save={action_key:'package.save_checkpoint',operation_id:'save'};
+  assert.ok(guard.admit('dock_action_run',save).blocked);
+  assert.ok(guard.admit('dock_node_resume',{operation_id:'other'}).blocked);
+  if(fault){
+   assert.ok(guard.admit('dock_node_resume',args).blocked);
+   assert.deepEqual(observations.map(window=>window.status),
+    fault==='changed_during_check'?['READY','READY']:['UNAVAILABLE']);
+   return;
+  }
+  assert.equal(reads,2,JSON.stringify(observations));
+  assert.equal(guard.admit('dock_node_resume',args),undefined);
+  assert.ok(guard.admit('dock_node_resume',args).blocked);
+  assert.ok(guard.admit('dock_action_run',save).blocked);
+  f.runtime.startNodeApply(args,{resume:true});
+  const {outcome:result}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(f.calls.filter(call=>call==='create').length,1);
+  assert.equal(f.calls.filter(call=>call==='open').length,1);
+  await guard.finish('dock_node_resume',args,reply(result),undefined,signal);
+  assert.ok(guard.admit('dock_action_run',save).step);
+ });
 });
 
 test('interrupting Wait does not cancel Apply or clear its busy signal',async()=>{

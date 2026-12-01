@@ -39,8 +39,9 @@ export const StepCheckResult = Schema.Union([
     window: Schema.Struct({
       path: Schema.NullOr(Schema.String),
       modified: Schema.NullOr(Schema.Boolean),
-      nodeCount: Count,
-      linkCount: Count,
+      // The bound node can be observed while its graph is hidden.
+      nodeCount: Schema.NullOr(Count),
+      linkCount: Schema.NullOr(Count),
     }),
     lastConfirmedStep: Schema.NullOr(StepRef),
     graphSinceLastConfirmedStep: Schema.Literals(["same", "changed", "unknown"]),

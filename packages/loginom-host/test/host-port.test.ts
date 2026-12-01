@@ -633,7 +633,7 @@ test("a verified continuation settles the original desktop write record", async 
       if (operation === 'checkStepState' && input.operationId === original && input.owner === owner) {
         checked = true;
         return send({state:'observed',retryAvailable:false,resumeAvailable:true,
-          window:{path,modified:true,nodeCount:1,linkCount:0},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown',step:pending});
+          window:{path,modified:true,nodeCount:null,linkCount:null},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown',step:pending});
       }
       if (operation !== 'call') return;
       if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
@@ -681,7 +681,7 @@ test("a verified continuation settles the original desktop write record", async 
     })
     expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id])
     await expect(client.request("checkStepState", { sessionID: "chat", operationId: "original" }))
-      .resolves.toMatchObject({ resumeAvailable: true, retryAvailable: false })
+      .resolves.toMatchObject({ resumeAvailable: true, retryAvailable: false, window: { nodeCount: null, linkCount: null } })
     await expect(call("dock_node_resume", "original")).resolves.toMatchObject({
       _meta: { loginomFields: { operationId: "original", step: { outcome: "completed" } } },
     })

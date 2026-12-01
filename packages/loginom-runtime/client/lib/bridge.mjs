@@ -425,16 +425,16 @@ export async function createBridge(config, session, { browserTransport: managedB
           documentId: session.metadata.workspacePreparation?.state?.document_id,
           tabTid: session.metadata.workspacePreparation?.state?.workflow_ref?.tab_tid ?? null });
       } });
-    async function observeStep(scope,signal,includeNativeLinks=false){
+    async function observeStep(scope,signal,includeNativeLinks=false,continuation){
       const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
         sessionId:session.metadata.sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
-        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks});
+        readGraph,types:NODE_TYPES,inspectState:true,includeNativeLinks,continuation});
       return parseCapabilityResult(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},
         undefined,{timeout:6000,signal}),{redactor}).output;
     }
     const stepRetry=userProfile&&managedBrowserTransport&&actionRuntime?createStepRetry({
       workspace:()=>session.metadata.workspaceReady===true?session.metadata.workspacePreparation?.state:null,
-      observe:observeStep,
+      observe:(scope,signal,id)=>observeStep(scope,signal,false,id&&actionRuntime.stepContinuationWindow(id)),
       busy:()=>recovery.unsettled()||clipboardUncertain||heldLeases.size>0||actionRuntime.stepCheckBusy(),
       unsettled:()=>actionRuntime.hasUnsettledWork(),
       receipt:id=>actionRuntime.stepReceipt(id),

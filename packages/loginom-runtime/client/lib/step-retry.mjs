@@ -10,8 +10,8 @@ export function stepWriteTool(name,args) {
 const sameScope=(a,b)=>!!a&&!!b&&a.document_id===b.document_id&&a.workflow_ref?.workflow_id===b.workflow_ref?.workflow_id;
 const quiet=state=>state?.status==='READY'&&state.graph?.complete===true&&state.graph.interaction_ready===true
   &&state.graph.nodes.every(node=>node.locked===false);
-const sameWindow=(a,b)=>quiet(a)&&quiet(b)&&sameScope(a,b)&&a.modified===b.modified
-  &&isDeepStrictEqual(a.package_ref,b.package_ref)&&sameDomainGraph(a.graph,b.graph);
+const sameWindow=(a,b)=>sameScope(a,b)&&a.modified===b.modified&&isDeepStrictEqual(a.package_ref,b.package_ref)
+  &&(a.surface?isDeepStrictEqual(a.surface,b.surface):quiet(a)&&quiet(b)&&sameDomainGraph(a.graph,b.graph));
 function replyReceipt(reply,id) {
   if(reply?.structuredContent?.operation_id===id)return reply.structuredContent;
   try {
@@ -163,10 +163,16 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(!step||!sameScope(step.scope,scope)&&!sameScope(rebound(id),scope))return unavailable;
     delete step.continuation;
     if(busy())return {state:'busy',retryAvailable:false};
-    const first=await observe(scope,signal).catch(()=>null);
-    if(!quiet(first)||!sameScope(scope,first)||signal.aborted)return unavailable;
+    const continuationId=blocked===step?id:undefined;
+    const first=await observe(scope,signal,continuationId).catch(()=>null);
+    if((!quiet(first)&&!first?.surface)||!sameScope(scope,first)||signal.aborted)return unavailable;
     let completedReceipt,clean,confirmed,released;
-    if(step.outcome==='check_required'){
+    if(first.surface){
+      // A retained surface can authorize continuation only. Release and retry
+      // still require a complete, quiet graph.
+      if(blocked!==step)return unavailable;
+      confirmed=await checkContinuation(id,signal).catch(()=>null);
+    }else if(step.outcome==='check_required'){
       const current=receipt(id);
       completedReceipt=step.save?confirmedSave(id):current?.status==='SUCCEEDED'&&current.cleanup_complete===true;
       if(!completedReceipt&&blocked===step){
@@ -181,7 +187,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     }
     // A user can edit in the native window during receipt reconciliation.
     // Grant permission only while the whole observed window still agrees.
-    const second=await observe(scope,signal).catch(()=>null);
+    const second=await observe(scope,signal,continuationId).catch(()=>null);
     if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
     if(released){
       if(blocked!==step||receipt(id)!==released||unsettled()||busy())return unavailable;
@@ -196,15 +202,16 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     }
     if(completedReceipt)await finish('dock_operation_inspect',{operation_id:id},null,undefined,signal,second);
     else if(clean)step.outcome='not_applied';
-    else if(confirmed&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))step.continuation=confirmed;
+    else if(confirmed&&blocked===step&&!busy()&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))step.continuation=confirmed;
+    if(first.surface&&!step.continuation)return unavailable;
     if(blocked===step&&step.outcome!=='check_required')blocked=undefined;
     const last=sameScope(scope,completed?.scope)?completed:null;
     return {state:'observed',retryAvailable:!blocked&&!unsettled()&&step.outcome==='not_applied',
       ...(step.continuation?{resumeAvailable:true}:{}),
-      window:{path:second.package_ref.path,modified:second.modified,nodeCount:second.graph.nodes.length,
-        linkCount:second.graph.links.length+(second.graph.variable_links?.length??0)+second.graph.foreign_links.length},
+      window:{path:second.package_ref.path,modified:second.modified,nodeCount:second.graph?.nodes.length??null,
+        linkCount:second.graph?second.graph.links.length+(second.graph.variable_links?.length??0)+second.graph.foreign_links.length:null},
       lastConfirmedStep:last?{operationId:last.id,label:last.label}:null,
-      graphSinceLastConfirmedStep:last?.graph?sameDomainGraph(last.graph,second.graph)?'same':'changed':'unknown',
+      graphSinceLastConfirmedStep:last?.graph&&second.graph?sameDomainGraph(last.graph,second.graph)?'same':'changed':'unknown',
       step:facts(step).step};
   }
 

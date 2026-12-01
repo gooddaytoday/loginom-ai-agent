@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
+import {readPreparedNodeContext} from './node-context.mjs';
 
 export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
 // A settled preparation can attest the current contents of the same native
 // scenario in one read. Historical snapshots remain with their operations.
 async function captureWorkspaceStep(page, options) {
   return page.evaluate(async ({origin, pathname, expectedBuild, sessionId, workflowRef, replayId, prepareId,
-    inspectState, operationId, intent, packagePath, reserveActivation})=>{
+    inspectState, operationId, intent, packagePath, reserveActivation, continuation})=>{
     const state=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
@@ -52,7 +53,7 @@ async function captureWorkspaceStep(page, options) {
         &&[...state.receipts.values()].some(r=>r.openDialogElement===picker&&r.openDialog===component));
     };
     const blockers=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg,.x-form-invalid-under')].filter(activeBlocker);
-    if(blockers.length){
+    if(blockers.length&&!continuation){
       if(activation&&blockers.some(e=>!e.matches('.bg-mask-message,.x-mask-msg')))return refused('NATIVE_MESSAGE_BOX_BLOCKED');
       return operationId&&!activation?refused('UI_BLOCKED'):{status:'UNAVAILABLE'};
     }
@@ -62,6 +63,7 @@ async function captureWorkspaceStep(page, options) {
       ||activation.preserved.some(item=>!tabs.includes(item.tab)||!item.graph.isConnected||item.graph.innerHTML!==item.html)))
       return refused('FOREIGN_WORKFLOW_CHANGED');
     if(!active){
+      if(continuation)return {status:'UNAVAILABLE'};
       if(reserveActivation){
         if(activation)return refused('OPERATION_CONFLICT');
         // Capture a fresh baseline immediately before the one activation.
@@ -77,8 +79,9 @@ async function captureWorkspaceStep(page, options) {
     }
     const card=main.Items?.Workspace?.getActiveTab?.(),model=card?.Controller?.FController;
     const graph=exact(prefix+';ModelForm;cmpDiagram');
-    if(!(model instanceof app.ModelForm)||graph.length!==1||!visible(graph[0])
-      ||model.FDiagram?.FmxGraph?.container!==graph[0])return {status:'UNAVAILABLE'};
+    const graphVisible=model instanceof app.ModelForm&&graph.length===1&&visible(graph[0])
+      &&model.FDiagram?.FmxGraph?.container===graph[0];
+    if(!graphVisible&&!continuation)return {status:'UNAVAILABLE'};
     const activeNode=card.Controller.Node?.data?.node;
     let packageNode,workflowNode;
     for(let node=activeNode,depth=0;node&&depth<32;node=node.ParentNode,depth++){
@@ -90,7 +93,28 @@ async function captureWorkspaceStep(page, options) {
     const crumbs=elements.map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
     if(crumbs.length<3||crumbs.length>32||crumbs.some(c=>c.tid.length>2048||c.label.length>240))
       return refused('WORKFLOW_CHANGED');
-    if(!samePath(source.crumbs,crumbs)){
+    let surface;
+    if(continuation){
+      // Only a settled gesture of this operation can identify a retained window.
+      const {node,observed}=continuation,ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+      if(!samePath(source.crumbs,crumbs.slice(0,source.crumbs.length))||ui?.document!==document
+        ||ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab)return {status:'UNAVAILABLE'};
+      const root=node.surface==='graph'?graph[0]:model?.FView?.el?.dom;
+      if(!root?.isConnected||!visible(root))return {status:'UNAVAILABLE'};
+      if(node.surface!=='graph'&&(root.getAttribute('data-tid')!==node.tid
+        ||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard))return {status:'UNAVAILABLE'};
+      const windows=blockers.filter(e=>e.matches('[role="dialog"],.x-window,.bg-dialog,.x-message-box'));
+      const dialogs=windows.filter(e=>!windows.some(parent=>parent!==e&&parent.contains(e)));
+      const dialogRefs=dialogs.map(e=>ui.ids.get(e));
+      if(dialogRefs.length!==observed.dialogs.length||dialogRefs.some(ref=>!observed.dialogs.includes(ref))
+        ||blockers.some(e=>!windows.includes(e)&&!observed.modalMasks.includes(ui.ids.get(e))))
+        return {status:'UNAVAILABLE'};
+      const detail=observed.detail&&ui.refs?.get(observed.detail)?.deref();
+      if((observed.detail&&(!detail?.isConnected||!visible(detail)||!root.contains(detail)&&!dialogs.some(d=>d.contains(detail))))
+        ||node.surface==='views'&&!detail)return {status:'UNAVAILABLE'};
+      ui.captureMutations(ui.observer.takeRecords());
+      surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
+    }else if(!samePath(source.crumbs,crumbs)){
       if(activeNode!==owner)return {status:'UNAVAILABLE'};
       const last=elements.at(-1),component=globalThis.Ext?.getCmp?.(last.id);
       if(exact(crumbs.at(-1).tid).length!==1||component?.el?.dom!==last||component?._node?.data?.node!==owner)
@@ -127,10 +151,17 @@ async function captureWorkspaceStep(page, options) {
         ||connection.Session!==session.nativeSession||main.Items.Workspace.getActiveTab()!==card
         ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false)
         return refused('WORKFLOW_CHANGED');
+      if(surface){
+        const ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+        ui.captureMutations(ui.observer.takeRecords());
+        if(ui.epoch!==surface.document||ui.revision!==surface.revision||card.Controller.FController!==model
+          ||card.Controller.Node?.data?.node!==activeNode||!source.tab.classList.contains('x-tab-active'))
+          return refused('WORKFLOW_CHANGED');
+      }
     }
     const path=typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
     return {status:'READY',document_id:state.id,loginom_account:connection.UserName,...(inspectState?{modified}:{}),refresh_ports:!!source.nodeTargetPortIdentities,
-      workflow_ref:{tab_tid:tabTid,prefix,navigation_path:crumbs,workflow_id:workflowId},
+      ...(surface?{surface}:{}),workflow_ref:{tab_tid:tabTid,prefix,navigation_path:surface?source.crumbs:crumbs,workflow_id:workflowId},
       package_ref:{path,name:packageNode.PackageName??null,persisted:path!==null,
         ...(typeof packageNode.ReadOnly==='boolean'?{read_only:packageNode.ReadOnly}:{})}};
   },options);
@@ -962,15 +993,37 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   return `async (page) => ${implementation}(page, ${JSON.stringify(options)})`;
 }
 
-export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,includeNativeLinks=false,snapshotDetails=false}) {
+export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,includeNativeLinks=false,snapshotDetails=false,continuation}) {
   const url=new URL(loginomUrl);
   const options={origin:url.origin,pathname:url.pathname,expectedBuild:build,sessionId,workflowRef,inspectState,includeNativeLinks,snapshotDetails};
   const icons=Object.values(types).map(({type,icon_class})=>({type,icon_class}));
   return `async page=>{
     const options=${JSON.stringify(options)};
     const capture=${captureWorkspaceStep.toString()},read=${readGraph.toString()};
-    const state=await capture(page,options);
-    if(state.status==='READY'&&(state.refresh_ports||options.inspectState||options.snapshotDetails)){
+    const continuation=${JSON.stringify(continuation)};
+    let state=await capture(page,options);
+    if(state.status!=='READY'&&continuation&&options.inspectState){
+      const {binding,reference}=continuation;
+      const entry=page[Symbol.for('loginom-dock.operation-receipts.v1')]?.get(reference.key);
+      const receipt=entry?.outcome,observed=receipt?.output;
+      if(entry?.state==='completed'&&entry.signature===reference.signature&&receipt?.operation_id===reference.id
+        &&receipt.action_key==='ui.act'&&receipt.cleanup_complete===true&&observed?.prepared_node_context?.verified===true
+        &&observed.dom_epoch?.document&&observed.active_tab_ref&&Array.isArray(observed.ui?.dialogs)
+        &&Array.isArray(observed.ui?.masks)&&!observed.ui.truncated?.dialogs&&!observed.ui.truncated?.masks){
+        const readNode=${continuation?readPreparedNodeContext.toString():'undefined'};
+        const node=await readNode(page,binding);
+        const sameNode=other=>JSON.stringify(other)===JSON.stringify(node);
+        if(node.verified===true&&node.locked!==true&&sameNode(observed.prepared_node_context)){
+          const window=await capture(page,{...options,continuation:{node,observed:{
+            document:observed.dom_epoch.document,tab:observed.active_tab_ref,wizard:observed.wizard?.root_ref,
+            dialogs:observed.ui.dialogs.map(d=>d.ref),modalMasks:observed.ui.masks.filter(m=>m.kind==='modal_background').map(m=>m.ref),
+            detail:observed.observation_root?.ref,
+          }}});
+          if(window.surface&&sameNode(await readNode(page,binding)))state=window;
+        }
+      }
+    }
+    if(state.status==='READY'&&!state.surface&&(state.refresh_ports||options.inspectState||options.snapshotDetails)){
       const graph=await read(page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
         types:${JSON.stringify(icons)},origin:options.origin,build:options.expectedBuild,step_rebaseline:!options.snapshotDetails,
         read_only:options.inspectState||options.snapshotDetails,include_native_links:options.includeNativeLinks,

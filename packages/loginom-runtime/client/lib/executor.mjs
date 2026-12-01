@@ -5178,6 +5178,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     closeNodeOperations:()=>nodeJobs.close(),
     stepReceipt:id=>operations.get(id)?.outcome,
     stepReboundScope:id=>operations.get(id)?.reboundScope,
+    stepContinuationWindow(id){
+      const state=pending?.nodeApply,ref=pending?.lastReceipt;
+      if(pending?.id!==id||!state?.node||ref?.action_key!=='ui.act'||pending.transportUncertain)return;
+      const advice=dockRecoveryAdvice(pending);
+      if(!advice.internal_resume_available&&!advice.next_steps.some(next=>next.tool==='dock_node_resume'))return;
+      return {binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node},
+        reference:{key:receiptNamespace+'/'+ref.id,id:ref.id,signature:ref.signature}};
+    },
     async checkStepContinuation(id,signal,checkedGraph){
       const operation=pending;
       if(operation?.id!==id||running||nodeJobs.busy)return;
