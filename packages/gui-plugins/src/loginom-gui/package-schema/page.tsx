@@ -3,7 +3,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
 import type { PackageSelection } from "../contract"
-import { loginomLocation } from "../server"
+import { profileDirectory } from "../profile-service"
 import { PackageSchema, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
@@ -441,7 +441,10 @@ export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
     if (!server) throw Error("Server unavailable")
     const client = server.client
     const signal = AbortSignal.any([lifetime, AbortSignal.timeout(145_000)])
-    const location = await loginomLocation(server, signal)
+    const directory = await profileDirectory(server, signal)
+
+    if (!directory) throw Error("Loginom location unavailable")
+    const location = { directory }
 
     const { snapshot } = await client
       .rpc(PackageSchema)
