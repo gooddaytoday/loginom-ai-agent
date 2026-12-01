@@ -11,6 +11,7 @@ import createLoginomAgent, {
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
+  ownSkillsProfile,
   profileInstructions,
   registerWindowRpc,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
@@ -21,6 +22,8 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { Config } from "../config.js"
+import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
+import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
 import type { KV } from "../kv.js"
@@ -95,9 +98,16 @@ export const plugins: readonly InternalPlugin[] = [
               Effect.orElseSucceed(() => undefined),
             ),
           )
-        const product = createLoginomAgent(readSession, policy.terminalDisabled)
-        yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
+        const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
+        const allowOwnSkill = (id: string) => {
+          if (ManagedPolicy.decision(ManagedPolicy.statements(loaded.entries), "skill.use", id) === "deny") return false
+          if (!policy.terminalDisabled || !id.startsWith("file.")) return true
+          const managed = ManagedPolicy.statements(loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document))
+          return ManagedPolicy.match(managed, "skill.use", id)?.effect === "allow"
+        }
+        const product = createLoginomAgent(readSession, policy.terminalDisabled, policy.ownSkills, allowOwnSkill)
+        yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service
         const allowed = (id: string) =>
@@ -190,7 +200,7 @@ export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 // An embedded server without that Host reads its profile when this global layer starts.
 export class Policy extends Context.Service<
   Policy,
-  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean }
+  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
 >()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
@@ -201,7 +211,7 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device" })
+        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
       }),
     ),
     deps: [Global.node],

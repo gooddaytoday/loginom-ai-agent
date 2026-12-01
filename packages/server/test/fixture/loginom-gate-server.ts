@@ -20,7 +20,7 @@ import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
-import { gateScenarios, modelCalls, salesFile } from "./loginom-gate-scenarios"
+import { catalogSkill, gateScenarios, modelCalls, salesFile } from "./loginom-gate-scenarios"
 import { serveRoutes } from "./routes"
 
 const toolFailure = Schema.decodeUnknownSync(
@@ -150,6 +150,35 @@ await Effect.runPromise(
           .join("\n")
         const turn = turns.find((item) => prompt?.includes(item.prompt))
         if (!turn && request.tools.length === 0) return TestLLM.text(title, "title")
+        if (scenario === "7") {
+          const guidance = request.system.map((part) => part.text).join("\n")
+          const conversation = request.messages
+            .flatMap((message) => message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+            .join("\n")
+          if (prompt?.includes(catalogSkill.enabled)) {
+            assert(guidance.includes(catalogSkill.description))
+            assert(!conversation.includes(catalogSkill.instructions))
+            return TestLLM.text(catalogSkill.enabledReply, crypto.randomUUID())
+          }
+          if (prompt?.includes(catalogSkill.disabled)) {
+            assert(!guidance.includes(catalogSkill.description))
+            assert(!conversation.includes(catalogSkill.instructions))
+            return TestLLM.text(catalogSkill.disabledReply, crypto.randomUUID())
+          }
+          if (prompt?.includes(catalogSkill.name)) {
+            assert(!guidance.includes(catalogSkill.description))
+            assert(conversation.includes(`<skill_content name="${catalogSkill.name}">`))
+            assert(conversation.includes(catalogSkill.instructions))
+            return TestLLM.text(catalogSkill.tryReply, crypto.randomUUID())
+          }
+          if (prompt?.includes(catalogSkill.imported)) {
+            assert(conversation.includes(`<skill_content name="${catalogSkill.imported}">`))
+            assert(conversation.includes(catalogSkill.importedInstructions))
+            assert.match(conversation, /skill:\/\/file\.[a-f0-9-]+\/references\/rules\.md/u)
+            assert(!conversation.includes("run.sh"))
+            return TestLLM.text(catalogSkill.folderReply, crypto.randomUUID())
+          }
+        }
         assert(turn, `Unexpected model input for scenario ${scenario}: ${prompt}`)
         const answer = request.messages.slice(user + 1)
         const uploadedPath = /Attached file: `([^`]+)`/.exec(prompt ?? "")?.[1]

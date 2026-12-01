@@ -1,3 +1,5 @@
+import { Skill } from "@opencode/schema/skill"
+import type { Prompt } from "@/composer/state"
 import {
   batch,
   createComputed,
@@ -993,7 +995,7 @@ export function createPluginAttachment(apis: HostApis) {
 
   const listedServer = (id: string) => servers.list.find((conn) => ServerConnection.key(conn) === id)
 
-  const pickProjectDraft = (server: ServerConnection.Any, title?: string, prompt?: string) =>
+  const pickProjectDraft = (server: ServerConnection.Any, title?: string, prompt?: string | Prompt) =>
     picker({
       server,
       title,
@@ -1257,8 +1259,10 @@ export function createPluginAttachment(apis: HostApis) {
 
       const directory = input.directory ?? selected?.worktree
 
-      if (directory) return void tabs.newDraft({ server: key, directory }, input.prompt)
-      pickProjectDraft(server, undefined, input.prompt)
+      const prompt = input.skill ? skillDraft(input.skill, input.prompt) : input.prompt
+
+      if (directory) return void tabs.newDraft({ server: key, directory }, prompt)
+      pickProjectDraft(server, undefined, prompt)
     },
     command: (id) => void run(id),
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
@@ -1390,4 +1394,14 @@ export function createPluginAttachment(apis: HostApis) {
       untrack(() => host.preload(view))
     },
   }
+}
+
+function skillDraft(skill: NonNullable<Parameters<Layout["draft"]>[0]["skill"]>, prompt: string): Prompt {
+  const mention = `@${skill.name}`
+  const content = ` ${prompt}`
+
+  return [
+    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), content: mention, start: 0, end: mention.length },
+    { type: "text", content, start: mention.length, end: mention.length + content.length },
+  ]
 }
