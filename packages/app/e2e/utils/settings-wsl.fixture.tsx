@@ -54,6 +54,7 @@ export function mount(input: {
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
   updater?: string | null
   groupedSettings?: boolean
+  loginomWindow?: string | null
 }) {
   const root = document.getElementById("root")
 
@@ -264,6 +265,13 @@ export function mount(input: {
     const bridge: Bridge = {
       packaged: false,
       async call(request) {
+        if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
+          if (request.method === "track") return
+          if (request.method === "show") {
+            setStore("calls", (calls) => [...calls, JSON.stringify(request.input)])
+            return { focus: input.loginomWindow }
+          }
+        }
         if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
         const method = methods.get(request.ipc)?.[request.method]
 
@@ -275,6 +283,7 @@ export function mount(input: {
         return result ?? null
       },
       async subscribe(ipc) {
+        if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
 
         if (ipc === "wsl" || ipc === "ssh") return { available: true, state: snapshot(ipc) }
@@ -340,9 +349,9 @@ export function mount(input: {
 
     return (
       <PlatformProvider value={platform}>
-        <AppBaseProviders locale={input.groupedSettings ? "ru" : input.locale}>
-          <div hidden={input.groupedSettings}>
-            <output aria-label="WSL actions">{store.calls.join(",")}</output>
+        <AppBaseProviders locale={input.groupedSettings || input.loginomWindow ? "ru" : input.locale}>
+          <div hidden={input.groupedSettings || !!input.loginomWindow}>
+            <output aria-label={input.loginomWindow ? "Loginom actions" : "WSL actions"}>{store.calls.join(",")}</output>
             {/* The WSL plugin's main side going away, as on a reload or failure, and coming back. */}
             <label>
               <input

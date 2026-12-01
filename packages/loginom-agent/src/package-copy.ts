@@ -87,7 +87,7 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       const output = Schema.decodeUnknownOption(schema)(result.value.output)
       if (Option.isNone(output)) return call.error("state_check_required", unknownState, {})
       if (request.action === "open") {
-        const shown = await showWindow(sessionID).catch(() => "no-window")
+        const shown = await showWindow({ sessionID }).catch(() => "no-window")
         if (shown !== "focused" && shown !== "taskbar")
           return call.error("not_applied", "Видимое окно Loginom недоступно.", {})
       }
