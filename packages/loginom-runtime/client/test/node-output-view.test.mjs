@@ -320,3 +320,18 @@ test('fresh sample masks configured short secrets in JSON field names',()=>{
   '[redacted]':'one',nested:[{'[redacted]':'two'},{'[redacted]':'three'},{'[redacted]':'long'}],note:'safe',
  });
 });
+
+for(const [name,secret,value,masked] of [
+ ['entire cell','qZ','qZ','[redacted]'],
+ ['nested JSON value','qZ?','{"note":["qZ?","qZ? suffix"]}','{"note":["[redacted]","qZ? suffix"]}'],
+ ['JSON-shaped password','[]','[]','[redacted]'],
+ ['URI-encoded password','#','%23','[redacted]'],
+])test('fresh sample masks an exact short secret in '+name,()=>{
+ const values=[null,...Array(9).fill(`before ${secret} after`)];
+ const port=readPort(makeReceipt({values,rowCount:11}));
+ const output={...port,sample:[...port.sample,[makeCell(value)]],sample_rows:11,sample_complete:true};
+ const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output},createRedactor([secret]));
+ assert.equal(sample.rows.length,11);
+ assert.deepEqual(sample.rows.slice(0,10),port.sample);
+ assert.deepEqual(sample.rows[10],[makeCell(masked)]);
+});

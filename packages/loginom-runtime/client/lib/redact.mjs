@@ -206,10 +206,10 @@ function balancedTail(raw, opener, from, bound) {
 
 export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false} = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
-  const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
-  const hasShortKnown = raw => shortKnown.some(secret => raw.includes(secret)
-    || raw.includes(JSON.stringify(secret).slice(1, -1))
-    || (secret.isWellFormed() && raw.includes(encodeURIComponent(secret))));
+  const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4)
+    .flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1),
+      ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : [])]);
+  const hasShortKnown = raw => shortKnown.some(secret => raw.includes(secret));
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   // Exact known values go first, before any pattern can split one of them.
   function replaceKnown(raw, replacement = marker) {
@@ -276,6 +276,8 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
   function clean(value, seen = new Set(), depth = 0, preserveJsonText = false, preserveUnredacted = false, parsedJson = false) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string') {
+      // Check the whole string first, including passwords that are themselves valid JSON.
+      if (shortKnown.includes(value)) return marker;
       if (/^[\s]*[\[{]/.test(value)) {
         try {
           const parsed=JSON.parse(value, (key, item, context) =>
