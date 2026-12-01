@@ -36,8 +36,13 @@ class ExternalClient {
     } else if(code.includes("action_key:'workspace.reload_graph'"))
       value={status:'SUCCEEDED',action_key:'workspace.reload_graph',action_revision:'1',operation_id:'reload',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
-    else if(code.includes('async function prepareWorkspace'))value={status:'READY',authenticated:true,target_verified:true,
-      target,loginom_account:'test-2',document_id:'own-doc',created_draft:true,effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:{path:null}};
+    else if(code.includes('async function prepareWorkspace')){
+      const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
+        operation_id:operationId,document_id:packagePath?'replacement-doc':'own-doc',created_draft:!packagePath,effect_possible:true,
+        workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
+        package_ref:{path:packagePath,persisted:packagePath!==null}};
+    }
     else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
     else if(code.includes('browser_recovery_page'))
       return {content:[{type:'text',text:JSON.stringify(JSON.stringify({kind:'browser_recovery_page',pages:1,origin:'http://loginom.invalid',document_id:'own-doc',tab_present:true}))}]};
@@ -304,8 +309,11 @@ test('shutdown after a quit Save closes the package the user saved: '+scenario,a
 
 // Close speaks for the whole managed Chromium: the Host closes the Runtime
 // after it, so another tab must keep both, whenever that tab appeared.
-for(const when of ['no other tab','another tab before the question','another tab during the question','another tab during Close'])
-test('Discard closes the Runtime only when its window is the only tab: '+when,async t=>{
+for(const [when,retry] of [
+  ['no other tab'],['another tab before the question'],['another tab during the question'],['another tab during Close'],
+  ['another tab during Close','save'],['another tab during Close','discard'],
+])
+test('Discard closes the Runtime only when its window is the only tab: '+when+(retry?' then '+retry+' another package':''),async t=>{
   Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:false,saveCalls:0,cleanups:[],onCleanup:undefined});
   const directory=await mkdtemp(join(tmpdir(),'quit-discard-tabs-'));
   const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
@@ -316,7 +324,7 @@ test('Discard closes the Runtime only when its window is the only tab: '+when,as
     mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
     loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
   const client=new AgentClient({name:'quit-discard-tabs',version:'1'});
-  const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  let observed={open:true,path,modified:true,packageId:1,packageCount:1};
   const tabs=[];
   const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page,...tabs]}),
     evaluate:async()=>observed,bringToFront:async()=>{}};
@@ -331,10 +339,33 @@ test('Discard closes the Runtime only when its window is the only tab: '+when,as
       assert.equal(await bridge.packageState(page,false,true),null);
     }
     if(when==='another tab during the question')tabs.push({});
-    if(when==='another tab during Close')f.onCleanup=()=>tabs.push({});
+    if(when==='another tab during Close')f.onCleanup=()=>{
+      observed={open:false,path:null,modified:null,packageCount:0};
+      tabs.push({});
+    };
     const result=await bridge.packageAction(page,{decision:'discard',path,close:true,targetId});
     assert.equal(result.status,when==='no other tab'?'closed':'blocked');
     assert.equal(f.cleanups.length,['no other tab','another tab during Close'].includes(when)?1:0);
+    if(!retry)return;
+
+    assert.equal(await bridge.packageState(page,false,true),null);
+    tabs.pop();
+    f.onCleanup=undefined;
+    const replacementPath='/test-2/packages/replacement.lgp';
+    const prepared=await client.callTool({name:'dock_prepare',
+      arguments:{intent:'open_package',package_path:replacementPath,operation_id:'prepare-replacement'}});
+    assert.equal(JSON.parse(prepared.content[0].text).prepared,true);
+    observed={open:true,path:replacementPath,modified:true,packageId:2,packageCount:1};
+    const inventory=await bridge.packageState(page,false,true);
+    assert.equal(inventory.modified,true);
+    assert.ok(inventory.targetId);
+    assert.notEqual(inventory.targetId,targetId);
+    const retried=await bridge.packageAction(page,{decision:retry,path:replacementPath,close:retry==='discard',targetId:inventory.targetId});
+    assert.equal(retried.status,retry==='save'?'saved':'closed');
+    assert.equal(f.saveCalls,retry==='save'?1:0);
+    const shutdown=await bridge.close({inputLocked:true});
+    assert.equal(shutdown.package_cleanup?.package_path,replacementPath);
+    assert.deepEqual(f.cleanups.map(cleanup=>cleanup.packagePath),[path,replacementPath]);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 

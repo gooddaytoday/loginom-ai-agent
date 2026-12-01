@@ -1194,9 +1194,10 @@ export async function createBridge(config, session, { browserTransport: managedB
             arguments:{code:makePackageCleanupCode(options)}}, undefined, {timeout:30000});
           const receipt = parsePackageCleanupResult(response, options);
           if (receipt.status !== 'SUCCEEDED') return blocked;
+          // A tab opened during Close keeps the Runtime available for later work.
+          if (page && !ownsAllPages(page)) return blocked;
           userCloseReceipt = receipt;
-          // A tab opened during Close keeps the Runtime, and with it that tab.
-          return page && !ownsAllPages(page) ? blocked : { ...result, status: 'closed' };
+          return { ...result, status: 'closed' };
         });
       },
       async graphSnapshot(signal) {
