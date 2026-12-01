@@ -1,3 +1,4 @@
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test } from "@playwright/test"
 import { createTwoFilesPatch } from "diff"
 import {
@@ -270,20 +271,18 @@ test("tracks keyboard scrolling from a focused timeline descendant", async ({ pa
   const shellID = "prt_descendant_keyboard_01_shell"
   await setupTimeline(page, {
     messages: [...history(12), userMessage(), assistantMessage([shell(shellID, "completed", lines(5))])],
-    settings: { shellToolPartsExpanded: false },
+    settings: {
+      timelineDetail: { ...timelinePresets[2].value, shell: { placement: "separate", details: "collapsed" } },
+    },
     cpuRate: 4,
     reducedMotion: true,
   })
   const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
-  const row = page.locator(`[data-timeline-part-id="${renderedPartID(shellID)}"]`).first()
   const trigger = page.locator(`[data-timeline-part-id="${renderedPartID(shellID)}"] [data-slot="collapsible-trigger"]`)
-  await row.evaluate((element) => element.setAttribute("tabindex", "0"))
-  await row.focus()
-
-  for (let index = 0; index < 3; index++) {
-    await row.press("PageUp")
-    await page.waitForTimeout(250)
-  }
+  await expect(trigger).toHaveAttribute("aria-expanded", "false")
+  await trigger.focus()
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press("ArrowUp")
 
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
@@ -306,8 +305,10 @@ test("tracks keyboard scrolling from a focused timeline descendant", async ({ pa
   })
 
   await startVisualProbe(page, regions)
-  await trigger.click()
-  await page.waitForTimeout(300)
+  await expect(trigger).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(trigger).toHaveAttribute("aria-expanded", "true")
+  await expect(page.locator(regions.anchor.selector)).toBeInViewport()
   const trace = await stopVisualProbe<keyof typeof regions>(page)
   await reportVisualStability(testInfo, "descendant-keyboard-resize", trace, anchorPlan(regions))
 })

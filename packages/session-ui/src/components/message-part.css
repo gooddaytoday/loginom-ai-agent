@@ -1710,6 +1710,11 @@
   }
 }
 
+[data-component="tool-part-wrapper"] > [data-component="apply-patch-tool"] {
+  /* Keep the title placeholder's space when its first file header mounts. */
+  min-block-size: 36px;
+}
+
 [data-component="accordion"][data-scope="apply-patch"] {
   /* Keep the sticky header square so its page-colored corners hide the diff scrolling under the rounded trigger. */
   [data-slot="accordion-header"] {

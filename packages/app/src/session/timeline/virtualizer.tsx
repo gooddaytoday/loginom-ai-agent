@@ -1058,6 +1058,29 @@ export function createTimelineVirtualizer(input: Input) {
   }
 
   function View(props: ViewProps) {
+    const renderKeys = () => {
+      const keys = virtualRowKeys()
+      const layer = rowLayer
+      const selection = layer?.ownerDocument.getSelection()
+
+      if (!layer || !selection || selection.isCollapsed) return keys
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = selection
+
+      if (!anchorNode || !focusNode || !layer.contains(anchorNode) || !layer.contains(focusNode)) return keys
+
+      // Moving a retained row collapses the native selection to the row layer.
+      queueMicrotask(() => {
+        if (!selection.isCollapsed || selection.anchorNode !== layer || !layer.isConnected) return
+        if (!layer.contains(anchorNode) || !layer.contains(focusNode)) return
+        const length = (node: Node) => (node instanceof CharacterData ? node.length : node.childNodes.length)
+
+        if (anchorOffset > length(anchorNode) || focusOffset > length(focusNode)) return
+        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+      })
+
+      return keys
+    }
+
     function VirtualRow(rowProps: { rowKey: string }) {
       let element: HTMLDivElement
       const initialItem = virtualItemByKey().get(rowProps.rowKey)!
@@ -1206,7 +1229,7 @@ export function createTimelineVirtualizer(input: Input) {
                 width: "var(--panel-hold-width, 100%)",
               }}
             >
-              <For each={virtualRowKeys()}>{(rowKey) => <VirtualRow rowKey={rowKey} />}</For>
+              <For each={renderKeys()}>{(rowKey) => <VirtualRow rowKey={rowKey} />}</For>
             </div>
             <div
               data-timeline-row="bottom-spacer"
