@@ -1150,7 +1150,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         if(!stepRetry)return dispatch();
         const admitted=stepRetry.admit(name,args);
         if(admitted?.blocked)return withStepFields({isError:true,content:[{type:'text',text:
-          'Call dock_operation_inspect with operation_id '+admitted.blocked.operationId
+          admitted.retainedDraftChanged
+            ? 'The Loginom draft was edited. Resume is unavailable for operation_id '+admitted.blocked.operationId
+              +'. Inspect that operation for recovery options. After confirmed cleanup, start the next step from the current Loginom state with a new operation_id.'
+            : 'Call dock_operation_inspect with operation_id '+admitted.blocked.operationId
           +' and follow its offered step: dock_node_resume with the same operation_id, or dock_operation_recover with a new recovery_operation_id. '
           +'After confirmed cleanup, inspect the original operation again if the window was still changing. Wait for release before another mutation, including Save.'}]},
           admitted.blocked);

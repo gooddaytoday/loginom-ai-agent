@@ -397,7 +397,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       return stable?next:null;
     }):await point(source);
     remaining();const current=await read(page,task);
-    if(!sameGraph(gestureBefore,current,{allowOutputBoundaryRelayout:task.effect.kind==='move'}))throw new Error('Graph or DOM epoch changed before drag');
+    guardGraph(gestureBefore,current,'Graph or DOM epoch changed before drag',{allowOutputBoundaryRelayout:task.effect.kind==='move'});
     await page.mouse.move(from.x,from.y);
     if(paletteTid){
       placementNavigation.palette_source={tid:paletteTid,point:from};

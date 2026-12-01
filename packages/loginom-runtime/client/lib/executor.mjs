@@ -2339,10 +2339,12 @@ function browserReceipt(page, task, perform, verifyRetained) {
     const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
     const guard=task.retained_step&&(()=>page.evaluate(verifyRetained,task.retained_step.ticket).catch(()=>false));
     try {
-      if(guard&&await guard()!==true){
+      const checked=guard?await guard():true;
+      if(checked!==true){
         entry.outcome={status:'NOT_APPLIED',action_key:task.retained_step.action_key,action_revision:'1',
           operation_id:task.receipt_id,phase:'preconditions',effect_possible:false,cleanup_complete:true,output:{},trace:[],
-          error:{code:'RETAINED_STEP_CHANGED',message:'The checked Loginom window or draft changed before continuation'}};
+          error:{code:checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
+            message:'The checked Loginom window or draft changed before continuation'}};
       }else{
         if(guard)page[guardKey]=guard;
         try{entry.outcome=await perform();}
@@ -3601,6 +3603,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         phase:'observed',effect_possible:false,error:null,trace:[],output:{
           unchanged:await page.evaluate(${verifyRetainedStep.toString()},${JSON.stringify(continuation.ticket)})}})`;
       const checked=await execute(code,{timeout:6000,signal:options.signal}).catch(()=>null);
+      if(checked?.status==='SUCCEEDED'&&checked.output?.unchanged==='RETAINED_DRAFT_CHANGED')continuation.refuseDraft();
       options.signal.throwIfAborted();
       if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED'||checked.output?.unchanged!==true)
         throw Error('The checked Loginom window or draft changed before continuation');
@@ -4902,8 +4905,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             const result=response.output.value;
             if(operation.retainedContinuation&&result?.operation_id===reference?.id
-              &&result?.action_key===reference?.action_key&&result?.effect_possible===true)
-              delete operation.retainedContinuation;
+              &&result?.action_key===reference?.action_key){
+              if(result.error?.code==='RETAINED_DRAFT_CHANGED')operation.retainedContinuation.refuseDraft();
+              else if(result.effect_possible===true)delete operation.retainedContinuation;
+            }
             return result;
           };
           operation.nodeApplyDrivers=addOnly?{

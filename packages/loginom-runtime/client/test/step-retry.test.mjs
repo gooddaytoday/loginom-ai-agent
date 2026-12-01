@@ -14,9 +14,8 @@ function fixture({beforeObserve} = {}) {
   const receipts=new Map(),saves=new Map();
   let canProveNoWrite=false,doneVerified=false;
   const retry=createStepRetry({
-    workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async()=>{
-      beforeObserve?.(window);
-      return structuredClone(window);
+    workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async(_scope,_signal,continuationId)=>{
+      return structuredClone(beforeObserve?.(window,continuationId)??window);
     },receipt:id=>receipts.get(id),rebound:()=>null,
     checkContinuation:async id=>{
       const result=receipts.get(id);
@@ -124,6 +123,23 @@ const recoverReply=original=>({content:[{type:'text',text:JSON.stringify({
   status:'SUCCEEDED',action_key:'operation.recover',operation_id:original.operation_id,phase:'resolved',
   recovery_operation_id:recoveryArgs.recovery_operation_id,output:{resolution:'released_after_proof',original_outcome:original},
 })}]});
+
+test('confirmed cleanup permits a fresh operation and keeps the edited draft blocked for its original ID',async()=>{
+  let edited=true;
+  const f=fixture({beforeObserve:(_window,id)=>edited&&id==='write'
+    ?{status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'}:undefined});
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  assert.equal((await f.retry.check('write',signal)).resumeAvailable,undefined);
+  edited=false;
+  f.verifyDone();
+  assert.equal((await f.retry.check('write',signal)).resumeAvailable,undefined);
+  assert.ok(f.retry.admit(apply,{operation_id:'next'}).blocked);
+  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true};
+  f.receipts.set('write',original);
+  await f.retry.finish('dock_operation_recover',recoveryArgs,recoverReply(original),undefined,signal);
+  assert.ok(f.retry.admit('dock_node_resume',{operation_id:'write'}).blocked);
+  assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
+});
 
 for(const variant of ['released','direct','without_cleanup','mismatching_save','refused'])test('CLI recovery before Save: '+variant,async()=>{
   const f=fixture();

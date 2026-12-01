@@ -4728,8 +4728,10 @@ function readRenderedInputMapping(observation) {
 
   const retainedGesture=page[Symbol.for('loginom-dock.retained-step-gesture.v1')];
   const checkRetainedGesture=async()=>{
-    if(await retainedGesture()!==true)
-      fail('RETAINED_STEP_CHANGED','The checked Loginom window or draft changed before continuation');
+    const checked=await retainedGesture();
+    if(checked!==true)
+      fail(checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
+        'The checked Loginom window or draft changed before continuation');
   };
   const clickAt=async (target,clickCount,button='left')=>{
     timeout();mouseHeld=true;mouseButton=button;

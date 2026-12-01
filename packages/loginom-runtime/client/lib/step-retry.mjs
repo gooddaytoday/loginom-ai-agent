@@ -48,6 +48,16 @@ function offersResume(reply,id) {
     &&(result.output.internal_resume_available===true||result.output.next_steps?.some(next=>next.tool==='dock_node_resume'));
 }
 
+function withoutResume(reply,id) {
+  if(!offersResume(reply,id))return reply;
+  const result=replyReceipt(reply,id);
+  const output={...result.output,internal_resume_available:false,
+    next_steps:result.output.next_steps?.filter(next=>next.tool!=='dock_node_resume')};
+  const inspected={...result,output};
+  if(reply.structuredContent===result)return {...reply,structuredContent:inspected};
+  return {...reply,content:[{...reply.content[0],text:JSON.stringify(inspected)},...reply.content.slice(1)]};
+}
+
 function inspectedOutcome(reply,id) {
   const result=replyReceipt(reply,id);
   const original=result?.output?.outcome;
@@ -71,18 +81,26 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     }};
   };
 
+  function refuseDraft(step) {
+    step.retainedDraftChanged=true;
+    delete step.continuation;
+  }
+
   function admit(name,args) {
     if(!stepWriteTool(name,args))return;
+    const id=args?.operation_id;
+    const original=steps.get(id);
+    if(name==='dock_node_resume'&&original?.retainedDraftChanged)
+      return {blocked:facts(original),retainedDraftChanged:true};
     if(blocked){
       const proof=blocked.continuation;
       if(name!=='dock_node_resume'||args?.operation_id!==blocked.id||!proof||now()>=proof.expiresAt
         ||receipt(blocked.id)!==proof.receipt||!sameScope(blocked.scope,workspace()))
-        return {blocked:facts(blocked)};
+        return {blocked:facts(blocked),...(blocked.retainedDraftChanged?{retainedDraftChanged:true}:{})};
       // A verified receipt authorizes one continuation of its original operation.
       delete blocked.continuation;
-      if(proof.ticket)return {continuation:{ticket:proof.ticket,expiresAt:proof.expiresAt}};
+      if(proof.ticket)return {continuation:{ticket:proof.ticket,expiresAt:proof.expiresAt,refuseDraft:()=>refuseDraft(original)}};
     }
-    const id=args?.operation_id;
     if(typeof id!=='string'||!idPattern.test(id)||steps.has(id)||receipt(id))return;
     const step={id,sequence:++sequence,scope:workspace(),save:name==='dock_action_run',name,
       label:label(name,args)};
@@ -153,6 +171,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released||name==='dock_operation_inspect'&&(step.releasedReceipt===current&&current||offersResume(reply,id)))
         await check(id,signal);
     }
+    if(name==='dock_operation_inspect'&&step.retainedDraftChanged)reply=withoutResume(reply,id);
     return reply?withStepFields(reply,facts(step)):reply;
   }
 
@@ -164,8 +183,13 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(!step||!sameScope(step.scope,scope)&&!sameScope(rebound(id),scope))return unavailable;
     delete step.continuation;
     if(busy())return {state:'busy',retryAvailable:false};
-    const continuationId=blocked===step?id:undefined;
-    const first=await observe(scope,signal,continuationId).catch(()=>null);
+    const continuationId=blocked===step&&!step.retainedDraftChanged?id:undefined;
+    const read=async()=>{
+      const window=await observe(scope,signal,continuationId).catch(()=>null);
+      if(continuationId&&window?.reason==='RETAINED_DRAFT_CHANGED')refuseDraft(step);
+      return window;
+    };
+    const first=await read();
     if((!quiet(first)&&!first?.surface)||!sameScope(scope,first)||signal.aborted)return unavailable;
     let completedReceipt,clean,confirmed,released;
     if(first.surface){
@@ -182,13 +206,13 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         else{
           clean=!saveMismatch(current)&&(!unsettled()&&(step.unapplied||noEffect(current))
             ||await settleUnapplied(id,first.graph,signal).catch(()=>false));
-          if(!clean)confirmed=await checkContinuation(id,signal,first.graph).catch(()=>null);
+          if(!clean&&!step.retainedDraftChanged)confirmed=await checkContinuation(id,signal,first.graph).catch(()=>null);
         }
       }
     }
     // A user can edit in the native window during receipt reconciliation.
     // Grant permission only while the whole observed window still agrees.
-    const second=await observe(scope,signal,continuationId).catch(()=>null);
+    const second=await read();
     if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
     if(released){
       if(blocked!==step||receipt(id)!==released||unsettled()||busy())return unavailable;
@@ -203,7 +227,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     }
     if(completedReceipt)await finish('dock_operation_inspect',{operation_id:id},null,undefined,signal,second);
     else if(clean)step.outcome='not_applied';
-    else if(confirmed&&blocked===step&&!busy()&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))
+    else if(confirmed&&!step.retainedDraftChanged&&blocked===step&&!busy()&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))
       step.continuation=second.surface?{...confirmed,ticket:second.surface.ticket}:confirmed;
     if(first.surface&&!step.continuation)return unavailable;
     if(blocked===step&&step.outcome!=='check_required')blocked=undefined;

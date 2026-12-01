@@ -391,9 +391,9 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['dialog','cli','foreign_dialog'],['nested','rpc','changed_during_check'],
   ['wizard','cli','manual_input'],['wizard','rpc','manual_input'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
-  ['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
+  ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
-  const lateInput=fault==='manual_input_during_resume';
+  const lateInput=fault==='manual_input_during_resume',afterCheck=fault==='manual_input_after_check';
   const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
   const page=await browser.newPage();
   t.after(()=>page.close());
@@ -518,7 +518,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   if(path==='cli')await guard.finish('dock_operation_inspect',args,reply(inspect),undefined,signal);
   else {
    const result=await guard.check(r.operation_id,signal);
-   if(fault&&!replaced&&!lateInput)assert.equal(result.resumeAvailable,undefined);
+   if(fault&&!replaced&&!lateInput&&!afterCheck)assert.equal(result.resumeAvailable,undefined);
    else {
     assert.equal(result.resumeAvailable,true,JSON.stringify(observations));
     assert.deepEqual(result.window,{path:null,modified:true,nodeCount:null,linkCount:null});
@@ -528,32 +528,62 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const save={action_key:'package.save_checkpoint',operation_id:'save'};
   assert.ok(guard.admit('dock_action_run',save).blocked);
   assert.ok(guard.admit('dock_node_resume',{operation_id:'other'}).blocked);
-  if(fault&&!replaced&&!lateInput){
+  if(fault&&!replaced&&!lateInput&&!afterCheck){
    assert.ok(guard.admit('dock_node_resume',args).blocked);
-   assert.deepEqual(observations.map(window=>window.status),
-    ['changed_during_check','manual_input'].includes(fault)?['READY','READY']:['UNAVAILABLE']);
    if(fault==='manual_input'){
-    assert.equal(observations[0].surface.revision,observations[1].surface.revision);
+    const revision=await page.evaluate(()=>globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')].revision);
+    assert.equal(revision,observations[0].surface.revision);
     assert.equal(await page.locator('#condition').inputValue(),'42');
-   }
+    // The conflict has already been observed. The user leaves the manual draft in place.
+    const checkAgain=async()=>{
+     if(path==='rpc')return (await guard.check(r.operation_id,signal)).resumeAvailable??false;
+     const raw=await f.runtime.inspect({operationId:r.operation_id});
+     const checked=await guard.finish('dock_operation_inspect',args,{content:[{type:'text',text:JSON.stringify(raw)}]},undefined,signal);
+     const {output}=JSON.parse(checked.content[0].text);
+     return output.internal_resume_available===true||output.next_steps.some(next=>next.tool==='dock_node_resume');
+    };
+    const offered=await checkAgain();
+    const retry=guard.admit('dock_node_resume',args);
+    let resumed='blocked';
+    if(!retry?.blocked){
+     f.runtime.startNodeApply(args,{resume:true,continuation:retry?.continuation});
+     const {outcome}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:3000});
+     resumed=outcome?.status;
+    }
+    assert.deepEqual({
+     offered,
+     resumed,
+     value:await page.locator('#condition').inputValue(),
+    },{offered:false,resumed:'blocked',value:'42'});
+    await page.locator('#condition').evaluate(input=>{input.value='17';});
+    assert.equal(await checkAgain(),false);
+    assert.ok(guard.admit('dock_node_resume',args).blocked);
+   }else assert.deepEqual(observations.map(window=>window.status),
+    fault==='changed_during_check'?['READY','READY']:['UNAVAILABLE']);
    assert.equal(f.calls.includes('configure'),false);
    return;
   }
   assert.equal(reads,2,JSON.stringify(observations));
   if(fault==='reopened_after_check')await page.evaluate(()=>globalThis.reopenManualWizard());
   if(fault==='controller_changed_after_check')await page.evaluate(()=>globalThis.replaceWizardController());
+  if(afterCheck)await page.locator('#condition').evaluate(input=>{input.value='42';});
   const admission=guard.admit('dock_node_resume',args);
   assert.ok(admission?.continuation);
   assert.ok(guard.admit('dock_node_resume',args).blocked);
   assert.ok(guard.admit('dock_action_run',save).blocked);
   f.runtime.startNodeApply(args,{resume:true,continuation:admission.continuation});
   const {outcome:result,error}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:3000});
-  if(replaced||lateInput){
+  if(replaced||lateInput||afterCheck){
    assert.equal(result.status,'AMBIGUOUS');
    assert.match((error??result.error).message,/window or draft changed/);
-   assert.equal(result.output.pending_phase,replaced?'open':'configure');
+   assert.equal(result.output.pending_phase,lateInput?'configure':'open');
    assert.equal(f.calls.includes('configure'),false);
    assert.equal(await page.locator('#condition').inputValue(),fault==='controller_changed_after_check'?'17':'42');
+   if(lateInput||afterCheck){
+    await page.locator('#condition').evaluate(input=>{input.value='17';});
+    assert.equal((await guard.check(r.operation_id,signal)).resumeAvailable,undefined);
+    assert.ok(guard.admit('dock_node_resume',args).blocked);
+   }
    assert.ok(guard.admit('dock_action_run',save).blocked);
    assert.equal(f.calls.filter(call=>call==='create').length,1);
    assert.equal(f.calls.filter(call=>call==='open').length,1);

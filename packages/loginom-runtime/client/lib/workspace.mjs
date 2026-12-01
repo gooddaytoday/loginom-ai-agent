@@ -161,6 +161,7 @@ async function captureWorkspaceStep(page, options) {
       ui.captureMutations(ui.observer.takeRecords());
       surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
       const revision=ui.revision;
+      const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
       verifySurface=()=>{
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
           ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
@@ -177,9 +178,12 @@ async function captureWorkspaceStep(page, options) {
           ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
           ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return false;
         ui.captureMutations(ui.observer.takeRecords());
-        if(ui.revision!==revision)return false;
         const live=draft();
-        return !!live&&live.focus===original.focus&&live.fields.length===original.fields.length
+        // Native inputs can change without a mutation. Compare values only
+        // for the original controls in the same owned window.
+        if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
+          return 'RETAINED_DRAFT_CHANGED';
+        return ui.revision===revision&&!!live&&live.focus===original.focus&&live.fields.length===original.fields.length
           &&live.fields.every((field,i)=>field===original.fields[i]&&live.values[i]===original.values[i]);
       };
     }else if(!samePath(source.crumbs,crumbs)){
@@ -220,9 +224,13 @@ async function captureWorkspaceStep(page, options) {
         ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false)
         return refused('WORKFLOW_CHANGED');
       if(surface){
-        if(!verifySurface())return refused('WORKFLOW_CHANGED');
         const key=continuation.observed.key,previous=state.retainedStep;
-        if(previous?.key!==key||!previous.verify()){
+        const previousState=previous?.key===key&&previous.verify();
+        const currentState=verifySurface();
+        if(previousState==='RETAINED_DRAFT_CHANGED'||currentState==='RETAINED_DRAFT_CHANGED')
+          return refused('RETAINED_DRAFT_CHANGED');
+        if(currentState!==true)return refused('WORKFLOW_CHANGED');
+        if(previousState!==true){
           state.retainedStepSequence=(state.retainedStepSequence??0)+1;
           state.retainedStep={key,ticket:surface.document+':'+state.retainedStepSequence,verify:verifySurface};
         }
@@ -1089,7 +1097,7 @@ export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,re
             dialogs:observed.ui.dialogs.map(d=>d.ref),modalMasks:observed.ui.masks.filter(m=>m.kind==='modal_background').map(m=>m.ref),
             detail:observed.observation_root?.ref,
           }}});
-          if(window.surface&&sameNode(await readNode(page,binding)))state=window;
+          if(window.reason==='RETAINED_DRAFT_CHANGED'||window.surface&&sameNode(await readNode(page,binding)))state=window;
         }
       }
     }
