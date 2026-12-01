@@ -119,7 +119,9 @@ export default function Page(props: {
                 </ui.Button>
               </Show>
               <Show when={page().retry}>
-                <ui.Button onClick={() => dispatch({ type: "refresh", now: Date.now() })}>{ctx.t("retry")}</ui.Button>
+                <ui.Button onClick={() => dispatch({ type: "refresh", now: Date.now(), retryProfile: true })}>
+                  {ctx.t("retry")}
+                </ui.Button>
               </Show>
               <Show when={page().status?.recoveryToken}>
                 <ui.Button type="button" disabled={page().busy} onClick={() => void props.onRecover()}>

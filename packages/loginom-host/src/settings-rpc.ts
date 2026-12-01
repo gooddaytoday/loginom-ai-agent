@@ -13,6 +13,7 @@ export const Status = Loginom.View.mapFields((fields) => ({
   publicStandDisabled: Schema.optionalKey(Schema.Literal(true)),
   recoveryPending: Schema.optionalKey(Schema.Boolean),
   recoveryToken: Schema.optionalKey(Schema.String),
+  secretServiceKeyMissing: Schema.optionalKey(Schema.Literal(true)),
   pendingCleanupFailed: Schema.optionalKey(Schema.Literal(true)),
   pendingOutcome: Schema.optionalKey(Schema.Literals([
     "pendingResumeFailed", "pendingNotApplied", "pendingWriteFailed", "pendingCleanupFailed",
@@ -84,7 +85,7 @@ export const ConnectionSettingsRpc = Rpc.define({
   id: "loginom.connection",
   methods: {
     status: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      input: Schema.toStandardSchemaV1(Schema.Struct({ retryProfile: Schema.optionalKey(Schema.Literal(true)) })),
       output: Schema.toStandardSchemaV1(Schema.Union([hostUnavailable, statusResult, hostStarting])),
     },
     check: { input: safeInput, output: Schema.toStandardSchemaV1(result(Validation)) },

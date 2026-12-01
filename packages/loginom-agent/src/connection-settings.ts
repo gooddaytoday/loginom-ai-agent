@@ -45,6 +45,7 @@ export function connectionSettings(
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
+      ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
       ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
@@ -55,13 +56,13 @@ export function connectionSettings(
     }
   }
   const status = async (
-    method: "connection.status" | "connection.settings.save" | "connection.acknowledge-pending-notice",
+    method: "connection.status" | "connection.read" | "connection.settings.save" | "connection.acknowledge-pending-notice",
     input: unknown,
     fallback: Issue,
     signal?: AbortSignal,
   ) => {
     try {
-      const value = readStatus(await request(method, input, undefined, signal))
+      const value = readStatus(await request(method, input, method === "connection.read" ? 30_000 : undefined, signal))
       return { ok: true as const, value }
     } catch (error) {
       return {
@@ -73,11 +74,11 @@ export function connectionSettings(
   // The Host request waits for the handshake. The public status RPC can answer while it is still pending.
   const settledStatus = (signal?: AbortSignal) => status("connection.status", {}, "unavailable", signal)
   const rpc = {
-    async status() {
+    async status(input = {}) {
       const startup = ServiceHost.connectionSettings.startup()
       if (startup === "starting") return { ok: true, state: "starting" }
       if (typeof startup === "object") return { ok: false, issue: "unavailable", reason: startup.reason }
-      return settledStatus()
+      return input?.retryProfile ? status("connection.read", {}, "unavailable") : settledStatus()
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {

@@ -242,7 +242,9 @@ export default {
   expired: "Срок проверки истёк. Проверьте подключение ещё раз.",
   saveFailed: "Служба не подтвердила сохранение. Обновите подключение, чтобы узнать результат.",
   secretServiceUnavailable:
-    "Безопасное хранилище паролей недоступно. Установите secret-tool (Ubuntu/Debian: sudo apt install libsecret-tools; Fedora: sudo dnf install libsecret), разблокируйте связку ключей сеанса и перезапустите Loginom AI Agent.",
+    "Безопасное хранилище паролей недоступно. Проверьте, что установлен secret-tool (Ubuntu/Debian: libsecret-tools; Fedora: libsecret), разблокируйте связку ключей сеанса и нажмите «Обновить подключение».",
+  secretServiceKeyMissing:
+    "В связке ключей сеанса нет ключа для сохранённого пароля Loginom. Введите пароль заново и сохраните подключение.",
   "docs.title": "Документировать пакет",
   "docs.action": "Документировать",
   "docs.actionDescription": "Описание пакета для коллеги: PDF, Word или Markdown",

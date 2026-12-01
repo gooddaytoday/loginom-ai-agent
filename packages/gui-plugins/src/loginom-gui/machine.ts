@@ -70,7 +70,7 @@ type State = { attempt: number } & (
 type Event =
   | { type: "target"; available: boolean; now: number }
   | { type: "disposed" }
-  | { type: "refresh"; now: number; background?: boolean; preserveDraft?: boolean }
+  | { type: "refresh"; now: number; background?: boolean; preserveDraft?: boolean; retryProfile?: true }
   | { type: "reset"; blank?: boolean }
   | { type: "acknowledge" }
   | { type: "recover"; input: Recovery }
@@ -84,7 +84,7 @@ type Event =
 
 type Effect =
   | { type: "cancel" }
-  | { type: "status"; attempt: number; delay?: number; timeout?: number }
+  | { type: "status"; attempt: number; delay?: number; timeout?: number; retryProfile?: true }
   | { type: "acknowledge"; attempt: number; id: string }
   | { type: "recover"; attempt: number; input: Recovery }
   | { type: "check"; attempt: number; input: Candidate }
@@ -104,7 +104,12 @@ export const initial: State = { type: "unavailable", attempt: 0 }
 function form(status: Status): Form {
   return {
     status,
-    draft: { url: status.url, username: status.username, password: "", noPassword: !status.hasPassword },
+    draft: {
+      url: status.url,
+      username: status.username,
+      password: "",
+      noPassword: !status.hasPassword && !status.secretServiceKeyMissing,
+    },
   }
 }
 
@@ -166,18 +171,20 @@ export function transition(state: State, event: Event): Transition {
     } satisfies Transition
   }
 
+  function load(now: number, retryProfile?: true): Transition {
+    return {
+      state: { type: "loading", attempt, until: now + startupWait, starting: false },
+      effects: [{ type: "cancel" }, { type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
+    }
+  }
+
   switch (event.type) {
     case "disposed":
       return { state: { type: "disposed", attempt }, effects: [{ type: "cancel" }] }
     case "target":
-      return event.available
-        ? {
-            state: { type: "loading", attempt, until: event.now + startupWait, starting: false },
-            effects: [{ type: "cancel" }, { type: "status", attempt }],
-          }
-        : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
+      return event.available ? load(event.now) : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
     case "refresh":
-      if (state.type === "unavailable") return transition(state, { type: "target", available: true, now: event.now })
+      if (state.type === "unavailable") return load(event.now, event.retryProfile)
 
       if (state.type !== "editing") return keep
 
@@ -186,7 +193,7 @@ export function transition(state: State, event: Event): Transition {
         edited: event.preserveDraft ?? false,
         submitted: state.submitted,
         issue: event.background && state.issue !== "restoreTimedOut" ? state.issue : undefined,
-      })
+      }, event.retryProfile)
     case "reset": {
       if (!("draft" in state) || state.type === "saving") return keep
       const draft = event.blank ? { url: "", username: "", password: "", noPassword: false } : form(state.status).draft
@@ -417,10 +424,11 @@ function refresh(
   state: Form,
   attempt: number,
   options: Pick<Extract<State, { type: "refreshing" }>, "issue" | "submitted" | "background"> & { edited?: boolean },
+  retryProfile?: true,
 ): Transition {
   return {
     state: { type: "refreshing", attempt, status: state.status, draft: state.draft, edited: false, ...options },
-    effects: [{ type: "status", attempt }],
+    effects: [{ type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
   }
 }
 
@@ -438,7 +446,7 @@ function message(state: State) {
 
   if (state.type === "refreshing" && !state.background) return "loading"
 
-  if (state.type === "unavailable") return "serviceUnavailable"
+  if (state.type === "unavailable") return state.issue ? undefined : "serviceUnavailable"
 
   if (state.type === "verified") return "verified"
 
@@ -447,6 +455,8 @@ function message(state: State) {
   if (state.status.recoveryPending) return "recoveryPending"
 
   if (state.status.pendingOutcome) return state.status.pendingOutcome
+
+  if (state.status.secretServiceKeyMissing) return "secretServiceKeyMissing"
 
   if (state.status.failed) return "activationFailed"
 
@@ -503,6 +513,12 @@ export function view(state: State) {
     retry:
       state.type === "unavailable" ||
       (state.type === "editing" &&
-        (state.status.recoveryPending || waiting(state.status) || issue === "unavailable" || issue === "changed" || issue === "saveFailed")),
+        (state.status.recoveryPending ||
+          state.status.secretServiceKeyMissing ||
+          waiting(state.status) ||
+          issue === "secretServiceUnavailable" ||
+          issue === "unavailable" ||
+          issue === "changed" ||
+          issue === "saveFailed")),
   }
 }

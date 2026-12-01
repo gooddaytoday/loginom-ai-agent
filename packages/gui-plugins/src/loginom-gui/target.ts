@@ -61,7 +61,7 @@ export function profileService(
 
       controller = new AbortController()
       const canceled = controller.signal
-      const timeout = effect.type === "check" ? 245_000 : 12_000
+      const timeout = effect.type === "check" ? 245_000 : effect.type === "status" && effect.retryProfile ? 35_000 : 12_000
 
       const deadline = startup
         ? Math.min(timeout, startup.until - now)
@@ -102,7 +102,7 @@ export function profileService(
           const result = !options || plugin === "failed"
             ? undefined
             : plugin === "starting" ? { ok: true as const, state: "starting" as const }
-            : await rpc?.status({}, options).catch(() => undefined)
+            : await rpc?.status(effect.retryProfile ? { retryProfile: true } : {}, options).catch(() => undefined)
 
           dispatch({
             type: "status",
