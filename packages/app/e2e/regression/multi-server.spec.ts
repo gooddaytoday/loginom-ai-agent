@@ -35,7 +35,7 @@ type Reply = { origin: string; sessionID: string; permissionID: string; body: un
 test.use({ serviceWorkers: "block" })
 
 function pending(id: string, sessionID: string) {
-  return { id, sessionID, action: "shell", resources: ["git status"], metadata: {}, save: [] }
+  return { id, sessionID, action: "read", resources: ["notes.md"], metadata: {}, save: [] }
 }
 
 async function setup(
@@ -261,10 +261,12 @@ test("an open session stays visible while its server stops answering", async ({ 
 
 test("auto-accept responds for an unfocused server session and its child", async ({ page }) => {
   test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
+
   const view = await setup(page, {
     autoApprove: true,
     tabs: [sessionA.id, { session: sessionB.id, server: REMOTE_SERVER }],
   })
+
   await page.goto(sessionHref(sessionA.id))
   await expectSessionTitle(page, sessionA.title)
   await view.listed(SERVER, directoryA)
@@ -321,6 +323,7 @@ test("auto-accept sweeps again after a reconnect and resyncs active sessions", a
 
 test("auto-accept approves a request discovered by opening a session", async ({ page }) => {
   test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
+
   // Served only by the per-session permission list, never by a location sweep or an event.
   const view = await setup(page, {
     autoApprove: true,
@@ -362,7 +365,7 @@ test("a project's auto-accept choice overrides the default in both directions", 
 
   await page.goto(sessionHref(web.id))
   await expectSessionTitle(page, web.title)
-  await expect(dock.getByText("git status")).toBeVisible()
+  await expect(dock.getByText("notes.md")).toBeVisible()
 
   // On for api while the default is off; off for web before the default turns on.
   await page.keyboard.press("Control+,")
@@ -376,7 +379,7 @@ test("a project's auto-accept choice overrides the default in both directions", 
   await settings.getByRole("button", { name: "Back to app" }).click()
 
   await expectSessionTitle(page, web.title)
-  await expect(dock.getByText("git status")).toBeVisible()
+  await expect(dock.getByText("notes.md")).toBeVisible()
   expect(replies).toEqual(["permission-api"])
 
   // Back on the default, web follows it.

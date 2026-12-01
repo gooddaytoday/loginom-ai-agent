@@ -116,6 +116,11 @@ export function transitionAutoApprove(state: AutoApproveState, event: AutoApprov
   return changed({ ...state, status: "replying" }, [reply(state.sessionID, state.runId, state.attempt)])
 }
 
+// В-31 requires an explicit decision for every terminal command.
+export function canAutoApprove(action: string) {
+  return action !== "shell"
+}
+
 // Whether a pending request waits on the user, so the permission dock shows it and every badge counts it.
 // Auto-approve hides it only while a cycle can still answer it.
 export function needsUser(state: AutoApproveState, autoApprove: boolean) {
