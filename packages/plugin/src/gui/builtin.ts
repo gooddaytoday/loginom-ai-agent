@@ -954,6 +954,20 @@ export interface BuiltinDesktop extends Desktop {
 /** `Layout` with the abilities only built-ins use. */
 export interface BuiltinLayout extends Layout {
   /**
+   * Opens a draft with an optional skill trial. The named skill must exist on the selected server.
+   *
+   * @param input - The destination, prompt and optional skill to try.
+   */
+  draft(input: Parameters<Layout["draft"]>[0] & {
+    /** Explicit skill to attach to the draft for the trial. */
+    readonly skill?: {
+      /** Stable skill ID on the selected server. */
+      readonly id: string
+      /** Skill name shown in the composer. */
+      readonly name: string
+    }
+  }): void
+  /**
    * Runs an app command as the command palette does, e.g. `mcp.toggle` (the `/mcp` dialog). Does nothing when the
    * command is unavailable or disabled. App command ids are the app's own, not a plugin contract.
    *

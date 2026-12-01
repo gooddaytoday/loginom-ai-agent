@@ -74,7 +74,7 @@ import {
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
 import { OwnSkillsRpc } from "./own-skills-contract"
-import { ownSkillsProfile } from "./own-skills"
+import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
@@ -183,6 +183,7 @@ export default (
     terminalDisabled: boolean
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
+    registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
     skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
   },
 ) => Plugin.define({
@@ -217,11 +218,11 @@ export default (
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
-      if (!id.startsWith("file.")) return true
       if (options.skillPolicy(id, false) === "deny") return false
+      if (!id.startsWith("file.")) return true
       return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
     })
-    await ctx.skill.transform((editor) => {
+    await options.registerSkills((editor) => {
       ownSkills.apply(editor)
       apply(editor, catalog, hub)
     })
@@ -445,9 +446,16 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
-      if (event.action === "skill" && event.source?.type === "tool" && event.resources.some((id) => !ownSkills.canInvoke(id))) {
-        event.effect = "deny"
-        return
+      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
+      if (event.action === "skill" && event.effect !== "deny" && event.source?.type === "tool" &&
+        event.resources.some((id) => !ownSkills.canInvoke(id))) {
+        // Only a reference read may use a draft from this turn's explicit user attachment.
+        const active = tool === "read" ? await ctx.session.experimental.activePrompt({ sessionID: event.sessionID }) : undefined
+        const attachments = active && !active.inherited && !active.steering ? active.user?.skills : undefined
+        if (event.resources.some((id) => !ownSkills.canInvoke(id, attachments?.some((skill) => skill.id === id)))) {
+          event.effect = "deny"
+          return
+        }
       }
       if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
@@ -475,7 +483,6 @@ export default (
         if ("message" in word) event.message = word.message
         return
       }
-      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
       const packageAction = conversationPackageAction(event)
       const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)

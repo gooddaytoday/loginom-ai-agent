@@ -7,18 +7,21 @@
       "title": "User skill authoring and explicit draft skill mentions (LAB-2837)",
       "paths": [
         "packages/core/src/plugin/product.ts",
-        "packages/core/src/plugin/host.ts",
-        "packages/plugin/src/effect/skill.ts",
-        "packages/plugin/src/promise/skill.ts",
-        "packages/plugin/src/gui/host-apis.ts",
         "packages/app/src/shell/tabs/tabs.tsx",
         "packages/app/src/composer/state.ts",
+        "packages/app/src/composer/schema.ts",
+        "packages/app/src/composer/model.ts",
+        "packages/app/src/composer/composer.tsx",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/session-ui/src/message/current-message.tsx",
+        "packages/ui/src/i18n/en.ts",
+        "packages/app/e2e/utils/loginom-gate.ts",
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
         "packages/server/test/fixture/loginom-gate-scenarios.ts"
       ],
-      "note": "The skill editor forwards the reference files to the existing virtual skill source. Draft navigation can seed the composer's existing explicit skill mention. The product binds its skill profile once per server and reads the location's skill policy."
+      "note": "The product registers reference files through the internal skill service and applies the location policy. Built-in draft navigation seeds the existing skill mention, the composer marks its trial, and the transcript shows delivered skill attachments. The public plugin contracts keep their existing shapes."
     },
     {
       "id": "CAT-28",
@@ -455,7 +458,7 @@
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits. LAB-2837: preserve an explicit skill mention when a draft opens through the project picker.",
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits. LAB-2837: preserve a built-in skill trial when a draft opens through the project picker.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
       }
     },

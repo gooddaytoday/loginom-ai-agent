@@ -18,6 +18,9 @@ import {
 
 type StoredSkill = (typeof StoredSkills.Type)[number]
 type Access = (id: string) => boolean
+export type OwnSkillEditor = SkillEditor & {
+  add(skill: Skill.Info, files?: Readonly<Record<string, string>>): void
+}
 const key = "own-skills"
 const decode = Schema.decodeUnknownSync(StoredSkills)
 const frontmatter = Schema.decodeUnknownSync(Schema.Struct({ name: Schema.String, description: Schema.String }))
@@ -116,7 +119,11 @@ export function ownSkillsProfile() {
     }
 
     const handlers: RpcHandlers<typeof OwnSkillsRpc> = {
-      list: async () => ({ skills: skills.map((skill) => card(skill, allowed)), importAvailable: allowed("file.*") }),
+      list: async () => ({
+        skills: skills.map((skill) => card(skill, allowed)),
+        importAvailable: allowed("file.*"),
+        scratchAvailable: allowed("my.*"),
+      }),
       inspect: async (input, call) => {
         if (!allowed("file.*")) return call.error("blocked", "Imported skills are disabled")
         try {
@@ -132,7 +139,10 @@ export function ownSkillsProfile() {
           )
           if (previous) return card(previous, allowed)
           const id = `${input.origin === "file" ? "file" : "my"}.${input.request}`
-          if (!allowed(id)) return call.error("blocked", "The skill source is disabled")
+          if ((input.origin === "file" || input.use) && !allowed(id))
+            return call.error("blocked", "The skill source is disabled")
+          if (input.origin === "file" && input.use && !input.use.accept)
+            return call.error("consent", "The user must accept the imported skill")
           if (input.origin === "scratch" && input.draft.files.length)
             return call.error("invalid", "Only imported skills have references")
           const draft = (() => {
@@ -143,7 +153,13 @@ export function ownSkillsProfile() {
             }
           })()
           if (!draft) return call.error("invalid", "Invalid skill instructions")
-          const skill: StoredSkill = { ...draft, id, origin: input.origin, status: "draft", accepted: false }
+          const skill: StoredSkill = {
+            ...draft,
+            id,
+            origin: input.origin,
+            status: input.use?.action === "enable" ? "enabled" : "draft",
+            accepted: input.origin === "file" && input.use?.accept === true,
+          }
           await save([skill, ...skills])
           return card(skill, allowed)
         }),
@@ -168,7 +184,7 @@ export function ownSkillsProfile() {
 
     return {
       handlers,
-      apply(editor: SkillEditor) {
+      apply(editor: OwnSkillEditor) {
         for (const skill of skills) {
           if (!allowed(skill.id) || (skill.origin === "file" && !skill.accepted)) {
             editor.remove(skill.id)
@@ -187,9 +203,9 @@ export function ownSkillsProfile() {
           )
         }
       },
-      canInvoke: (id: string) => {
+      canInvoke: (id: string, explicitlyAttached = false) => {
         const skill = skills.find((item) => item.id === id)
-        return !skill || (allowed(id) && skill.status === "enabled")
+        return !skill || (allowed(id) && (skill.status === "enabled" || explicitlyAttached))
       },
       watch(reload: () => Promise<void>) {
         listeners.add(reload)

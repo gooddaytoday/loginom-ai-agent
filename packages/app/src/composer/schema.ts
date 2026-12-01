@@ -56,6 +56,7 @@ export const SkillPart = Persistence.struct({
   ...PartBase,
   id: Skill.ID,
   name: Skill.Name,
+  trial: Persistence.optional(Schema.Literal(true)),
 })
 
 export type SkillPart = typeof SkillPart.Type

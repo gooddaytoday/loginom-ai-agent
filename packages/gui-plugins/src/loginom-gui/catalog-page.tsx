@@ -162,13 +162,7 @@ export default function CatalogPage() {
       if (profile.signal.aborted) return
       setOperation({ type: "idle" })
 
-      if (action === "try" && server && server === profile.server()) {
-        ctx.layout.draft({
-          server: server.id,
-          prompt: t("catalog.own.prompt", { name: updated.name }),
-          skill: { id: updated.id, name: updated.name },
-        })
-      }
+      if (action === "try") profile.trySkill(server, updated)
     } catch {
       if (!profile.signal.aborted) setOperation({ type: "failed", id: skill.id })
     }
@@ -299,7 +293,7 @@ export default function CatalogPage() {
             <div class="flex flex-col items-center gap-3 rounded-lg border border-v2-border-border-muted p-6 text-center">
               <p role="status">
                 {t(
-                  tab() === "mine" && profile.inventory.loading
+                  tab() === "mine" && profile.loading()
                     ? "catalog.own.reading"
                     : tab() === "mine" && !profile.inventory()
                       ? "catalog.own.unavailable"

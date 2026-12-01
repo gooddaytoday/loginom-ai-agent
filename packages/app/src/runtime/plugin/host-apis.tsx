@@ -40,6 +40,7 @@ import {
 import {
   BuiltinPanel,
   type BuiltinComposerNote,
+  type BuiltinLayout,
   type BuiltinStoreFrom,
   type BuiltinStoreOptions,
   type BuiltinTabs,
@@ -124,7 +125,7 @@ type Attached = {
   settings: (page?: string) => void
   timeline: BuiltinTimeline
   project: (server: string, title: string) => void
-  draft: Layout["draft"]
+  draft: BuiltinLayout["draft"]
   command: (id: string) => void
   run: (id: string) => boolean
   notify: (plugin: string, options: NotifyOptions) => Promise<NotifyResult>
@@ -482,7 +483,7 @@ export function createHostApis() {
       },
     }),
     // Before the interface mounts, reads return what an empty layout holds and writes wait for it.
-    layout: (plugin) => ({
+    layout: (plugin, _owner, _context, _register, builtin) => ({
       narrow,
       ready: () => current()?.layout.ready() ?? false,
       open: (key, session, options) => write((value) => value.layout.open(key, session, options)),
@@ -505,7 +506,7 @@ export function createHostApis() {
       },
       settings: (page) => write((value) => value.settings(page)),
       project: (server, title) => write((value) => value.project(server, title)),
-      draft: (input) => write((value) => value.draft(input)),
+      draft: (input) => write((value) => value.draft(builtin ? input : { ...input, skill: undefined })),
       command: (id) => write((value) => value.command(id)),
     }),
     timeline: () => ({
@@ -1396,12 +1397,12 @@ export function createPluginAttachment(apis: HostApis) {
   }
 }
 
-function skillDraft(skill: NonNullable<Parameters<Layout["draft"]>[0]["skill"]>, prompt: string): Prompt {
+function skillDraft(skill: NonNullable<Parameters<BuiltinLayout["draft"]>[0]["skill"]>, prompt: string): Prompt {
   const mention = `@${skill.name}`
   const content = ` ${prompt}`
 
   return [
-    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), content: mention, start: 0, end: mention.length },
+    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), trial: true, content: mention, start: 0, end: mention.length },
     { type: "text", content, start: mention.length, end: mention.length + content.length },
   ]
 }

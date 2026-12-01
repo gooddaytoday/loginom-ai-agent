@@ -17,21 +17,23 @@ type Source = "scratch" | "file"
 
 type Fields = Pick<SkillDraft, "name" | "description" | "instructions">
 
-type Selection = { draft: SkillDraft; skipped: readonly string[] }
+type Selection = { draft: SkillDraft; skipped: readonly string[]; accepted: boolean }
 
 export type SkillForm =
-  | { source: "scratch"; draft: SkillDraft; saving: boolean; issue?: "save" }
+  | { source: "scratch"; draft: SkillDraft; saving: boolean; saved?: true; issue?: "save" }
   | { source: "file"; phase: "choose" | "reading"; issue?: "file" }
-  | ({ source: "file"; phase: "edit"; saving: boolean; issue?: "save" } & Selection)
+  | ({ source: "file"; phase: "edit"; saving: boolean; saved?: true; issue?: "save" } & Selection)
 
 export type FormEvent =
   | { type: "source"; source: Source }
   | { type: "read" }
   | { type: "read-failed" }
-  | ({ type: "read-done" } & Selection)
+  | ({ type: "read-done" } & Omit<Selection, "accepted">)
+  | { type: "accept"; value: boolean }
   | { type: "edit"; field: keyof Fields; value: string }
   | { type: "save" }
   | { type: "save-failed" }
+  | { type: "saved" }
 
 export function skillForm(source: Source = "scratch"): SkillForm {
   return source === "scratch"
@@ -43,13 +45,19 @@ export function canSave(form: SkillForm) {
   return (
     "draft" in form &&
     !form.saving &&
+    !form.saved &&
     [form.draft.name, form.draft.description, form.draft.instructions].every((field) => field.trim().length > 0)
   )
 }
 
 export function transitionSkill(form: SkillForm, event: FormEvent): SkillForm {
-  if ("saving" in form && form.saving)
-    return event.type === "save-failed" ? { ...form, saving: false, issue: "save" } : form
+  if ("saving" in form && form.saving) {
+    if (event.type === "saved") return { ...form, saving: false, saved: true }
+
+    if (event.type === "save-failed") return { ...form, saving: false, issue: "save" }
+
+    return form
+  }
 
   if (event.type === "source") return event.source === form.source ? form : skillForm(event.source)
 
@@ -57,12 +65,21 @@ export function transitionSkill(form: SkillForm, event: FormEvent): SkillForm {
 
   if (form.source === "file" && form.phase === "reading") {
     if (event.type === "read-done")
-      return { draft: event.draft, skipped: event.skipped, source: "file", phase: "edit", saving: false }
+      return {
+        draft: event.draft,
+        skipped: event.skipped,
+        accepted: false,
+        source: "file",
+        phase: "edit",
+        saving: false,
+      }
 
     if (event.type === "read-failed") return { source: "file", phase: "choose", issue: "file" }
   }
 
   if (!("draft" in form)) return form
+
+  if (event.type === "accept" && form.source === "file") return { ...form, accepted: event.value }
 
   if (event.type === "edit") return { ...form, draft: { ...form.draft, [event.field]: event.value }, issue: undefined }
 

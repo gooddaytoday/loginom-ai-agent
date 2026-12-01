@@ -1,5 +1,6 @@
 import { skillDescriptionLimit, skillNameLimit } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { usePlugin } from "@opencode/plugin/gui"
+import { Checkbox } from "@opencode/ui/checkbox"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { canSave, readSkillSelection, skillForm, transitionSkill, type FormEvent } from "./catalog-machine"
@@ -30,6 +31,12 @@ export default function NewSkillPage() {
     const current = form()
 
     return "saving" in current && current.saving
+  }
+
+  const locked = () => {
+    const current = form()
+
+    return "saving" in current && (current.saving || current.saved === true)
   }
 
   const importing = () => {
@@ -73,19 +80,40 @@ export default function NewSkillPage() {
     }
   }
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault()
+  const accepted = () => {
     const current = form()
 
-    if (!("draft" in current) || !canSave(current)) return
+    return "accepted" in current && current.accepted
+  }
+
+  const canUse = () =>
+    canSave(form()) &&
+    (form().source === "file" ? !blocked() && accepted() : profile.inventory()?.scratchAvailable === true)
+
+  async function save(action?: "enable" | "try") {
+    const current = form()
+
+    if (!("draft" in current) || !canSave(current) || (action && !canUse())) return
     dispatch({ type: "save" })
+    const server = profile.server()
 
     try {
-      await profile.request(profile.server(), ({ rpc, options }) =>
-        rpc.create({ request, origin: current.source, draft: current.draft }, options),
+      const input = { request, origin: current.source, draft: current.draft }
+
+      const updated = await profile.request(server, ({ rpc, options }) =>
+        rpc.create(action ? { ...input, use: { action, accept: accepted() } } : input, options),
       )
 
-      if (!profile.signal.aborted) goBack()
+      if (profile.signal.aborted) return
+
+      if (action === "try") {
+        dispatch({ type: "saved" })
+        profile.trySkill(server, updated)
+
+        return
+      }
+
+      goBack()
     } catch {
       if (!profile.signal.aborted) dispatch({ type: "save-failed" })
     }
@@ -110,7 +138,7 @@ export default function NewSkillPage() {
                 type="button"
                 class="rounded-md border border-v2-border-border-muted px-3 py-2 text-sm aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
                 aria-pressed={form().source === source}
-                disabled={saving()}
+                disabled={locked()}
                 onClick={() => {
                   if (form().source === source) return
                   reading?.abort()
@@ -135,7 +163,7 @@ export default function NewSkillPage() {
                       class={field}
                       type="file"
                       accept=".md"
-                      disabled={saving() || !profile.inventory()}
+                      disabled={locked() || !profile.inventory()}
                       onChange={(event) => {
                         void read(event.currentTarget.files, false)
                         event.currentTarget.value = ""
@@ -148,7 +176,7 @@ export default function NewSkillPage() {
                       class={field}
                       type="file"
                       ref={(input) => (input.webkitdirectory = true)}
-                      disabled={saving() || !profile.inventory()}
+                      disabled={locked() || !profile.inventory()}
                       onChange={(event) => {
                         void read(event.currentTarget.files, true)
                         event.currentTarget.value = ""
@@ -165,7 +193,13 @@ export default function NewSkillPage() {
               </Show>
             </Show>
             <Show when={draft() && (form().source === "scratch" || !blocked())}>
-              <form class="flex flex-col gap-4 text-sm" onSubmit={(event) => void save(event)}>
+              <form
+                class="flex flex-col gap-4 text-sm"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void save()
+                }}
+              >
                 <Show when={form().source === "file"}>
                   <p class="rounded-md bg-v2-background-bg-layer-02 p-3">{t("catalog.own.importNotice")}</p>
                 </Show>
@@ -176,7 +210,7 @@ export default function NewSkillPage() {
                     required
                     maxLength={skillNameLimit}
                     value={draft()?.name ?? ""}
-                    disabled={saving()}
+                    disabled={locked()}
                     onInput={(event) => dispatch({ type: "edit", field: "name", value: event.currentTarget.value })}
                   />
                 </label>
@@ -187,7 +221,7 @@ export default function NewSkillPage() {
                     required
                     maxLength={skillDescriptionLimit}
                     value={draft()?.description ?? ""}
-                    disabled={saving()}
+                    disabled={locked()}
                     onInput={(event) =>
                       dispatch({ type: "edit", field: "description", value: event.currentTarget.value })
                     }
@@ -200,7 +234,7 @@ export default function NewSkillPage() {
                     rows={8}
                     required
                     value={draft()?.instructions ?? ""}
-                    disabled={saving()}
+                    disabled={locked()}
                     onInput={(event) =>
                       dispatch({ type: "edit", field: "instructions", value: event.currentTarget.value })
                     }
@@ -233,14 +267,29 @@ export default function NewSkillPage() {
                 <Show when={form().issue === "save"}>
                   <p role="alert">{t("catalog.own.saveFailed")}</p>
                 </Show>
-                <div>
+                <Show when={form().source === "file"}>
+                  <Checkbox
+                    checked={accepted()}
+                    disabled={locked()}
+                    onChange={(value) => dispatch({ type: "accept", value })}
+                  >
+                    {t("catalog.own.consent")}
+                  </Checkbox>
+                </Show>
+                <div class="flex flex-wrap gap-2">
                   <ui.Button variant="contrast" type="submit" disabled={!canSave(form()) || !profile.inventory()}>
                     {t(saving() ? "catalog.own.saving" : "catalog.own.save")}
+                  </ui.Button>
+                  <ui.Button type="button" disabled={!canUse()} onClick={() => void save("try")}>
+                    {t("catalog.own.try")}
+                  </ui.Button>
+                  <ui.Button type="button" disabled={!canUse()} onClick={() => void save("enable")}>
+                    {t("catalog.own.enable")}
                   </ui.Button>
                 </div>
               </form>
             </Show>
-            <Show when={!profile.inventory() && !profile.inventory.loading}>
+            <Show when={!profile.inventory() && !profile.loading()}>
               <p role="alert" class="text-sm">
                 {t("catalog.own.unavailable")}
               </p>
