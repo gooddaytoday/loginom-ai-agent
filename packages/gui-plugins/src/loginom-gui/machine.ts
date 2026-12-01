@@ -294,7 +294,6 @@ export function transition(state: State, event: Event): Transition {
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
       const issue = state.issue === "restoreTimedOut" ? undefined : state.issue
 
-
       return {
         state: { ...state, type: "refreshing", attempt, issue, edited: false },
         effects: [{ type: "acknowledge", attempt, id: state.status.pendingNotice }],
@@ -611,5 +610,27 @@ export function view(state: State) {
           issue === "unavailable" ||
           issue === "changed" ||
           issue === "saveFailed")),
+  }
+}
+
+type PermissionState = {
+  readonly type: "ready" | "pending" | "failed" | "in_progress"
+  readonly locked: boolean
+}
+
+export const initialPermission: PermissionState = { type: "ready", locked: false }
+
+export function permissionTransition(
+  state: PermissionState,
+  event: "submit" | "failed" | "in_progress" | "not_grantable",
+): PermissionState {
+  switch (event) {
+    case "submit":
+      return state.type === "pending" ? state : { ...state, type: "pending" }
+    case "failed":
+    case "in_progress":
+      return { ...state, type: event }
+    case "not_grantable":
+      return { type: "ready", locked: true }
   }
 }
