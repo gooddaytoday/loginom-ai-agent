@@ -63,18 +63,15 @@ export function createTurnPresentation(
     const recordedStart = Option.getOrUndefined(decodeExecutionStart(firstIdle?.metadata?.executionStartedAt))
     const busy = session.info()?.time.busy
 
-    // A session only keeps its latest start. When an older marker has neither a start nor a matching busy
-    // timestamp, keep the prompt boundaries before the last prompt preceding the marker.
+    // A session only keeps its latest start, which may be from an execution after the first idle marker.
     const start = recordedStart ?? (firstIdle && busy !== undefined && busy > firstIdle.time.created ? undefined : busy)
 
-    const firstModern =
-      start !== undefined
-        ? transcript.findIndex((message) => message.time.created >= start)
-        : firstIdle
-          ? transcript.slice(0, idleIndex).findLastIndex((message) => message.type === "user")
-          : -1
-
+    const firstModern = start === undefined ? -1 : transcript.findIndex((message) => message.time.created >= start)
     const legacyEnd = firstModern >= 0 ? firstModern : firstIdle ? 0 : transcript.length
+
+    // Without a start, prompts before the first idle may be corrections or independent legacy turns.
+    // Leave those rows visible. The idle marker still bounds the executions that follow it.
+    const executionStart = firstIdle && start === undefined ? idleIndex + 1 : legacyEnd
     const legacySteps = new Map(transcript.slice(0, legacyEnd).map((message, index) => [message.id, index]))
     const phases = base.turnPhaseByID()
 
@@ -114,7 +111,7 @@ export function createTurnPresentation(
     let users: string[] = []
     let messages: SessionMessageAssistant[] = []
 
-    for (const message of transcript.slice(legacyEnd)) {
+    for (const message of transcript.slice(executionStart)) {
       if (message.type === "user" || message.type === "synthetic") inputTime ??= message.time.created
 
       if (message.type === "user") users.push(message.id)

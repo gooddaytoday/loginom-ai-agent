@@ -306,7 +306,7 @@ for (const [width, newTimeline] of [
   })
 
   for (const outcome of ["succeeded", "failed"] as const) {
-    test(`Loginom restores older history without execution start after ${outcome} at ${width}px`, async ({
+    test(`Loginom restores older history using a matching busy time after ${outcome} at ${width}px`, async ({
       page,
     }, testInfo) => {
       const timelineStart = 1700000000000
@@ -318,7 +318,7 @@ for (const [width, newTimeline] of [
         viewport: { width, height: 850 },
         reducedMotion: true,
         settings: { newTimeline, timelineDetail: timelinePresets[2].value },
-        sessions: [session({ time: { ...session().time, busy: terminalTime + 60000 } })],
+        sessions: [session({ time: { ...session().time, busy: executionStart } })],
         sessionMessages: [
           userMessage([userText("Прочитай результат предыдущего сценария.")]),
           assistantMessage([loginomRead()], { created: timelineStart + 12000 }),
@@ -344,6 +344,74 @@ for (const [width, newTimeline] of [
         animations: "disabled",
       })
     })
+
+    for (const hasStart of [false, true]) {
+      test(`Loginom reopens an old corrected ${outcome} execution with start=${hasStart} at ${width}px`, async ({
+        page,
+      }, testInfo) => {
+        const startedAt = 1700000000000
+        const laterStart = startedAt + 60000
+        const reply = "Пакет сохранён с поправкой."
+        const error = "Не удалось завершить ход после поправки."
+
+        await setupTimeline(page, {
+          locale: "ru",
+          viewport: { width, height: 850 },
+          reducedMotion: true,
+          settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+          sessions: [session({ time: { ...session().time, busy: laterStart } })],
+          sessionMessages: [
+            userMessage([userText("Прочитай результат узла.")], { created: startedAt }),
+            assistantMessage([loginomRead()], { created: startedAt + 12000 }),
+            userMessage([userText("Поправка. Сохрани пакет.")], {
+              id: "msg_loginom_old_steer",
+              created: startedAt + 20000,
+            }),
+            assistantMessage(
+              outcome === "succeeded" ? [loginomSave(), textPart("prt_loginom_old_reply", reply)] : [loginomSave()],
+              { id: "msg_loginom_old_corrected_step", created: startedAt + 36000 },
+            ),
+            {
+              id: "msg_loginom_old_corrected_idle",
+              type: "idle",
+              outcome,
+              metadata: hasStart ? { executionStartedAt: startedAt } : undefined,
+              error: outcome === "failed" ? { type: "provider.error", message: error } : undefined,
+              time: { created: startedAt + 37000 },
+            },
+            userMessage([userText("Выгрузи результат.")], { id: "msg_loginom_later_export", created: laterStart }),
+            assistantMessage([loginomExport()], { id: "msg_loginom_later_step", created: laterStart + 8000 }),
+            {
+              id: "msg_loginom_later_idle",
+              type: "idle",
+              outcome: "succeeded",
+              metadata: { executionStartedAt: laterStart },
+              time: { created: laterStart + 9000 },
+            },
+          ],
+        })
+
+        const summaries = page.getByRole("button", { name: /^Работал / })
+        const labels = ["Работал 9 с · выгрузил «ABC-анализ.csv»"]
+        const read = page.locator('[data-timeline-part-id="prt_loginom_read"]')
+        const save = page.locator('[data-timeline-part-id="prt_loginom_save"]')
+
+        if (hasStart && outcome === "succeeded")
+          labels.unshift("Работал 37 с · прочитал результат узла «Продажи», сохранил «ABC-анализ.lgp» в /user")
+
+        await expect(summaries).toHaveText(labels)
+        await expect(page.getByText(outcome === "failed" ? error : reply, { exact: true })).toBeVisible()
+
+        if (hasStart && outcome === "succeeded") await summaries.first().click()
+
+        await expect(read).toBeVisible()
+        await expect(save).toBeVisible()
+        await page.screenshot({
+          path: testInfo.outputPath(`loginom-reopened-${outcome}-${hasStart}-${width}.png`),
+          animations: "disabled",
+        })
+      })
+    }
 
     test(`Loginom preserves markerless history after the first ${outcome} execution at ${width}px`, async ({
       page,
