@@ -2,6 +2,7 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 import {createRedactor} from './redact.mjs';
+import {nativeFeedError} from './node-failure.mjs';
 import {LOGINOM_METADATA_FIELD_MAX_BYTES, LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
@@ -298,15 +299,10 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
   const limitationsOmitted = (receipt.limitations?.length ?? 0) - (result.limitations?.length ?? 0);
   if (limitationsOmitted) result.omitted = {limitations: limitationsOmitted};
   const error = receipt.error;
-  const native = error?.native;
-  const afterLaunch = native?.source === 'loginom_post_launch_error_toast' && native.attribution === 'own_action_wait';
-  const verified = error?.code === 'NODE_EXECUTION_FAILED'
-    && (native?.source === 'loginom_error_toast' || execution?.failure_verified === true);
   if (state === 'settled' && error?.code) {
-    const message = text(afterLaunch ? native.message : error.message);
-    if (message) result.error = {code: text(error.code, 128), message,
-      source: afterLaunch || verified ? 'loginom' : 'runtime',
-      attribution: afterLaunch ? 'after_launch' : verified ? 'verified_node' : undefined};
+    const nativeError = nativeFeedError(receipt, redactor);
+    const message = text(error.message);
+    if (nativeError || message) result.error = nativeError ?? {code: text(error.code, 128), message, source: 'runtime'};
   }
 
   const artifacts = succeeded ? receipt.output?.file_artifacts ?? [] : [];
