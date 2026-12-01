@@ -312,7 +312,7 @@
         "packages/app/e2e/regression/tabs.spec.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view.",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading.",
         "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes."
       }
     },
@@ -461,6 +461,8 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
+        "packages/app/src/new-session/route.tsx": "LAB-2648: read the draft ID from the shell route during lazy navigation so a stale query lookup cannot redirect a valid draft to Home.",
+        "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds.",
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
