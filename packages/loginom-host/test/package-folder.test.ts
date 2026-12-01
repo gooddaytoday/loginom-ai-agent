@@ -61,6 +61,8 @@ for (const failure of ["none", "starting", "ready", "logout"]) test(
           if (packageUpload) {
             const { name, content } = packageUpload;
             if (name === "Pending.lgp") { startMessage = message; return }
+            if (name === "Uncertain.lgp")
+              return process.send({ id: message.id, error: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" });
             return reply({ ...started, uploaded: {
               kind: "package", name, path: folder + "/" + name,
               sizeBytes: Buffer.from(content, "base64").length, modifiedAt: "2026-02-03T14:30:00.000Z"
@@ -168,6 +170,8 @@ for (const failure of ["none", "starting", "ready", "logout"]) test(
           "start upload Pending.lgp", "close upload Pending.lgp",
           "start /common/after", "close /common/after",
         ])
+        await expect(host.uploadPackage({ ...input, name: "Uncertain.lgp" }))
+          .rejects.toThrow("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
         expect(await readdir(chats)).toEqual([])
         expect(await conversation.request("inspect")).toEqual({ protocol: 1, generation: 1 })
       }
