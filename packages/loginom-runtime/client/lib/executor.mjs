@@ -1641,9 +1641,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         const path = node.PackageFileName;
         if (expected) {
           const preparation = globalThis.__loginomDockPreparationV1;
+          const openPath = typeof path === 'string' && path ? '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') : null;
           if (preparation?.document !== document || preparation.id !== expected.documentId
             || preparation.packageStateIdentity?.id !== expected.packageId || preparation.packageStateIdentity.node !== node
-            || typeof path !== 'string' || '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') !== expected.path)
+            || openPath !== expected.path)
             throw Error('Package no longer matches the confirmed Save target');
         }
         const diagrams = [app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController?.FDiagram];
@@ -4946,7 +4947,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       validateActionParameters(action.input_schema, parameters);
       if (quitPackage !== undefined && (actionKey !== 'package.save_checkpoint'
         || typeof quitPackage?.documentId !== 'string' || !quitPackage.documentId
-        || !Number.isSafeInteger(quitPackage.packageId) || quitPackage.packageId < 1 || quitPackage.path !== parameters.path))
+        || !Number.isSafeInteger(quitPackage.packageId) || quitPackage.packageId < 1
+        || (quitPackage.path === null ? parameters.conflict_policy !== 'fail' : quitPackage.path !== parameters.path)))
         throw Error('Invalid quit Save target');
       if (operationId !== undefined && (typeof operationId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(operationId))) {
         throw new Error('operation_id must be a stable identifier with at most 128 characters');

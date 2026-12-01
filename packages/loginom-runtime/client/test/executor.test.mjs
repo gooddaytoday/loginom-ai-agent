@@ -1079,6 +1079,31 @@ async function restSavePage(modified, restReference = true) {
  return page;
 }
 
+for(const state of ['draft','rest','collision','replacement'])
+test('bound draft Save only writes its new destination: '+state,async()=>{
+ const page=await restSavePage([false],state==='rest');
+ const preparation=page.context.__loginomDockPreparationV1;
+ const {packageNode}=preparation.receipts.get('prepared');
+ preparation.packageStateIdentity={id:1,node:state==='replacement'?{}:packageNode};
+ page.packagePath=null;
+ const path='/user/data/packages/first-save.lgp',existing={nodes:[],edges:[]};
+ if(state==='collision')page.storage.set(path,existing);
+ const engine=runtime(page,{getStorageBinding:()=>page.storageBinding});
+ const quitPackage={documentId:'doc',packageId:1,path:null};
+ await assert.rejects(engine.run('package.save_checkpoint',{path,conflict_policy:'replace'},{quitPackage}),/Invalid quit Save target/);
+ const outcome=await engine.run('package.save_checkpoint',{path,conflict_policy:'fail'},{quitPackage});
+ if(state==='draft'||state==='rest'){
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.package_ref.path,path);
+  assert.equal(outcome.output.reopened,state==='rest');
+  assert.equal(page.saveWrites,1);
+ }else{
+  assert.notEqual(outcome.status,'SUCCEEDED');
+  assert.equal(page.saveWrites,0);
+  assert.deepEqual(page.storage.get(path),state==='collision'?existing:undefined);
+ }
+});
+
 function addLinkToActiveGraph(page) {
  page.edges.push('Источник|Output_Data-0|Приёмник|Input_Data-0');
  const graph=page.model.FDiagram.FmxGraph.container;

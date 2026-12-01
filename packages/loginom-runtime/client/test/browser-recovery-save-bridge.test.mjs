@@ -10,6 +10,6 @@ test('the managed bridge recovers Save receipts and rejects stale close targets'
   const result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
     fileURLToPath(new URL('./support/browser-recovery-save-bridge.mjs', import.meta.url))], { env, timeout: 60000 })
     .catch(error => error);
-  assert.match(result.stdout, /pass 10/, result.stdout + result.stderr);
+  assert.match(result.stdout, /pass 11/, result.stdout + result.stderr);
   assert.match(result.stdout, /fail 0/);
 });

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
-import { SERVER, sessionHref } from "../utils/app"
+import { SERVER, sessionHref, type session } from "../utils/app"
 import { loginomProductPlugin } from "../utils/loginom-settings"
+import { MockServiceUnavailable } from "../utils/mock-api"
 import { userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
@@ -17,6 +18,8 @@ const target = (id: string) => `package:${id}`
 
 const packageRPC = "/api/rpc/loginom.package-state"
 
+type CloseFixtureSession = ReturnType<typeof session> & { parentID?: string; time: { archived?: number } }
+
 type State = "absent" | "clean" | "dirty" | "unregistered" | "unavailable"
 
 async function openConversation(
@@ -32,6 +35,7 @@ async function openConversation(
     checkedDeletion?: boolean
     plugins?: () => unknown[]
     timelineText?: string
+    draft?: boolean
   } = {},
 ) {
   const records = options.batch
@@ -39,8 +43,10 @@ async function openConversation(
     : [conversation, other]
 
   const timelineText = options.timelineText
+  const packagePath = options.draft ? null : path
+  const savedPath = packagePath ?? "/user/package-new.lgp"
 
-  const { sessions, directory } = await mockWorkspace(page, {
+  const { sessions: mockedSessions, directory } = await mockWorkspace(page, {
     name: "Loginom",
     sessions: records,
     checkedDeletion: options.checkedDeletion,
@@ -57,6 +63,7 @@ async function openConversation(
     seed: { locale: "ru" },
   })
 
+  const sessions: CloseFixtureSession[] = mockedSessions
   const snapshots: string[] = []
   const decisions: string[] = []
   const closedSessions: string[] = []
@@ -128,7 +135,7 @@ async function openConversation(
           json: {
             output: {
               open: packageState !== "absent",
-              path: packageState === "absent" ? null : path,
+              path: packageState === "absent" ? null : packagePath,
               modified: packageState === "absent" ? null : packageState === "dirty",
               modifiedDetectedAt: packageState === "dirty" ? 100 : null,
               lastSave: null,
@@ -144,7 +151,9 @@ async function openConversation(
 
       expect(method).toBe("close")
       const decision: unknown = body.input?.decision
-      expect(body).toEqual({ input: { sessionID: record.id, path, targetId: target(record.id), decision } })
+      expect(body).toEqual({
+        input: { sessionID: record.id, path: packagePath, targetId: target(record.id), decision },
+      })
 
       if (decision !== "save" && decision !== "discard" && decision !== "clean")
         throw new Error("Unknown package decision")
@@ -158,9 +167,9 @@ async function openConversation(
         if (saveResult === "blocked") return route.fulfill({ headers, json: { output: { status: "blocked" } } })
 
         if (saveResult === "no-receipt") return route.fulfill({ headers, json: { output: { status: "closed" } } })
-        const lastSave = { path, confirmedAt: 101 }
+        const lastSave = { path: savedPath, confirmedAt: 101 }
         Object.assign(record, {
-          metadata: { loginom: { lastSave, lastClose: { decision, path, sessionID: record.id } } },
+          metadata: { loginom: { lastSave, lastClose: { decision, path: savedPath, sessionID: record.id } } },
         })
 
         return route.fulfill({ headers, json: { output: { status: "closed", lastSave } } })
@@ -179,6 +188,7 @@ async function openConversation(
   await expectSessionTitle(page, conversation.title)
 
   return {
+    directory,
     sessions,
     snapshots,
     decisions,
@@ -275,6 +285,69 @@ test("a close note belongs to its original conversation even if metadata was inh
     await expect(page.getByText(timelineText)).toBeVisible()
     await expect(note).toHaveCount(0)
   }
+})
+
+for (const action of ["close", "delete"] as const) {
+  test(`one Save decision completes ${action} for a package without a path`, async ({ page }) => {
+    const fixture = await openConversation(page, "dirty", "saved", false, { draft: true })
+
+    if (action === "close") await closeByShortcut(page)
+    else await confirmDelete(page)
+
+    await dialog(page).getByRole("button", { name: "Сохранить в Loginom" }).click()
+    await expect.poll(() => fixture.decisions).toEqual(["save"])
+    await expect(dialog(page).getByRole("status")).toBeVisible()
+    await expect(tab(page)).toBeVisible()
+    expect(fixture.removeRequests).toEqual([])
+
+    fixture.releaseSave.resolve()
+    await expect(tab(page)).toHaveCount(0)
+    await expect(dialog(page)).toBeHidden()
+
+    if (action === "delete") expect(fixture.removeRequests).toEqual([`/api/session/${conversation.id}/tree`])
+    else {
+      await page.goto(sessionHref(conversation.id))
+      await expect(page.getByText("Вы сохранили «package-new.lgp» перед закрытием")).toBeVisible()
+    }
+
+    expect(fixture.decisions).toEqual(["save"])
+  })
+}
+
+test("a transient provider 503 does not block closing on a server without Loginom", async ({ page }) => {
+  const fixture = await openConversation(page, "unregistered")
+
+  const locationRequest = (url: URL, path: string) =>
+    url.origin === SERVER && url.pathname === path && url.searchParams.get("location[directory]") === fixture.directory
+
+  let readInventory = false
+  let failures = 0
+
+  await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
+  await page.route(
+    (url) => locationRequest(url, "/api/plugin"),
+    async (route) => {
+      readInventory = true
+      await route.fallback()
+    },
+  )
+  await page.route(
+    (url) => locationRequest(url, "/api/provider"),
+    async (route) => {
+      if (!readInventory || failures) return route.fallback()
+
+      failures += 1
+
+      return route.fulfill({
+        status: 503,
+        json: new MockServiceUnavailable({ message: "Location is starting", service: "plugin" }),
+      })
+    },
+  )
+  await closeByShortcut(page)
+  await expect(tab(page)).toHaveCount(0)
+  expect(failures).toBe(1)
+  expect(fixture.packageRequests).toEqual([])
 })
 
 test("waits for the Save receipt, closes the tab, and shows the decision when reopened", async ({ page }) => {

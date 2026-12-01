@@ -1131,6 +1131,10 @@ export async function createBridge(config, session, { browserTransport: managedB
           result = { status: 'not_attempted' };
           const operationId = randomUUID();
           const deadline = Date.now() + 40000;
+          const directories = config.storageDirectories;
+          const destination = path ?? (close && directories
+            ? requireStorageDestination(`${directories.packages}/package-${operationId}.lgp`, directories, 'packages')
+            : null);
           const quitSave = {
             deadline,
             close,
@@ -1146,7 +1150,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 return false;
               }
               if (observed.modified !== true) return false;
-              if (path !== null) {
+              if (destination !== null) {
                 quitSave.package = { documentId: target.owner.documentId, packageId: observed.packageId, path };
                 return true;
               }
@@ -1157,7 +1161,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           };
           let saveProjection;
           await callTool({params:{name:'dock_action_run',arguments:{
-            action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id:operationId,
+            action_key:'package.save_checkpoint',
+            parameters:{path:destination,conflict_policy:path===null?'fail':'replace'},operation_id:operationId,
           }}}, {signal:AbortSignal.timeout(40000)}, null, undefined, project=>{saveProjection=project;}, quitSave)
             .catch(() => undefined);
           const save = lastConfirmedSave;
@@ -1184,12 +1189,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (!target || !targetId || reopenedTarget && reopenedTarget.preparation !== metadata.workspacePreparation) return blocked;
           const observed = await target.page.evaluate(readOwnedPackage, target.owner);
           const currentId = packageQuitTarget(receiptSequence.id, target.owner.documentId, observed);
+          const packagePath = result.lastSave?.path ?? path;
           // The verified reopen bound a fresh native node to this exact preparation receipt.
           if (!currentId || currentId !== (reopenedTarget?.id ?? targetId)
-              || observed.path !== path || typeof observed.modified !== 'boolean') return blocked;
+              || observed.path !== packagePath || typeof observed.modified !== 'boolean') return blocked;
           if (decision !== 'discard' && observed.modified) return blocked;
           const prepared = metadata.workspacePreparation.state;
-          const packagePath = result.lastSave?.path ?? path;
           const options = { ...target.owner, loginomUrl: config.loginomUrl, loginomBuild: target.owner.build,
             packagePath, tabTid: prepared.workflow_ref?.tab_tid, unsavedDraft: packagePath === null,
             diagnosticReadOnly: prepared.package_ref?.read_only === true, userDecision: decision,

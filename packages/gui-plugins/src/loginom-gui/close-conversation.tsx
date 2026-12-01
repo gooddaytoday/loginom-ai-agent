@@ -1,4 +1,4 @@
-import { isSessionNotFoundError } from "@opencode/client/promise"
+import { isServiceUnavailableError, isSessionNotFoundError } from "@opencode/client/promise"
 import {
   PackageActionReply,
   PackageCloseRecord,
@@ -59,7 +59,17 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
     // Location registrations can appear one at a time. Provider listing waits for activation.
     if (!supported) {
-      await client.provider.list(location, { signal })
+      const waitForActivation = () => client.provider.list(location, { signal })
+
+      try {
+        await waitForActivation()
+      } catch (error) {
+        if (!isServiceUnavailableError(error)) throw error
+
+        signal.throwIfAborted()
+        await waitForActivation()
+      }
+
       supported = await installed()
     }
 

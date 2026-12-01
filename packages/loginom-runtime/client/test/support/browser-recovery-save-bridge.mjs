@@ -52,12 +52,12 @@ class ExternalClient {
       // The first read after Save is lost; the recovery reread succeeds.
       if(f.stateReads++===0)throw Error('Read response lost');
       f.onSavedState?.();
-      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
+      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:f.saved.output.package_ref.path,
         modified:f.modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     } else if (f.cleanups && code.includes('async function closeOwnedPackage')) {
       const [options]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
       f.cleanups.push(options);
-      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
+      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:options.packagePath,
         status:'SUCCEEDED',package_closed:true,logged_out:true,unsaved_changes_discarded:options.userDecision==='discard',
         packages_before:1,packages_after:0,reason:null};
     } else {
@@ -77,7 +77,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   reopenSavedPackage=options.reopenNodePackage;
   return {
     tools:executor.executorTools,describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
-    run:async(key,parameters,{operationId})=>{
+    run:async(key,parameters,{operationId,quitPackage})=>{
       f.saveCalls++;
       f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,cleanup_complete:true,
         output:{package_ref:{path:parameters.path,active_identity:parameters.path},...(f.reopened&&{reopened:true})},
@@ -86,7 +86,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       if(f.verifiedReopen)f.saved.trace.push({event:'save_continuations_observed',reopened:true,native_identity_verified:true,
         continuations:[{document_id:'own-doc',previous_workflow_ref:{tab_tid:'own-tab',workflow_id:'own-workflow'},
           workflow_ref:{tab_tid:'saved-tab',workflow_id:'own-workflow'}}]});
-      if(!f.lost) f.afterSave?.();
+      if(!f.lost) f.afterSave?.(parameters,quitPackage);
       return f.lost?{...f.saved,status:'AMBIGUOUS',effect_possible:true,output:{}}:f.saved;
     },
     inspect:async({operationId})=>({status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
@@ -268,6 +268,45 @@ test('closing Save dispatches only for the pinned package and publishes only a v
     assert.deepEqual(f.cleanups.map(({packageIdentity,userDecision})=>({packageIdentity,userDecision})),[
       {packageIdentity:2,userDecision:'save'},
     ]);
+  }finally{
+    delete f.afterSave;delete f.cleanups;
+    await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
+  }
+});
+
+test('Save and close gives the bound draft a new destination and closes it after confirmation',async t=>{
+  Object.assign(f,{stateReads:1,modified:false,lost:false,cleanups:[]});
+  const directory=await mkdtemp(join(tmpdir(),'conversation-draft-save-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null,
+    storageDirectories:{packages:'/test-2/packages',inputs:'/test-2/inputs',exports:'/test-2/exports'}},session,
+    {browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'conversation-draft-save',version:'1'});
+  const observed={open:true,path:null,modified:true,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,evaluate:async()=>({...observed}),async bringToFront(){}};
+  const admitted=[];
+  f.afterSave=(parameters,owner)=>{
+    admitted.push({parameters,owner});
+    Object.assign(observed,{path:parameters.path,modified:false});
+  };
+  try{
+    const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+    await client.callTool({name:'dock_prepare',arguments:{}});
+    const {targetId}=await bridge.packageState(page,false,true);
+    assert.ok(targetId);
+    const result=await bridge.packageAction(page,{decision:'save',path:null,close:true,targetId});
+    assert.equal(result.status,'closed',JSON.stringify(result));
+    assert.match(result.lastSave.path,/^\/test-2\/packages\/package-[a-f0-9-]+\.lgp$/);
+    assert.deepEqual(admitted,[{parameters:{path:result.lastSave.path,conflict_policy:'fail'},
+      owner:{documentId:'own-doc',packageId:1,path:null}}]);
+    assert.deepEqual(f.cleanups.map(({packagePath,packageIdentity,userDecision})=>({packagePath,packageIdentity,userDecision})),
+      [{packagePath:result.lastSave.path,packageIdentity:1,userDecision:'save'}]);
   }finally{
     delete f.afterSave;delete f.cleanups;
     await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
