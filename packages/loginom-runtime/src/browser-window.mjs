@@ -81,6 +81,7 @@ export async function showBrowserWindow(page, platform = process.platform, shutd
 
 const geometry = ['left', 'top', 'width', 'height'];
 const sameDimensions = (a, b) => a.width === b.width && a.height === b.height;
+const sameGeometry = (a, b) => geometry.every(key => a[key] === b[key]);
 const matches = (observed, expected, tolerance = 1) => observed.windowState === expected.windowState &&
   geometry.every(key => Math.abs(observed[key] - expected[key]) <= tolerance);
 export const validWindowBounds = rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isSafeInteger) &&
@@ -139,48 +140,67 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
     if (bounds.windowState !== 'normal') {
       signal.throwIfAborted();
       onRestore?.('requested');
-      const expanded = bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen';
-      let interrupted = false;
-      let acknowledgedAt;
-      let sameSize;
       // Read back while the restore reply is outstanding so a lost reply can still leave observed bounds.
-      const [reply, readback] = await Promise.allSettled([
-        send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}).then(() => {
-          acknowledgedAt = performance.now();
-        }),
-        waitForBounds(observed => {
-          // A normal sample immediately after a gap could already contain a manual move.
-          if (!observed) interrupted = true;
-          else if (matches(observed, bounds, 0)) interrupted = false;
-          if (observed?.windowState !== 'normal') {
-            sameSize = undefined;
-            return false;
-          }
-          if (!expanded || !sameDimensions(observed, bounds)) return true;
-          // Chromium can report normal before the window manager applies the restored size.
-          const now = performance.now();
-          sameSize ??= { bounds: observed, since: now, changed: false };
-          sameSize.changed ||= !matches(observed, sameSize.bounds, 0);
-          return !interrupted && !sameSize.changed && acknowledgedAt !== undefined &&
-            now - Math.max(acknowledgedAt, sameSize.since) >= restoreSettleMs;
-        }),
-      ]);
-      const sameSizeRestore = readback.status === 'fulfilled' && expanded && sameDimensions(readback.value, bounds);
-      if (readback.status === 'fulfilled' && !interrupted && !sameSizeRestore) onRestore?.(readback.value);
-      if (reply.status === 'rejected') throw reply.reason;
-      if (readback.status === 'rejected') throw readback.reason;
-      if (interrupted) return 'layout-unavailable';
-      // The first normal read can precede the restore acknowledgement.
-      const current = await readBounds();
-      if (!current) return 'layout-unavailable';
-      if (sameSizeRestore && (current.windowState !== 'normal' || !sameDimensions(current, readback.value)))
-        return 'layout-unavailable';
-      if (!matches(current, readback.value, 0)) return 'moved';
-      if (sameSizeRestore) onRestore?.(current);
+      const reply = send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}});
+      const restored = await awaitRestore(readBounds, reply, bounds, onRestore, signal);
+      if (typeof restored === 'string' || matches(restored, expected)) return restored;
     }
     signal.throwIfAborted();
     onAttempt?.(expected);
     await send('Browser.setWindowBounds', {windowId, bounds:requested});
     return waitForBounds(observed => observed && matches(observed, expected), deadline(signal, 350));
   }, signal);
+}
+
+// Polls until the restored geometry can be attributed to this restore and replaced. A single lost reply only
+// delays the decision. The restore stays unconfirmed after an observed manual change, after a gap that no
+// acknowledgement covers, or when the deadline passes first.
+async function awaitRestore(readBounds, reply, before, onRestore, signal) {
+  const expanded = before.windowState === 'maximized' || before.windowState === 'fullscreen';
+  let acknowledgedAt;
+  let failure;
+  reply.then(() => { acknowledgedAt = performance.now(); }, error => { failure = { error }; });
+  // A read was lost since the pre-restore geometry was last seen, so a manual move may be unobserved.
+  let gap = false;
+  let candidate;
+  let committed;
+  const commit = restored => {
+    if (committed !== restored) onRestore?.(restored);
+    committed = restored;
+  };
+  for (let first = true; ; first = false) {
+    if (!first) {
+      if (failure && (committed || candidate?.continuous === false)) throw failure.error;
+      await setTimeout(35, undefined, {signal});
+    }
+    const sentAt = performance.now();
+    const observed = await readBounds();
+    const now = performance.now();
+    if (!observed) {
+      gap = true;
+      continue;
+    }
+    // The pre-restore geometry cannot contain a manual move, so seeing it again closes a gap.
+    if (sameGeometry(observed, before)) gap = false;
+    if (observed.windowState !== 'normal') {
+      candidate = undefined;
+      continue;
+    }
+    // Chromium can report normal at the old size before the window manager applies the restored size.
+    // Any other observed change is the user's, even across a lost read.
+    if (candidate && !sameGeometry(observed, candidate.bounds)) {
+      if (!candidate.oldSize || sameDimensions(observed, before))
+        return committed === candidate.bounds ? 'moved' : 'layout-unavailable';
+      candidate = undefined;
+    }
+    candidate ??= { bounds: observed, since: now, oldSize: expanded && sameDimensions(observed, before), continuous: !gap };
+    // A sample after a gap or at the old size may still change, so it must stay unchanged for a while.
+    const settleMs = candidate.continuous && !candidate.oldSize ? 0 : restoreSettleMs;
+    // Without an acknowledgement only a continuously observed restore is kept for the next request.
+    if (candidate.continuous && now - candidate.since >= settleMs) commit(candidate.bounds);
+    if (acknowledgedAt !== undefined && sentAt >= acknowledgedAt && now - Math.max(acknowledgedAt, candidate.since) >= settleMs) {
+      commit(candidate.bounds);
+      return candidate.bounds;
+    }
+  }
 }
