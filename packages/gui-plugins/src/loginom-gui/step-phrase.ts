@@ -73,6 +73,10 @@ type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
 
 const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
 
+export function decodeTableRead(value: unknown) {
+  return Option.filter(decodeEvidence(value), (fact) => fact.kind === "tableRead")
+}
+
 function savedPath(facts?: Facts) {
   for (const item of facts?.evidence ?? []) {
     const fact = Option.getOrUndefined(decodeEvidence(item))
@@ -224,7 +228,7 @@ export function failureTitle(copy: Copy, facts?: Facts) {
   return action
 }
 
-export function stepDetails(copy: Copy, facts?: Facts) {
+export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>) {
   if (!facts) return []
 
   const path = savedPath(facts)
@@ -235,6 +239,8 @@ export function stepDetails(copy: Copy, facts?: Facts) {
 
     switch (fact?.kind) {
       case "tableRead":
+        if (shownPorts?.has(fact.portGuid)) return []
+
         return [copy.t("field.tableRead", { port: fact.port + 1, read: fact.rowsRead, total: fact.rowCount })]
       case "reopenedGraphRead":
         return [copy.t(`field.reopenedGraphRead.${fact.scope}`, { count: fact.nodeCount })]
@@ -246,13 +252,15 @@ export function stepDetails(copy: Copy, facts?: Facts) {
   return [
     ...(facts.node?.label ? [copy.t("field.node", { name: facts.node.label })] : []),
     ...(path ? [copy.t("field.package", { path })] : []),
-    ...(facts.ports ?? []).map(({ index, rowCount, columnCount }) =>
-      copy.t("field.port", {
-        port: index + 1,
-        rows: rowCount,
-        columns: columnCount,
-      }),
-    ),
+    ...(facts.ports ?? [])
+      .filter((port) => !shownPorts?.has(port.guid))
+      .map(({ index, rowCount, columnCount }) =>
+        copy.t("field.port", {
+          port: index + 1,
+          rows: rowCount,
+          columns: columnCount,
+        }),
+      ),
     ...evidence,
     ...(omittedEdits ? [copy.t("field.manualEdits.omitted", { count: omittedEdits })] : []),
     ...(facts.files ?? []).map((file) => copy.t("field.file", file)),

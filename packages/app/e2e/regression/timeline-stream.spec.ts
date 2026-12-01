@@ -10,6 +10,8 @@ import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
+import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
+import outputEdge from "../fixtures/loginom-node-output-edge.json" with { type: "json" }
 import {
   assistantID,
   assistantMessage,
@@ -3726,6 +3728,285 @@ test("Loginom updates the current step when live progress arrives", async ({ pag
   await timeline.send(partUpdated(toolPart(id, name, "completed", {}, { metadata: { loginom: receipts.node } })))
   await expect(progress.getByText("Прочитал таблицу", { exact: true })).toBeVisible()
   await expect(progress.locator('[data-component="spinner"]')).toHaveCount(0)
+})
+
+for (const width of [1280, 390]) {
+  test(`Loginom node output shows receipt rows and a bounded sample at ${width}px`, async ({ page }, testInfo) => {
+    // Captured through loginomFeedMetadata and withLoginomMetadata at 389bfd7b52 (#1504)
+    // and 0dd4c06fd5 (#1484), with sampleFromReceipt from #1504 and synthetic Loginom rows.
+    const rpc = "**/api/rpc/loginom.node-output/sample*"
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 920 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage([userText("Покажи подтверждённый выход узлов.")]),
+        assistantMessage([
+          toolPart(
+            "prt_sales_output",
+            "loginom_dock_node_wait",
+            "completed",
+            {},
+            {
+              metadata: { loginom: nodeOutput.sales },
+            },
+          ),
+        ]),
+        assistantMessage(
+          [
+            toolPart(
+              "prt_filtered_output",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: nodeOutput.filtered },
+              },
+            ),
+            toolPart(
+              "prt_legacy_count",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: nodeOutput.counters },
+              },
+            ),
+          ],
+          { id: "msg_filtered_output", created: 1700000003000 },
+        ),
+      ],
+    })
+
+    const calls: object[] = []
+    await page.route(rpc, async (route) => {
+      const request = route.request().postDataJSON()
+      calls.push(request.input)
+      const result = request.input.port === 0 ? nodeOutput.fresh : { kind: "unavailable", reason: "historical_only" }
+      await route.fulfill({ json: { output: result } })
+    })
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+
+    const brief = page.getByRole("button", { name: "Кратко", exact: true })
+    const detailed = page.getByRole("button", { name: "Подробно", exact: true })
+    const agent = page.getByRole("table", { name: "Строки, которые видел агент" })
+    await expect(brief).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByText("132 строки", { exact: true })).toBeVisible()
+    await expect(page.getByText("16 строк", { exact: true })).toBeVisible()
+    await expect(page.getByText("7 строк", { exact: true })).toBeVisible()
+    await expect(page.getByText("132 строки · 4 столбца")).toHaveCount(0)
+    await expect(agent).toHaveCount(0)
+
+    await detailed.click()
+    await expect(page.getByText("Выход 1 · строк: 7, столбцов: 1", { exact: true })).toBeVisible()
+    await expect(page.getByText("Выход 1 · прочитано 2 из 7 строк", { exact: true })).toBeVisible()
+    const sales = page.getByRole("button", { name: "132 строки · 4 столбца" })
+    const filtered = page.getByRole("button", { name: "16 строк · 4 столбца" })
+    await sales.click()
+    await expect(agent.getByRole("row")).toHaveCount(3)
+    await expect(agent.getByRole("cell", { name: "Товар 2", exact: true })).toBeVisible()
+    await expect(page.getByText("Агент видел 2 из 132", { exact: false })).toBeVisible()
+    expect(calls).toEqual([])
+    await page.getByRole("button", { name: "Копировать таблицу" }).click()
+    await expect(page.getByText("Таблица скопирована")).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      "Товар\tОтчётный период по подтверждённым продажам\tВыручка\tСегмент\n" +
+        "Товар 1\tНоябрь 2026\t0\t\nТовар 2\tНоябрь 2026\t0\t",
+    )
+
+    if (width === 390) {
+      const scroll = page.getByRole("region", { name: "Строки, которые видел агент" })
+      await scroll.focus()
+      await scroll.press("ArrowRight")
+      await expect.poll(() => scroll.evaluate((table) => table.scrollLeft)).toBeGreaterThan(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+      await scroll.evaluate((table) => {
+        table.scrollLeft = 0
+      })
+    }
+
+    await page.screenshot({ path: testInfo.outputPath(`node-output-${width}-detailed.png`), animations: "disabled" })
+
+    await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    const output = dialog.getByRole("table", { name: "Образец выходных данных" })
+    await expect(dialog.getByRole("tab", { name: "Образец" })).toHaveAttribute("aria-selected", "true")
+    await expect(dialog.getByText("Показано 100 из 132 строк.")).toBeVisible()
+    await expect(output.getByRole("row")).toHaveCount(101)
+    await expect(output.getByRole("cell", { name: "Товар 100", exact: true })).toHaveCount(1)
+    expect(calls).toEqual([{ sessionID, messageID: assistantID, toolCallID: "prt_sales_output", port: 0 }])
+    await page.screenshot({ path: testInfo.outputPath(`node-output-${width}-sample.png`), animations: "disabled" })
+
+    await dialog.getByRole("tab", { name: "Столбцы" }).click()
+    const schema = dialog.getByRole("table", { name: "Столбцы выходных данных" })
+    await expect(
+      schema.getByRole("row").filter({ hasText: "Выручка" }).getByRole("cell", { name: "real" }),
+    ).toBeVisible()
+    await dialog.getByRole("tab", { name: "Как получено" }).click()
+    await expect(dialog.getByText("Регион = Центр", { exact: false })).toBeVisible()
+    await expect(dialog.getByText("1", { exact: true })).toBeVisible()
+    await expect(dialog.getByRole("heading", { name: "Продажи" })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+
+    await filtered.click()
+    await expect(sales).toHaveAttribute("aria-expanded", "false")
+    await expect(agent.getByRole("row")).toHaveCount(14)
+    await expect(agent.getByRole("cell", { name: "Товар из Центра 13", exact: true })).toHaveCount(1)
+    await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+    await expect(dialog.getByText("Для образца до 16 строк доступны только показанные строки.")).toBeVisible()
+    await expect(output.getByRole("row")).toHaveCount(14)
+    expect(calls[1]).toEqual({
+      sessionID,
+      messageID: "msg_filtered_output",
+      toolCallID: "prt_filtered_output",
+      port: 1,
+    })
+
+    if (width === 390) return
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    await page.clock.install()
+    const pending = await holdRoute(page, rpc, { method: "POST" })
+
+    try {
+      await sales.click()
+      await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+      await pending.arrived
+      await expect(dialog.getByText("Загружаем образец…", { exact: false })).toBeVisible()
+      await page.clock.fastForward(8_001)
+      await expect(dialog.getByText("Время ожидания образца истекло.", { exact: false })).toBeVisible()
+      await expect(output.getByRole("row")).toHaveCount(3)
+    } finally {
+      pending.release()
+    }
+  })
+}
+
+// Captured through loginomFeedMetadata and withLoginomMetadata on 2e3d0ded02 and #1504 at 15849dd0fa.
+test.describe("Loginom node output review", () => {
+  for (const { name, receipt, count, details } of [
+    {
+      name: "v1 port summary",
+      receipt: outputEdge.base,
+      count: "2400 строк",
+      details: "Выход 1 · строк: 2400, столбцов: 4",
+    },
+    {
+      name: "incomplete cleanup",
+      receipt: outputEdge.cleanup,
+      count: "132 строки",
+      details: "Выход 1 · строк: 132, столбцов: 4",
+    },
+  ]) {
+    test(`shows the confirmed row count in Compact for ${name}`, async ({ page }) => {
+      await setupTimeline(page, {
+        locale: "ru",
+        settings: { newTimeline: true },
+        messages: [
+          userMessage(),
+          assistantMessage([
+            toolPart(
+              "prt_summary_output",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              {
+                metadata: { loginom: receipt },
+              },
+            ),
+          ]),
+        ],
+      })
+
+      await expect(page.getByRole("button", { name: "Кратко", exact: true })).toHaveAttribute("aria-pressed", "true")
+      await expect(page.getByText(count, { exact: true })).toBeVisible()
+      await expect(page.getByText(details, { exact: true })).toBeHidden()
+      await page.getByRole("button", { name: "Подробно", exact: true }).click()
+      await expect(page.getByText(details, { exact: true })).toBeVisible()
+    })
+  }
+
+  test("keeps the saved preview when the original rows and fresh sample are unavailable", async ({
+    page,
+  }, testInfo) => {
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width: 1280, height: 920 },
+      settings: { newTimeline: true, timelineDetail: timelinePresets[1].value },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart(
+            "prt_limited_output",
+            "loginom_dock_node_wait",
+            "completed",
+            {},
+            {
+              metadata: { loginom: outputEdge.limited },
+            },
+          ),
+        ]),
+      ],
+    })
+
+    await page.route("**/api/rpc/loginom.node-output/sample*", (route) =>
+      route.fulfill({ json: { output: { kind: "unavailable", reason: "historical_only" } } }),
+    )
+    await page.getByRole("button", { name: "132 строки · 4 столбца" }).click()
+    await expect(page.getByText("Доставленные агенту строки недоступны.")).toBeVisible()
+    await expect(page.getByRole("table", { name: "Строки, которые видел агент" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Развернуть", exact: true }).click()
+
+    const dialog = page.getByRole("dialog")
+    const table = dialog.getByRole("table", { name: "Образец выходных данных" })
+    await expect(
+      dialog.getByText("Для образца до 100 строк доступны только показанные строки.", { exact: false }),
+    ).toBeVisible()
+    await expect(dialog.getByText("Показано 10 из 132 строк.", { exact: false })).toBeVisible()
+    await expect(dialog.getByText("Сохранённый предпросмотр.", { exact: false })).toBeVisible()
+    await expect(dialog.getByText(/Агент видел/)).toHaveCount(0)
+    await expect(table.getByRole("row")).toHaveCount(11)
+    await expect(table.getByRole("cell", { name: "Товар 10", exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("node-output-historical-preview.png"), animations: "disabled" })
+  })
+
+  for (const { name, settings } of [
+    { name: "default timeline", settings: {} },
+    { name: "new timeline", settings: { newTimeline: true } },
+  ]) {
+    test(`exposes completed output to accessibility tools during a live turn in the ${name}`, async ({ page }) => {
+      const id = "prt_live_output"
+      const tool = "loginom_dock_node_wait"
+      const liveText = "Проверяю результаты расчёта."
+
+      const timeline = await setupTimeline(page, {
+        locale: "ru",
+        settings: { ...settings, timelineDetail: timelinePresets[1].value },
+        messages: [userMessage(), assistantMessage([toolPart(id, tool, "running", {})], { completed: false })],
+      })
+
+      const stop = page.getByRole("button", { name: "Остановить", exact: true })
+      const label = "132 строки · 4 столбца"
+      await expect(stop).toBeVisible()
+      await expect(page.getByText(label, { exact: true })).toHaveCount(0)
+
+      await timeline.send(partUpdated(toolPart(id, tool, "completed", {}, { metadata: { loginom: nodeOutput.sales } })))
+      await timeline.send(partUpdated(textPart("prt_live_text", liveText)))
+
+      await expect(page.getByText(liveText, { exact: true })).toBeVisible()
+      await expect(page.getByRole("paragraph", { includeHidden: true }).filter({ hasText: liveText })).toHaveCount(1)
+      await expect(page.getByRole("paragraph").filter({ hasText: liveText })).toHaveCount(0)
+      await expect(page.getByText(label, { exact: true })).toBeVisible()
+      await expect(stop).toBeVisible()
+
+      const disclosure = page.getByRole("button", { name: label })
+      await expect(disclosure).toBeVisible()
+      await disclosure.press("Enter")
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true")
+      await expect(page.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(3)
+    })
+  }
 })
 
 for (const width of [1280, 390]) {

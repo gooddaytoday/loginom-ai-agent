@@ -32,14 +32,16 @@ exports.default = Plugin.define({
 })
 `
 
-// A desktop window. `wsl` is the Ubuntu server's endpoint (default `server`); updating OpenCode restarts it on `restart`
+// A desktop window. `wsl` is the Ubuntu server's endpoint (default `server`); updating Loginom AI Agent CLI restarts it on `restart`
 // (default `wsl`). `ssh` adds a saved SSH server `box`, ready on that endpoint with password `ssh-1`; each connect
 // brings up a new remote server with the next password (`ssh-2`, ...). `storage=async` stores in localStorage behind
 // asynchronous reads like the desktop app's; reads of keys matching the pattern `hold` wait for "Load held storage".
 export function mount(input: {
   server: string
   mode: "failed" | "stopped" | "ready"
+  locale: "en" | "ru"
   wsl?: string | null
+  cli?: string | null
   restart?: string | null
   path?: string | null
   ssh?: string | null
@@ -52,6 +54,7 @@ export function mount(input: {
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
   updater?: string | null
   groupedSettings?: boolean
+  loginomWindow?: string | null
 }) {
   const root = document.getElementById("root")
 
@@ -62,6 +65,7 @@ export function mount(input: {
   const ready = () => ({ kind: "ready" as const, url: endpoint.url, password: null })
   const held = Promise.withResolvers<void>()
   const distros = input.distros?.split(",").filter(Boolean) ?? []
+  const cliVersion = input.cli === "current" ? "current" : "old"
 
   const storage = (name?: string) => {
     const item = (key: string) => (name ? `${name}:${key}` : key)
@@ -114,7 +118,7 @@ export function mount(input: {
             }))
           : [],
         distroProbes: Object.fromEntries(
-          distros.map((name) => [name, { name, canExecute: true, hasBash: true, hasCurl: true, error: null }]),
+          distros.map((name) => [name, { name, canExecute: true, hasBash: true, hasArchiveTools: true, error: null }]),
         ),
         pendingRestart: false,
         hostJob: input.busy ? "busy" : "idle",
@@ -147,10 +151,10 @@ export function mount(input: {
           ),
           Ubuntu: {
             distro: "Ubuntu",
-            resolvedPath: "/usr/bin/opencode",
-            version: "old",
+            resolvedPath: input.cli === "missing" ? null : "/usr/bin/loginom-ai-agent-cli",
+            version: input.cli === "missing" ? null : cliVersion,
             expectedVersion: "current",
-            matchesDesktop: false,
+            matchesDesktop: input.cli === "missing" ? null : input.cli === "current",
             error: null,
           },
         },
@@ -177,7 +181,7 @@ export function mount(input: {
       }))
 
     const wsl = {
-      // Like main: stops the distro's server, updates OpenCode, then starts the server again on a new endpoint.
+      // Like main: stops the distro's server, updates the product CLI, then starts the server again on a new endpoint.
       installOpencode(value) {
         const name = value.name ?? ""
         const id = store.state.servers.find((server) => server.config.distro === name)?.config.id
@@ -187,7 +191,14 @@ export function mount(input: {
         setStore("state", (state) => ({
           opencodeChecks: {
             ...state.opencodeChecks,
-            [name]: { ...state.opencodeChecks[name]!, version: "current", matchesDesktop: true },
+            [name]: {
+              distro: name,
+              resolvedPath: "/usr/bin/loginom-ai-agent-cli",
+              version: "current",
+              expectedVersion: "current",
+              matchesDesktop: true,
+              error: null,
+            },
           },
         }))
         endpoint.url = input.restart ?? endpoint.url
@@ -196,6 +207,10 @@ export function mount(input: {
       startServer(value) {
         setStore("calls", (calls) => [...calls, `start:${value.id}`])
         setRuntime(value.id, ready())
+      },
+      stopServer(value) {
+        setStore("calls", (calls) => [...calls, `stop:${value.id}`])
+        setRuntime(value.id, { kind: "stopped" })
       },
       removeServer(value) {
         setStore("calls", (calls) => [...calls, `remove:${value.id}`])
@@ -250,6 +265,13 @@ export function mount(input: {
     const bridge: Bridge = {
       packaged: false,
       async call(request) {
+        if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
+          if (request.method === "track") return
+          if (request.method === "show") {
+            setStore("calls", (calls) => [...calls, JSON.stringify(request.input)])
+            return { focus: input.loginomWindow }
+          }
+        }
         if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
         const method = methods.get(request.ipc)?.[request.method]
 
@@ -261,6 +283,7 @@ export function mount(input: {
         return result ?? null
       },
       async subscribe(ipc) {
+        if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
 
         if (ipc === "wsl" || ipc === "ssh") return { available: true, state: snapshot(ipc) }
@@ -326,9 +349,9 @@ export function mount(input: {
 
     return (
       <PlatformProvider value={platform}>
-        <AppBaseProviders locale={input.groupedSettings ? "ru" : "en"}>
-          <div hidden={input.groupedSettings}>
-            <output aria-label="WSL actions">{store.calls.join(",")}</output>
+        <AppBaseProviders locale={input.groupedSettings || input.loginomWindow ? "ru" : input.locale}>
+          <div hidden={input.groupedSettings || !!input.loginomWindow}>
+            <output aria-label={input.loginomWindow ? "Loginom actions" : "WSL actions"}>{store.calls.join(",")}</output>
             {/* The WSL plugin's main side going away, as on a reload or failure, and coming back. */}
             <label>
               <input

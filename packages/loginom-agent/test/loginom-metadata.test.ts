@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { loginomSaveMetadata, withSavedPackageGraph } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { dockHostFailure, dockToolResult, prepareOperationId } from "../src/dock"
 import type { LoginomMetadataFields } from "../src/loginom-metadata"
 
@@ -10,6 +11,68 @@ const reply = (value: typeof receipt, loginom?: unknown) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
   structuredContent: value,
   _meta: { loginom },
+})
+
+test("Dock combines runtime Save evidence with Host busy and package access without replacing the receipt", async () => {
+  const path = "/account/saved.lgp"
+  const savedFileRead = { kind: "savedFileRead", nodeCount: 2, scope: "package", workflowGuidMatch: true,
+    file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) } }
+  const busy = { version: 1, operationId: "operation", windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
+  const savedPackageGraph = {
+    status: "compared",
+    save_operation_id: "operation",
+    package_path: path,
+    changes: [{
+      kind: "node_renamed",
+      node_id: "node-guid",
+      before: "Слияние",
+      saved: "Левое",
+      observed_before_save: "Слияние",
+      repair: { label: "Попросить исправить", prompt: "Проверить узел node-guid" },
+    }, { kind: "node_added", node_id: "new-guid" }],
+    saved_labels: [{ node_id: "node-guid", label: "Левое" }],
+    unchecked_sorting: [],
+  }
+  const packageAccess = { kind: "writable", packagePath: path }
+  const options = { knownSecrets: [], savedFile: { fileExists: true, evidence: savedFileRead } }
+  const outcome = {
+    operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
+    output: { package_ref: { path, active_identity: path } },
+  }
+  const withGraph = withSavedPackageGraph(
+    { ...reply(receipt), _meta: { loginomFields: { busy, packageAccess } } },
+    outcome, savedPackageGraph, (text: string) => text,
+  )
+  const input = withLoginomMetadata(withGraph, { receipt: loginomSaveMetadata(outcome, options) })
+  const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "different-call" })
+  expect(result.metadata?.loginom).toMatchObject({
+    v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", kind: "save", busy, packageAccess,
+    evidence: [{ kind: "saved", path }, { kind: "savedFilePresence", fileExists: true }, savedFileRead],
+    savedPackageGraph: {
+      scope: "activeWorkflow", savedLabels: [{ nodeId: "node-guid", label: "Левое" }],
+      changes: expect.arrayContaining([{ kind: "node_added", nodeId: "new-guid" }]),
+    },
+  })
+  expect(result.content).toEqual(input.content[0].text)
+})
+
+test.each([false, null])("Dock retains a saved file presence result of %s alongside the successful Save", async (fileExists) => {
+  const path = "/account/saved.lgp"
+  const host = { agentCopy: { originalPath: "/account/source.lgp", path } }
+  const options = {
+    knownSecrets: [],
+    savedFile: { fileExists },
+  }
+  const save = loginomSaveMetadata({
+    operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
+    output: { package_ref: { path, active_identity: path } },
+  }, options)
+  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: host } }, { receipt: save })
+  const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "inspect-call" })
+  expect(result.metadata?.loginom).toMatchObject({
+    status: "SUCCEEDED", operationId: "operation", agentCopy: host.agentCopy,
+    evidence: [{ kind: "saved", path }, { kind: "savedFilePresence", fileExists }],
+  })
 })
 
 test.each([
