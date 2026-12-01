@@ -24,6 +24,12 @@ const ExportRecord = Schema.Struct({
 })
 const storedReceipt = Schema.decodeUnknownSync(Schema.fromJsonString(ExportRecord))
 export const missingExportReceipt = "loginomMissingExportReceipt"
+// The first confirmation of an artifact publishes its card even when the journal refuses the write. Later confirmations
+// are repeats whatever the journal says, and the receipt is journaled for the first turn once the journal accepts it.
+// Kept per journal and session for the process: a Runtime artifact ID dies with the process, while the idle sweep can
+// rebuild the Location plugin that owns the journal.
+type Confirmation = { message: string; receipt: typeof ExportRecord.Type; journaled: boolean }
+const confirmed = new Map<string, Map<string, Confirmation>>()
 
 export function exportSummary(
   messages: readonly SessionMessage.Info[] | undefined,
@@ -138,16 +144,26 @@ export function exportReceipts(directory: string) {
       })
     },
     record(sessionID: string, messageID: string, receipt: typeof ExportRecord.Type) {
-      return bestEffort("record", () => {
+      const key = JSON.stringify([path, sessionID])
+      const session = confirmed.get(key) ?? new Map<string, Confirmation>()
+      confirmed.set(key, session)
+      const first = session.get(receipt.artifact_id)
+      const entry = first ?? { message: messageID, receipt, journaled: false }
+      session.set(receipt.artifact_id, entry)
+      const outcome = bestEffort("record", () => {
         using database = open()
         return database.transaction(() => {
           register(database, sessionID, messageID)
+          if (entry.journaled) return "duplicate"
+          register(database, sessionID, entry.message)
           const result = database.run("INSERT OR IGNORE INTO export_artifacts VALUES (?, ?, ?, ?)", [
-            sessionID, messageID, receipt.artifact_id, JSON.stringify(receipt),
+            sessionID, entry.message, receipt.artifact_id, JSON.stringify(entry.receipt),
           ])
           return result.changes === 0 ? "duplicate" : "recorded"
         })()
       })
+      entry.journaled ||= outcome !== undefined
+      return first ? "duplicate" : outcome
     },
     turn({ sessionID, messageID }: typeof turnInput.Type) {
       if (!existsSync(path)) return undefined
@@ -176,6 +192,7 @@ export function exportReceipts(directory: string) {
       })
     },
     remove(sessionID: string) {
+      confirmed.delete(JSON.stringify([path, sessionID]))
       if (!existsSync(path)) return
       bestEffort("remove", () => {
         using database = open()

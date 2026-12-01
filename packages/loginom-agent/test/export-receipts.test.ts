@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -37,6 +38,45 @@ test("the first confirming turn keeps the artifact; a recreated runtime can reus
   expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [next] })
   reopened.remove(sessionID)
   expect(reopened.turn({ sessionID, messageID: first })).toBeUndefined()
+})
+
+test("the first confirmation keeps its turn when the journal refuses it, recovers, or refuses a repeat", async () => {
+  await using temp = await temporaryData()
+  const sessionID = Session.ID.create()
+  const first = SessionMessage.ID.make("msg_first")
+  const next = SessionMessage.ID.make("msg_next")
+  const store = exportReceipts(temp.directory)
+  store.start(sessionID, first)
+  store.start(sessionID, next)
+  using lock = new Database(join(temp.directory, "exports.sqlite"))
+  const locked = <Value>(run: () => Value) => {
+    lock.exec("BEGIN IMMEDIATE")
+    try {
+      return run()
+    } finally {
+      lock.exec("ROLLBACK")
+    }
+  }
+  const file = (artifact_id: string) => ({ ...receipt, artifact_id })
+
+  expect(locked(() => store.record(sessionID, first, file("same-turn")))).toBeUndefined()
+  expect(store.record(sessionID, first, file("same-turn"))).toBe("duplicate")
+  expect(locked(() => store.record(sessionID, first, file("next-turn")))).toBeUndefined()
+  // A Location plugin rebuilt in the same process still sees the confirmation its journal refused.
+  expect(exportReceipts(temp.directory).record(sessionID, next, file("next-turn"))).toBe("duplicate")
+  expect(locked(() => store.record(sessionID, first, file("refused-twice")))).toBeUndefined()
+  expect(locked(() => store.record(sessionID, next, file("refused-twice")))).toBe("duplicate")
+  expect(store.record(sessionID, first, file("refused-repeat"))).toBe("recorded")
+  expect(locked(() => store.record(sessionID, next, file("refused-repeat")))).toBe("duplicate")
+  expect(store.turn({ sessionID, messageID: first })).toEqual({
+    files: [file("same-turn"), file("next-turn"), file("refused-repeat")],
+  })
+  expect(store.record(sessionID, next, file("refused-twice"))).toBe("duplicate")
+  expect(store.turn({ sessionID, messageID: first })?.files.at(-1)).toEqual(file("refused-twice"))
+  expect(store.turn({ sessionID, messageID: next })).toEqual({ files: [] })
+
+  store.remove(sessionID)
+  expect(store.record(sessionID, next, file("same-turn"))).toBe("recorded")
 })
 
 test("journal start, record, lookup and removal are best effort on storage failure", async () => {
