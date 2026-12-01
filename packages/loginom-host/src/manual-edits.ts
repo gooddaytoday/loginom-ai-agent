@@ -53,11 +53,17 @@ export const ManualEdits = Schema.Struct({
 })
 type Edits = typeof ManualEdits.Type
 type Graph = typeof Snapshot.Type
+type Workflow = Pick<Graph, "document" | "workflow">
+type Checkpoint =
+  | { kind: "settled"; graph?: Graph }
+  | (Workflow & { kind: "pending"; report: Edits; after?: Graph })
 
 const decodeSnapshot = Schema.decodeUnknownOption(Snapshot)
 const linkKey = ({ source, output, target, input }: typeof Link.Type) => JSON.stringify([source, output, target, input])
 const caption = (label: string) =>
   label.length <= 100 ? label : label.slice(0, 99).replace(/[\uD800-\uDBFF]$/u, "") + "…"
+const sameWorkflow = (left: Workflow, right: Workflow) =>
+  left.document === right.document && left.workflow === right.workflow
 
 function snapshot(value: unknown) {
   const result = decodeSnapshot(value)
@@ -108,19 +114,30 @@ function compare(before: Graph, after: Graph) {
     }
   }
   if (!edits.length) return
+  return boundedEdits(edits)
+}
+
+function boundedEdits(edits: Edits["edits"], omitted = 0): Edits {
   const included = edits.slice(0, maxEdits)
-  const report = () => ({ edits: included, omitted: edits.length - included.length })
+  const report = () => ({ edits: included, omitted: omitted + edits.length - included.length })
   while (included.length && Buffer.byteLength(JSON.stringify(report())) > maxBytes) included.pop()
   return report()
 }
 
 export function graphSteps() {
-  const chats = new Map<string, { task: string; generation: number; graph?: Graph; pending?: Edits }>()
+  const chats = new Map<string, { task: string; generation: number; checkpoint: Checkpoint }>()
   return (chat: string, task: string, generation: number) => {
     const previous = chats.get(chat)
-    const sameStep = previous?.generation === generation && previous.task === task
-    const baseline = previous?.generation === generation && !sameStep ? previous.graph : undefined
-    const current: NonNullable<typeof previous> = { task, generation, pending: sameStep ? previous.pending : undefined }
+    const checkpoint = previous?.generation === generation ? previous.checkpoint : undefined
+    const pending = checkpoint?.kind === "pending" ? checkpoint : undefined
+    // While edits await delivery, the post-call graph only distinguishes new manual edits from tool changes.
+    const previousGraph = checkpoint?.kind === "pending" ? checkpoint.after : checkpoint?.graph
+    const baseline = previous?.task !== task ? previousGraph : undefined
+    const current: NonNullable<typeof previous> = {
+      task,
+      generation,
+      checkpoint: pending ? { ...pending, after: undefined } : { kind: "settled" },
+    }
     chats.delete(chat)
     chats.set(chat, current)
     const oldest = chats.keys().next()
@@ -128,17 +145,31 @@ export function graphSteps() {
     return {
       readBefore: baseline !== undefined,
       settle(before: unknown, after: unknown): Edits | undefined {
-        // A later task starts from the latest settled graph. This task keeps its first pre-call diff until delivery.
-        current.graph = snapshot(after)
-        if (baseline) {
-          const fresh = snapshot(before)
-          if (fresh && baseline.document === fresh.document && baseline.workflow === fresh.workflow)
-            current.pending = compare(baseline, fresh)
+        const fresh = baseline && snapshot(before)
+        const settled = snapshot(after)
+        const carry = pending
+          && (!fresh || sameWorkflow(pending, fresh))
+          && (!settled || sameWorkflow(pending, settled))
+          ? pending
+          : undefined
+        if (baseline && fresh && sameWorkflow(baseline, fresh) && (!settled || sameWorkflow(fresh, settled))) {
+          const edits = compare(baseline, fresh)
+          if (edits) {
+            const report = carry
+              ? boundedEdits([...carry.report.edits, ...edits.edits], carry.report.omitted + edits.omitted)
+              : edits
+            current.checkpoint = {
+              kind: "pending", document: fresh.document, workflow: fresh.workflow, report, after: settled,
+            }
+            return report
+          }
         }
-        return current.pending
+        current.checkpoint = carry ? { ...carry, after: settled } : { kind: "settled", graph: settled }
+        return carry?.report
       },
       delivered() {
-        current.pending = undefined
+        if (current.checkpoint.kind === "pending")
+          current.checkpoint = { kind: "settled", graph: current.checkpoint.after }
       },
     }
   }

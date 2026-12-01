@@ -1,5 +1,3 @@
-// The control state of a Dock reply (B2.5d), ported from 0.4 `packages/opencode/src/session/loginom-result.ts`. Effect 4.1
-// spells 0.4's `Schema.UnknownFromJsonString` as `Schema.fromJsonString(Schema.Unknown)`.
 import { Option, Schema } from "effect"
 import { StepOperationId } from "./step-state"
 

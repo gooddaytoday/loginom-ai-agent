@@ -48,6 +48,39 @@ test("the last settled agent changes become the baseline, not manual edits", () 
   expect(step("chat", "three", 1).settle(reordered, reordered)).toBeUndefined()
 })
 
+test("combines carried and newer manual edits without counting tool changes", () => {
+  const step = graphSteps()
+  step("chat", "one", 1).settle(null, graph)
+  const renamed = { ...imported, label: "Продажи" }
+  const edited = { ...graph, nodes: [renamed, grouped] }
+  const movedByTool = { ...edited, nodes: [{ ...renamed, position: { x: 15, y: 30 } }, grouped] }
+  step("chat", "two", 1).settle(edited, movedByTool)
+
+  const editedAgain = { ...movedByTool, nodes: [...movedByTool.nodes, sorted] }
+  const next = step("chat", "three", 1)
+  expect(next.readBefore).toBe(true)
+  expect(next.settle(editedAgain, editedAgain)).toEqual({
+    omitted: 0,
+    edits: [
+      { kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" },
+      { kind: "node_added", node: sorted },
+    ],
+  })
+  next.delivered()
+  expect(step("chat", "four", 1).settle(editedAgain, editedAgain)).toBeUndefined()
+})
+
+test.each([
+  { scope: "workflow", snapshot: { ...graph, workflow: "other" }, generation: 1 },
+  { scope: "generation", snapshot: graph, generation: 2 },
+])("never carries pending edits to a different $scope", ({ snapshot, generation }) => {
+  const step = graphSteps()
+  step("chat", "one", 1).settle(null, graph)
+  const edited = { ...graph, nodes: [{ ...imported, label: "Продажи" }, grouped] }
+  expect(step("chat", "two", 1).settle(edited, edited)?.edits).toHaveLength(1)
+  expect(step("chat", "three", generation).settle(snapshot, snapshot)).toBeUndefined()
+})
+
 test("does not compare other conversations, generations, workflows or missing checkpoints", () => {
   const step = graphSteps()
   step("chat", "one", 1).settle(null, graph)

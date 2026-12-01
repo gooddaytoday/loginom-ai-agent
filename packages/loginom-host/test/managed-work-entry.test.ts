@@ -886,16 +886,23 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   }
 }, 30_000)
 
-test.each(["NOT_APPLIED", "FAILED", "USER_RESPONSE_BUDGET", "dock_action_describe"])(
-  "manual edits reach the first successful receipt after %s",
-  async (first) => {
+test.each([
+  { first: "NOT_APPLIED", turn: "same message" },
+  { first: "FAILED", turn: "same message" },
+  { first: "USER_RESPONSE_BUDGET", turn: "same message" },
+  { first: "dock_action_describe", turn: "same message" },
+  { first: "USER_RESPONSE_BUDGET", turn: "next message" },
+  { first: "dock_action_describe", turn: "next message" },
+])(
+  "manual edits reach the first successful receipt after $first ($turn)",
+  async ({ first, turn }) => {
     const { node, directory, work } = await managedFixture()
     const { host, close } = await managedHost(directory, node, false)
     try {
       await waitForKnowledge(host)
       const sessionID = Session.ID.make("ses_manual_edits")
       const baseline = SessionMessage.ID.make("msg_baseline")
-      const task = SessionMessage.ID.make("msg_manual_edits")
+      let task = SessionMessage.ID.make("msg_manual_edits")
       let run = await LoginomHost.acquire(sessionID)
       if (!run) throw Error("Adapter unavailable")
       const fixture = await managedDock(directory, async () => run, async () => task)
@@ -940,6 +947,13 @@ test.each(["NOT_APPLIED", "FAILED", "USER_RESPONSE_BUDGET", "dock_action_describ
         expect(error).not.toMatchObject({ message: expect.stringContaining("Учёл ваши правки в Loginom") })
       }
       await graph("Продажи")
+      if (turn === "next message") {
+        await run.release()
+        run = await LoginomHost.acquire(sessionID)
+        if (!run) throw Error("Adapter unavailable")
+        task = SessionMessage.ID.make("msg_next")
+        await fixture.dock.refresh(sessionID, "loginom-automation", undefined, task)
+      }
       const delivered = await observe.execute({ scope: "graph" }, call("first-receipt"))
       expect(delivered.metadata).toEqual({
         generation: 1,
