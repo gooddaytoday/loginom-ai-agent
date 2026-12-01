@@ -731,6 +731,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     }else throw new Error('Graph primitive is not implemented: '+kind);
     await page.mouse.move(10,10);
     const settleJavascript=kind==='create' && p.type==='programming.javascript';
+    const movingOutputBoundary=kind==='move'&&before.nodes.some(n=>n.ref.node_id===p.ref.node_id&&n.boundary_role==='output');
     const maskDeadline=Math.min(task.deadline,Date.now()+15000);
     let pendingNode;
     let after=addOnly?await addOnlyWindow.settle(page,dropBinding,{
@@ -746,7 +747,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       try{
         // The idle canvas can repaint before Loginom publishes the graph effect.
         const graph=await read(page,task);
-        return graph.interaction_ready&&!sameGraph(before,graph)?graph:null;
+        return graph.interaction_ready&&!sameGraph(before,graph,{allowOutputBoundaryRelayout:!movingOutputBoundary})?graph:null;
       }
       catch(error){
         if(!settleJavascript)return null;

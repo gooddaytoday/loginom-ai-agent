@@ -19,11 +19,14 @@ const createConflicts={
  busy:graph=>{graph.interaction_ready=false;},
 };
 
-function fixture(kind,fault,createdType='programming.javascript') {
+function fixture(kind,fault,createdType='programming.javascript',onWait=()=>{}) {
  const prefix='MF;TF',tid=prefix+';Graph;Sort',ref={document_id:'doc',workflow_id:'flow',node_id:'node'};
  const workflow_ref={workflow_id:'flow',prefix,tab_tid:'tab'};
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref,dom_epoch:1,
   nodes:[{ref,type:'transform.sorting',label:'Sort',dom_epoch:2,position:{x:936,y:80},locked:false,inputs:[0],outputs:[0]}],links:[],foreign_links:[]};
+ const horizontalBoundaryMove=fault==='horizontal_boundary_move';
+ if(horizontalBoundaryMove)Object.assign(graph.nodes[0],{type:'control.supernode_output',boundary_role:'output'});
+ const movePosition={x:648,y:horizontalBoundaryMove?80:400};
  if(fault?.startsWith('deselect_')){graph.nodes[0].position={x:152,y:1528};graph.nodes[0].type='transform.calculator';graph.nodes[0].label='Поля справочника стран';}
  if(fault?.endsWith('_order'))graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'second'}});
  if(fault?.startsWith('before_create_'))graph.nodes[0].dom_epoch=11;
@@ -65,7 +68,7 @@ function fixture(kind,fault,createdType='programming.javascript') {
   nativeNodes.push({FGuid:'created',FIconCls:fault==='foreign_icon'?'foreign':NODE_TYPES[createdType].icon_class});
   graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'created'},type:createdType,position:{x:400,y:80}});
  };
- const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{if(createPending)publishCreate();},keyboard:{type:async text=>{edited=text;},press:async()=>{}},mouse:{
+ const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{if(createPending)publishCreate();onWait();},keyboard:{type:async text=>{edited=text;},press:async()=>{}},mouse:{
   click:async()=>{
    deselected=true;
    if(fault?.startsWith('deselect_')){
@@ -85,7 +88,7 @@ function fixture(kind,fault,createdType='programming.javascript') {
     else publishCreate();
     return;
    }
-   graph.nodes[0].position=fault?.startsWith('deselect_')?{x:184,y:400}:{x:648,y:400};
+   graph.nodes[0].position=fault?.startsWith('deselect_')?{x:184,y:400}:movePosition;
    graph.nodes[0].dom_epoch++;
   }
  }};
@@ -117,7 +120,7 @@ function fixture(kind,fault,createdType='programming.javascript') {
   }
   if(kind==='create'&&createdType==='programming.javascript'&&graph.nodes.length===2&&pendingReads++<2)throw Error('Node identity is not rendered');return structuredClone(graph);
  };
- const effect={id:'effect',kind,before,parameters:kind==='create'?{type:createdType,position:{x:400,y:80}}:{ref,...(kind==='rename'?{label:'Debt descending'}:{position:fault?.startsWith('deselect_')?{x:180,y:400}:{x:648,y:400}})}};
+ const effect={id:'effect',kind,before,parameters:kind==='create'?{type:createdType,position:{x:400,y:80}}:{ref,...(kind==='rename'?{label:'Debt descending'}:{position:fault?.startsWith('deselect_')?{x:180,y:400}:movePosition})}};
  return {order,effect,run:()=>mutateGraph(page,{effect,request:{document_id:'doc',workflow_ref},types:NODE_TYPES,deadline:Date.now()+15000},read,null,null,null,reveal,samePlacementGraph)};
 }
 for(const kind of ['rename','move'])test('target '+kind+' reveals its exact offscreen node and rebinds only drawing epochs',async()=>{
@@ -159,6 +162,14 @@ test('Review LAB-2670: redraw before drag waits for graph creation readback',asy
  assert.deepEqual(f.order.filter(event=>event==='move'),['move']);
  assert.equal(r.status,'SUCCEEDED',r.error);
  assert.deepEqual(r.after.nodes.map(n=>n.type),['transform.sorting','imports.text']);
+});
+
+test('Review LAB-2670: an explicit horizontal output boundary move settles',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:10000});
+ const f=fixture('move','horizontal_boundary_move',undefined,()=>t.mock.timers.tick(15000)),r=await f.run();
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.deepEqual(f.order,['reveal','move']);
+ assert.deepEqual(r.after.nodes[0].position,{x:648,y:80});
 });
 
 // D49/J2 move-country-params: selection can repaint SVG before any node drag.
