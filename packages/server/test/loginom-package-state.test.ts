@@ -34,7 +34,15 @@ it.live("serves package state only for a conversation in the requested Location"
     let response: typeof PackageSnapshot.Type | null = snapshot
     const calls: unknown[] = []
     const admission = { runtimeId: "6aa3b87c-de7d-44d0-b71d-ad7e980ef09e", documentId: "document", startSequence: 11 }
-    const evidence = [{ kind: "saved", path: snapshot.path }, { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" }]
+    const evidence = [
+      { kind: "saved", path: snapshot.path },
+      { kind: "savedFilePresence", fileExists: true },
+      {
+        kind: "savedFileRead", scope: "package", nodeCount: 2, workflowGuidMatch: true,
+        file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
+      },
+      { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" },
+    ]
     const verificationRequest = { kind: "save", original: true, ...admission }
     const receiptWindow = { ...admission, confirmedSequence: 12 }
     let activeSession: string | undefined
