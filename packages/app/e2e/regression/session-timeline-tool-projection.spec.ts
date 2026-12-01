@@ -139,6 +139,18 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   expect(calls.at(-1)).toEqual({ method: "discard", input: { sessionID, revision } })
 })
 
+test("shows all 1601 renames and saves the reviewed revision", async ({ page }) => {
+  const { card, calls, revision, sessionID } = await setupPackageChanges(page, { renameCount: 1601 })
+  await card.getByText("Изменённые узлы", { exact: true }).click()
+  const nodes = card.getByRole("list", { name: "Изменённые узлы" })
+  await expect(nodes.getByRole("listitem")).toHaveCount(1601)
+  await expect(nodes.getByText("Новый узел 1601", { exact: true })).toBeVisible()
+
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+})
+
 test("confirms replacement on a narrow screen and restores the previous version", async ({ page }, testInfo) => {
   const { card, calls, sessionID, backup, schemaUrl, copy, revision } = await setupPackageChanges(page, {
     width: 390,

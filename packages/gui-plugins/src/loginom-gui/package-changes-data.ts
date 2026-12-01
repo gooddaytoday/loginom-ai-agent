@@ -93,7 +93,7 @@ const metadata = Schema.Struct({
         removed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
       }),
     ),
-    edits: Schema.Array(edit).check(Schema.isMaxLength(1600)),
+    edits: Schema.Array(edit),
     schemas: Schema.optionalKey(packageChangeSchemas),
     comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
   }),

@@ -145,6 +145,7 @@ export async function setupPackageChanges(
     stale?: boolean
     schema?: boolean
     facts?: true | "changed_settings"
+    renameCount?: number
     diagram?: boolean | "unrelated" | "missing-lineage"
   } = {},
 ) {
@@ -180,7 +181,14 @@ export async function setupPackageChanges(
     originalPath: original,
     revision,
     comparison: { original: evidence("original-run", 120), copy: evidence("copy-run", 120) },
-    edits,
+    edits: options.renameCount
+      ? Array.from({ length: options.renameCount }, (_, index) => ({
+          kind: "node_renamed",
+          guid: `node-${index}`,
+          from: `Исходный узел ${index + 1}`,
+          to: `Новый узел ${index + 1}`,
+        }))
+      : edits,
   } satisfies Record<string, JsonValue>
 
   if (options.facts) Object.assign(changes, changeFacts(options.facts))
