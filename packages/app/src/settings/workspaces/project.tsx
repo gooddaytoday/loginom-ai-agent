@@ -15,6 +15,7 @@ import { type ServerConnection, useServers } from "@/runtime/server/registry"
 import { useSettingsServers } from "@/settings/servers/inventory"
 import { useServerCtx } from "@/runtime/server/runtime"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { permissionAutoApproveEnabled } from "@/settings/pages"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { ProjectFolderMissing } from "./project-folder-missing"
 import { ProjectOptions } from "./project-options"
@@ -165,7 +166,9 @@ export const SettingsProjectGeneral: Component<{
             </SettingsRow>
           </Show>
 
-          <AutoAcceptPermissionsSetting project={props.project} server={props.server} />
+          <Show when={permissionAutoApproveEnabled}>
+            <AutoAcceptPermissionsSetting project={props.project} server={props.server} />
+          </Show>
 
           <div class="project-settings-startup">
             <div class="project-settings-startup-copy">

@@ -17,7 +17,7 @@ export type WslServer =
 
 /**
  * The one job a distro runs at a time. Its `attempt` fences completions: a result for any other attempt is stale.
- * `updating`, `starting` and `removing` own the distro's server until they settle; it is down meanwhile.
+ * `updating`, `starting`, `stopping` and `removing` own the distro's server until they settle; it is down meanwhile.
  */
 export type WslDistro =
   | { readonly status: "idle"; readonly server: WslServer }
@@ -25,6 +25,7 @@ export type WslDistro =
   | { readonly status: "installing"; readonly attempt: string }
   | { readonly status: "updating"; readonly attempt: string }
   | { readonly status: "starting"; readonly attempt: string }
+  | { readonly status: "stopping"; readonly attempt: string }
   | { readonly status: "removing"; readonly attempt: string }
 
 /** WSL itself: probing the runtime, listing distros or installing WSL, one at a time. */
@@ -61,6 +62,7 @@ export type WslMachineEvent =
   | { readonly type: "update"; readonly distro: string; readonly attempt: string }
   | { readonly type: "add"; readonly config: WslServerConfig; readonly attempt: string }
   | { readonly type: "start"; readonly id: string; readonly attempt: string }
+  | { readonly type: "stop"; readonly id: string; readonly attempt: string }
   | { readonly type: "remove"; readonly id: string; readonly attempt: string }
   | { readonly type: "close" }
   | { readonly type: "runtime.probed"; readonly attempt: string; readonly runtime: WslRuntimeCheck }
@@ -106,6 +108,14 @@ export type WslMachineEvent =
       readonly check?: WslOpencodeCheck
     }
   | { readonly type: "server.stopped"; readonly distro: string; readonly attempt: string }
+  /** The server of start `server.attempt` still ran when the job's stop gave up on it. */
+  | {
+      readonly type: "server.stop-failed"
+      readonly distro: string
+      readonly attempt: string
+      readonly server: { readonly attempt: string; readonly url: string; readonly password: string }
+      readonly message: string
+    }
   | {
       readonly type: "server.spawned"
       readonly distro: string
@@ -224,9 +234,13 @@ export function transitionWslMachine(state: WslMachineState, event: WslMachineEv
 
   if (event.type === "start") return start(state, event.id, event.attempt)
 
+  if (event.type === "stop") return stop(state, event.id, event.attempt)
+
   if (event.type === "remove") return remove(state, event.id, event.attempt)
 
   if (event.type === "server.stopped") return serverStopped(state, event.distro, event.attempt)
+
+  if (event.type === "server.stop-failed") return serverStopFailed(state, event)
 
   if (event.type === "server.spawned") return serverSpawned(state, event)
 
@@ -269,6 +283,7 @@ function closed(state: WslMachineState, event: WslMachineEvent): WslMachineTrans
     event.type === "update" ||
     event.type === "add" ||
     event.type === "start" ||
+    event.type === "stop" ||
     event.type === "remove"
   ) {
     return next(state, [reject(event.attempt, { kind: "unavailable" })])
@@ -494,6 +509,26 @@ function start(state: OpenState, id: string, attempt: string) {
   ])
 }
 
+function stop(state: OpenState, id: string, attempt: string) {
+  const distro = state.configured.find((item) => item.id === id)?.distro
+
+  if (!distro) return next(state, [resolve(attempt)])
+  const current = distroOf(state, distro)
+  const stopping = put(state, distro, { status: "stopping", attempt })
+
+  if (current.status === "starting") {
+    return next(stopping, [resolve(current.attempt), { type: "stop", distro, attempt, server: current.attempt }])
+  }
+
+  if (current.status !== "idle") return next(state, [reject(attempt, { kind: "busy", distro })])
+
+  if (current.server.kind === "ready") {
+    return next(stopping, [{ type: "stop", distro, attempt, server: current.server.attempt }])
+  }
+
+  return next(state, [resolve(attempt)])
+}
+
 function remove(state: OpenState, id: string, attempt: string) {
   const distro = state.configured.find((item) => item.id === id)?.distro
 
@@ -527,10 +562,33 @@ function serverStopped(state: OpenState, distro: string, attempt: string) {
 
   if (current.status === "updating") return next(state, [{ type: "install-cli", distro, attempt }])
 
+  if (current.status === "stopping") return next(put(state, distro, idleDistro()), [resolve(attempt)])
+
   if (current.status !== "removing") return next(state)
   const removed = withoutDistro(state, distro)
 
   return next(removed, [{ type: "persist", servers: removed.configured }, resolve(attempt)])
+}
+
+// A server that outlived its stop is still up: the job fails, and the row offers to stop it again, not the commands
+// that need it gone. Its exit, if it comes later, reaches the row as `server.exited`.
+function serverStopFailed(
+  state: OpenState,
+  event: {
+    distro: string
+    attempt: string
+    server: { attempt: string; url: string; password: string }
+    message: string
+  },
+) {
+  const current = distroOf(state, event.distro)
+
+  if (current.status === "idle" || current.status === "probing" || current.attempt !== event.attempt) return next(state)
+  const server: WslServer = { kind: "ready", ...event.server }
+
+  return next(put(state, event.distro, { status: "idle", server }), [
+    reject(event.attempt, { kind: "error", message: event.message }),
+  ])
 }
 
 // A server that comes up for a start nobody wants anymore is stopped by the job that superseded it.
@@ -614,7 +672,7 @@ function distroOf(state: OpenState, distro: string): WslDistro {
 function needsCliCheck(state: OpenState, distro: string) {
   const probe = state.distroProbes[distro]
 
-  return !!probe && probe.canExecute && probe.hasBash && probe.hasCurl && !state.opencodeChecks[distro]
+  return !!probe && probe.canExecute && probe.hasBash && probe.hasArchiveTools && !state.opencodeChecks[distro]
 }
 
 function configuredDistro(state: OpenState, distro: string) {

@@ -134,7 +134,8 @@ type Draft = { url: string; username: string; password: string; noPassword: bool
 type Form = { status: Status; draft: Draft }
 
 type State = { attempt: number } & (
-  | { type: "unavailable" | "disposed" }
+  | { type: "disposed" }
+  | { type: "unavailable"; issue?: "secretServiceUnavailable" }
   | { type: "loading"; until: number; starting: boolean }
   | (Form & { type: "editing"; issue?: Issue | "restoreTimedOut" })
   | (Form & { type: "checking"; submit: "check" | "save" })
@@ -328,12 +329,14 @@ export function transition(state: State, event: Event): Transition {
         state.type !== "refreshing"
       )
         return keep
+      const reply = event.result
+      const result = !reply || "state" in reply ? ({ ok: false, issue: "unavailable" } as const) : reply
+
+      if (state.type === "loading" && !result.ok && result.issue === "secretServiceUnavailable")
+        return { state: { type: "unavailable", attempt, issue: result.issue }, effects: [] }
 
       if (state.type === "loading" && event.now >= state.until)
         return { state: { type: "unavailable", attempt }, effects: [] }
-
-      const reply = event.result
-      const result = !reply || "state" in reply ? ({ ok: false, issue: "unavailable" } as const) : reply
 
       if (
         state.type === "loading" &&
@@ -450,7 +453,7 @@ function message(state: State) {
 
 export function view(state: State) {
   const form = "draft" in state ? state : undefined
-  const issue = state.type === "editing" ? state.issue : undefined
+  const issue = state.type === "editing" || state.type === "unavailable" ? state.issue : undefined
 
   return {
     draft: form?.draft,
@@ -467,6 +470,7 @@ export function view(state: State) {
     issue:
       issue === "restoreTimedOut" ||
       issue === "unavailable" ||
+      issue === "secretServiceUnavailable" ||
       issue === "changed" ||
       issue === "expired" ||
       issue === "saveFailed" ||
