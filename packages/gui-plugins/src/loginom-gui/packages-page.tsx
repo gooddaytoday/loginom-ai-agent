@@ -15,7 +15,7 @@ export default function Packages(props: {
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
-  const local = () => props.selected?.kind === "file" ? props.selected.file : undefined
+  const local = () => props.selected?.kind === "file" ? props.selected : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
 
   return (
@@ -27,16 +27,23 @@ export default function Packages(props: {
             <ui.Button variant="contrast" onClick={props.choose}>
               {ctx.t("packages.fromLoginom")}
             </ui.Button>
-            <ui.Button onClick={() => props.upload(local())}>{ctx.t("packages.fromComputer")}</ui.Button>
+            <ui.Button onClick={() => props.upload(local()?.file)}>{ctx.t("packages.fromComputer")}</ui.Button>
           </div>
         </header>
         <Switch fallback={<p class="text-text-weak">{ctx.t("packages.noSelection")}</p>}>
-          <Match when={local()}>
-            {(file) => (
-              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border-weak-base p-3">
-                <h2 class="min-w-0 break-all">{file().name}</h2>
-                <ui.Button onClick={() => props.upload(file())}>{ctx.t("packages.copy")}</ui.Button>
-              </div>
+          <Match when={local()} keyed>
+            {(entry) => (
+              <section class="rounded-lg border border-border-weak-base p-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="min-w-0 break-all">{entry.file.name}</h2>
+                  <ui.Button onClick={() => props.upload(entry.file)}>{ctx.t("packages.copy")}</ui.Button>
+                </div>
+                <PackageVariables
+                  state={props.variables.state(entry)}
+                  toggle={(open) => props.variables.toggle(entry, open)}
+                  retry={() => props.variables.retry(entry)}
+                />
+              </section>
             )}
           </Match>
           <Match when={remote()} keyed>
@@ -52,7 +59,11 @@ export default function Packages(props: {
                 <div class="mt-4 grid min-h-40 place-items-center rounded-lg border border-dashed border-border-weak-base p-3 text-text-weak">
                   {ctx.t("packages.diagram")}
                 </div>
-                <PackageVariables state={props.variables.state(entry)} toggle={(open) => props.variables.toggle(entry, open)} />
+                <PackageVariables
+                  state={props.variables.state(entry)}
+                  toggle={(open) => props.variables.toggle(entry, open)}
+                  retry={() => props.variables.retry(entry)}
+                />
               </section>
             )}
           </Match>

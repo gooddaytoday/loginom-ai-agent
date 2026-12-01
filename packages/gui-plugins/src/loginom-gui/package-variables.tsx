@@ -12,6 +12,7 @@ const row = "grid gap-x-4 gap-y-1 px-2 py-2 @min-[36rem]:grid-cols-[1fr_0.8fr_1f
 export function PackageVariables(props: {
   state: VariablesState
   toggle: (open: boolean) => void
+  retry: () => void
   nodeHref?: (usage: Usage) => string | undefined
 }) {
   const ctx = usePlugin<typeof definition>()
@@ -33,7 +34,8 @@ export function PackageVariables(props: {
               </p>
             </Match>
             <Match when={props.state.kind === "unavailable"}>
-              <p class="text-text-weak">{ctx.t("variables.unavailable")}</p>
+              <p role="alert" class="text-text-weak">{ctx.t("variables.unavailable")}</p>
+              <ctx.ui.Button class="w-fit" onClick={props.retry}>{ctx.t("packages.retry")}</ctx.ui.Button>
             </Match>
             <Match when={ready()}>
               {(snapshot) => <VariablesTable snapshot={snapshot()} nodeHref={props.nodeHref} />}

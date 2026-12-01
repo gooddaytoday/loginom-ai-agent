@@ -1,4 +1,5 @@
 import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
+import { MAX_PACKAGE_BYTES } from "@loginom-ai-agent/loginom-host/package-upload"
 import { createKeyed, type Context } from "@opencode/plugin/gui"
 import { createSignal, onCleanup, type Accessor } from "solid-js"
 import type { PackageSelection, RemotePackageSelection } from "./contract"
@@ -38,8 +39,6 @@ export function watchPackageSelection(
 
       return true
     } catch {
-      if (!signal.aborted && selection() === entry && server()?.client === client) setConfirmed(undefined)
-
       return false
     }
   }
@@ -85,12 +84,6 @@ export function watchPackageSelection(
 export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof watchPackageSelection>) {
   const [state, setState] = createSignal<VariablesState>(initialVariables)
 
-  const remote = () => {
-    const entry = guard.visible()
-
-    return entry?.kind === "loginom" ? entry : undefined
-  }
-
   function close() {
     const previous = state()
 
@@ -99,9 +92,18 @@ export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof wat
     if (previous.kind === "loading") previous.attempt.abort()
   }
 
-  createKeyed(remote, () => onCleanup(close))
+  createKeyed(guard.visible, () => onCleanup(close))
 
-  async function load(entry: RemotePackageSelection, signal: AbortSignal) {
+  async function load(entry: PackageSelection, signal: AbortSignal) {
+    if (entry.kind === "file") {
+      if (entry.file.size > MAX_PACKAGE_BYTES) return null
+      const { extractPackageVariables } = await import("@loginom-ai-agent/loginom-host/package-docs/variables")
+      const bytes = new Uint8Array(await entry.file.arrayBuffer())
+      signal.throwIfAborted()
+
+      return extractPackageVariables(bytes)
+    }
+
     if (!(await guard.verify(entry, signal))) return null
     const server = ctx.servers.get(entry.connection.server)
 
@@ -116,27 +118,35 @@ export function watchPackageVariables(ctx: Context, guard: ReturnType<typeof wat
     return snapshot
   }
 
+  function start(entry: PackageSelection) {
+    const attempt = new AbortController()
+
+    setState((current) => transitionVariables(current, { type: "open", entry, attempt }))
+    const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(150_000)])
+
+    const settle = (snapshot: VariablesSnapshot | null) =>
+      setState((current) => transitionVariables(current, { type: "settled", attempt, snapshot }))
+
+    void load(entry, signal).then((snapshot) => settle(signal.aborted ? null : snapshot), () => settle(null))
+  }
+
   return {
-    state(entry: RemotePackageSelection) {
+    state(entry: PackageSelection) {
       const current = state()
 
       return current.kind !== "closed" && current.entry === entry ? current : initialVariables
     },
-    toggle(entry: RemotePackageSelection, open: boolean) {
-      if (remote() !== entry) return
+    toggle(entry: PackageSelection, open: boolean) {
+      if (guard.visible() !== entry) return
 
       if (!open) return close()
 
-      if (state().kind !== "closed") return
-      const attempt = new AbortController()
+      if (state().kind === "closed") start(entry)
+    },
+    retry(entry: PackageSelection) {
+      const current = state()
 
-      setState((current) => transitionVariables(current, { type: "open", entry, attempt }))
-      const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(150_000)])
-
-      const settle = (snapshot: VariablesSnapshot | null) =>
-        setState((current) => transitionVariables(current, { type: "settled", attempt, snapshot }))
-
-      void load(entry, signal).then(settle, () => settle(null))
+      if (guard.visible() === entry && current.kind === "unavailable" && current.entry === entry) start(entry)
     },
   }
 }

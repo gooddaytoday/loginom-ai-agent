@@ -1,4 +1,5 @@
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
+import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -79,6 +80,7 @@ for (const viewport of [
     const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
     const directory = "C:/OpenCode/Packages"
     const payload = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
+    const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
 
     const filter = Schema.decodeUnknownSync(
       Schema.Struct({ folder: Schema.String, generation: Schema.Number, cursor: Schema.optionalKey(Schema.String) }),
@@ -271,6 +273,20 @@ for (const viewport of [
     else expect(value.y).toBeLessThan(name.y + name.height)
     expect(calls).toContainEqual(savedSelection)
     await page.screenshot({ path: testInfo.outputPath(`package-variables-${variableWidth}.png`) })
+    await variables.click()
+    await expect(table).toHaveCount(0)
+    await page.route(statusRoute, (route) => route.fulfill({ status: 503 }), { times: 1 })
+    const failedStatus = page.waitForResponse((response) => statusRoute.test(response.url()) && response.status() === 503)
+
+    await variables.click()
+    await failedStatus
+    await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    const error = page.getByRole("alert").filter({ hasText: "Не удалось прочитать переменные пакета." })
+
+    await expect(error).toBeVisible()
+    await page.getByRole("button", { name: "Повторить", exact: true }).click()
+    await expect(table).toBeVisible()
+    await expect(error).toHaveCount(0)
     await page.setViewportSize(viewport)
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
@@ -288,11 +304,24 @@ for (const viewport of [
     await expect(
       picker.getByRole("region", { name: "Недавние" }).getByRole("button", { name: /Архив\.lgp/ }),
     ).toBeVisible()
+
+    const localPackage = await readFile(new URL(
+      "../../../../evals/tasks/node-evals/crosstable-local-variable-bindings/reference.lgp", import.meta.url,
+    ))
+
     await picker
       .locator('input[type="file"]')
-      .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
-    await expect(page.getByRole("heading", { name: "Копия.lgp" })).toBeVisible()
+      .setInputFiles({ name: "Локальный.lgp", mimeType: "application/octet-stream", buffer: localPackage })
+    await expect(page.getByRole("heading", { name: "Локальный.lgp" })).toBeVisible()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toHaveCount(0)
+    const beforeLocalRead = calls.length
+    status = "unconfigured"
+
+    await variables.click()
+    await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
+    await expect(page.getByText("В пакете нет переменных", { exact: true })).toBeVisible()
+    expect(calls).toHaveLength(beforeLocalRead)
+    status = "ready"
     const packageAction = page.getByRole("button", { name: "Example package action" })
 
     await expect(packageAction).toHaveCount(0)
@@ -341,7 +370,6 @@ for (const viewport of [
     await variables.click()
     await expect(page.getByText("В пакете нет переменных", { exact: true })).toBeVisible()
     await expect(table).toHaveCount(0)
-    const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
     const listRoute = /\/api\/rpc\/loginom\.packages\/list(?:\?|$)/
     const statusResponse = await holdRoute(page, statusRoute)
     const folderResponse = await holdRoute(page, listRoute)

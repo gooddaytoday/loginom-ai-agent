@@ -116,6 +116,10 @@ export default [
           format: "es",
         },
         optimizeDeps: {
+          include: [
+            "@opencode/gui-plugins > @loginom-ai-agent/loginom-host > @xmldom/xmldom",
+            "@opencode/gui-plugins > @loginom-ai-agent/loginom-host > @zip.js/zip.js",
+          ],
           exclude: [...workerDeps, ...officeDeps],
           rolldownOptions: { plugins: [bundleNestedWorkerDeps, skipComponentsLab] },
         },

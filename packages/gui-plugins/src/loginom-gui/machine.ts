@@ -9,28 +9,30 @@ import {
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Schema } from "effect"
-import type { RemotePackageSelection } from "./contract"
+import type { PackageSelection } from "./contract"
 import type { Package } from "./package-model"
 
 export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
 
 export type VariablesState =
   | { kind: "closed" }
-  | { kind: "loading"; entry: RemotePackageSelection; attempt: AbortController }
-  | { kind: "ready"; entry: RemotePackageSelection; snapshot: VariablesSnapshot }
-  | { kind: "unavailable"; entry: RemotePackageSelection }
+  | { kind: "loading"; entry: PackageSelection; attempt: AbortController }
+  | { kind: "ready"; entry: PackageSelection; snapshot: VariablesSnapshot }
+  | { kind: "unavailable"; entry: PackageSelection }
 
 export const initialVariables: VariablesState = { kind: "closed" }
 
 type VariablesEvent =
-  | { type: "open"; entry: RemotePackageSelection; attempt: AbortController }
+  | { type: "open"; entry: PackageSelection; attempt: AbortController }
   | { type: "close" }
   | { type: "settled"; attempt: AbortController; snapshot: VariablesSnapshot | null }
 
 export function transitionVariables(state: VariablesState, event: VariablesEvent): VariablesState {
   switch (event.type) {
     case "open":
-      return state.kind === "closed" ? { kind: "loading", entry: event.entry, attempt: event.attempt } : state
+      return state.kind === "closed" || (state.kind === "unavailable" && state.entry === event.entry)
+        ? { kind: "loading", entry: event.entry, attempt: event.attempt }
+        : state
     case "close":
       return initialVariables
     case "settled":
