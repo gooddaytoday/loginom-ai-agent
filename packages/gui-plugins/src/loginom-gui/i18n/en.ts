@@ -29,6 +29,7 @@ export const dict = {
   "field.reopenedGraphRead.activeWorkflow": "Reopened workflow nodes: {{count}}",
   "field.reopenedGraphRead.package": "Reopened package nodes: {{count}}",
   "field.file": "“{{name}}”: {{bytes}} bytes",
+  "field.manualEdits.omitted": "Omitted manual edits · {{count}}",
   "failure.generic": "Could not complete the step in Loginom",
   "failure.import": "Could not read the table",
   "failure.save": "Could not save the package in Loginom",
