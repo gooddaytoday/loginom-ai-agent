@@ -1,3 +1,4 @@
+import type { PluginInfo } from "@opencode/client/promise"
 import { expect, type Page } from "@playwright/test"
 import { Schema } from "effect"
 import { Port, type Status } from "../../../loginom-host/src/network-settings-rpc"
@@ -15,7 +16,7 @@ export const loginomProductPlugin = {
   source: { type: "builtin" },
   state: { status: "active" },
   features: { server: true },
-}
+} satisfies PluginInfo
 
 export async function openLoginomSettings(page: Page, onRpc: MockServerConfig["onRpc"]) {
   await mockWorkspace(page, {

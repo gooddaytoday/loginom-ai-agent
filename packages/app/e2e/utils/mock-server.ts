@@ -1,9 +1,18 @@
 import type { Page } from "@playwright/test"
-import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
+import type {
+  LocationNotFoundError,
+  OpenCodeEvent,
+  ServerConnectOutput,
+  ServiceUnavailableError,
+  SessionMessageInfo,
+  V2EventServerConnected,
+} from "@opencode/client/promise"
+import { Location } from "@opencode/schema/location"
+import { Session } from "@opencode/schema/session"
+import { SessionInbox } from "@opencode/schema/session-inbox"
 import { Permission } from "@opencode/schema/permission"
 import type { Patch as ConfigPatch } from "@opencode/schema/config"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
-import { Model } from "@opencode/schema/model"
 import { Worktree } from "@opencode/schema/worktree"
 import { Effect, Layer, Option, Predicate, Schema } from "effect"
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
@@ -11,6 +20,8 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SERVER } from "./app"
 import {
   MockApi,
+  type MockHandlers,
+  type MockResponse,
   MockBadRequest,
   MockInternal,
   MockInboxConflict,
@@ -33,20 +44,68 @@ type Resolvable<T> = T | (() => T)
 // A hook's replacement response.
 export type MockAnswer = { status: number; body: unknown }
 
-type MockRpcAnswer = { output: unknown } | { unavailable: true | "rpc" } | undefined
+type MockRpcAnswer = Required<MockResponse<"rpcCall">> | { unavailable: true | "rpc" } | undefined
 
-// The legacy `/provider` catalog: `all` lists providers with `id`, `name` and `models` keyed by model ID.
+type ProviderInfo = MockResponse<"provider">["data"][number]
+
+type ModelInfo = MockResponse<"model">["data"][number]
+
+export type ModelSeed = Pick<ModelInfo, "id" | "name"> &
+  Partial<Pick<ModelInfo, "capabilities" | "time">> & {
+    api?: { id: string }
+    limit?: Partial<ModelInfo["limit"]>
+    cost?: Partial<Pick<ModelInfo["cost"][number], "input" | "output">>
+    variants?: Readonly<Record<string, ModelInfo["variants"][number]["settings"]>>
+  }
+
+// Catalog seeds use the legacy provider format, with models keyed by ID.
 export type MockProviderCatalog = {
-  all?: readonly unknown[]
+  all?: readonly (Pick<ProviderInfo, "id" | "name" | "canonical" | "integrationID"> & {
+    models: Readonly<Record<string, ModelSeed | undefined>>
+  })[]
   connected?: readonly string[]
   default?: { providerID?: string; modelID?: string }
 }
 
-// A session in any shape a scenario seeds, current or legacy (`directory`, `path`); `currentSession` reads it.
-// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- scenarios seed arbitrary session fields
-export type MockSession = { id: string } & Record<string, unknown>
+type SessionInfo = MockResponse<"sessionGet">["data"]
 
-export type MockMcpStatus = { status: string; error?: string }
+type ProjectInfo = MockResponse<"projectUpdate">
+
+export type MockProject = Omit<ProjectInfo, "canonical" | "time" | "sandboxes" | "vcs"> & {
+  canonical?: string
+  worktree?: string
+  time?: Omit<ProjectInfo["time"], "active"> & { active?: number }
+  sandboxes?: ProjectInfo["sandboxes"]
+  vcs?: ProjectInfo["vcs"]
+}
+
+// A seed can omit defaults or use the legacy directory and path fields.
+export type MockSession = Pick<SessionInfo, "id"> &
+  Partial<Omit<SessionInfo, "time" | "title">> & {
+    title?: string
+    directory?: string
+    path?: string
+    time?: Partial<SessionInfo["time"]>
+    slug?: string
+    version?: string
+  }
+
+type PermissionRequest = MockResponse<"permissionRequests">["data"][number]
+
+type MockPermission =
+  | PermissionRequest
+  | (Pick<PermissionRequest, "id" | "sessionID" | "metadata"> & {
+      permission: string
+      patterns?: PermissionRequest["resources"]
+      always?: PermissionRequest["save"]
+      tool?: { messageID: string; id?: string; callID?: string }
+    })
+
+type McpServer = MockResponse<"mcp">["data"][number]
+
+export type MockMcpStatus = McpServer["status"]
+
+type FileEntry = MockResponse<"fsList">["data"][number]
 
 export type MockFileContent =
   | string
@@ -58,7 +117,7 @@ export interface MockServerConfig {
   // The machine name `/api/info` reports; omitted like a server that predates it.
   hostname?: string
   provider: Resolvable<MockProviderCatalog>
-  integrations?: Resolvable<unknown[]>
+  integrations?: Resolvable<MockResponse<"integrationList">["data"]>
   // Runs on POST /api/credential/:id/activate; the fixture swaps its integrations and catalog to the new account.
   onCredentialActivate?: (credentialID: string) => void
   // Runs on PATCH /api/credential/:id with the request body; the fixture applies the new label.
@@ -66,9 +125,9 @@ export interface MockServerConfig {
   // Runs on POST /api/integration/:id/connect/key; returning `{ error }` rejects the key with a 400 and that message.
   onConnectKey?: (input: { integrationID: string; body: unknown }) => void | { error: string }
   // Terminal shells the settings offer (`/api/config/shell`).
-  shells?: unknown[]
+  shells?: MockResponse<"configShells">
   // Background shell commands (`GET /api/shell`).
-  shellCommands?: Resolvable<unknown[]>
+  shellCommands?: Resolvable<MockResponse<"shell">["data"]>
   // All output a shell command has captured so far in `directory`, or undefined for an unknown command (404
   // ShellNotFoundError). The mock pages it like the server: from the request's byte `cursor`, at most `limit` bytes
   // (default 65,536).
@@ -76,13 +135,13 @@ export interface MockServerConfig {
   // Records `POST /api/experimental/fs/write` (attachment uploads), which answers the requested path.
   // Without it, writes answer 501 MockUnsupported.
   onFileWrite?: (input: { path: string; directory: string; body: string }) => void
-  configEntries?: unknown[]
+  configEntries?: MockResponse<"config">
   onConfigUpdate?: (patch: ConfigPatch) => void
   directory: string
-  project: unknown
+  project: MockProject
   // Replaces the `/api/project` inventory, which defaults to `[project]`. A location inside a listed project
   // resolves to that project; any other location resolves to `project`.
-  projects?: Resolvable<unknown[]>
+  projects?: Resolvable<readonly MockProject[]>
   // Runs on GET /api/location for a named directory before it answers, as the server registers the project of a
   // directory it resolves.
   onLocationGet?: (directory: string) => void
@@ -102,7 +161,9 @@ export interface MockServerConfig {
   onVcsInit?: (input: { directory: string; provider?: string }) => void
   // `directory` is the requested `location[directory]`, such as an untracked folder the review opened.
   /** `context` is the patch's lines of context, sent when the review asks for a large file's full patch. */
-  vcsDiff?: unknown[] | ((input: { mode?: string; directory: string; context?: string }) => unknown[])
+  vcsDiff?:
+    | MockResponse<"vcsDiff">["data"]
+    | ((input: { mode?: string; directory: string; context?: string }) => MockResponse<"vcsDiff">["data"])
   beforeMessagesResponse?: (input: { sessionID: string; before?: string }) => Promise<void>
   beforeAgentsResponse?: () => Promise<void>
   onMessages?: (input: { sessionID: string; before?: string; phase: "start" | "end" }) => void
@@ -121,20 +182,20 @@ export interface MockServerConfig {
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
   keepalive?: boolean
-  permissions?: unknown[] | (() => unknown[])
+  permissions?: Resolvable<MockPermission[]>
   // Requests only listed by `/api/session/:id/permission`, keyed by session ID.
-  sessionPermissions?: Record<string, unknown[]>
+  sessionPermissions?: Record<string, MockPermission[]>
   // Returning true fails the next `/api/permission/request` listing with a 500.
   permissionListFailures?: () => boolean
   // Without it, permission replies answer 501 MockUnsupported.
   onPermissionReply?: (input: { sessionID: string; permissionID: string; body: unknown }) => void
-  forms?: unknown[] | (() => unknown[])
+  forms?: Resolvable<MockResponse<"formRequests">["data"]>
   // Records form replies. The mock keeps listing a replied form unless `forms` stops returning it.
   onFormReply?: (input: { sessionID: string; formID: string; body: unknown }) => void
   // Web search providers (`GET /api/websearch/provider`), none by default.
-  websearchProviders?: Resolvable<unknown[]>
+  websearchProviders?: Resolvable<MockResponse<"websearchProviders">["data"]>
   // MCP servers. A list serves every workspace; a function receives the requested directory.
-  mcp?: unknown[] | ((directory: string) => unknown[])
+  mcp?: readonly McpServer[] | ((directory: string) => readonly McpServer[])
   // Connect/disconnect record the server's new status in that workspace (`connected`/`disabled`); the hook may return
   // another status (for example `{ status: "failed", error }`). Unknown servers answer 404.
   onMcpAction?: (input: { server: string; action: "connect" | "disconnect"; directory: string }) => void | MockMcpStatus
@@ -153,10 +214,10 @@ export interface MockServerConfig {
   mcpResourceFailures?: () => boolean
   // Runs on DELETE .../connect/oauth/:attemptID, which closes an OAuth attempt the dialog left.
   onIntegrationOAuthCancel?: (attemptID: string) => void
-  plugins?: Resolvable<unknown[]>
-  skills?: Resolvable<unknown[]>
+  plugins?: Resolvable<MockResponse<"plugin">["data"]>
+  skills?: Resolvable<MockResponse<"skill">["data"]>
   // Replaces the `/api/worktree` inventory, which defaults to the directory plus project sandboxes.
-  worktrees?: Resolvable<unknown[]>
+  worktrees?: Resolvable<MockResponse<"worktreeList">>
   // Without them, creating or removing a worktree answers 501 MockUnsupported. `onWorktreeCreate` may hold the request
   // and return the answer; by default it creates `<directory>/<name>`. A created directory joins the project's sandboxes.
   onWorktreeCreate?: (input: Schema.Json) => void | MockAnswer | Promise<void | MockAnswer>
@@ -167,15 +228,20 @@ export interface MockServerConfig {
   // Title of created sessions (default: the request's title, else "New session").
   createdSessionTitle?: string
   // Slash commands served by `/api/command`.
-  commands?: Resolvable<unknown[]>
+  commands?: Resolvable<MockResponse<"command">["data"]>
   // Records POST /api/session/:id/command (204). Without it, commands answer 501 MockUnsupported.
   onCommand?: (input: { sessionID: string; body: unknown }) => void
-  fileList?: (path: string) => unknown[] | Promise<unknown[]>
+  fileList?: (path: string) => readonly FileEntry[] | Promise<readonly FileEntry[]>
   fileContent?: (path: string) => MockFileContent | Promise<MockFileContent>
   // Paths become directory entries.
-  findFiles?: (input: { query: string; dirs?: string; limit?: number; directory: string }) => unknown[]
+  findFiles?: (input: {
+    query: string
+    dirs?: string
+    limit?: number
+    directory: string
+  }) => readonly (string | FileEntry)[]
   sessionStatus?: Resolvable<Record<string, { type: string }>>
-  inbox?: unknown[] | (() => unknown[])
+  inbox?: Resolvable<MockResponse<"sessionInbox">["data"]>
   onPrompt?: (input: { sessionID: string; body: Schema.JsonObject }) => void
   onCompact?: (input: { sessionID: string; body: Schema.JsonObject }) => void
   // POST /api/session/:id/fork creates `<id>_fork` in the same directory. The hook may hold the request, or return an
@@ -269,7 +335,13 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
             if (retry !== undefined) controller.enqueue(encoder.encode(`retry: ${retry}\n\n`))
             controller.enqueue(
               encoder.encode(
-                frame(JSON.stringify({ id: `evt_mock_connected_${id}`, type: "server.connected", data: {} })),
+                frame(
+                  JSON.stringify({
+                    id: `evt_mock_connected_${id}`,
+                    type: "server.connected",
+                    data: {},
+                  } satisfies V2EventServerConnected),
+                ),
               ),
             )
             state.buffer.splice(0).forEach((item) => controller.enqueue(encoder.encode(item)))
@@ -454,7 +526,7 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
 
       pairing.redeemed = true
 
-      return route.fulfill({ headers: corsHeaders, json: { token: pairing.token } })
+      return route.fulfill({ headers: corsHeaders, json: { token: pairing.token } satisfies ServerConnectOutput })
     })
   }
 
@@ -475,8 +547,12 @@ export function mockMissingLocation(page: Page, directory: string) {
       route.fulfill({
         status: 404,
         // SAFETY: the server's wire body for a missing Location, which the client decodes into its own error.
-        // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- see SAFETY above
-        json: { _tag: "LocationNotFoundError", location: { directory }, message: `Location not found: ${directory}` },
+        json: {
+          // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- see SAFETY above
+          _tag: "LocationNotFoundError",
+          location: { directory },
+          message: `Location not found: ${directory}`,
+        } satisfies LocationNotFoundError,
         headers: { "access-control-allow-origin": "*" },
       }),
   )
@@ -498,7 +574,7 @@ export function mockPluginsActivating(page: Page) {
         _tag: "ServiceUnavailableError",
         message: "Location plugins did not finish activating",
         service: "plugin",
-      },
+      } satisfies ServiceUnavailableError,
       headers: { "access-control-allow-origin": "*" },
     })
   })
@@ -592,25 +668,20 @@ function retryableDelivery(cause: unknown) {
 
 // Every directory this server's configuration names: its own, project and inventory worktrees, and session locations.
 function ownedDirectories(config: MockServerConfig) {
-  const projects = [config.project, ...(config.projects ? resolve(config.projects) : [])].flatMap((item) =>
-    Option.toArray(decodeProject(item)),
-  )
+  const projects = [config.project, ...resolve(config.projects ?? [])]
 
   return new Set(
     [
       config.directory,
       ...projects.flatMap((item) => [item.worktree, item.canonical, ...(item.sandboxes ?? [])]),
-      ...(config.worktrees ? resolve(config.worktrees) : []).filter(Predicate.isObject).map((item) => item.directory),
-      ...config.sessions.map((session) =>
-        Predicate.isObject(session.location) ? session.location.directory : session.directory,
-      ),
+      ...resolve(config.worktrees ?? []).map((item) => item.directory),
+      ...config.sessions.map((session) => session.location?.directory ?? session.directory),
     ].filter(Predicate.isString),
   )
 }
 
 function addSandbox(config: MockServerConfig, directory: string) {
-  // SAFETY: a scenario that creates worktrees seeds its project as an object whose `sandboxes` lists directories.
-  const project = config.project as { sandboxes?: string[] }
+  const project = config.project
 
   if (project.sandboxes?.includes(directory)) return
   project.sandboxes = [...(project.sandboxes ?? []), directory]
@@ -665,8 +736,7 @@ function mockHandlers(
 
   const mcpServers = (directory: string) =>
     (Predicate.isFunction(config.mcp) ? config.mcp(directory) : (config.mcp ?? [])).map((server) => {
-      if (!Predicate.isObject(server)) return server
-      const status = state.mcp.get(`${directory}\n${String(server.name)}`)
+      const status = state.mcp.get(`${directory}\n${server.name}`)
 
       return status ? { ...server, status } : server
     })
@@ -675,7 +745,7 @@ function mockHandlers(
     Effect.suspend(() => {
       const directory = requestDirectory(config, request)
 
-      if (!mcpServers(directory).some((item) => Predicate.isObject(item) && item.name === server))
+      if (!mcpServers(directory).some((item) => item.name === server))
         return Effect.fail(new MockNotFound({ message: `MCP server ${server} not found` }))
 
       const status = config.onMcpAction?.({ server, action, directory }) ?? {
@@ -698,9 +768,13 @@ function mockHandlers(
         const events = config.events?.()
         const retry = config.eventRetry === undefined ? "" : `retry: ${config.eventRetry}\n\n`
 
-        const body = [{ id: "evt_mock_connected", type: "server.connected", data: {} }, ...(events ?? [])]
-          .map((event) => `data: ${JSON.stringify(event)}\n\n`)
-          .join("")
+        const connected = {
+          id: "evt_mock_connected",
+          type: "server.connected",
+          data: {},
+        } satisfies V2EventServerConnected
+
+        const body = [connected, ...(events ?? [])].map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")
 
         return Effect.succeed(HttpServerResponse.text(retry + body, { contentType: "text/event-stream" }))
       })
@@ -747,7 +821,9 @@ function mockHandlers(
 
           const answer = (yield* Effect.promise(async () => create(input))) || {
             status: 200,
-            body: { directory: `${payload?.directory ?? config.directory}/${payload?.name ?? "copy"}` },
+            body: {
+              directory: `${payload?.directory ?? config.directory}/${payload?.name ?? "copy"}`,
+            } satisfies MockResponse<"worktreeCreate">,
           }
 
           const created = answer.status === 200 ? decodeWorktreeAnswer(answer.body) : Option.none()
@@ -770,18 +846,17 @@ function mockHandlers(
 
           const created = currentSession(
             {
-              ...payload,
+              ...fields,
               id: fields?.id ?? "ses_mock_created",
-              projectID: projectSeed(config)?.id,
+              projectID: config.project.id,
               title: config.createdSessionTitle ?? fields?.title ?? "New session",
-              parentID: fields?.parentID,
             },
             config.directory,
           )
 
           config.sessions.push(created)
 
-          return HttpServerResponse.jsonUnsafe({ data: created })
+          return HttpServerResponse.jsonUnsafe({ data: created } satisfies MockResponse<"sessionCreate">)
         }),
       )
       .handleRaw("sessionFork", (ctx) =>
@@ -802,7 +877,7 @@ function mockHandlers(
 
           if (!config.sessions.some((item) => item.id === id)) config.sessions.push(forked)
 
-          return HttpServerResponse.jsonUnsafe({ data: forked })
+          return HttpServerResponse.jsonUnsafe({ data: forked } satisfies MockResponse<"sessionFork">)
         }),
       )
       .handleAll({
@@ -847,9 +922,9 @@ function mockHandlers(
         integrationGet: (ctx) =>
           Effect.sync(() => ({
             location: location(config),
-            data: resolve(config.integrations ?? [])
-              .filter(Predicate.isObject)
-              .find((integration) => integration.id === ctx.params.integrationID) ?? {
+            data: resolve(config.integrations ?? []).find(
+              (integration) => integration.id === ctx.params.integrationID,
+            ) ?? {
               id: ctx.params.integrationID,
               name: ctx.params.integrationID,
               methods: [{ type: "key", label: "API key" }],
@@ -882,7 +957,7 @@ function mockHandlers(
               instructions: "",
               mode: "auto",
               time: { created, expires: created + 600_000 },
-            }
+            } satisfies MockResponse<"integrationOAuthConnect">["data"]
 
             return { location: location(config, directory), data: started.paste ? { ...data, paste: true } : data }
           })
@@ -945,18 +1020,15 @@ function mockHandlers(
                 }),
           ),
         projectList: () =>
-          Effect.sync(() => {
-            if (config.projects) return resolve(config.projects)
-            const seed = projectSeed(config)
-
-            return [{ ...projectFields(config), canonical: seed?.canonical ?? seed?.worktree ?? config.directory }]
-          }),
+          Effect.sync(() =>
+            resolve(config.projects ?? [config.project]).map((seed) => currentProject(seed, config.directory)),
+          ),
         projectUpdate: (ctx) =>
           Effect.succeed({
-            ...projectFields(config),
+            ...currentProject(config.project, config.directory),
             ...ctx.payload,
             id: ctx.params.projectID,
-            canonical: projectSeed(config)?.canonical ?? config.directory,
+            canonical: config.project.canonical ?? config.directory,
           }),
         configShells: () => Effect.succeed(config.shells ?? []),
         configUpdate: ({ payload }) => Effect.sync(() => config.onConfigUpdate?.(payload)).pipe(Effect.andThen(noContent)),
@@ -970,7 +1042,7 @@ function mockHandlers(
 
             return [
               { directory: config.directory },
-              ...(projectSeed(config)?.sandboxes ?? []).map((directory) => ({
+              ...(config.project.sandboxes ?? []).map((directory) => ({
                 directory,
                 strategy: "git",
               })),
@@ -1019,8 +1091,7 @@ function mockHandlers(
             const url = new URL(ctx.request.url, "http://localhost")
             const provider = url.searchParams.get("provider") ?? undefined
             config.onVcsInit?.({ directory: requestDirectory(config, ctx.request), provider })
-            // SAFETY: a scenario that initializes VCS seeds its project as an object with an ID.
-            const project = config.project as { id: string; vcs?: string }
+            const project = config.project
             project.vcs = provider ?? "git"
             state.emit([
               {
@@ -1065,7 +1136,7 @@ function mockHandlers(
               : (config.vcsDiff ?? []),
           })),
         fsList: (ctx) =>
-          Effect.promise(() => Promise.resolve(config.fileList?.(ctx.query.path ?? ""))).pipe(
+          Effect.promise(() => Promise.resolve(config.fileList?.(ctx.query.path ?? "") ?? [])).pipe(
             Effect.map((data) => ({ location: location(config), data })),
           ),
         fsFind: (ctx) =>
@@ -1076,24 +1147,14 @@ function mockHandlers(
                 dirs: ctx.query.type,
                 limit: ctx.query.limit,
                 directory: requestDirectory(config, ctx.request),
-              }),
+              }) ?? [],
             ),
           ).pipe(
             Effect.map((entries) => ({
               location: location(config, requestDirectory(config, ctx.request)),
-              data: Array.isArray(entries)
-                ? entries.map((entry) =>
-                    Predicate.isString(entry)
-                      ? {
-                          name: entry.split(/[\\/]/).at(-1) ?? entry,
-                          path: entry,
-                          absolute: `${requestDirectory(config, ctx.request)}/${entry}`,
-                          type: "directory",
-                          ignored: false,
-                        }
-                      : entry,
-                  )
-                : entries,
+              data: entries.map(
+                (entry): FileEntry => (Predicate.isString(entry) ? { path: entry, type: "directory" } : entry),
+              ),
             })),
           ),
         fsWatch: () => Effect.void,
@@ -1208,7 +1269,7 @@ function mockHandlers(
             .filter(
               (session) =>
                 !ctx.query.directory ||
-                (Predicate.isObject(session.location) && session.location.directory === ctx.query.directory) ||
+                session.location?.directory === ctx.query.directory ||
                 session.directory === ctx.query.directory,
             )
             .filter((session) => {
@@ -1234,9 +1295,9 @@ function mockHandlers(
               }
 
               if (ctx.query.searchField === "project") {
-                const result = [config.project, ...(config.projects ? resolve(config.projects) : [])]
-                  .flatMap((item) => Option.toArray(decodeProject(item)))
-                  .find((item) => item.id === session.projectID)
+                const result = [config.project, ...resolve(config.projects ?? [])].find(
+                  (item) => item.id === session.projectID,
+                )
 
                 const label = result?.name || result?.worktree?.split(/[/\\]/).filter(Boolean).at(-1)
 
@@ -1293,16 +1354,11 @@ function mockHandlers(
               [
                 ...Object.entries(status).flatMap(([id, value]) => (value.type === "idle" ? [] : [id])),
                 ...Object.entries(config.sessionPermissions ?? {}).flatMap(([id, list]) =>
-                  currentPermissions(list).length > 0 && status[id]?.type !== "idle" ? [id] : [],
+                  list.length > 0 && status[id]?.type !== "idle" ? [id] : [],
                 ),
                 // Location elicitations (`sessionID: "global"`) belong to no Session.
                 ...resolve(config.forms ?? []).flatMap((form) =>
-                  Predicate.isObject(form) &&
-                  Predicate.isString(form.sessionID) &&
-                  form.sessionID !== "global" &&
-                  status[form.sessionID]?.type !== "idle"
-                    ? [form.sessionID]
-                    : [],
+                  form.sessionID !== "global" && status[form.sessionID]?.type !== "idle" ? [form.sessionID] : [],
                 ),
               ].map((id) => [id, { type: "running" as const }]),
             ),
@@ -1340,9 +1396,7 @@ function mockHandlers(
           }).pipe(Effect.andThen(noContent)),
         sessionForm: (ctx) =>
           Effect.succeed({
-            data: resolve(config.forms ?? []).filter(
-              (form) => Predicate.isObject(form) && form.sessionID === ctx.params.sessionID,
-            ),
+            data: resolve(config.forms ?? []).filter((form) => form.sessionID === ctx.params.sessionID),
           }),
         sessionFormReply: (ctx) =>
           Effect.sync(() =>
@@ -1353,9 +1407,7 @@ function mockHandlers(
           Effect.sync(() => config.onBackground?.({ sessionID: ctx.params.sessionID })).pipe(Effect.andThen(noContent)),
         sessionInbox: (ctx) =>
           Effect.sync(() => ({
-            data: resolve(config.inbox ?? []).filter(
-              (item) => Predicate.isObject(item) && item.sessionID === ctx.params.sessionID,
-            ),
+            data: resolve(config.inbox ?? []).filter((item) => item.sessionID === ctx.params.sessionID),
           })),
         sessionPrompt: (ctx) =>
           Effect.sync(() => {
@@ -1394,8 +1446,12 @@ function mockHandlers(
           }),
         sessionGenerate: (ctx) =>
           Effect.promise(async () => ({
-            data: (await config.generate?.({ sessionID: ctx.params.sessionID, prompt: ctx.payload.prompt })) ?? {
-              text: "Side-question answer",
+            data: {
+              tokens: zeroTokens,
+              cost: 0,
+              ...((await config.generate?.({ sessionID: ctx.params.sessionID, prompt: ctx.payload.prompt })) ?? {
+                text: "Side-question answer",
+              }),
             },
           })),
         sessionInboxCancel: (ctx) => {
@@ -1434,7 +1490,7 @@ function mockHandlers(
             const pending = [config.sessionPermissions?.[sessionID] ?? [], resolve(config.permissions ?? [])]
 
             pending.forEach((list) => {
-              const index = list.findIndex((item) => Predicate.isObject(item) && item.id === permissionID)
+              const index = list.findIndex((item) => item.id === permissionID)
 
               if (index >= 0) list.splice(index, 1)
             })
@@ -1534,19 +1590,17 @@ function mockHandlers(
             }
           })
         },
-      }),
+      } satisfies MockHandlers),
   )
 }
 
 // The requested workspace (directory) inside its listed project, else inside the configured project.
 function location(config: MockServerConfig, directory = config.directory) {
-  const listed = (config.projects ? resolve(config.projects) : [])
-    .flatMap((item) => Option.toArray(decodeProject(item)))
-    .find((item) =>
-      [item.canonical ?? item.worktree, ...(item.sandboxes ?? [])].some(
-        (root) => root !== undefined && (directory === root || directory.startsWith(`${root}/`)),
-      ),
-    )
+  const listed = resolve(config.projects ?? []).find((item) =>
+    [item.canonical ?? item.worktree, ...(item.sandboxes ?? [])].some(
+      (root) => root !== undefined && (directory === root || directory.startsWith(`${root}/`)),
+    ),
+  )
 
   const root = listed ? (listed.canonical ?? listed.worktree) : undefined
 
@@ -1554,57 +1608,58 @@ function location(config: MockServerConfig, directory = config.directory) {
 
   return {
     directory,
-    project: { id: projectSeed(config)?.id, directory: config.directory, canonical: config.directory },
+    project: { id: config.project.id, directory: config.directory, canonical: config.directory },
   }
 }
 
-// The project fields the mock reads.
-function projectSeed(config: MockServerConfig) {
-  return Option.getOrUndefined(decodeProject(config.project))
-}
-
-// Every field of the configured project, for answers that echo it.
-function projectFields(config: MockServerConfig) {
-  return Predicate.isObject(config.project) ? config.project : undefined
+function currentProject(seed: MockProject, directory: string) {
+  return {
+    ...seed,
+    canonical: seed.canonical ?? seed.worktree ?? directory,
+    time: { created: 0, updated: 0, ...seed.time, active: seed.time?.active ?? seed.time?.updated ?? 0 },
+    sandboxes: seed.sandboxes ?? [],
+  } satisfies ProjectInfo
 }
 
 function currentProviders(catalog: MockProviderCatalog) {
   const connected = new Set(catalog.connected ?? [])
 
-  return (catalog.all ?? [])
-    .flatMap((item) => Option.toArray(decodeProvider(item)))
-    .map((provider) => ({
-      id: provider.id,
-      name: provider.name,
-      canonical: provider.canonical,
-      integrationID: provider.integrationID,
-      package: provider.id,
-      activation: connected.has(provider.id) ? "enabled" : "auto",
-    }))
+  return (catalog.all ?? []).map(
+    (provider) =>
+      ({
+        id: provider.id,
+        name: provider.name,
+        canonical: provider.canonical,
+        integrationID: provider.integrationID,
+        package: provider.id,
+        activation: connected.has(provider.id) ? "enabled" : "auto",
+      }) satisfies MockResponse<"provider">["data"][number],
+  )
 }
 
 function currentModels(catalog: MockProviderCatalog) {
-  return (catalog.all ?? [])
-    .flatMap((item) => Option.toArray(decodeModelProvider(item)))
-    .flatMap((provider) =>
-      Object.values(provider.models)
-        .flatMap((item) => Option.toArray(decodeModel(item)))
-        .map((model) => ({
-          id: model.id,
-          modelID: model.api?.id ?? model.id,
-          providerID: provider.id,
-          name: model.name,
-          capabilities: model.capabilities ?? { tools: true, input: ["text"], output: ["text"] },
-          variants: Object.entries(model.variants ?? {}).map(([id, settings]) =>
-            Predicate.isObject(settings) ? { id, settings } : { id },
-          ),
-          time: model.time ?? { released: Date.now() },
-          cost: [{ input: model.cost?.input ?? 0, output: model.cost?.output ?? 0, cache: { read: 0, write: 0 } }],
-          status: "active",
-          enabled: true,
-          limit: { context: model.limit?.context ?? 200_000, output: model.limit?.output ?? 32_000 },
-        })),
-    )
+  return (catalog.all ?? []).flatMap((provider) =>
+    Object.values(provider.models)
+      .filter(Predicate.isNotUndefined)
+      .map(
+        (model) =>
+          ({
+            id: model.id,
+            modelID: model.api?.id ?? model.id,
+            providerID: provider.id,
+            name: model.name,
+            capabilities: model.capabilities ?? { tools: true, input: ["text"], output: ["text"] },
+            variants: Object.entries(model.variants ?? {}).map(([id, settings]) =>
+              Predicate.isObject(settings) ? { id, settings } : { id },
+            ),
+            time: model.time ?? { released: Date.now() },
+            cost: [{ input: model.cost?.input ?? 0, output: model.cost?.output ?? 0, cache: { read: 0, write: 0 } }],
+            status: "active",
+            enabled: true,
+            limit: { context: model.limit?.context ?? 200_000, output: model.limit?.output ?? 32_000 },
+          }) satisfies MockResponse<"model">["data"][number],
+      ),
+  )
 }
 
 function currentDefaultModel(catalog: MockProviderCatalog) {
@@ -1619,33 +1674,27 @@ function currentDefaultModel(catalog: MockProviderCatalog) {
 }
 
 // Legacy requests (`permission`, `patterns`, `always`, `tool`) become current ones; current ones (`action`) pass as is.
-function currentPermissions(values: readonly unknown[]) {
-  return values.flatMap((permission) => {
-    if (!Predicate.isObject(permission)) return []
+function currentPermissions(values: readonly MockPermission[]) {
+  return values.map((permission) => {
+    if ("action" in permission) return permission
+    const tool = permission.tool
+    const id = tool?.id ?? tool?.callID
 
-    if (permission.action) return [permission]
-    const tool = Predicate.isObject(permission.tool) ? permission.tool : undefined
-
-    return [
-      {
-        id: permission.id,
-        sessionID: permission.sessionID,
-        action: permission.permission,
-        resources: permission.patterns ?? [],
-        save: permission.always,
-        metadata: permission.metadata,
-        source:
-          tool?.messageID && (tool.id || tool.callID)
-            ? { type: "tool", messageID: tool.messageID, id: tool.id ?? tool.callID }
-            : undefined,
-      },
-    ]
+    return {
+      id: permission.id,
+      sessionID: permission.sessionID,
+      action: permission.permission,
+      resources: permission.patterns ?? [],
+      save: permission.always,
+      metadata: permission.metadata,
+      source: tool && id ? { type: "tool", messageID: tool.messageID, id } : undefined,
+    } satisfies PermissionRequest
   })
 }
 
-export function currentSession(session: MockSession, fallbackDirectory?: string) {
-  const seed = decodeSession(session)
+const zeroTokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 
+export function currentSession(session: MockSession, fallbackDirectory: string) {
   return {
     id: session.id,
     parentID: session.parentID,
@@ -1653,14 +1702,16 @@ export function currentSession(session: MockSession, fallbackDirectory?: string)
     agent: session.agent ?? "build",
     model: session.model,
     cost: session.cost ?? 0,
-    tokens: session.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    ...decodeSessionOutcome(session),
-    time: { created: seed.time?.created ?? 0, updated: seed.time?.updated ?? 0, ...seed.time },
+    tokens: session.tokens ?? zeroTokens,
+    outcome: session.outcome,
+    time: { created: 0, updated: 0, ...session.time },
     title: session.title ?? session.id,
-    location: { directory: seed.location?.directory ?? seed.directory ?? fallbackDirectory },
+    location: { directory: session.location?.directory ?? session.directory ?? fallbackDirectory },
     subpath: session.subpath ?? session.path,
     revert: session.revert,
-  }
+    permissions: session.permissions,
+    metadata: session.metadata,
+  } satisfies SessionInfo
 }
 
 // An optional field that decodes as absent when its value is invalid, so one bad field does not discard the rest.
@@ -1670,16 +1721,6 @@ function lenient<S extends Schema.Top>(schema: S) {
 
 const decodeJsonObject = Schema.decodeUnknownOption(Schema.JsonObject)
 
-const decodeProject = Schema.decodeUnknownOption(
-  Schema.Struct({
-    id: lenient(Schema.String),
-    name: lenient(Schema.String),
-    worktree: lenient(Schema.String),
-    canonical: lenient(Schema.String),
-    sandboxes: lenient(Schema.Array(Schema.String)),
-  }),
-)
-
 const decodeWorktreeRequest = Schema.decodeUnknownOption(
   Schema.Struct({ directory: lenient(Schema.String), name: lenient(Schema.String) }),
 )
@@ -1687,7 +1728,16 @@ const decodeWorktreeRequest = Schema.decodeUnknownOption(
 const decodeWorktreeAnswer = Schema.decodeUnknownOption(Schema.Struct({ directory: Schema.String }))
 
 const decodeSessionCreate = Schema.decodeUnknownOption(
-  Schema.Struct({ id: lenient(Schema.String), title: lenient(Schema.String), parentID: lenient(Schema.String) }),
+  Schema.Struct({
+    id: lenient(Schema.String),
+    title: lenient(Schema.String),
+    parentID: lenient(Schema.String),
+    agent: lenient(Schema.toEncoded(Session.Info.fields.agent)),
+    model: lenient(Schema.toEncoded(Session.Info.fields.model)),
+    location: lenient(Schema.toEncoded(Location.PublicRef)),
+    metadata: lenient(Schema.toEncoded(Session.Info.fields.metadata)),
+    permissions: lenient(Schema.toEncoded(Session.Info.fields.permissions)),
+  }),
 )
 
 const decodeSessionUpdate = Schema.decodeUnknownOption(
@@ -1702,58 +1752,4 @@ const decodePromptRequest = Schema.decodeUnknownOption(
   Schema.Struct({ id: lenient(Schema.String), delivery: lenient(Schema.Literal("queue")) }),
 )
 
-const decodePromptPayload = Schema.decodeUnknownOption(
-  Schema.Struct({
-    text: lenient(Schema.String),
-    files: Schema.optionalKey(Schema.Json),
-    agents: Schema.optionalKey(Schema.Json),
-    skills: Schema.optionalKey(Schema.Json),
-    metadata: Schema.optionalKey(Schema.Json),
-  }),
-)
-
-const decodeProvider = Schema.decodeUnknownOption(
-  Schema.Struct({
-    id: Schema.String,
-    name: Schema.String,
-    canonical: lenient(Schema.String),
-    integrationID: lenient(Schema.String),
-  }),
-)
-
-const decodeModelProvider = Schema.decodeUnknownOption(
-  Schema.Struct({ id: Schema.String, models: Schema.Record(Schema.String, Schema.Unknown) }),
-)
-
-const decodeModel = Schema.decodeUnknownOption(
-  Schema.Struct({
-    id: Schema.String,
-    name: Schema.String,
-    api: lenient(Schema.Struct({ id: Schema.String })),
-    limit: lenient(Schema.Struct({ context: lenient(Schema.Number), output: lenient(Schema.Number) })),
-    cost: lenient(Schema.Struct({ input: lenient(Schema.Number), output: lenient(Schema.Number) })),
-    capabilities: lenient(Model.Capabilities),
-    variants: lenient(Schema.Record(Schema.String, Schema.Unknown)),
-    time: lenient(Schema.Struct({ released: Schema.Number })),
-  }),
-)
-
-// Every field is lenient, so any session object decodes.
-const decodeSession = Schema.decodeUnknownSync(
-  Schema.Struct({
-    time: lenient(
-      Schema.Struct({
-        created: lenient(Schema.Number),
-        updated: lenient(Schema.Number),
-        busy: lenient(Schema.Number),
-        idle: lenient(Schema.Number),
-        viewed: lenient(Schema.Number),
-        archived: Schema.optionalKey(Schema.Unknown),
-      }),
-    ),
-    location: lenient(Schema.Struct({ directory: lenient(Schema.String) })),
-    directory: lenient(Schema.String),
-  }),
-)
-
-const decodeSessionOutcome = Schema.decodeUnknownSync(Schema.Struct({ outcome: lenient(Schema.String) }))
+const decodePromptPayload = Schema.decodeUnknownOption(Schema.toEncoded(SessionInbox.UserPayload))

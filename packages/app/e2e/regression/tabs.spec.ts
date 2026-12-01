@@ -17,7 +17,7 @@ import {
   sessionHref,
 } from "../utils/app"
 import { openFileLauncher, reviewTabs } from "../utils/side-panel"
-import { mockServers } from "../utils/mock-server"
+import { mockServers, type MockSession } from "../utils/mock-server"
 import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
@@ -2819,12 +2819,15 @@ test("the inbox keeps every unread result separate from expandable Recent, inclu
   await mockWorkspace(page, {
     name: "InboxSections",
     sessions: [
-      ...Array.from({ length: 12 }, (_, index) => ({
-        id: `ses_unread_${index}`,
-        title: `Unread result ${index}`,
-        outcome: index === 0 ? "failed" : "succeeded",
-        time: { created: T0, updated: T0 + index, idle: T0 + index },
-      })),
+      ...Array.from(
+        { length: 12 },
+        (_, index): MockSession => ({
+          id: `ses_unread_${index}`,
+          title: `Unread result ${index}`,
+          outcome: index === 0 ? "failed" : "succeeded",
+          time: { created: T0, updated: T0 + index, idle: T0 + index },
+        }),
+      ),
       ...Array.from({ length: 12 }, (_, index) => ({
         id: `ses_read_${index}`,
         title: index === 0 ? "Never-run session" : `Read session ${index}`,

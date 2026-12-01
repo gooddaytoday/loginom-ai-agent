@@ -1,5 +1,5 @@
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
-import type { OpenCodeEvent } from "@opencode/client/promise"
+import type { FormInfo, OpenCodeEvent } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import { SERVER, sessionHref } from "../utils/app"
 import { installSseTransport } from "../utils/sse-transport"
@@ -191,7 +191,7 @@ test("keeps a choice when a custom answer with its value is turned off, and repl
         custom: true,
       },
     ],
-  }
+  } satisfies FormInfo
 
   const replies: unknown[] = []
   const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
@@ -378,7 +378,7 @@ test("keeps a typed MCP elicitation answer across a session switch and submits i
     title: "Deploy",
     metadata: { kind: "mcp-elicitation", server: "release" },
     fields: [{ key: "env", type: "string", title: "Environment" }],
-  }
+  } satisfies FormInfo
 
   const replies: unknown[] = []
   await mockWorkspace(page, {
@@ -416,7 +416,7 @@ test("gives a Location elicitation's hung reply back after 30 s and closes it on
     title: "Deploy",
     metadata: { kind: "mcp-elicitation", server: "release" },
     fields: [{ key: "env", type: "string", title: "Environment" }],
-  }
+  } satisfies FormInfo
 
   const replies: { body: unknown; directory: string | undefined }[] = []
   const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
