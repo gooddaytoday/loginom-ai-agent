@@ -62,8 +62,8 @@ export function WorkedRow(props: {
         }
       >
         <Collapsible open={props.open} onOpenChange={props.onOpenChange}>
-          <Collapsible.Trigger class="flex w-full items-center gap-1.5 text-start">
-            <Collapsible.Arrow />
+          <Collapsible.Trigger class="flex w-full cursor-pointer! items-center gap-1.5 text-start">
+            <Icon name={props.open ? "chevron-down" : "chevron-right"} size="small" />
             <span>
               {props.open ? label() : i18n.t("ui.timeline.activity.instructionsUsedSummary", { worked: label() })}
             </span>
