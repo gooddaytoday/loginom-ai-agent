@@ -10,6 +10,7 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {nativeDriverAddressCases} from './support/native-error-redaction-cases.mjs';
 
 // l667lin-diag:661–737: successful native Train, then a toast outside
 // the toolbar root for every sample. DOM template: manual train-toast.json.
@@ -301,6 +302,24 @@ test('a post-launch failure remains confirmed when the prefixed journal message 
  const observed=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_execution_error_toast_observed');
  assert.equal(observed.failure.message,prefix+stem);
  assert.equal(observed.failure.native.message,expected);
+});
+
+for(const [label,message,expected] of nativeDriverAddressCases)test('driver address preserves native failure and masks credentials: '+label,async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.error.code,'NODE_EXECUTION_FAILED');
+ assert.equal(result.cleanup_complete,true);
+ const metadata=waitReply(result)._meta.loginom.error;
+ assert.equal(metadata.attribution,'after_launch');
+ assert.equal(metadata.message,expected);
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ assert.doesNotMatch(journal,/qz7(?:left|right|user|urlsecret)/);
+ const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
+ assert.equal(released.result.error.native.message,expected);
 });
 
 for(const key of ['masterKey','api_key','password','secretkey'])test('a JSON post-launch failure survives the release journal: '+key,async context=>{

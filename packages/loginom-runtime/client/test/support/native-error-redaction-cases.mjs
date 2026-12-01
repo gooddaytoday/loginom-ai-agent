@@ -1,5 +1,19 @@
 import {posix, win32} from 'node:path';
 
+const driverPassword = 'qz7left:middle@fixture qz7right';
+export const nativeDriverAddressCases = [
+  ['SQL Server TCP address', `Server=tcp:fixture.example.test,1433;Database=fixture;PWD=${driverPassword};UID=reader`,
+    'Server=tcp:fixture.example.test,1433;Database=fixture;[redacted];UID=reader'],
+  ['Npgsql host list', `Host=first.example.test:5432,second.example.test:6432;Password=${driverPassword};Username=reader`,
+    'Host=first.example.test:5432,second.example.test:6432;Password= [redacted];Username=reader'],
+  ['IPv6 address', `Host=[2001:db8::17]:5432;Password=${driverPassword};Username=reader`,
+    'Host=[2001:db8::17]:5432;Password= [redacted];Username=reader'],
+  ['URL in an address field', `Server=postgres://qz7user:qz7urlsecret@fixture.example.test;Password=${driverPassword};UID=reader`,
+    'Server=[URL скрыт];Password= [redacted];UID=reader'],
+  ['quoted URL with a semicolon in an address field', 'Server="postgres://qz7user:qz7left;param=qz7right@fixture.example.test";UID=reader',
+    'Server="[URL скрыт]";UID=reader'],
+];
+
 // Exact expectations from earlier review rounds; each row names the round
 // whose leak or over-masking it reproduces.
 export const nativeErrorRedactionCases = [
@@ -39,6 +53,7 @@ export const nativeErrorRedactionCases = [
     'Server=fixture.example.test:5432;[redacted];UID=reader'],
   ['driver unquoted password after a port', 'Data Source=fixture.example.test:5432;Password=qz7left:middle@fixture qz7right;UID=reader',
     'Data Source=fixture.example.test:5432;Password= [redacted];UID=reader'],
+  ...nativeDriverAddressCases,
 ];
 
 // Both outputs know this value, as they know the connection password.

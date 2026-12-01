@@ -29,11 +29,13 @@ const authHeader = '(?:(?:proxy-)?authorization|(?:set-)?cookie)';
 const authHeaderKey = new RegExp(`^${authHeader}$`, 'i');
 const authorityName = String.raw`(?<![\p{L}\p{N}_.%+/-])[\p{L}\p{N}_.%+-]+`;
 const authorityHost = String.raw`(?:[a-z0-9]|\[[0-9a-f:])`;
+const connectionAddress = '(?:server|host(?:[ _]?name)?|addr(?:ess)?|network[ _]address|data[ _]source)';
+const connectionAddressKey = new RegExp(`^${connectionAddress}$`, 'i');
 const nativeSpan = new RegExp([
   String.raw`(?<scheme>(?<![a-z0-9+.-])[a-z0-9+.-]+)(?::(?:\\?\/){2}|%3a%2f%2f)`,
   `(?<path>${pathRoot})`,
   String.raw`(?<oracle>${authorityName}/(?:"[^"\r\n]*"|(?<oracleBare>[^\s:/@\\]+))@(?<oracleEasy>/{2})?${authorityHost})`,
-  String.raw`(?<![?&#\p{L}\p{N}_-])(?<key>[a-z][a-z0-9_-]*|пароль|токен|секретный ключ)(?:(?<keyQuote>\\?"|')(?:\s|\\[nrt])*|[^\S\r\n]*)(?<separator>=>|:=|[:=])`,
+  String.raw`(?<![?&#\p{L}\p{N}_-])(?<key>${connectionAddress}|[a-z][a-z0-9_-]*|пароль|токен|секретный ключ)(?:(?<keyQuote>\\?"|')(?:\s|\\[nrt])*|[^\S\r\n]*)(?<separator>=>|:=|[:=])`,
   // Consume just one character when a speculative name is not an authority;
   // a sensitive field can still start inside it, for example cfg.masterKey.
   String.raw`(?=(?<colonUser>${authorityName}):)[\s\S]`,
@@ -42,8 +44,6 @@ const nativeSpan = new RegExp([
 const nextPathRoot = new RegExp(pathRoot, 'giu');
 const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?)[^\S\r\n]+["'`«‘“]?$/iu;
 const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”]|[.:](?:\s|$))/iyu;
-const connectionAddress = /(?<![\p{L}\p{N}_-])(?:server|host(?:[ _]?name)?|address|data[ _]source)[ \t]*=[ \t]*$/iu;
-const connectionPort = /\d{1,5}(?=;[a-z][a-z0-9_-]*(?:=>|:=|[:=]))/iy;
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
 const nativeCredentialKey = key => secretField(key) || driverKey.test(key) ||
   /(?:token|secret)$|(?:api|access|account|master|secret|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
@@ -124,7 +124,7 @@ function driverValueEnd(raw, start, endOfLine = from => lineEnd(raw, from), find
 function maskNative(raw) {
   const paths = [...raw.matchAll(nextPathRoot)];
   const quotedPaths = paths.filter(path => closers[raw[path.index - 1]]);
-  let pathIndex = 0, quotedPathIndex = 0, lineBreak = -1;
+  let pathIndex = 0, quotedPathIndex = 0, lineBreak = -1, addressEnd = -1;
   const newlines = /[\r\n]/g;
   // A quoted or braced connection property after a semicolon starts a new value.
   const userInfoStop = /[\s/@\\]|;(?=[a-z][a-z0-9_-]*(?:=>|:=|[:=])(?:["{]|'[^'\s]*[ \t]))/gi;
@@ -132,19 +132,15 @@ function maskNative(raw) {
   let userInfoLimit = -1;
   const quoteCache = new Map();
 
-  function userInfoHostEnd(start, name, field) {
+  function userInfoHostEnd(start, name, field, bound) {
     if (!name || raw[start + name.length] !== ':' || authHeaderKey.test(name)) return undefined;
     const value = start + name.length + 1;
     if (field && textQuotes.includes(raw[value] ?? ' ')) return undefined;
-    if (connectionAddress.test(raw.slice(Math.max(0, start - 64), start))) {
-      connectionPort.lastIndex = value;
-      if (connectionPort.test(raw)) userInfoLimit = connectionPort.lastIndex;
-    }
     // Retry a later name in the same run without scanning the suffix again.
     if (userInfoLimit < value) userInfoLimit = firstMatch(raw, value, raw.length, userInfoStop);
-    if (userInfoLimit === value || raw[userInfoLimit] !== '@') return undefined;
+    if (userInfoLimit === value || userInfoLimit >= bound || raw[userInfoLimit] !== '@') return undefined;
     userInfoHost.lastIndex = userInfoLimit + 1;
-    return userInfoHost.test(raw) ? userInfoHost.lastIndex : undefined;
+    return userInfoHost.test(raw) && userInfoHost.lastIndex <= bound ? userInfoHost.lastIndex : undefined;
   }
 
   function endOfLine(start) {
@@ -192,8 +188,8 @@ function maskNative(raw) {
     return inner && inner.index < end ? Math.max(end, pathEnd(inner.index, inner.index + inner[0].length)) : end;
   }
 
-  function urlEnd(start, matchEnd) {
-    const end = endOfLine(start);
+  function urlEnd(start, matchEnd, bound) {
+    const end = Math.min(endOfLine(start), bound);
     const space = firstMatch(raw, matchEnd, end, /\s/g);
     const opener = raw[start - 1];
     const close = closers[opener] ? findCloser(opener, matchEnd, end) : -1;
@@ -223,8 +219,18 @@ function maskNative(raw) {
     let start = match.index;
     const matchEnd = nativeSpan.lastIndex;
     const {path, scheme, oracle, oracleBare, oracleEasy, query, key, keyQuote, separator, colonUser} = match.groups;
+    // Find the driver property boundary before interpreting anything inside its value.
+    if (start >= addressEnd && key && !keyQuote && separator === '=' && connectionAddressKey.test(key)) {
+      addressEnd = driverValueEnd(raw, skipSpace(raw, matchEnd, horizontalSpace), endOfLine, findCloser);
+      continue;
+    }
+    const bound = start < addressEnd ? addressEnd : raw.length;
+    if (matchEnd > bound) {
+      nativeSpan.lastIndex = bound;
+      continue;
+    }
     const field = key && nativeCredentialKey(key);
-    const hostEnd = userInfoHostEnd(start, colonUser ?? key, field);
+    const hostEnd = userInfoHostEnd(start, colonUser ?? key, field, bound);
     let replacement, end;
     if (scheme) {
       const offset = scheme.search(/\b[a-z]/iu);
@@ -243,7 +249,7 @@ function maskNative(raw) {
       }
       replacement = '[URL скрыт]';
       const authorityEnd = hostEnd ?? matchEnd;
-      end = withInnerPath(scheme ? start + 1 : authorityEnd, urlEnd(start, authorityEnd));
+      end = withInnerPath(scheme ? start + 1 : authorityEnd, urlEnd(start, authorityEnd, bound));
     } else if (query) {
       const param = new URLSearchParams(query.slice(1)).keys().next().value;
       if (!param || !(secretParam(param) || nativeCredentialKey(param) || /^code$/i.test(param))) continue;
@@ -277,7 +283,7 @@ function maskNative(raw) {
       }
     }
     output += raw.slice(copied, start) + replacement;
-    copied = nativeSpan.lastIndex = Math.max(end, matchEnd);
+    copied = nativeSpan.lastIndex = Math.min(Math.max(end, matchEnd), bound);
   }
   return output + raw.slice(copied);
 }
