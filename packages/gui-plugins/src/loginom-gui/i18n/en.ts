@@ -78,6 +78,18 @@ export const dict = {
 
 export default {
   ...dict,
+  composerFile: "File from computer",
+  composerCatalog: "Catalog…",
+  composerSkillUnavailable: "The {{skill}} skill is not available in this workspace.",
+  composerLocalPackageRequired: "Download the package from Loginom and attach the local .lgp file to check it.",
+  composerChooseLocalPackage: "Choose a file from your computer",
+  composerRemove: "Remove package {{name}}",
+  composerCheck: "Check",
+  composerCheckPrompt: "Check the Loginom package {{name}} for quality issues without changing it.",
+  composerImprove: "Improve",
+  composerCompare: "Compare",
+  composerMore: "More",
+  composerAddAction: "Add from catalog",
   "window.show": "Show Loginom Window",
   "window.no-window": "There is no Loginom window for this conversation yet.",
   "window.workspace-unavailable": "Unavailable in this workspace.",
@@ -299,7 +311,6 @@ export default {
   "packages.uploadUncertain":
     "Could not confirm the upload or temporary file cleanup. Check My Folder in Loginom before retrying.",
   "packages.nameTaken": "My folder already contains a package with this name. Rename the file on your computer.",
-  "packages.removeSelection": "Remove package",
   "packages.noSelection": "Open a package from Loginom or upload a copy from this computer.",
   "packages.diagram": "Package diagram",
   "packages.actions": "What to do with this package",

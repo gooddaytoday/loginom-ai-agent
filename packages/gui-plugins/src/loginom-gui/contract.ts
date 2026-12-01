@@ -175,7 +175,11 @@ export function readFinding(code: string): Finding | undefined {
 
 export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
 
-export type PackageInput = { kind: "loginom"; package: Package } | { kind: "file"; file: File }
+/** A package for an action: from Loginom, a file picked on this computer, or an `.lgp` attached to the composer by its server path. */
+export type PackageInput =
+  | { kind: "loginom"; package: Package }
+  | { kind: "file"; file: File }
+  | { kind: "path"; name: string; path: string }
 
 export type RemotePackageSelection = Extract<PackageInput, { kind: "loginom" }> & {
   connection: PackageConnectionIdentity

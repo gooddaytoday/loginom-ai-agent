@@ -84,6 +84,18 @@ export const dict = {
 
 export default {
   ...dict,
+  composerFile: "Файл с компьютера",
+  composerCatalog: "Каталог…",
+  composerSkillUnavailable: "Навык {{skill}} недоступен в этой рабочей папке.",
+  composerLocalPackageRequired: "Скачайте пакет из Loginom и прикрепите локальный файл .lgp, чтобы проверить его.",
+  composerChooseLocalPackage: "Выбрать файл с компьютера",
+  composerRemove: "Убрать пакет {{name}}",
+  composerCheck: "Проверить",
+  composerCheckPrompt: "Проверь качество пакета Loginom {{name}}, не изменяя его.",
+  composerImprove: "Улучшить",
+  composerCompare: "Сравнить",
+  composerMore: "Ещё",
+  composerAddAction: "Добавить из каталога",
   "window.show": "Показать окно Loginom",
   "window.no-window": "Для этого разговора пока нет окна Loginom.",
   "window.workspace-unavailable": "Недоступно в этом рабочем пространстве",
@@ -287,7 +299,6 @@ export default {
   "packages.uploadUncertain":
     "Не удалось подтвердить загрузку или удаление временного файла. Перед повтором проверьте «Мою папку» в Loginom.",
   "packages.nameTaken": "В «Моей папке» уже есть пакет с таким именем. Переименуйте файл на компьютере.",
-  "packages.removeSelection": "Убрать пакет",
   "packages.noSelection": "Откройте пакет из Loginom или загрузите копию с компьютера.",
   "packages.diagram": "Схема пакета",
   "packages.actions": "Что сделать с пакетом",
