@@ -774,6 +774,7 @@ export default {
   permissionDetails: "Подробности разрешения",
   permissionScope: "В этом разговоре: {{scope}}",
   permissionCopy: "Сделать копию пакета",
+  permissionSave: "Сохранить пакет в Loginom",
   permissionUpload: "Загрузить копию «{{name}}» в Loginom",
   permissionUploadData: "Загрузить в Loginom",
   permissionUploadFile: "Файл",

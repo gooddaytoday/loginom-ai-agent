@@ -761,6 +761,7 @@ export default {
   permissionDetails: "Permission details",
   permissionScope: "In this conversation: {{scope}}",
   permissionCopy: "Make a package copy",
+  permissionSave: "Save a package in Loginom",
   permissionUpload: "Upload a copy of “{{name}}” to Loginom",
   permissionUploadData: "Upload to Loginom",
   permissionUploadFile: "File",
