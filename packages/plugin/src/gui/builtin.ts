@@ -164,6 +164,10 @@ export function onIdle(fn: () => void) {
 
 /** The live state and display options of a tool call in the timeline. */
 export interface ToolRendererProps {
+  /** The call's identifier in the transcript, when rendered as a session tool row. */
+  readonly id?: string
+  /** The owning session's key, when rendered on a session route. */
+  readonly sessionKey?: string
   /** The exact tool name in the transcript, even when the renderer registered a prefix. */
   readonly tool: string
   /** The registered display title, which can follow the window's locale. */
@@ -726,6 +730,24 @@ export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-it
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** An extension below the last timeline row, tied to its owning session and route visibility. */
+  readonly "session.timeline.end": {
+    /** The timeline's owning session. */
+    readonly session: SlotMap["session.header"]["session"]
+    /** Whether the timeline's route is visible. */
+    readonly active: boolean
+    /** Whether the session currently has work in progress. */
+    readonly busy: boolean
+  }
+  /** A passive status mark for the conversation in the sidebar or tab strip. */
+  readonly "session.sidebar.status": {
+    /** The connection key for the server that owns this row. */
+    readonly server: string
+    /** The conversation id, if the row represents an existing session. */
+    readonly sessionID: string | undefined
+    /** Whether the conversation currently has work in progress. */
+    readonly busy: boolean
+  }
   /** Controls immediately before the model selector in the conversation and draft composer. */
   readonly "composer.model.before": Record<string, never>
   /** Controls at the end of the window's content header. Empty contributions leave no header row. */

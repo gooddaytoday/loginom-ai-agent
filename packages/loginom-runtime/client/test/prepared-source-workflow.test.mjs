@@ -4,6 +4,9 @@ import vm from 'node:vm';
 import {applyNode} from '../lib/node-apply.mjs';
 import {createNodeTargetBrowserAdapter} from '../lib/node-target-browser.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {nodeResultReply} from '../lib/node-result-reply.mjs';
+import {loginomFeedMetadata} from '../lib/user-results.mjs';
+import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {actions} from './support/executor-fixture.mjs';
 
 // The source observation executes the production readGraph against native
@@ -81,7 +84,8 @@ test('table reread uses only its confirmed Save continuation through the browser
   nodeApplyDriverFactory:()=>({verifySource:async()=>verified({}),mapPorts:async()=>verified({}),openWizard:async()=>verified({}),
    finish:async mode=>verified({mode,execution_id:'exec'}),finishGraph:async mode=>{if(mode==='execute')executes++;return verified({mode,execution_id:'exec',execution_started:mode==='execute',settings_applied:false});},
    waitExecution:async()=>verified({status:'completed',execution_id:'exec'}),verifyContinuation:async()=>true,
-   readOutput:async()=>verified({status:'complete',execution_id:'exec',evidence_ref:'output',ports:[{port:0,schema,fresh:true,execution_id:'exec'}]})})});
+   readOutput:async()=>verified({status:'complete',execution_id:'exec',evidence_ref:'output',
+    ports:[{port:0,schema,fresh:true,execution_id:'exec',sample:[],row_count:0}]})})});
  const request={...f.request,operation_id:'initial',target:{kind:'existing',type:'transform.filter_data',label:'Report',ref:node},mode:'conditions',parameters:{},
   finish:'execute',read:{ports:[0],sample_rows:1,require_exact_numbers:true}};
  const initial=await runtime.runNodeApply(request);assert.equal(initial.status,'SUCCEEDED',JSON.stringify(initial));
@@ -93,9 +97,15 @@ test('table reread uses only its confirmed Save continuation through the browser
  // This fixture exercises workflow continuation, not a native rename gesture.
  // Existing reads must preserve a changed caption; Execute retains its old label.
  graphLabel=execution==='existing'?'Renamed report':'Report';
- await runtime.startNodeRead({operation_id:'reread',source_operation_id:'initial',execution});
+ const started=await runtime.startNodeRead({operation_id:'reread',source_operation_id:'initial',execution});
  const result=await runtime.waitNodeApply('reread',{timeoutMs:1000});
  assert.equal(result.outcome.status,fault?'NOT_APPLIED':'SUCCEEDED',JSON.stringify(result));
+ for(const [snapshot,tool] of [[started,'dock_node_read'],[result,'dock_node_wait']]){
+  const reply=nodeResultReply(snapshot,{userProfile:true,tool});
+  const receipt=loginomFeedMetadata(reply,{tool,facts:runtime.nodeFeedFacts('reread')});
+  const outputs={ports:[0],variablePorts:[]};
+  assert.deepEqual(withLoginomMetadata(reply,{receipt})._meta.loginom.readSelection,{...outputs,defaults:outputs});
+ }
  assert.equal(executes-initialExecutes,fault||execution==='existing'?0:1);assert.deepEqual(f.clicks,[]);
  assert.deepEqual(request.workflow_ref,old,'the completed source keeps its original immutable request');
 });

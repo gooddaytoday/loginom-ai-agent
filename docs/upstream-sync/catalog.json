@@ -187,7 +187,7 @@
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
-        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: verifies terminal native error attribution separately from Host failures. LAB-2594: verifies interruption after competing rejections and repeated receiptless timeouts. LAB-2708: checks read targets using defaults from earlier responses, parallel calls in both orders, and late receipts including Execute.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
@@ -266,6 +266,10 @@
       "id": "CAT-14",
       "title": "Built-in GUI tool renderers and timeline controls (C3.0, C3.18), provider setup (C2.6), and session header slots (S10-6/S10-10)",
       "paths": [
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
+        "packages/app/e2e/utils/mock-server.ts",
+        "packages/app/e2e/utils/timeline.ts",
+        "packages/app/package.json",
         "packages/session-ui/src/timeline-next/tools/assistant-content.tsx",
         "packages/session-ui/src/message/current-message.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx",
@@ -283,6 +287,8 @@
         "packages/app/src/session/timeline/controller.tsx",
         "packages/app/src/session/timeline/message-timeline.tsx",
         "packages/app/src/session/timeline/virtualizer.tsx",
+        "packages/app/src/shell/titlebar/project-session-row.tsx",
+        "packages/app/src/shell/titlebar/tab-nav.tsx",
         "packages/app/e2e/regression/session-header.spec.ts",
         "packages/app/e2e/utils/settings-wsl.fixture.tsx",
         "packages/app/e2e/utils/settings-wsl.html",
@@ -291,6 +297,7 @@
         "packages/app/src/shell/routes/session-ui-provider.tsx",
         "packages/gui-plugins/AGENTS.md",
         "packages/gui-plugins/README.md",
+        "packages/gui-plugins/package.json",
         "packages/plugin/src/gui/builtin.ts",
         "packages/session-ui/src/context/data.tsx",
         "packages/session-ui/src/timeline-next/projection.ts",
@@ -317,10 +324,11 @@
         "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2394: forward the timeline's stopped flag to renderer lookup.",
         "packages/session-ui/src/timeline-next/tools/tool-display.tsx": "LAB-2394: use the stopped flag declared in shared tool props.",
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
-        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call.",
+        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call. LAB-2708: preserve the session key used by recovery alongside upload projection.",
         "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types. LAB-2622 waits for the subagent indicator animations to pause before taking their midpoint.",
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2594: verifies recovery for independent reads, equivalent output selections, competing rejections and timeouts without receipts. LAB-2708: verifies late Execute evidence in the timeline and the attention mark on the Desktop project conversation.",
         "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload.",
-        "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465.",
+        "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465. LAB-2708 keeps the step recovery block and the permission footer in the merged timeline.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
     },
@@ -452,6 +460,9 @@
       ],
       "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
       "notes": {
+        "packages/app/src/session/route.tsx": "LAB-2708: pass the visible transcript and owning session key to built-in tool renderers.",
+        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2708: retain latest-call identity for the connection card and the session key for step recovery.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2708: retain the built-in connection and step recovery slots together.",
         "packages/app/e2e/utils/page-plugin-builtins.ts": "LAB-2763: Loginom composer slots and the connection chip's header fallback are opt-in only in app e2e; production is unchanged.",
         "packages/app/e2e/regression/settings.spec.ts": "LAB-2595: the package picker waits for RPC registration and cold Host startup at desktop and narrow widths. LAB-2763: opt into the connection chip and composer package card; verify keyboard focus on the chip.",
         "packages/app/e2e/regression/composer.spec.ts": "LAB-2763: opt Loginom package actions into composer slots.",
