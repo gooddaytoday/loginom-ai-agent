@@ -23,7 +23,7 @@ import { requireCapability } from './capability-registry.mjs';
 import { actionDescribeTool, actionRunTool, assertActionOutcome, validateActionParameters } from './action-catalog.mjs';
 import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspace-ui.mjs';
 import { createObservationPages } from './observation-pages.mjs';
-import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice } from './workspace.mjs';
+import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice, verifyRetainedStep } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
 import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
@@ -2312,7 +2312,7 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
 // The receipt lives on the Playwright Page in the local browser server, outside
 // the web application's JS world. Losing an MCP response does not lose proof
 // that this exact operation finished its finally/cleanup block.
-function browserReceipt(page, task, perform) {
+function browserReceipt(page, task, perform, verifyRetained) {
   const symbol = Symbol.for('loginom-dock.operation-receipts.v1');
   const ledger = page[symbol] ??= new Map();
   const key = task.receipt_namespace + '/' + (task.receipt_id ?? task.operation_id);
@@ -2337,12 +2337,27 @@ function browserReceipt(page, task, perform) {
   const entry = { state: 'running', signature: task.receipt_signature };
   ledger.set(key, entry);
   return (async () => {
-    try { const outcome = await perform(); entry.outcome = outcome; entry.state = 'completed'; return outcome; }
+    const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
+    const guard=task.retained_step&&(()=>page.evaluate(verifyRetained,task.retained_step.ticket).catch(()=>false));
+    try {
+      if(guard&&await guard()!==true){
+        entry.outcome={status:'NOT_APPLIED',action_key:task.retained_step.action_key,action_revision:'1',
+          operation_id:task.receipt_id,phase:'preconditions',effect_possible:false,cleanup_complete:true,output:{},trace:[],
+          error:{code:'RETAINED_STEP_CHANGED',message:'The checked Loginom window or draft changed before continuation'}};
+      }else{
+        if(guard)page[guardKey]=guard;
+        try{entry.outcome=await perform();}
+        finally{if(guard)delete page[guardKey];}
+      }
+      entry.state='completed';
+      return entry.outcome;
+    }
     catch (error) { entry.state = 'unknown'; throw error; }
   })();
 }
 export function withBrowserReceipt(body, options) {
-  return `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify(options)}, () => ${body})`;
+  const guard=options.retained_step?', '+verifyRetainedStep.toString():'';
+  return `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify(options)}, () => ${body}${guard})`;
 }
 
 export function parseCapabilityResult(response,{redactor}={}) {
@@ -2556,7 +2571,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     operation_id: operation.id, phase: 'unverified', effect_possible: status === 'AMBIGUOUS', output: {}, error: { code, message }, trace: [] });
   const receiptOptions = (operation, id, key, signature) => {
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
-    return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature };
+    return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
+      ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
   };
   const invoke = async (operation, mode, { receiptId, stopSignal, ...options } = {}) => {
     if (operation.action.capability === 'node.configure_text_import.v1') {
@@ -3576,7 +3592,23 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       &&!operation.nodeApply.finish_resume_refused&&typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function';
     return !operation||pending!==operation||!configureContinuation&&!openContinuation&&!finishContinuation&&(!!operation.nodeApply?.pending||!operation.cleanupConfirmed);
   };
-  const nodeJobs=createNodeOperationRunner({run:(request,options)=>runtime.runNodeApply(request,options),
+  const nodeJobs=createNodeOperationRunner({async run(request,options){
+      const {continuation}=options;
+      if(!continuation)return runtime.runNodeApply(request,options);
+      const operation=operations.get(request.operation_id);
+      if(!options.resume||pending!==operation||!operation||now()>=continuation.expiresAt)
+        throw Error('The checked Loginom continuation is no longer available');
+      const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
+        phase:'observed',effect_possible:false,error:null,trace:[],output:{
+          unchanged:await page.evaluate(${verifyRetainedStep.toString()},${JSON.stringify(continuation.ticket)})}})`;
+      const checked=await execute(code,{timeout:6000,signal:options.signal}).catch(()=>null);
+      options.signal.throwIfAborted();
+      if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED'||checked.output?.unchanged!==true)
+        throw Error('The checked Loginom window or draft changed before continuation');
+      operation.retainedContinuation=continuation;
+      try{return await runtime.runNodeApply(request,options);}
+      finally{delete operation.retainedContinuation;}
+    },
     admitResume:id=>{
       const operation=operations.get(id),phase=operation?.nodeApply?.pending?.phase,drivers=operation?.nodeApplyDrivers;
       if(operation?.nodeApply?.result?.checkpoint_kind==='local_node_released')
@@ -4869,7 +4901,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }
             const response=await execute(wrap(code),options);
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
-            return response.output.value;
+            const result=response.output.value;
+            if(operation.retainedContinuation&&result?.operation_id===reference?.id
+              &&result?.action_key===reference?.action_key&&result?.effect_possible===true)
+              delete operation.retainedContinuation;
+            return result;
           };
           operation.nodeApplyDrivers=addOnly?{
             verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),

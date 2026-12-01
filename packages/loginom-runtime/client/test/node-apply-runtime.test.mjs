@@ -389,7 +389,12 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','cli'],['wizard','rpc'],['dialog','rpc'],['nested','cli'],
   ['wizard','rpc','foreign_node'],['wizard','cli','remounted_wizard'],
   ['dialog','cli','foreign_dialog'],['nested','rpc','changed_during_check'],
+  ['wizard','cli','manual_input'],['wizard','rpc','manual_input'],
+  ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
+  ['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
+  const lateInput=fault==='manual_input_during_resume';
+  const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
   const page=await browser.newPage();
   t.after(()=>page.close());
   const r=request(),prefix=r.workflow_ref.prefix;
@@ -401,7 +406,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    '<div class="x-tab-active" data-tid="'+r.workflow_ref.tab_tid+'">tab</div>'
    +r.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
    +'<div style="display:none" data-tid="'+prefix+';ModelForm;cmpDiagram"></div>'
-   +'<div id="wizard" data-tid="'+wizardTid+'"><div id="screen">Settings</div></div>'
+   +'<div id="wizard" data-tid="'+wizardTid+'"><div id="screen">Settings <input id="condition" value="17"></div></div>'
    +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
   }));
   await page.goto(origin+'/app');
@@ -436,11 +441,34 @@ test('step guard reads the original retained node window through CLI and RPC', {
    const dialog=document.querySelector('#dialog');if(dialog)ui.ids.set(dialog,'dialog');
    globalThis.changeOwner=()=>{node.FGuid='other';};
    globalThis.remountWizard=()=>{const replacement=root.cloneNode(true);root.replaceWith(replacement);model.FView.el.dom=replacement;};
+   globalThis.reopenManualWizard=()=>{
+    const replacement=root.cloneNode(true);
+    root.replaceWith(replacement);
+    card.Controller.FController=Object.assign(new WizardModelComponentForm(),{FModelNode:node.FModelNode,FView:{el:{dom:replacement}}});
+    ui.ids.set(replacement,'manual-wizard');
+    replacement.querySelector('input').value='42';
+   };
+   globalThis.replaceWizardController=()=>{
+    card.Controller.FController=Object.assign(new WizardModelComponentForm(),{FModelNode:node.FModelNode,FView:{el:{dom:root}}});
+   };
   },{binding,build,sessionId});
   const runCode=code=>vm.runInNewContext('('+code+')')(page);
   let openReceipt,reads=0;
   const observations=[];
-  const f=fixture({wrapDrivers:(ctx,drivers)=>({...drivers,openWizard:async()=>{
+  const f=fixture({execute:runCode,wrapDrivers:(ctx,drivers)=>{
+   f.handler.configure=async()=>{
+    const id='apply:n2',action_key='ui.act';
+    const outcome={operation_id:id,action_key,status:'SUCCEEDED',cleanup_complete:true,effect_possible:true};
+    const result=await ctx.execute(withBrowserReceipt(`(async()=>{
+      await page.evaluate(()=>{ document.querySelector('#condition').value='configured'; });
+      return ${JSON.stringify(outcome)};
+    })()`,ctx.receiptOptions(id,action_key,'configure')));
+    if(result.status!=='SUCCEEDED')throw Error(result.error.message);
+    f.calls.push('configure');
+    return {verified:true,cleanup_complete:true,effect_possible:true};
+   };
+   let samples=0;
+   return {...drivers,openWizard:async()=>{
    f.calls.push('open');
    const ref={id:'apply:n1',signature:'sig',operation_id:'apply:n1',action_key:'ui.act'};
    const options=ctx.receiptOptions(ref.id,ref.action_key,ref.signature);
@@ -454,12 +482,17 @@ test('step guard reads the original retained node window through CLI and RPC', {
    const error=Error('UI_EPOCH_CHANGED');error.receipt={error:{code:'UI_EPOCH_CHANGED'}};throw error;
   },verifyPendingOpen:()=>inspectPendingWizardOpen({operation:ctx.operation,checkpoint:{step:0},now:Date.now,
    channel:{lastPreparedStep:{step:1,internal_operation_id:'apply:n1',signature:'sig',action:{verb:'begin_wizard'}},
-    observe:async()=>({wizard:{status:'observed',owner_context:{status:'observed'}},prepared_node_context:await readPreparedNodeContext(page,binding)})},
-   readReceipt:async()=>({state:'completed',receipt:openReceipt})})})});
+    observe:async()=>{
+     if(++samples===2&&lateInput)await page.locator('#condition').evaluate(input=>{input.value='42';});
+     return {wizard:{status:'observed',owner_context:{status:'observed'}},prepared_node_context:await readPreparedNodeContext(page,binding)};
+    }},
+   readReceipt:async()=>({state:'completed',receipt:openReceipt})})};
+  }});
   f.graph.workflow_ref=r.workflow_ref;
   const guard=createStepRetry({workspace:()=>scope,observe:async(scope,signal,id)=>{
    reads++;
    if(reads===2&&fault==='changed_during_check')await page.locator('#screen').evaluate(e=>{e.textContent='Other page';});
+   if(reads===2&&fault==='manual_input')await page.locator('#condition').evaluate(input=>{input.value='42';});
    const continuation=id&&f.runtime.stepContinuationWindow(id);
    const value=await runCode(makeWorkspaceStepCode({loginomUrl:origin+'/app',build,sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
     types:{},readGraph,inspectState:true,continuation}));
@@ -485,7 +518,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   if(path==='cli')await guard.finish('dock_operation_inspect',args,reply(inspect),undefined,signal);
   else {
    const result=await guard.check(r.operation_id,signal);
-   if(fault)assert.equal(result.resumeAvailable,undefined);
+   if(fault&&!replaced&&!lateInput)assert.equal(result.resumeAvailable,undefined);
    else {
     assert.equal(result.resumeAvailable,true,JSON.stringify(observations));
     assert.deepEqual(result.window,{path:null,modified:true,nodeCount:null,linkCount:null});
@@ -495,18 +528,37 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const save={action_key:'package.save_checkpoint',operation_id:'save'};
   assert.ok(guard.admit('dock_action_run',save).blocked);
   assert.ok(guard.admit('dock_node_resume',{operation_id:'other'}).blocked);
-  if(fault){
+  if(fault&&!replaced&&!lateInput){
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    assert.deepEqual(observations.map(window=>window.status),
-    fault==='changed_during_check'?['READY','READY']:['UNAVAILABLE']);
+    ['changed_during_check','manual_input'].includes(fault)?['READY','READY']:['UNAVAILABLE']);
+   if(fault==='manual_input'){
+    assert.equal(observations[0].surface.revision,observations[1].surface.revision);
+    assert.equal(await page.locator('#condition').inputValue(),'42');
+   }
+   assert.equal(f.calls.includes('configure'),false);
    return;
   }
   assert.equal(reads,2,JSON.stringify(observations));
-  assert.equal(guard.admit('dock_node_resume',args),undefined);
+  if(fault==='reopened_after_check')await page.evaluate(()=>globalThis.reopenManualWizard());
+  if(fault==='controller_changed_after_check')await page.evaluate(()=>globalThis.replaceWizardController());
+  const admission=guard.admit('dock_node_resume',args);
+  assert.ok(admission?.continuation);
   assert.ok(guard.admit('dock_node_resume',args).blocked);
   assert.ok(guard.admit('dock_action_run',save).blocked);
-  f.runtime.startNodeApply(args,{resume:true});
-  const {outcome:result}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
+  f.runtime.startNodeApply(args,{resume:true,continuation:admission.continuation});
+  const {outcome:result,error}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:3000});
+  if(replaced||lateInput){
+   assert.equal(result.status,'AMBIGUOUS');
+   assert.match((error??result.error).message,/window or draft changed/);
+   assert.equal(result.output.pending_phase,replaced?'open':'configure');
+   assert.equal(f.calls.includes('configure'),false);
+   assert.equal(await page.locator('#condition').inputValue(),fault==='controller_changed_after_check'?'17':'42');
+   assert.ok(guard.admit('dock_action_run',save).blocked);
+   assert.equal(f.calls.filter(call=>call==='create').length,1);
+   assert.equal(f.calls.filter(call=>call==='open').length,1);
+   return;
+  }
   assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
   assert.equal(f.calls.filter(call=>call==='create').length,1);
   assert.equal(f.calls.filter(call=>call==='open').length,1);

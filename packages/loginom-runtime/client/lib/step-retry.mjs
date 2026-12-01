@@ -80,6 +80,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         return {blocked:facts(blocked)};
       // A verified receipt authorizes one continuation of its original operation.
       delete blocked.continuation;
+      if(proof.ticket)return {continuation:{ticket:proof.ticket,expiresAt:proof.expiresAt}};
     }
     const id=args?.operation_id;
     if(typeof id!=='string'||!idPattern.test(id)||steps.has(id)||receipt(id))return;
@@ -170,7 +171,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     if(first.surface){
       // A retained surface can authorize continuation only. Release and retry
       // still require a complete, quiet graph.
-      if(blocked!==step)return unavailable;
+      if(blocked!==step||typeof first.surface.ticket!=='string')return unavailable;
       confirmed=await checkContinuation(id,signal).catch(()=>null);
     }else if(step.outcome==='check_required'){
       const current=receipt(id);
@@ -202,7 +203,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     }
     if(completedReceipt)await finish('dock_operation_inspect',{operation_id:id},null,undefined,signal,second);
     else if(clean)step.outcome='not_applied';
-    else if(confirmed&&blocked===step&&!busy()&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))step.continuation=confirmed;
+    else if(confirmed&&blocked===step&&!busy()&&now()<confirmed.expiresAt&&confirmed.receipt===receipt(id))
+      step.continuation=second.surface?{...confirmed,ticket:second.surface.ticket}:confirmed;
     if(first.surface&&!step.continuation)return unavailable;
     if(blocked===step&&step.outcome!=='check_required')blocked=undefined;
     const last=sameScope(scope,completed?.scope)?completed:null;

@@ -740,7 +740,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return actionRuntime.startNodeApply(admission,options);
                 },
               }:actionRuntime;
-              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt});
+              const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt,
+                continuation:extra.checkedNodeContinuation});
               if(userProfile)userWorkflows.rememberDelivery(result,args);
               await logResult(request.params.name,result);
               const reply=nodeResultReply(result,{userProfile,tool:request.params.name});
@@ -1147,12 +1148,17 @@ export async function createBridge(config, session, { browserTransport: managedB
           +'After confirmed cleanup, inspect the original operation again if the window was still changing. Wait for release before another mutation, including Save.'}]},
           admitted.blocked);
         let reply;
-        try{reply=await dispatch();}
+        try{reply=await dispatch(admitted?.continuation);}
         catch(error){
           await stepRetry.finish(name,args,null,admitted?.step,signal);
           throw error;
         }
         return stepRetry.finish(name,args,reply,admitted?.step,signal);
+      },
+      async resumeCheckedStep(args,continuation,extra){
+        const tool='dock_node_resume';
+        const reply=await callTool({params:{name:tool,arguments:args}},{...extra,checkedNodeContinuation:continuation});
+        return presentDeliveredNode(boundedUserToolReply(reply,{tool,operationId:args.operation_id}),tool);
       },
       checkStepState:(id,signal)=>browserGate(()=>stepRetry?.check(id,signal)??{state:'unavailable',retryAvailable:false}),
       async applyWithScanReceipt(args,receipt,extra) {

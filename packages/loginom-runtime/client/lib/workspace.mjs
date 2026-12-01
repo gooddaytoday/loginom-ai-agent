@@ -2,6 +2,12 @@ import { isDeepStrictEqual } from 'node:util';
 import {readPreparedNodeContext} from './node-context.mjs';
 
 export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
+
+export function verifyRetainedStep(ticket) {
+  const step=globalThis.__loginomDockPreparationV1?.retainedStep;
+  return !!step&&step.ticket===ticket&&step.verify();
+}
+
 // A settled preparation can attest the current contents of the same native
 // scenario in one read. Historical snapshots remain with their operations.
 async function captureWorkspaceStep(page, options) {
@@ -93,7 +99,7 @@ async function captureWorkspaceStep(page, options) {
     const crumbs=elements.map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
     if(crumbs.length<3||crumbs.length>32||crumbs.some(c=>c.tid.length>2048||c.label.length>240))
       return refused('WORKFLOW_CHANGED');
-    let surface;
+    let surface,verifySurface;
     if(continuation){
       // Only a settled gesture of this operation can identify a retained window.
       const {node,observed}=continuation,ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
@@ -112,8 +118,70 @@ async function captureWorkspaceStep(page, options) {
       const detail=observed.detail&&ui.refs?.get(observed.detail)?.deref();
       if((observed.detail&&(!detail?.isConnected||!visible(detail)||!root.contains(detail)&&!dialogs.some(d=>d.contains(detail))))
         ||node.surface==='views'&&!detail)return {status:'UNAVAILABLE'};
+      // Input properties and editor documents can change without a DOM mutation.
+      // Keep the draft and the native controller in this page, returning only a ticket.
+      const roots=[root,...dialogs], modelNode=model.FModelNode, proxy=packageNode.Package;
+      const diagram=model.FDiagram, view=model.FView, enginePort=model.FModelEnginePort, socket=model.FModelSocket;
+      const file=packageNode.PackageFileName, nodeGuid=activeNode?.FGuid;
+      const draft=()=>{
+        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(
+          'input,textarea,select,[contenteditable],.CodeMirror,.monaco-editor,.ace_editor')]))].filter(visible);
+        if(fields.length>512)return null;
+        const values=[];let size=0;
+        for(const field of fields){
+          if(field.matches('.monaco-editor,.ace_editor')||field.matches('input[type="file"],input[type="password"]'))return null;
+          let value;
+          if(field.matches('.CodeMirror')){
+            const editor=field.CodeMirror,doc=editor?.getDoc?.();
+            if(editor?.getWrapperElement?.()!==field||!doc||typeof doc.getLine!=='function')return null;
+            const first=doc.firstLine?.(), last=doc.lastLine?.(), count=last-first+1;
+            if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<0||count<1||count>512
+              ||doc.lineCount?.()!==count)return null;
+            const lines=[];
+            for(let i=first;i<=last;i++){
+              const line=doc.getLine(i);
+              if(typeof line!=='string'||(size+=line.length)>65536)return null;
+              lines.push(line);
+            }
+            value=JSON.stringify(lines);
+          }else if(field.matches('select')){
+            if(field.options.length>512)return null;
+            value=JSON.stringify([...field.options].flatMap((option,index)=>option.selected?[index,option.value]:[]));
+          }else if(field.matches('input,textarea')){
+            if(field.value.length>65536)return null;
+            value=JSON.stringify([field.value,field.checked,field.indeterminate]);
+          }else value=field.textContent;
+          if((size+=value.length)>65536)return null;
+          values.push(value);
+        }
+        return {fields,values,focus:fields.includes(document.activeElement)?document.activeElement:null};
+      };
+      const original=draft();
+      if(!original)return {status:'UNAVAILABLE'};
       ui.captureMutations(ui.observer.takeRecords());
       surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
+      const revision=ui.revision;
+      verifySurface=()=>{
+        if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
+          ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
+          ||ui!==globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]
+          ||main.FReconnecting===true||main.FMapTree?.FServerConnection!==connection||connection.Connected!==true
+          ||connection.Session!==session.nativeSession||connection.FRemoteSession!==session.remote
+          ||connection.FSession!==session.local||connection.UserName!==session.account
+          ||main.Items.Workspace.getActiveTab()!==card||card.Controller.FController!==model
+          ||card.Controller.Node?.data?.node!==activeNode||activeNode?.FGuid!==nodeGuid||model.FModelNode!==modelNode
+          ||model.FModelEnginePort!==enginePort||model.FModelSocket!==socket||!source.tab.classList.contains('x-tab-active')
+          ||(node.surface==='graph'
+            ?model.FDiagram!==diagram||diagram?.FmxGraph?.container!==root
+            :model.FView!==view||view?.el?.dom!==root)
+          ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
+          ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return false;
+        ui.captureMutations(ui.observer.takeRecords());
+        if(ui.revision!==revision)return false;
+        const live=draft();
+        return !!live&&live.focus===original.focus&&live.fields.length===original.fields.length
+          &&live.fields.every((field,i)=>field===original.fields[i]&&live.values[i]===original.values[i]);
+      };
     }else if(!samePath(source.crumbs,crumbs)){
       if(activeNode!==owner)return {status:'UNAVAILABLE'};
       const last=elements.at(-1),component=globalThis.Ext?.getCmp?.(last.id);
@@ -152,11 +220,13 @@ async function captureWorkspaceStep(page, options) {
         ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false)
         return refused('WORKFLOW_CHANGED');
       if(surface){
-        const ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
-        ui.captureMutations(ui.observer.takeRecords());
-        if(ui.epoch!==surface.document||ui.revision!==surface.revision||card.Controller.FController!==model
-          ||card.Controller.Node?.data?.node!==activeNode||!source.tab.classList.contains('x-tab-active'))
-          return refused('WORKFLOW_CHANGED');
+        if(!verifySurface())return refused('WORKFLOW_CHANGED');
+        const key=continuation.observed.key,previous=state.retainedStep;
+        if(previous?.key!==key||!previous.verify()){
+          state.retainedStepSequence=(state.retainedStepSequence??0)+1;
+          state.retainedStep={key,ticket:surface.document+':'+state.retainedStepSequence,verify:verifySurface};
+        }
+        surface.ticket=state.retainedStep.ticket;
       }
     }
     const path=typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
@@ -1015,7 +1085,7 @@ export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,re
         const sameNode=other=>JSON.stringify(other)===JSON.stringify(node);
         if(node.verified===true&&node.locked!==true&&sameNode(observed.prepared_node_context)){
           const window=await capture(page,{...options,continuation:{node,observed:{
-            document:observed.dom_epoch.document,tab:observed.active_tab_ref,wizard:observed.wizard?.root_ref,
+            key:reference.key,document:observed.dom_epoch.document,tab:observed.active_tab_ref,wizard:observed.wizard?.root_ref,
             dialogs:observed.ui.dialogs.map(d=>d.ref),modalMasks:observed.ui.masks.filter(m=>m.kind==='modal_background').map(m=>m.ref),
             detail:observed.observation_root?.ref,
           }}});
