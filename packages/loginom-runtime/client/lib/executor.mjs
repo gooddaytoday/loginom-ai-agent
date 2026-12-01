@@ -2,7 +2,7 @@ import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,
 import {createRedactor} from './redact.mjs';
 import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
-import {readSavedPackageState} from './package-persistence.mjs';
+import {findSaveOutcome,readSavedPackageState} from './package-persistence.mjs';
 import {readSaveGraph} from './saved-package-graph.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
@@ -60,11 +60,9 @@ function maskSaveOutcomeCaptions(outcome, maskText) {
 }
 
 export function saveResultForDiagnostics(result, maskText) {
-  const inspection = result?.action_key === 'operation.inspect';
-  const outcome = inspection ? result.output?.outcome : result;
-  if (!isSaveAction(outcome?.action_key)) return result;
+  if (!findSaveOutcome(result)) return result;
   const copy = structuredClone(result);
-  maskSaveOutcomeCaptions(inspection ? copy.output.outcome : copy, maskText);
+  maskSaveOutcomeCaptions(findSaveOutcome(copy), maskText);
   return copy;
 }
 

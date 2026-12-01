@@ -11,6 +11,7 @@ import * as workspace from '../../lib/workspace.mjs';
 import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
+import {build,linkPage} from './executor-fixture.mjs';
 
 // T4 for saves: the action executor and external services are fixtures; the
 // bridge owns the save-state reread, the lease and the recovery receipt.
@@ -38,8 +39,12 @@ class ExternalClient {
       value={status:'SUCCEEDED',action_key:'workspace.reload_graph',action_revision:'1',operation_id:'reload',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
     else if(code.includes('async function prepareWorkspace'))value={status:'READY',authenticated:true,target_verified:true,
-      target,loginom_account:'test-2',document_id:'own-doc',created_draft:true,effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:{path:null}};
+      target:f.catalog.compatibility,loginom_account:'test-2',document_id:'own-doc',created_draft:true,effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:{path:null}};
     else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
+    else if(f.recoveryPage) {
+      if(code.includes('"mode":"reconcile"'))throw Error('Saved graph reread is unavailable');
+      value=await f.recoveryPage.execute(code);
+    }
     else if(code.includes('browser_recovery_page'))
       return {content:[{type:'text',text:JSON.stringify(JSON.stringify({kind:'browser_recovery_page',pages:1,origin:'http://loginom.invalid',document_id:'own-doc',tab_present:true}))}]};
     else if(code.includes('function readSavedPackageState')){
@@ -58,6 +63,7 @@ mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{
 mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExports:{...workspace,
   makeWorkspacePrepareCode:options=>workspace.makeWorkspacePrepareCode({...options,platform:'darwin'})}});
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:options=>{
+  if(f.recoveryPage)return executor.createActionRuntime(options);
   reopenSavedPackage=options.reopenNodePackage;
   return {
     tools:executor.executorTools,describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
@@ -160,6 +166,90 @@ test(`full diagnostics mask encoded captions for ${actionKey}`,async t=>{
       assert.deepEqual(receipt.trace.map(e=>e.graph),[graph('%5Bredacted%5D'),graph('%5Bredacted%5D')]);
     }
     assert.deepEqual(f.saved.trace.map(e=>e.graph),[graph(secret),graph(secret)]);
+  }finally{await client.close();await bridge.close();}
+});
+
+test('abandoning a Save As graph mismatch masks its original receipt in MCP and diagnostics',async t=>{
+  const syntheticValue='fixture-save-abandon-caption-2604';
+  const caption='https://example.invalid/data?token='+syntheticValue+'&view=table';
+  const packagePath='/user/data/packages/caption-abandon.lgp';
+  const page=linkPage();
+  page.addNode(caption,256,256,['Output_Data-0']);
+  const diagram=page.model.FDiagram;
+  const node={FGuid:'caption-guid',FIconCls:'source',FCell:{}};
+  node.FLabel={FRawValue:caption,parent:node,FCell:{parent:node.FCell}};
+  diagram.FNodes={FCollection:[node]};
+  diagram.FmxGraph.view.getState=()=>({shape:{node:diagram.FmxGraph.container.children
+    .find(element=>element.tid===page.prefix+';Graph;'+caption)}});
+  page.onReopen=()=>page.edges.push('Источник|Output_Data-0|Приёмник|Input_Data-0');
+  let writes=0;
+  const save=page.save.bind(page);
+  page.save=()=>{writes++;save();};
+  f.recoveryPage=page;
+  t.after(()=>{delete f.recoveryPage;});
+  const directory=await mkdtemp(join(tmpdir(),'abandoned-save-diagnostics-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const stateDir=process.env.LOGINOM_TEST_SAVE_DIAGNOSTICS_DIR??directory;
+  const resources=await createBundledSkillFixture(t);
+  f.catalog=await createActionCatalogFixture({...target,loginom_build:build});
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir,
+    loginomUrl:'https://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null,browserRecovery:true},session,
+  {browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'abandoned-save',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const call=async(name,args)=>{
+      const reply=await client.callTool({name,arguments:args});
+      assert.notEqual(reply.isError,true,JSON.stringify(reply));
+      return {reply,result:JSON.parse(reply.content[0].text)};
+    };
+    await call('dock_prepare',{});
+    const operationId='caption-save-abandoned';
+    const {result:saved}=await call('dock_action_run',{action_key:'package.save_as',operation_id:operationId,
+      parameters:{path:packagePath,conflict_policy:'fail'}});
+    assert.equal(saved.status,'AMBIGUOUS',JSON.stringify(saved));
+    assert.equal(saved.output.graph_matches,false);
+    assert.ok(page.storage.has(packagePath));
+    const {result:inspected}=await call('dock_operation_inspect',{operation_id:operationId});
+    assert.equal(inspected.output.state,'pending');
+    assert.equal(inspected.output.outcome.error.code,'RECONCILIATION_FAILED');
+    const {result:observed}=await call('dock_workspace_observe',{scope:'graph'});
+    assert.ok(observed.output.observation_id);
+    const {reply,result:recovered}=await call('dock_operation_recover',{operation_id:operationId,
+      recovery_operation_id:'abandon-caption-save',strategy:'abandon_operation',observation_id:observed.output.observation_id});
+    assert.equal(recovered.status,'SUCCEEDED');
+    assert.equal(recovered.output.resolution,'abandoned_after_observation');
+    assert.equal(recovered.output.goal_verified,false);
+    assert.equal(recovered.output.original_outcome.action_key,'package.save_as');
+    assert.equal(recovered.output.original_outcome.status,'AMBIGUOUS');
+    assert.equal(recovered.output.original_outcome.effect_possible,true);
+    assert.equal(writes,1);
+    const scope=createHash('sha256').update('dock:own-session').digest('hex');
+    const journal=(await readFile(join(stateDir,'diagnostics',scope,'events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const entry=journal.find(e=>e.event==='tool.full_result'&&e.tool_name==='dock_operation_recover'&&e.result?.operation_id===operationId);
+    assert.ok(entry,'full recovery receipt is missing');
+    const receipt=entry.result.output.original_outcome;
+    for(const graph of [receipt.output.expected_graph,receipt.output.actual_graph])
+      assert.ok(graph?.nodes.length,'diagnostics must retain both mismatch graphs');
+    await t.test('MCP returns the outcome without encoded graph evidence',()=>{
+      assert.equal(JSON.stringify(reply).includes(syntheticValue),false,'encoded token leaked into the MCP reply');
+      assert.equal(recovered.output.original_outcome.trace,undefined);
+      assert.equal(recovered.output.original_outcome.output.expected_graph,undefined);
+      assert.equal(recovered.output.original_outcome.output.actual_graph,undefined);
+    });
+    await t.test('full diagnostics retain the graphs with masked captions',()=>{
+      assert.equal(JSON.stringify(entry).includes(syntheticValue),false,'encoded token leaked into full diagnostics');
+      const key='@caption-guid:'+encodeURIComponent('https://example.invalid/data?token=%5Bredacted%5D&view=table');
+      for(const graph of [receipt.output.expected_graph,receipt.output.actual_graph]){
+        assert.ok(graph.nodes.includes(key));
+        assert.deepEqual(graph.ports.find(port=>port.node_label===key)?.tids,[key+';Output_Data[0]']);
+      }
+      assert.ok(receipt.trace.find(event=>event.event==='reopened_package_observed')?.graph.nodes.includes(key));
+    });
   }finally{await client.close();await bridge.close();}
 });
 
