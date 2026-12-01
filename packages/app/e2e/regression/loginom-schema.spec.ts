@@ -80,6 +80,48 @@ for (const width of [1280, 390]) {
   })
 }
 
+test.describe("dense Loginom links", () => {
+  test.use({ hasTouch: true, timezoneId: "UTC" })
+
+  test("keeps a row count reachable by hover and touch across a 20px gap", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openLoginomSchemaConversation(page, "tight")
+    await page.getByRole("button", { name: "Schema", exact: true }).click()
+    await page.getByRole("menuitem", { name: "Схема пакета" }).click()
+    const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
+    const count = diagram.getByRole("button", { name: "Строк на связи Источник А → Приёмник А: 12 345" })
+    const tooltip = page.getByRole("tooltip")
+    await count.hover()
+    await expect(tooltip).toHaveText("12 345 · по запуску в 14:05")
+    await diagram.getByRole("button", { name: "Источник А", exact: true }).hover()
+    await expect(tooltip).toBeHidden()
+    await count.tap()
+    await expect(tooltip).toHaveText("12 345 · по запуску в 14:05")
+    await page.screenshot({ path: testInfo.outputPath("loginom-tight-link-390.png"), animations: "disabled" })
+    await diagram.getByRole("button", { name: "Источник А", exact: true }).tap()
+    await expect(diagram.getByRole("button", { name: "Источник А", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+  })
+
+  test("shows and opens each of two crossing row counts independently", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openLoginomSchemaConversation(page, "crossing")
+    await page.getByRole("button", { name: "Схема пакета" }).click()
+    const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
+    const first = diagram.getByRole("button", { name: "Строк на связи Источник А → Приёмник А: 12 345" })
+    const second = diagram.getByRole("button", { name: "Строк на связи Источник Б → Приёмник Б: 98 765" })
+    await expect(first).toHaveText("12 345")
+    await expect(second).toHaveText("98 765")
+    await first.hover()
+    await expect(page.getByRole("tooltip")).toHaveText("по запуску в 14:05")
+    await second.hover()
+    await expect(page.getByRole("tooltip")).toHaveText("по запуску в 14:06")
+    await page.screenshot({ path: testInfo.outputPath("loginom-crossing-links-1440.png"), animations: "disabled" })
+  })
+})
+
 test("the Loginom window snapshot shows only the active workflow", async ({ page }) => {
   await openLoginomSchemaConversation(page, "window")
   await page.getByRole("button", { name: "Схема пакета" }).click()

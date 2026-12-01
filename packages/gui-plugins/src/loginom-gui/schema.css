@@ -103,7 +103,7 @@
   stroke-width: 2;
 }
 
-.loginom-schema-link-count {
+.loginom-schema-link-count.is-inline {
   position: absolute;
   transform: translate(-50%, -50%);
 }
@@ -125,6 +125,22 @@
 
 .loginom-schema-link-count button.is-compact {
   border: 1px solid var(--v2-border-border-muted);
+}
+
+.loginom-schema-link-count-fallback {
+  position: sticky;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+}
+
+.loginom-schema-link-count-fallback button {
+  height: auto;
+  min-height: 24px;
+  padding-inline: 8px;
+  overflow-wrap: anywhere;
 }
 
 .loginom-schema-card {

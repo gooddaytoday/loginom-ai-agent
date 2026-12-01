@@ -115,7 +115,14 @@ export function buildDiagram(graph: Graph, parent?: Node) {
 
 export type Diagram = ReturnType<typeof buildDiagram>
 
-export function linkLabelAnchor(diagram: Diagram, link: Diagram["links"][number], width: number) {
+export type LinkLabelAnchor = { x: number; y: number; width: number; compact: boolean }
+
+export function linkLabelAnchor(
+  diagram: Diagram,
+  link: Diagram["links"][number],
+  width: number,
+  occupied: readonly LinkLabelAnchor[],
+): LinkLabelAnchor | undefined {
   const from = link.source.port
   const to = link.target.port
   const points = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875].map((step) => {
@@ -135,13 +142,16 @@ export function linkLabelAnchor(diagram: Diagram, link: Diagram["links"][number]
         point.x - halfWidth >= node.x + cardWidth + 4 ||
         point.y + 12 <= node.y - 4 ||
         point.y - 12 >= node.y + cardHeight + 4,
+    ) &&
+    occupied.every(
+      (label) => Math.abs(label.x - point.x) >= label.width / 2 + halfWidth + 4 || Math.abs(label.y - point.y) >= 28,
     )
   if (width > 24) {
     const point = points.find((point) => fits(point, width / 2))
-    if (point) return { ...point, compact: false }
+    if (point) return { ...point, width, compact: false }
   }
   const point = points.find((point) => fits(point, 12))
-  if (point) return { ...point, compact: true }
+  if (point) return { ...point, width: 24, compact: true }
 }
 
 const components = [

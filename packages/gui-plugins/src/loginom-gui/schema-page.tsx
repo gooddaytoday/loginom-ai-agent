@@ -14,6 +14,7 @@ import {
   linkLabelAnchor,
   nativePortKey,
   type Diagram,
+  type LinkLabelAnchor,
 } from "./graph"
 import type definition from "./index"
 import { createPackageChangeActions, PackageChangeActions } from "./package-change-actions"
@@ -176,37 +177,44 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
 }
 
 function LinkCount(props: {
-  anchor: NonNullable<ReturnType<typeof linkLabelAnchor>>
+  anchor?: LinkLabelAnchor
+  endpoints: string
   number: string
   description: string
   time?: string
 }) {
   const [tapped, setTapped] = createSignal(false)
+  const compact = () => props.anchor?.compact ?? true
   const tooltip = () => {
     if (!props.time) return props.description
 
-    return props.anchor.compact ? `${props.number} · ${props.time}` : props.time
+    return compact() ? `${props.number} · ${props.time}` : props.time
   }
 
   return (
-    <div class="loginom-schema-link-count" style={{ left: `${props.anchor.x}px`, top: `${props.anchor.y}px` }}>
+    <div
+      class="loginom-schema-link-count"
+      classList={{ "is-inline": !!props.anchor }}
+      style={props.anchor && { left: `${props.anchor.x}px`, top: `${props.anchor.y}px` }}
+    >
       <Tooltip
         value={tooltip()}
-        placement={props.anchor.compact ? "top" : "bottom"}
-        gutter={props.anchor.compact ? cardHeight / 2 - 12 : 4}
+        placement={props.anchor?.compact ? "top" : "bottom"}
+        gutter={props.anchor?.compact ? cardHeight / 2 - 12 : 4}
         forceOpen={tapped() || undefined}
       >
         <button
           type="button"
           aria-label={props.description}
-          classList={{ "is-compact": props.anchor.compact }}
+          classList={{ "is-compact": compact() }}
+          style={props.anchor?.compact ? { width: `${props.anchor.width}px` } : undefined}
           onClick={() => setTapped(!tapped())}
           onBlur={() => setTapped(false)}
           onKeyDown={(event) => {
             if (event.key === "Escape") setTapped(false)
           }}
         >
-          {props.anchor.compact ? "…" : props.number}
+          {props.anchor ? (compact() ? "…" : props.number) : `${props.endpoints} · …`}
         </button>
       </Tooltip>
     </div>
@@ -321,6 +329,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
 
     if (!current || comparison()?.mode === "before") return []
 
+    const occupied: LinkLabelAnchor[] = []
     return current.links.flatMap((link) => {
       const count = link.link.last_execution_row_count
 
@@ -329,25 +338,24 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
       if (showingChanges() && !currentEdges().has(linkKey(link.link))) return []
 
       const number = numberFormat().format(count)
-      const anchor = linkLabelAnchor(current, link, narrow() ? 24 : number.length * 8 + 12)
-
-      if (!anchor) return []
+      const anchor = linkLabelAnchor(current, link, narrow() ? 24 : number.length * 8 + 12, occupied)
+      if (anchor) occupied.push(anchor)
 
       const started = link.link.last_execution_started_at
+      const from = nodeLabel(link.source.entry.node, props.t)
+      const to = nodeLabel(link.target.entry.node, props.t)
       return [
         {
           anchor,
+          endpoints: `${from} → ${to}`,
           number,
-          description: props.t("schema.linkRows", {
-            from: nodeLabel(link.source.entry.node, props.t),
-            to: nodeLabel(link.target.entry.node, props.t),
-            number,
-          }),
+          description: props.t("schema.linkRows", { from, to, number }),
           time: started === undefined ? undefined : props.t("schema.runTime", { time: timeFormat().format(started) }),
         },
       ]
     })
   })
+  const fallbackCounts = createMemo(() => counts().filter((count) => !count.anchor))
   let details: HTMLDivElement | undefined
 
   const select = (index: number) => {
@@ -479,7 +487,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                     }}
                   </For>
                 </svg>
-                <For each={counts()}>{(count) => <LinkCount {...count} />}</For>
+                <For each={counts().filter((count) => count.anchor)}>{(count) => <LinkCount {...count} />}</For>
                 <For each={current.nodes}>
                   {(item) => {
                     const index = "index" in item ? item.index : undefined
@@ -565,6 +573,11 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                   }}
                 </For>
               </div>
+              <Show when={fallbackCounts().length > 0}>
+                <div class="loginom-schema-link-count-fallback">
+                  <For each={fallbackCounts()}>{(count) => <LinkCount {...count} />}</For>
+                </div>
+              </Show>
             </div>
             <p class="loginom-schema-section loginom-schema-muted">
               {props.t("legend")} {overflow() && props.t("scroll")}
