@@ -52,6 +52,7 @@ afterEach(async () => {
 
     if (value !== undefined) process.env[key] = value
   }
+
   // In order: a server stops before its directory goes.
   await cleanup.splice(0).reduce((done, run) => done.then(run), Promise.resolve())
 })
@@ -251,6 +252,7 @@ describe("Desktop 0.4 connection for the service", () => {
     for (const secret of [stand.password, previous]) expect(JSON.stringify([outcome, again])).not.toContain(secret)
     expect(await tree(f.userData)).toEqual(after.source)
     expect(await tree(f.target)).toEqual(after.target)
+
     if (!row.erased) expect(after.source).toEqual(before.source)
 
     // SEC-01 on Linux: once the service holds the connection in Secret Service, no 0.4 password is left in the 0.4
@@ -294,12 +296,14 @@ describe("Desktop 0.4 connection for the service", () => {
       username: stand.username,
       secrets: { format: "loginom-cli-secrets-v1", protection: "secret-service" },
     })
+
     // The service's Host reads it with its own codec and key.
     const host = cliCredentials("linux", {
       root: path.dirname(f.target),
       resources: path.join(f.userData, "resources"),
       desktop: true,
     })
+
     expect(await host.decode(saved.secrets)).toEqual(active04().secrets)
     expect(await fs.readdir(path.join(f.target, "generations"))).toContain(`${outcome.generation}.json`)
   })
