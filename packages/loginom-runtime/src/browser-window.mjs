@@ -4,6 +4,8 @@ import { setTimeout } from 'node:timers/promises';
 const placementTimeoutMs = 2200; // Leave time for the host's 2700 ms IPC timeout.
 const boundsReadTimeoutMs = 250;
 const restoreSettleMs = 600;
+// Chromium can report normal at the old size until the window manager applies the restored size.
+const restoreStepSamples = 3;
 
 function deadline(shutdown, timeoutMs = 1800) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -113,17 +115,16 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
   return withWindow(page, 'layout-unavailable', async (send, windowId, bounds) => {
     const requested = {left:rect.x, top:rect.y, width:rect.width, height:rect.height};
     const expected = {...requested, windowState:'normal'};
-    const restoredBounds = typeof restoring === 'object' ? restoring : undefined;
-    const previous = confirmed ?? restoredBounds ?? baseline;
+    // An unconfirmed restore is handed to the next request as its observation, a confirmed one as its bounds.
+    const observation = restoring?.before ? restoring : undefined;
+    const previous = confirmed ?? (observation ? undefined : restoring) ?? baseline;
     if (!baseline) onBaseline?.(bounds);
     const recovered = !confirmed && attempted && matches(bounds, attempted);
-    const atTarget = matches(bounds, expected);
-    if (restoring === 'requested' && bounds.windowState === 'normal') {
-      // An uncertain restore permits confirming the target without a geometry write.
-      if (!atTarget && !recovered) return 'layout-unavailable';
-    } else if (!recovered && previous && !matches(bounds, previous, 0)) return 'moved';
+    const resume = observation && bounds.windowState === 'normal';
+    if (!resume && !recovered && previous && !matches(bounds, previous, 0)) return 'moved';
     if (mayPlace && !mayPlace()) return 'unchanged';
-    if (atTarget) return bounds;
+    // An unconfirmed restore permits confirming the target without a geometry write.
+    if (matches(bounds, expected)) return bounds;
     if (confirmed || recovered) return 'unchanged';
     const readBounds = async (pollingSignal = signal) => {
       const reply = await send('Browser.getWindowBounds', {windowId}, deadline(pollingSignal, boundsReadTimeoutMs))
@@ -137,12 +138,13 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
         await setTimeout(35, undefined, {signal: pollingSignal});
       }
     };
-    if (bounds.windowState !== 'normal') {
+    if (resume || bounds.windowState !== 'normal') {
       signal.throwIfAborted();
-      onRestore?.('requested');
       // Read back while the restore reply is outstanding so a lost reply can still leave observed bounds.
-      const reply = send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}});
-      const restored = await awaitRestore(readBounds, reply, bounds, onRestore, signal);
+      const restored = resume
+        ? await awaitRestore(readBounds, observation, undefined, onRestore, signal)
+        : await awaitRestore(readBounds, {before:bounds}, send('Browser.setWindowBounds', {windowId, bounds:{windowState:'normal'}}),
+          onRestore, signal);
       if (typeof restored === 'string' || matches(restored, expected)) return restored;
     }
     signal.throwIfAborted();
@@ -152,55 +154,65 @@ export function placeBrowserWindow(page, rect, { baseline, confirmed, attempted,
   }, signal);
 }
 
-// Polls until the restored geometry can be attributed to this restore and replaced. A single lost reply only
-// delays the decision. The restore stays unconfirmed after an observed manual change, after a gap that no
-// acknowledgement covers, or when the deadline passes first.
-async function awaitRestore(readBounds, reply, before, onRestore, signal) {
+// Polls until the restored geometry can be attributed to the restore and replaced. The observation outlives a
+// request that ends first, so a lost reply or a late restore only delays placement; the next request continues it
+// only from the pre-restore geometry or an unchanged candidate. Any other observed change is the user's.
+async function awaitRestore(readBounds, observation, reply, onRestore, signal) {
+  const before = observation.before;
   const expanded = before.windowState === 'maximized' || before.windowState === 'fullscreen';
-  let acknowledgedAt;
   let failure;
-  reply.then(() => { acknowledgedAt = performance.now(); }, error => { failure = { error }; });
-  // A read was lost since the pre-restore geometry was last seen, so a manual move may be unobserved.
-  let gap = false;
-  let candidate;
+  reply?.then(() => { observation.acknowledgedAt = performance.now(); }, error => { failure = { error }; });
+  onRestore?.(observation);
+  // Since the pre-restore geometry was last seen: 'read' after a lost read, 'request' across requests.
+  let gap = reply ? undefined : 'request';
   let committed;
-  const commit = restored => {
-    if (committed !== restored) onRestore?.(restored);
-    committed = restored;
-  };
   for (let first = true; ; first = false) {
     if (!first) {
-      if (failure && (committed || candidate?.continuous === false)) throw failure.error;
+      if (failure && committed) throw failure.error;
       await setTimeout(35, undefined, {signal});
     }
     const sentAt = performance.now();
     const observed = await readBounds();
     const now = performance.now();
     if (!observed) {
-      gap = true;
+      gap ??= 'read';
       continue;
     }
     // The pre-restore geometry cannot contain a manual move, so seeing it again closes a gap.
-    if (sameGeometry(observed, before)) gap = false;
+    if (sameGeometry(observed, before)) gap = undefined;
     if (observed.windowState !== 'normal') {
-      candidate = undefined;
+      observation.candidate = undefined;
       continue;
     }
-    // Chromium can report normal at the old size before the window manager applies the restored size.
-    // Any other observed change is the user's, even across a lost read.
-    if (candidate && !sameGeometry(observed, candidate.bounds)) {
-      if (!candidate.oldSize || sameDimensions(observed, before))
-        return committed === candidate.bounds ? 'moved' : 'layout-unavailable';
+    let candidate = observation.candidate;
+    if (candidate && sameGeometry(observed, candidate.bounds)) candidate.samples++;
+    else if (candidate) {
+      const step = gap !== 'request' && candidate.oldSize && candidate.samples <= restoreStepSamples &&
+        !sameDimensions(observed, before);
+      if (!step) return committed ? 'moved' : 'layout-unavailable';
       candidate = undefined;
     }
-    candidate ??= { bounds: observed, since: now, oldSize: expanded && sameDimensions(observed, before), continuous: !gap };
-    // A sample after a gap or at the old size may still change, so it must stay unchanged for a while.
-    const settleMs = candidate.continuous && !candidate.oldSize ? 0 : restoreSettleMs;
-    // Without an acknowledgement only a continuously observed restore is kept for the next request.
-    if (candidate.continuous && now - candidate.since >= settleMs) commit(candidate.bounds);
-    if (acknowledgedAt !== undefined && sentAt >= acknowledgedAt && now - Math.max(acknowledgedAt, candidate.since) >= settleMs) {
-      commit(candidate.bounds);
-      return candidate.bounds;
+    if (!candidate) {
+      if (gap === 'request') return 'layout-unavailable';
+      candidate = observation.candidate = {
+        bounds: observed, since: now, samples: 1, oldSize: expanded && sameDimensions(observed, before), continuous: !gap,
+      };
     }
+    const acknowledgedAt = observation.acknowledgedAt;
+    // A sample after a lost read is attributed to the restore only once Chromium acknowledged it.
+    if (!candidate.continuous && acknowledgedAt === undefined && (failure || !reply)) return 'layout-unavailable';
+    // A sample after a gap or at the old size may still change, so it must stay unchanged for a while,
+    // and the old size also for longer than the window manager takes to apply the restored size.
+    const settleMs = candidate.continuous && !candidate.oldSize ? 0 : restoreSettleMs;
+    const settled = (!candidate.oldSize || candidate.samples > restoreStepSamples) && (candidate.continuous
+      ? now - candidate.since >= settleMs
+      : acknowledgedAt !== undefined && now - Math.max(acknowledgedAt, candidate.since) >= settleMs);
+    if (settled && !committed) {
+      committed = candidate.bounds;
+      onRestore?.(committed);
+    }
+    // While its restore command is outstanding, a request writes only after a sample that follows the acknowledgement.
+    if (committed && (!reply || acknowledgedAt !== undefined && sentAt >= acknowledgedAt &&
+        now - Math.max(acknowledgedAt, candidate.since) >= settleMs)) return committed;
   }
 }
