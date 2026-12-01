@@ -21,7 +21,6 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
-import { Rpc } from "@opencode/schema/rpc"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
 import { Global } from "@opencode/util/global"
@@ -360,15 +359,7 @@ it.live(
   "package access and package schema answer under separate public RPC IDs",
   () =>
     Effect.gen(function* () {
-      const schemaRpc = Rpc.define({
-        id: "loginom.package",
-        methods: { schema: { input: Schema.Struct({}), output: Schema.String } },
-        events: {},
-      })
-      const test = yield* boot(
-        (ctx) => ctx.rpc.register(schemaRpc, { schema: () => Effect.succeed("schema response") }).pipe(Effect.orDie),
-        { catalog: "missing" },
-      )
+      const test = yield* boot(undefined, { catalog: "missing" })
       const sessionID = yield* test.create("package access")
       yield* test.skills
       const packagePath = "/user/shared/plan.lgp"
@@ -391,9 +382,9 @@ it.live(
         input: { sessionID: foreign, packagePath },
       })
       expect(denied.status).not.toBe(200)
-      const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: {} })
+      const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: { sessionID } })
       expect(schema.status).toBe(200)
-      expect(yield* Effect.promise(() => schema.json())).toEqual({ output: "schema response" })
+      expect(yield* Effect.promise(() => schema.json())).toEqual({ output: { snapshot: null } })
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )
@@ -1147,6 +1138,46 @@ describe("loginom.product access and tool gate (G1)", () => {
         // The step's tools were chosen with the grant; only `execute.before` stands between the call and the tool.
         expect(names(first)).toContain(probe)
         yield* test.sessions.prompt({ sessionID: session, text: script({ text: "steer end" }) })
+        yield* Deferred.succeed(test.gate, undefined)
+        yield* Fiber.join(run)
+        yield* until(() => Effect.succeed(test.answered.includes(`${session} steer end`) ? true : undefined))
+        yield* test.sessions.wait(session)
+        expect(test.ran(session)).toBe(0)
+        expect(JSON.stringify((yield* test.requests(session))[1]?.messages)).toContain(denied)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a queued prompt sent as a steer during a granted step revokes the grant for the calls that step still makes",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot()
+        const session = yield* test.create("queued steer in flight")
+        const run = yield* test
+          .wizard(session, "loginom-automation", script({ tool: probe, gated: true }, { text: "granted end" }))
+          .pipe(Effect.forkScoped)
+        const [first] = yield* until(() =>
+          test.requests(session).pipe(Effect.map((all) => (all.length > 0 ? all : undefined))),
+        )
+        expect(names(first)).toContain(probe)
+        // The queue row's «Отправить»: no prompt hook runs, only the inbox moves the row to steer.
+        const row = yield* test.sessions.prompt({
+          sessionID: session,
+          text: script({ text: "steer end" }),
+          delivery: "queue",
+          resume: false,
+        })
+        const moved = yield* Effect.promise(() =>
+          test.handler(
+            new Request(`http://opencode.local/api/session/${session}/inbox/${row.id}`, {
+              method: "PATCH",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ delivery: "steer" }),
+            }),
+          ),
+        )
+        expect(moved.status).toBe(204)
         yield* Deferred.succeed(test.gate, undefined)
         yield* Fiber.join(run)
         yield* until(() => Effect.succeed(test.answered.includes(`${session} steer end`) ? true : undefined))
