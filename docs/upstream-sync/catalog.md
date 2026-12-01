@@ -377,3 +377,9 @@ C5.4: отдельная сессия в `packages/gui-plugins/src/updater/platf
 - Все входы в проект при `projectPage` ведут на одну страницу через `useOpenNavigationProject` (`navigation.tsx`): карандаш, созданный проект и название проекта в карточке шапки разговора (`session/session-identity-header.tsx`, файл CAT-14). Без страницы проекта шапка по-прежнему открывает «Главную» с фильтром. E2E-сервер (`e2e/utils/mock-api.ts`, `mock-server.ts`) отвечает на `GET /api/experimental/project` тем же списком, что `/api/project`; проверка входов — в `e2e/regression/session-header.spec.ts`.
 - `shell/mobile-drawer.tsx` передаёт Corvu `noOutsidePointerEvents={false}`: подложка панели и так перекрывает страницу, а `pointer-events` у `body` блокирует только Kobalte. Две библиотеки по отдельности запоминали «исходное» значение `body`; если панель закрывалась раньше диалога, открытого из неё, диалог возвращал чужое `none`, и страница переставала принимать мышь. Проверка — `app/component-tests/mobile-drawer.spec.ts`.
 - В e2e-обвязке (`app/e2e/utils/page-plugin-builtins.ts`) встроенный `loginom-gui` по умолчанию не регистрирует `ShellNavigation`, поэтому desktop-сценарии OpenCode видят штатную боковую панель и раскладку вкладок. Сценарии Loginom включают навигацию ключом `opencode.e2e.loginom-navigation` в хранилище; остальные вклады плагина активны в обоих случаях.
+
+## CAT-32 Разовые запросы разрешения (C3.23)
+
+Запрос с явным пустым списком `save` требует разового решения даже при наличии сохранённого разрешения проекта. Настроенные правила по-прежнему действуют. Признак `metadata.requireUserDecision` сохраняет запрос на экране при авторазрешении, включая док, индикатор проекта и уведомления. Проверки загрузок в `session-request-docks.spec.ts` и `timeline-stream.spec.ts` учтены в CAT-14. Индикатор проекта учтён в CAT-22, уведомления — в CAT-25.
+
+Файлы Core учтены в CAT-05 с описанием обоих изменений.
