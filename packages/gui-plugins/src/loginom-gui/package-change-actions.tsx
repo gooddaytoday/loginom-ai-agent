@@ -267,9 +267,10 @@ export function PackageChangeActions(props: {
               {ctx.t("changes.schema")}
             </Button>
           </Show>
-          <Show when={webUrl(props.actions.viewedPackage().url) || webUrl(props.actions.viewedPackage().path)}>
+          <Show when={props.actions.outcome().kind !== "saved"}>
             <Button
               size="small"
+              disabled={!props.actions.available()}
               onClick={() =>
                 props.actions.openPackage(props.actions.viewedPackage().path, props.actions.viewedPackage().url)
               }
