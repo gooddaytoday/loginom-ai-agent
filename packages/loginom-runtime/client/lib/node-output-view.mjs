@@ -22,10 +22,12 @@ export function confirmedTablePort(port,executionId,{fullRead=false}={}) {
   &&Array.isArray(port.sample)&&port.sample.length<=Math.min(100,port.row_count);
 }
 
+const nonTextCellTypes=new Set(['integer','real','decimal','boolean','datetime']);
+
 // Credentials are text. A numeric, boolean or date column named after them (a
 // token count, a password length) holds no secret and keeps its delivered rows.
 export function sensitiveOutputColumn(column) {
- if(['integer','real','boolean','datetime'].includes(column.type))return false;
+ if(nonTextCellTypes.has(column.type))return false;
  return [column.name,column.label].some(name=>{
   if(typeof name!=='string')return false;
   const words=name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2');
@@ -40,20 +42,21 @@ const cellPayloadFields=['value','decimal','display_text','timezone','native'];
 const cellMetadataFields=new Set(['type','cell_type','is_null','precision','representation','non_finite']);
 
 export function redactOutputRows(rows,schema,redactor) {
- // The reader owns the cell schema. Only the payload enters the redactor,
- // with all rows in one batch so discovered secrets apply across cells.
- const payload=rows.map(row=>row.map(cell=>cellPayloadFields.map(field=>cell[field])));
+ // Typed values can travel as strings such as integer values and decimals.
+ // Redact the text payload in one batch so discovered secrets apply across cells.
+ const payload=rows.map(row=>row.map(cell=>
+  nonTextCellTypes.has(cell.type==='variant'?cell.cell_type:cell.type)
+   ?null:cellPayloadFields.map(field=>cell[field])));
  const cleaned=redactor.redact(payload,{preserveJsonText:true,preserveUnredacted:true});
  if(!Array.isArray(cleaned))return null;
  const sensitive=schema.map(sensitiveOutputColumn);
  return cleaned.map((row,rowIndex)=>row.map((values,columnIndex)=>{
   const original=rows[rowIndex][columnIndex];
-  // A variant cell with a confirmed non-text subtype holds no credential.
-  if(sensitive[columnIndex]&&original.is_null!==true&&!['integer','real','boolean','datetime'].includes(original.cell_type))
+  if(values!==null&&sensitive[columnIndex]&&original.is_null!==true)
    return {type:original.type,is_null:false,value:'[redacted]'};
   const cell=Object.fromEntries(Object.entries(original).flatMap(([field,value])=>{
    const index=cellPayloadFields.indexOf(field);
-   if(index>=0)return [[field,values[index]]];
+   if(index>=0)return [[field,values===null?value:values[index]]];
    return cellMetadataFields.has(field)?[[field,value]]:[];
   }));
   if(Object.hasOwn(cell,'native')&&JSON.stringify(cell)!==JSON.stringify(original)){

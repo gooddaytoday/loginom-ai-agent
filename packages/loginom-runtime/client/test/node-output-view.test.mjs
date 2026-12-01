@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {sampleFromReceipt} from '../lib/node-output-view.mjs';
+import {decodePortCell} from '../lib/node-port-output.mjs';
 import {linkedInputReceipt,loginomFeedMetadata} from '../lib/user-results.mjs';
 import {LOGINOM_METADATA_MAX_BYTES,loginomMetadataBytes,withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
@@ -334,4 +335,41 @@ for(const [name,secret,value,masked] of [
  assert.equal(sample.rows.length,11);
  assert.deepEqual(sample.rows.slice(0,10),port.sample);
  assert.deepEqual(sample.rows[10],[makeCell(masked)]);
+});
+
+function numericZeros() {
+ const integer=decodePortCell(0,'integer').cell;
+ const real={...decodePortCell(0,'real').cell,display_text:'0'};
+ const decimal={...real,type:'decimal',value:'0'};
+ const variant={...integer,type:'variant',cell_type:'integer',precision:'exact_native',decimal:'0',
+  native:{tag:20,encoding:'signed-int64-le',bits:64,bytes_le:'0000000000000000'}};
+ return [integer,real,decimal,variant];
+}
+
+const numericColumns=cells=>cells.map((cell,index)=>({index,name:`TOKEN_COUNT_${index}`,type:cell.type}));
+
+test('fresh sample keeps typed numeric zeros and masks the same password in text',()=>{
+ const receipt=makeReceipt({values:Array(10).fill(null),rowCount:11});
+ const port=readPort(receipt);
+ const zeros=numericZeros();
+ port.schema=[...numericColumns(zeros),{index:4,name:'text',type:'string'},{index:5,name:'json',type:'string'}];
+ port.sample=port.sample.map(row=>[...zeros,...row,makeCell(null)]);
+ const last=[...zeros,makeCell('0'),makeCell('{"number":0,"text":"0"}')];
+ const output={...port,sample:[...port.sample,last],sample_rows:11,sample_complete:true};
+ const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output},createRedactor(['0']));
+ assert.equal(sample.rows.length,11);
+ assert.deepEqual(sample.rows.slice(0,10),port.sample);
+ assert.deepEqual(sample.rows[10],[...zeros,makeCell('[redacted]'),makeCell('{"number":0,"text":"[redacted]"}')]);
+});
+
+test('delivered numeric rows stay available when their values match the password',()=>{
+ const receipt=makeReceipt({values:Array(11).fill(null)});
+ const port=readPort(receipt);
+ const zeros=numericZeros();
+ port.schema=numericColumns(zeros);
+ port.sample=port.sample.map(()=>zeros);
+ const reply=nodeResultReply(receipt,options);
+ const [{sample:delivered}]=JSON.parse(reply.content[0].text).output.ports;
+ const [projected]=loginomFeedMetadata(reply,{tool:options.tool,knownSecrets:['0']}).ports;
+ assert.deepEqual(projected.details.delivered,{kind:'rows',rows:delivered});
 });
