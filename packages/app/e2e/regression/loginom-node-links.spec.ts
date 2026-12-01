@@ -216,7 +216,7 @@ test("does not copy a path when another package owns it at click time", async ({
 test("refuses a busy Save As path and copies the new path after the package closes", async ({ page }) => {
   const conversation = await openLoginomNodeConversation(page, { packageState: "saved" })
   const actions = page.getByRole("button", { name: "Действия шага" })
-  const copy = page.getByRole("menuitem", { name: "Скопировать путь", exact: true })
+  const copy = page.getByRole("menuitem", { name: /^Скопировать путь/ })
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
   await page.evaluate(() => navigator.clipboard.writeText("без изменений"))
 
