@@ -9,33 +9,42 @@ import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { locationErrors, requestRef, sessionInfo } from "../location"
 
+export const callRpc = ({
+  params,
+  payload,
+}: {
+  params: { rpcID: string; method: string }
+  payload: { input?: unknown }
+}) =>
+  Effect.gen(function* () {
+    const rpc = yield* Rpc.Service
+    const output = yield* rpc.call(params.rpcID, params.method, payload.input)
+    return output === undefined ? {} : { output }
+  }).pipe(
+    Effect.mapError((error) =>
+      error.type === "rpc.invalid_output" || error.type === "rpc.internal"
+        ? new RpcInternalError({ type: error.type, message: error.message })
+        : new RpcError({
+            type: error.type,
+            message: error.message,
+            ...(error.data === undefined ? {} : { data: error.data }),
+          }),
+    ),
+    // Defects outside handler execution are still logged, never echoed to the client.
+    Effect.catchDefect((defect) =>
+      Effect.logError("rpc call failed", { rpc: params.rpcID, method: params.method, defect }).pipe(
+        Effect.andThen(Effect.fail(new RpcInternalError({ type: "rpc.internal", message: "RPC call failed" }))),
+      ),
+    ),
+  )
+
 export const RpcHandler = HttpApiBuilder.group(Api, "server.rpc", (handlers) =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const instances = yield* Instance.Service
 
     return handlers.handle("rpc.call", ({ params, payload, request }) => {
-      const call = Effect.gen(function* () {
-        const rpc = yield* Rpc.Service
-        const output = yield* rpc.call(params.rpcID, params.method, payload.input)
-        return output === undefined ? {} : { output }
-      }).pipe(
-        Effect.mapError((error) =>
-          error.type === "rpc.invalid_output" || error.type === "rpc.internal"
-            ? new RpcInternalError({ type: error.type, message: error.message })
-            : new RpcError({
-                type: error.type,
-                message: error.message,
-                ...(error.data === undefined ? {} : { data: error.data }),
-              }),
-        ),
-        // Defects outside handler execution are still logged, never echoed to the client.
-        Effect.catchDefect((defect) =>
-          Effect.logError("rpc call failed", { rpc: params.rpcID, method: params.method, defect }).pipe(
-            Effect.andThen(Effect.fail(new RpcInternalError({ type: "rpc.internal", message: "RPC call failed" }))),
-          ),
-        ),
-      )
+      const call = callRpc({ params, payload })
       const sessionID = request.headers["x-opencode-session"]
       if (sessionID === undefined || !PluginProduct.usesSessionRpcLocation(params.rpcID, params.method)) return call
 
