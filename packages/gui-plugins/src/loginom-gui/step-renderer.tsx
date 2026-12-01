@@ -46,9 +46,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
       return ctx.t("step.label")
     },
     separate: true,
-    matches: (status, metadata) =>
+    matches: (status, metadata, stopped) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
-      ((status === "running" || status === "streaming") && Option.isSome(decodeProgress(metadata.loginomStep))),
+      ((stopped || status === "running" || status === "streaming") &&
+        Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
     render: (props) => <Step {...props} confirmed={confirmed} />,
   })
@@ -61,11 +62,12 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation }) {
   const facts = () => Option.getOrUndefined(outcome())
 
   const failed = () =>
-    props.status === "error" ||
-    props.metadata.isError === true ||
-    (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED")
+    !props.stopped &&
+    (props.status === "error" ||
+      props.metadata.isError === true ||
+      (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED"))
 
-  const running = () => !failed() && (props.status === "streaming" || props.status === "running")
+  const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
   const progress = createMemo(() =>
     running() ? Option.getOrUndefined(decodeProgress(props.metadata.loginomStep)) : undefined,
@@ -94,6 +96,8 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation }) {
   })
 
   const title = () => {
+    if (props.stopped) return ctx.t("step.stopped")
+
     if (failed()) return failureTitle(ctx, facts())
 
     if (!running())
@@ -121,14 +125,17 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation }) {
   const detailed = () => timeline.detail() === "detailed"
   const open = () => detailed() || (props.open ?? localOpen())
 
+  const icon = () => {
+    if (props.stopped) return "stop"
+
+    return failed() ? "outline-hexagonal-warning" : "check"
+  }
+
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
       <div class="flex min-w-0 items-start gap-2">
         <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
-          <Show
-            when={running()}
-            fallback={<Icon name={failed() ? "outline-hexagonal-warning" : "check"} size="small" />}
-          >
+          <Show when={running()} fallback={<Icon name={icon()} size="small" />}>
             <Show when={showSpinner() || progress()}>
               <Spinner width={14} height={14} />
             </Show>

@@ -8,9 +8,11 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES: Readonly<{
   savedPackageGraph: number
   evidence: number
   receiptWindow: number
+  verificationRequest: number
   packageAccess: number
   packageVariables: number
   agentCopy: number
+  package_schema: number
 }>
 
 type Identity = { operationId: string; state: "running" | "settled" }
