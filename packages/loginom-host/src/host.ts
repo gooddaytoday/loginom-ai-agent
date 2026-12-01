@@ -22,11 +22,11 @@ import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
-import { maxPackageBytes, PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { decodeBusy } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
+import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
@@ -764,7 +764,7 @@ export async function createLoginomHost(options: {
     if (options.headless) return "no-window"
     const { generation } = await service.api.status()
     const current = generations.get(generation)
-    const chat = chatId(sessionID)
+    const chat = createHash("sha256").update(sessionID).digest("hex")
     const child = current?.children.get(chat)
     if (!child || stale.has(chat) || lost.has(chat)) return "no-window"
     const runtime = await Promise.race([child.catch(() => undefined), setTimeout(250, "starting" as const, { ref: false })])
@@ -1023,7 +1023,7 @@ export async function createLoginomHost(options: {
       return inputs.admit(`${generation}:${chat}`, userMessage, files, `/${current.connection.username}`)
     },
     async packageState(sessionID: string) {
-      const chat = chatId(sessionID)
+      const chat = createHash("sha256").update(sessionID).digest("hex")
       const { generation } = await service.api.status()
       if (lost.has(chat) || stale.has(chat)) return null
       const child = generations.get(generation)?.children.get(chat)
@@ -1085,7 +1085,7 @@ export async function createLoginomHost(options: {
       if (expectedGeneration !== undefined && generation !== expectedGeneration) return unavailable
       const children = generations.get(generation)?.children
       if (!children) return unavailable
-      const chat = chatId(sessionID)
+      const chat = createHash("sha256").update(sessionID).digest("hex")
       const current = children.get(chat)
       const live = (key: string, child: Promise<Runtime>) =>
         children.get(key) === child && !lost.has(key) && !stale.has(key)

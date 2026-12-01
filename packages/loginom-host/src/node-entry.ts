@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { isAbsolute } from "node:path"
 import { Option, Schema } from "effect"
@@ -229,7 +230,7 @@ async function dispatch(message: unknown) {
 
 async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHost>>, input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {
   const journal = host.writes
-  const entry = journal?.find(chatId(input.sessionID), input.writeID, input.operationId)
+  const entry = journal?.find(createHash("sha256").update(input.sessionID).digest("hex"), input.writeID, input.operationId)
   if (!journal || !entry) return { status: "unknown" }
   const operationId = entry.receipt.operationID
   const ref = { writeID: entry.id, ...(Schema.is(StepOperationId)(operationId) ? { operationId } : {}) }

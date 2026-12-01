@@ -1072,11 +1072,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           code:config.storageDirectories?withStorageIdentity(code,session.metadata.storageBinding):code,
         }},undefined,{timeout:3000,signal});
         const snapshot=parseCapabilityResult(response,{redactor}).output?.snapshot;
-        // The product already displays the package name ahead of branch breadcrumbs.
-        return snapshot ? redactor.redact({...snapshot,navigation_path:snapshot.navigation_path.slice(3)}) : null;
+        return snapshot?redactor.redact(snapshot):null;
       },
       async packageSchema(context, target, signal) {
-        const window = await this.schemaSnapshot(signal).catch(() => null);
+        const snapshot = await this.schemaSnapshot(signal).catch(() => null);
+        // The product already displays the package name ahead of branch breadcrumbs.
+        const window = snapshot ? {...snapshot, navigation_path:snapshot.navigation_path.slice(3)} : null;
         if (!target || window?.document === target.document_id && window.workflow === target.workflow_id) return window;
         const preparation = session.metadata.workspacePreparation;
         const prepared = preparation?.state;

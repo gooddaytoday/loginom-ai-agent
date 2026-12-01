@@ -691,20 +691,6 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         return url ? { url } : {}
       },
     })
-    await ctx.rpc.register(packageStateRpc, {
-      snapshot: async (value, call) => {
-        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
-          return call.error("invalid_session", "A conversation ID is required", {})
-        if (!(await ownsSession(value.sessionID).catch(() => false)))
-          return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        const state = await ServiceHost.packageState(value.sessionID)
-        call.signal.throwIfAborted()
-
-        if (!(await ownsSession(value.sessionID).catch(() => false)))
-          return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return state
-      },
-    })
     await ctx.rpc.register(Packages, packageListHandlers())
     await ctx.rpc.register(packageVariablesRpc, {
       variables: packageVariablesHandler({
@@ -740,6 +726,20 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
         await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkWriteOutcome(input)
+      },
+    })
+    await ctx.rpc.register(packageStateRpc, {
+      snapshot: async (value, call) => {
+        if (!value || typeof value !== "object" || !("sessionID" in value) || typeof value.sessionID !== "string")
+          return call.error("invalid_session", "A conversation ID is required", {})
+        if (!(await ownsSession(value.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        const state = await ServiceHost.packageState(value.sessionID)
+        call.signal.throwIfAborted()
+
+        if (!(await ownsSession(value.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return state
       },
     })
     await ctx.rpc.register(permission, {

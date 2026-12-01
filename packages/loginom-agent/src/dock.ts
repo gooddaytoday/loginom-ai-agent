@@ -288,10 +288,7 @@ export async function dockTools(input: {
         signal,
         // Help and connection diagnostics carry no attachments (0.4 `toolPolicy.isLocalLoginom`).
         local.has(key) ? undefined : await admissions(call.sessionID),
-        packageSource && {
-          admissionID: JSON.stringify(["local-file", call.messageID, call.id]),
-          file: packageSource.file,
-        },
+        packageSource && { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: packageSource.file },
         scanReceipt,
         (update) => {
           const metadata = { ...progressMetadata, ...update }
