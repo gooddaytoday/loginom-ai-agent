@@ -23,6 +23,11 @@ type SidebarOperationsInput = {
     | "removeProject"
     | "removeConversation"
     | "conversation"
+    | "claimSidebarChange"
+    | "releaseSidebarChange"
+    | "startProjectMove"
+    | "finishProjectMove"
+    | "projectMovePending"
   >
   project(id: string): TargetProject | undefined
   hidden(session: SessionInfo): boolean
@@ -30,6 +35,7 @@ type SidebarOperationsInput = {
   createProject(name: string): Promise<TargetProject>
   registerLoose(directory: string): Promise<void>
   forgetLoose(directory: string): Promise<boolean>
+  forgetNewProject(directory: string): Promise<boolean>
   observe?(session: SessionInfo): void
   sessionDeleted(id: string, directory: string): void
   projectDeleted(id: string, directory: string): Promise<void>
@@ -70,26 +76,60 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     input.sessionDeleted(item.id, item.location.directory)
   }
 
+  async function listAll(filter: NonNullable<Parameters<typeof session.list>[0]>) {
+    const items: SessionInfo[] = []
+    let cursor: NonNullable<SessionsResponse["cursor"]["next"]> | undefined
+
+    do {
+      const page = await session.list({ ...filter, limit: 100, cursor })
+      items.push(...page.data)
+      cursor = page.cursor.next ?? undefined
+    } while (cursor)
+
+    return items
+  }
+
+  async function validateCascade(inventory: readonly SessionInfo[], projectID: string) {
+    // The server follows parentID across projects, including archived descendants.
+    const active = await session.active()
+    const seen = new Set<string>()
+    const pending = [...inventory]
+
+    for (const item of pending) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+
+      if (item.projectID !== projectID) throw new SidebarActionError("actionCrossProject")
+      if (active[item.id]) throw new SidebarActionError("actionBusy")
+      requireIdle(item)
+
+      pending.push(...(await listAll({ parentID: item.id })))
+    }
+  }
+
+  async function requireNoPendingMove(directory: string) {
+    const pending = await folders.projectMovePending(directory)
+
+    if (!pending) return
+    const location = await session.get({ sessionID: pending.sessionID }, { signal: AbortSignal.timeout(5_000) }).then(
+      (item) => item.location.directory,
+      () => undefined,
+    )
+
+    if (!location || !sameDirectory(location, pending.destination))
+      throw new SidebarActionError("actionProjectMovePending")
+
+    await folders.finishProjectMove(directory)
+  }
+
   async function removeProject(id: string) {
     const selected = project(id)
     await folders.validateProject(selected.directory)
 
-    const inventory: SessionInfo[] = []
-    let cursor: NonNullable<SessionsResponse["cursor"]["next"]> | undefined
+    await requireNoPendingMove(selected.directory)
 
-    do {
-      const page = await session.list({ project: id, limit: 100, cursor })
-      inventory.push(...page.data)
-      cursor = page.cursor.next ?? undefined
-    } while (cursor)
-
-    // Check every page, including archived sessions and children, before deleting any of them.
-    const active = await session.active()
-
-    for (const item of inventory) {
-      if (active[item.id]) throw new SidebarActionError("actionBusy")
-      requireIdle(item)
-    }
+    const inventory = await listAll({ project: id })
+    await validateCascade(inventory, id)
 
     const ids = new Set(inventory.map((item) => item.id))
 
@@ -100,7 +140,7 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       })
 
       if (!current || current.projectID !== id) continue
-      requireIdle(current)
+      await validateCascade([current], id)
       await removeSession(item)
     }
 
@@ -116,83 +156,148 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     await input.projectDeleted(id, selected.directory)
   }
 
-  async function move(item: SessionInfo, target: Extract<SidebarAction, { type: "move" }>["target"]) {
-    requireIdle(item)
-    const source = item.location.directory
-
-    if (target.type === "loose") {
-      if (input.hidden(item)) throw new SidebarActionError("actionUnavailable")
-      const directory = await folders.conversation(item.title ?? item.id)
-
-      let keep = false
-      let sent = false
-
-      try {
-        await input.registerLoose(directory)
-        const current = await session.get({ sessionID: item.id })
-
-        if (!sameDirectory(current.location.directory, source)) throw new SidebarActionError("actionUnavailable")
-        requireIdle(current)
-        sent = true
-        await session.move({ sessionID: item.id, directory })
-        keep = true
-      } catch (cause) {
-        if (sent && !rejectedMove(cause)) keep = true
-        throw cause
-      } finally {
-        if (!keep) await input.forgetLoose(directory)
-      }
-
-      return { type: "detached" as const }
+  async function sendMove(id: string, directory: string) {
+    try {
+      await session.move({ sessionID: id, directory }, { signal: AbortSignal.timeout(10_000) })
+    } catch (cause) {
+      if (rejectedMove(cause)) throw cause
+      // The reply can be lost after the server enqueues the move.
+      throw new SidebarActionError("actionMoveUncertain", { cause })
     }
 
-    const selected = target.type === "new" ? await input.createProject(target.name) : project(target.id)
+    const signal = AbortSignal.timeout(10_000)
 
-    if (sameDirectory(source, selected.directory)) throw new SidebarActionError("actionUnavailable")
-    await folders.validateProject(selected.directory)
+    try {
+      while (!signal.aborted) {
+        const current = await session.get({ sessionID: id }, { signal })
+
+        if (sameDirectory(current.location.directory, directory)) {
+          input.observe?.(current)
+          return
+        }
+
+        await new Promise<void>((resolve) => setTimeout(resolve, 100))
+      }
+    } catch (cause) {
+      throw new SidebarActionError("actionMoveUncertain", { cause })
+    }
+
+    throw new SidebarActionError("actionMoveUncertain")
+  }
+
+  async function currentForMove(item: SessionInfo) {
     const current = await session.get({ sessionID: item.id })
 
-    if (
-      !sameDirectory(current.location.directory, source) ||
-      current.projectID === (target.type === "project" ? target.id : undefined)
-    )
+    if (!sameDirectory(current.location.directory, item.location.directory) || current.projectID !== item.projectID)
       throw new SidebarActionError("actionUnavailable")
     requireIdle(current)
 
-    const staged = privateFolder(current)
-      ? await folders.moveFiles({ source, project: selected.directory, title: item.title ?? item.id })
-      : undefined
+    return current
+  }
 
-    if (staged && staged.type !== "moved")
-      throw new SidebarActionError(staged.type === "busy" ? "actionFilesBusy" : "actionFilesRestoreFailed")
+  async function move(item: SessionInfo, target: Extract<SidebarAction, { type: "move" }>["target"]) {
+    requireIdle(item)
+    const source = item.location.directory
+    const sourceDirectory = input.project(item.projectID)?.directory ?? source
+    const sourceProject = isManagedProject(sourceDirectory) ? sourceDirectory : undefined
+    const markers: string[] = []
+    let keepMarkers = false
+    let created: TargetProject | undefined
+    let completed = false
 
-    const finish = (keep: boolean) =>
-      staged &&
-      folders.finishMove({
-        source,
-        project: selected.directory,
-        directory: staged.directory,
-        keep,
-      })
-
-    try {
-      requireIdle(current)
-      await session.move({ sessionID: item.id, directory: selected.directory })
-    } catch (cause) {
-      if (staged && !rejectedMove(cause) && !(cause instanceof SidebarActionError))
-        throw new SidebarActionError("actionMoveUncertain", { cause })
-
-      try {
-        await finish(false)
-      } catch (rollback) {
-        throw new SidebarActionError("actionFilesRestoreFailed", { cause: rollback })
-      }
-
-      throw cause
+    async function mark(directory: string, destination: string) {
+      await requireNoPendingMove(directory)
+      await folders.startProjectMove({ directory, move: { sessionID: item.id, destination } })
+      markers.push(directory)
     }
 
-    await finish(true)
-    return { type: "moved" as const, project: selected, count: staged?.count ?? 0 }
+    try {
+      // Re-read and validate the session before allocating anything for a new project.
+      const current = await currentForMove(item)
+
+      if (sourceProject) await requireNoPendingMove(sourceProject)
+
+      if (target.type === "loose") {
+        if (input.hidden(current)) throw new SidebarActionError("actionUnavailable")
+        const directory = await folders.conversation(item.title ?? item.id)
+
+        try {
+          if (sourceProject) await mark(sourceProject, directory)
+          await input.registerLoose(directory)
+          await currentForMove(item)
+          await sendMove(item.id, directory)
+        } catch (cause) {
+          keepMarkers = cause instanceof SidebarActionError && cause.issue === "actionMoveUncertain"
+          if (!keepMarkers) await input.forgetLoose(directory).catch(() => undefined)
+          throw cause
+        }
+
+        return { type: "detached" as const }
+      }
+
+      if (target.type === "project" && current.projectID === target.id)
+        throw new SidebarActionError("actionUnavailable")
+
+      const selected = target.type === "new" ? (created = await input.createProject(target.name)) : project(target.id)
+
+      if (sameDirectory(source, selected.directory)) throw new SidebarActionError("actionUnavailable")
+      await folders.validateProject(selected.directory)
+      if (sourceProject) await mark(sourceProject, selected.directory)
+      await mark(selected.directory, selected.directory)
+
+      const latest = await currentForMove(item)
+      const staged = privateFolder(latest)
+        ? await folders.moveFiles({ source, project: selected.directory, title: item.title ?? item.id })
+        : undefined
+
+      if (staged?.type === "busy") throw new SidebarActionError("actionFilesBusy")
+      if (staged?.type === "rollbackFailed") {
+        keepMarkers = true
+        throw new SidebarActionError("actionFilesRestoreFailed")
+      }
+
+      const finish = (keep: boolean) =>
+        staged?.type === "moved" &&
+        folders.finishMove({ source, project: selected.directory, directory: staged.directory, keep })
+
+      try {
+        requireIdle(latest)
+        await sendMove(item.id, selected.directory)
+      } catch (cause) {
+        keepMarkers = cause instanceof SidebarActionError && cause.issue === "actionMoveUncertain"
+        if (keepMarkers) throw cause
+
+        try {
+          await finish(false)
+        } catch (rollback) {
+          keepMarkers = true
+          throw new SidebarActionError("actionFilesRestoreFailed", { cause: rollback })
+        }
+
+        throw cause
+      }
+
+      completed = true
+      await finish(true)
+      return { type: "moved" as const, project: selected, count: staged?.type === "moved" ? staged.count : 0 }
+    } finally {
+      if (!keepMarkers) {
+        for (const directory of markers) await folders.finishProjectMove(directory)
+        if (created && !completed) await input.forgetNewProject(created.directory).catch(() => undefined)
+      }
+    }
+  }
+
+  async function change<T>(run: () => Promise<T>) {
+    const token = await folders.claimSidebarChange()
+
+    if (!token) throw new SidebarActionError("actionBusy")
+
+    try {
+      return await run()
+    } finally {
+      await folders.releaseSidebarChange(token)
+    }
   }
 
   return {
@@ -202,20 +307,24 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       if (privateFolder(item)) return folders.countConversationFiles(item.location.directory)
     },
     async execute(action: SidebarAction) {
-      if (action.type === "deleteProject") return removeProject(action.id)
-
-      const item = await session.get({ sessionID: action.id })
-      input.observe?.(item)
-
       if (action.type === "rename") {
+        const item = await session.get({ sessionID: action.id })
+        input.observe?.(item)
         await session.update({ sessionID: item.id, title: action.title })
         return
       }
 
-      if (action.type === "move") return move(item, action.target)
-      await removeSession(item)
+      return change(async () => {
+        if (action.type === "deleteProject") return removeProject(action.id)
 
-      if (action.files && privateFolder(item)) await folders.removeConversation(item.location.directory)
+        const item = await session.get({ sessionID: action.id })
+        input.observe?.(item)
+
+        if (action.type === "move") return move(item, action.target)
+        await removeSession(item)
+
+        if (action.files && privateFolder(item)) await folders.removeConversation(item.location.directory)
+      })
     },
   }
 }

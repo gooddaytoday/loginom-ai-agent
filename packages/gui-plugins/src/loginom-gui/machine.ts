@@ -636,6 +636,8 @@ export function permissionTransition(
 }
 
 export type SidebarActionIssue =
+  | "actionCrossProject"
+  | "actionProjectMovePending"
   | "actionUnavailable"
   | "actionBusy"
   | "actionFilesBusy"

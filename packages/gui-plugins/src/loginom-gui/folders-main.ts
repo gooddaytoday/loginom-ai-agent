@@ -1,9 +1,12 @@
-import { lstat, mkdir, readdir, realpath, rename, rm, rmdir } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { Schema } from "effect"
 import { sameDirectory } from "@opencode/util/path"
 import {
   conversationsFolder,
   isManagedConversation,
+  PendingProjectMove,
   projectsFolder,
   workspaceFolder,
   type MoveFilesResult,
@@ -75,6 +78,8 @@ async function countFiles(directory: string): Promise<number> {
 
 export function managedFolders(documents: string, profile: string, today = () => new Date(), moveEntry = rename) {
   const drafts = path.join(profile, "drafts")
+  let sidebarChange: string | null = null
+  const marker = (directory: string) => path.join(directory, ".loginom-move-pending")
 
   const allocate = (folder: string, name: string) =>
     createFolder(path.join(documents, workspaceFolder, folder), name).catch((error) => {
@@ -177,6 +182,29 @@ export function managedFolders(documents: string, profile: string, today = () =>
     })
 
   return {
+    async claimSidebarChange() {
+      if (sidebarChange) return null
+      sidebarChange = randomUUID()
+      return sidebarChange
+    },
+    async releaseSidebarChange(token: string) {
+      if (sidebarChange === token) sidebarChange = null
+    },
+    async startProjectMove({ directory, move }: { directory: string; move: PendingProjectMove }) {
+      // Unconfirmed transfers survive the window and the main process.
+      await writeFile(marker(await managedChild(directory, projectsFolder)), JSON.stringify(move), { flag: "wx" })
+    },
+    async finishProjectMove(directory: string) {
+      await unlink(marker(await managedChild(directory, projectsFolder)))
+    },
+    async projectMovePending(directory: string) {
+      const file = marker(await managedChild(directory, projectsFolder))
+
+      if (await absent(file)) return null
+      if (!(await lstat(file)).isFile()) throw new Error("Invalid move marker")
+
+      return Schema.decodeUnknownSync(Schema.fromJsonString(PendingProjectMove))(await readFile(file, "utf8"))
+    },
     async countConversationFiles(directory: string) {
       return countFiles(await conversationChild(directory))
     },
@@ -187,7 +215,10 @@ export function managedFolders(documents: string, profile: string, today = () =>
       await rm(await conversationChild(directory), { recursive: true })
     },
     async removeProject(directory: string) {
-      await rm(await managedChild(directory, projectsFolder), { recursive: true })
+      const project = await managedChild(directory, projectsFolder)
+
+      if (!(await absent(marker(project)))) throw new Error("Unfinished conversation move")
+      await rm(project, { recursive: true })
     },
     async moveFiles({
       source,
@@ -232,11 +263,10 @@ export function managedFolders(documents: string, profile: string, today = () =>
 
       if (keep) {
         await removeEmpty(original)
-        return
+      } else {
+        if ((await transfer(staged, original)) !== "moved") throw new Error("Could not restore conversation files")
+        await removeEmpty(staged)
       }
-
-      if ((await transfer(staged, original)) !== "moved") throw new Error("Could not restore conversation files")
-      await removeEmpty(staged)
     },
     async draftDirectory(draftID: string) {
       if (!/^[a-z0-9-]{1,80}$/i.test(draftID)) throw new Error("Invalid draft ID")

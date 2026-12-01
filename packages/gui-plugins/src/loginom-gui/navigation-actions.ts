@@ -81,6 +81,7 @@ export function createNavigationActions(
 
         server.data.project.remember(project)
       },
+      forgetNewProject: input.forgetProject,
       forgetLoose: (directory) => input.forgetProject(directory, { hiddenOnly: true }),
       observe: (item) => server.data.session.remember(item),
       sessionDeleted(id, directory) {

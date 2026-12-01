@@ -466,11 +466,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           return { directory: project.directory, title: name }
         }
 
+        const actions = createNavigationActions(ctx, input, folders, create)
+
         return (
           <Navigation
             input={input}
             text={(key) => ctx.t(key)}
-            actions={createNavigationActions(ctx, input, folders, create)}
+            actions={actions}
             create={async (name, signal) => {
               await create(name, signal, true)
             }}

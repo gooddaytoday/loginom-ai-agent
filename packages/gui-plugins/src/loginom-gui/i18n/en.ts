@@ -104,8 +104,9 @@ export default {
   actionFilesBusy:
     "Close the files or folder in other apps and try again. The files are back in the conversation folder.",
   actionFilesRestoreFailed: "Some files could not be moved back. Check both folders before trying again.",
-  actionMoveUncertain:
-    "The server did not confirm the move. Check where the conversation appears. Its files are in the destination folder.",
+  actionMoveUncertain: "The server did not confirm the move. Check the conversation location and its files.",
+  actionCrossProject: "A child conversation is in another project. Move it into this project before deleting.",
+  actionProjectMovePending: "This project has an unfinished move. Check the files and the conversation location before deleting.",
   actionFailed: "The action failed. Try again.",
   conversationNavigation: "Conversation navigation",
   newConversation: "New conversation",

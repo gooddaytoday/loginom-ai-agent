@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { OpenCode, isInvalidRequestError } from "@opencode/client/promise"
@@ -26,26 +26,32 @@ async function fixture(
   }).session
   const deleted: string[] = []
 
-  return {
-    folders,
-    project,
-    source,
-    deleted,
-    operations: createSidebarOperations({
+  const newProjects: string[] = []
+  const makeOperations = (localFolders = folders) =>
+    createSidebarOperations({
       session,
-      folders,
+      folders: localFolders,
       project: (id) => (id === "reports" ? project : undefined),
       hidden: (item) => item.projectID === "loose",
       busy: () => false,
-      createProject: async () => project,
+      createProject: async (title) => {
+        const directory = await folders.project(title)
+        newProjects.push(directory)
+        return { directory, title }
+      },
+      forgetNewProject: async (directory) => {
+        await rmdir(directory)
+        return true
+      },
       registerLoose: async () => {},
       forgetLoose: async () => true,
       sessionDeleted: (id) => deleted.push(id),
       projectDeleted: async (id) => {
         deleted.push(id)
       },
-    }),
-  }
+    })
+
+  return { folders, project, source, deleted, newProjects, makeOperations, root, operations: makeOperations() }
 }
 
 const target = { type: "move", id: "chat", target: { type: "project", id: "reports" } } as const
@@ -59,6 +65,8 @@ for (const rejected of [false, true]) {
       let source = ""
       let project = ""
       let request = ""
+      let confirmed = false
+      let readsAfterAccept = 0
       const {
         operations,
         folders,
@@ -70,8 +78,8 @@ for (const rejected of [false, true]) {
             data: {
               id: "chat",
               title: "Отчёт",
-              location: { directory: source },
-              projectID: "loose",
+              location: { directory: confirmed && ++readsAfterAccept > 1 ? project : source },
+              projectID: confirmed && readsAfterAccept > 1 ? "reports" : "loose",
               time: {},
             },
           })
@@ -84,6 +92,7 @@ for (const rejected of [false, true]) {
         if (rejected)
           return Response.json({ _tag: "InvalidRequestError", message: "Location unavailable" }, { status: 400 })
 
+        confirmed = true
         return new Response(null, { status: 204 })
       })
       source = allocated
@@ -100,6 +109,7 @@ for (const rejected of [false, true]) {
         expect(await operations.execute(target)).toEqual({ type: "moved", project: selected, count: 1 })
         expect(await readFile(path.join(project, "Отчёт", "table.csv"), "utf8")).toBe("id,total")
         await expect(stat(source)).rejects.toMatchObject({ code: "ENOENT" })
+        expect(readsAfterAccept).toBe(2)
       }
 
       expect(new URL(request).pathname).toBe("/api/session/chat/move")
@@ -144,7 +154,9 @@ for (const busy of [false, true]) {
       const { operations, project, deleted } = await fixture(async (url, init) => {
         const parsed = new URL(String(url))
         const id = parsed.pathname.split("/").at(-1) ?? ""
+        if (id === "active") return Response.json({ data: {} })
         if (id === "session") {
+          if (parsed.searchParams.has("parentID")) return Response.json({ data: [], cursor: {} })
           expect(parsed.searchParams.get("archived")).toBeNull()
           const page = [...inventory.values()].slice(
             parsed.searchParams.has("cursor") ? 1 : 0,
@@ -184,3 +196,221 @@ for (const busy of [false, true]) {
     },
   )
 }
+
+test("keeps all conversations and files if a grandchild belongs to another project", async () => {
+  let directory = ""
+  const deletes: string[] = []
+  const records = [
+    { id: "parent", projectID: "reports" },
+    { id: "child", projectID: "reports", parentID: "parent" },
+    { id: "grandchild", projectID: "other", parentID: "child", time: { archived: 1 } },
+  ]
+  const { operations, project, deleted } = await fixture(async (url, init) => {
+    const request = new URL(String(url))
+    if (init?.method === "DELETE") {
+      deletes.push(request.pathname)
+      return new Response(null, { status: 204 })
+    }
+    if (request.pathname.endsWith("/active")) return Response.json({ data: {} })
+    const parent = request.searchParams.get("parentID")
+    const projectID = request.searchParams.get("project")
+    const result = records.filter((row) => (parent ? row.parentID === parent : row.projectID === projectID))
+    return Response.json({ data: result.map((row) => ({ time: {}, location: { directory }, ...row })), cursor: {} })
+  })
+  directory = project.directory
+  await writeFile(path.join(directory, "report.csv"), "keep")
+
+  await expect(operations.execute({ type: "deleteProject", id: "reports" })).rejects.toMatchObject({
+    issue: "actionCrossProject",
+  })
+  expect(deletes).toEqual([])
+  expect(deleted).toEqual([])
+  expect(await readFile(path.join(directory, "report.csv"), "utf8")).toBe("keep")
+})
+
+test("keeps staged files when a second panel deletes the destination before or after the move reply", async () => {
+  const submitted = Promise.withResolvers<void>()
+  const accepted = Promise.withResolvers<void>()
+  const checking = Promise.withResolvers<void>()
+  const arrived = Promise.withResolvers<void>()
+  let source = ""
+  let destination = ""
+  let postAccepted = false
+  let listed = 0
+  const {
+    operations,
+    makeOperations,
+    folders,
+    project,
+    source: loose,
+  } = await fixture(async (url, init) => {
+    const request = new URL(String(url))
+    if (request.pathname.endsWith("/move")) {
+      submitted.resolve()
+      await accepted.promise
+      postAccepted = true
+      return new Response(null, { status: 204 })
+    }
+
+    if (request.pathname.endsWith("/session")) {
+      ++listed
+      return Response.json({ data: [], cursor: {} })
+    }
+
+    if (postAccepted) {
+      checking.resolve()
+      await arrived.promise
+      return Response.json({
+        data: { id: "chat", projectID: "reports", location: { directory: destination }, time: {} },
+      })
+    }
+
+    return Response.json({
+      data: { id: "chat", title: "Отчёт", projectID: "loose", location: { directory: source }, time: {} },
+    })
+  })
+  source = loose
+  destination = project.directory
+  await writeFile(path.join(source, "data.csv"), "keep")
+  const moving = operations.execute(target)
+  const otherPanel = makeOperations()
+  try {
+    await submitted.promise
+    await expect(otherPanel.execute({ type: "deleteProject", id: "reports" })).rejects.toMatchObject({
+      issue: "actionBusy",
+    })
+    accepted.resolve()
+    await checking.promise
+    await expect(otherPanel.execute({ type: "deleteProject", id: "reports" })).rejects.toMatchObject({
+      issue: "actionBusy",
+    })
+    expect(listed).toBe(0)
+    expect(await readFile(path.join(destination, "Отчёт", "data.csv"), "utf8")).toBe("keep")
+    expect(await folders.projectMovePending(destination)).toMatchObject({ sessionID: "chat", destination })
+  } finally {
+    accepted.resolve()
+    arrived.resolve()
+    await expect(moving).resolves.toMatchObject({ type: "moved" })
+  }
+  expect(await folders.projectMovePending(destination)).toBeNull()
+})
+
+test("refuses deletion after a lost reply even with a new main-process folder service", async () => {
+  let source = ""
+  const {
+    operations,
+    makeOperations,
+    project,
+    source: loose,
+    root,
+  } = await fixture(async (_url, init) => {
+    if (init?.method === "POST") throw new Error("reply lost")
+    return Response.json({
+      data: { id: "chat", title: "Отчёт", projectID: "loose", location: { directory: source }, time: {} },
+    })
+  })
+  source = loose
+  await writeFile(path.join(source, "data.csv"), "keep")
+
+  await expect(operations.execute(target)).rejects.toMatchObject({ issue: "actionMoveUncertain" })
+  const restarted = makeOperations(managedFolders(root, root))
+  await expect(restarted.execute({ type: "deleteProject", id: "reports" })).rejects.toMatchObject({
+    issue: "actionProjectMovePending",
+  })
+  expect(await readFile(path.join(project.directory, "Отчёт", "data.csv"), "utf8")).toBe("keep")
+})
+
+test("a rejected move to a new project restores files and frees the project name", async () => {
+  let source = ""
+  const {
+    operations,
+    newProjects,
+    source: loose,
+  } = await fixture(async (_url, init) => {
+    if (init?.method === "POST")
+      return Response.json({ _tag: "InvalidRequestError", message: "Location unavailable" }, { status: 400 })
+    return Response.json({
+      data: { id: "chat", title: "Отчёт", projectID: "loose", location: { directory: source }, time: {} },
+    })
+  })
+  source = loose
+  await writeFile(path.join(source, "data.csv"), "keep")
+  const action = { type: "move", id: "chat", target: { type: "new", name: "Новый" } } as const
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(operations.execute(action)).rejects.toMatchObject({ name: "InvalidRequestError" })
+    expect(await readFile(path.join(source, "data.csv"), "utf8")).toBe("keep")
+  }
+
+  expect(newProjects).toHaveLength(2)
+  expect(newProjects[0]).toBe(newProjects[1])
+  await expect(stat(newProjects[0])).rejects.toMatchObject({ code: "ENOENT" })
+})
+
+test("checks the latest conversation before reserving a new project name", async () => {
+  let source = ""
+  let reads = 0
+  const {
+    operations,
+    newProjects,
+    source: loose,
+  } = await fixture(async () =>
+    Response.json({
+      data: {
+        id: "chat",
+        projectID: "loose",
+        location: { directory: source },
+        time: ++reads === 1 ? {} : { busy: 1 },
+      },
+    }),
+  )
+  source = loose
+
+  await expect(
+    operations.execute({
+      type: "move",
+      id: "chat",
+      target: { type: "new", name: "Новый" },
+    }),
+  ).rejects.toMatchObject({ issue: "actionBusy" })
+  expect(newProjects).toEqual([])
+})
+
+test("rechecks a persisted move marker against the confirmed server location", async () => {
+  let directory = ""
+  let arrived = false
+  let deleted = false
+  const { operations, folders, project } = await fixture(async (url, init) => {
+    const target = new URL(String(url))
+    if (target.pathname.endsWith("/active")) return Response.json({ data: {} })
+    const item = {
+      id: "chat",
+      projectID: "reports",
+      time: {},
+      location: { directory: arrived ? directory : "/before" },
+    }
+    if (target.pathname.endsWith("/session")) {
+      const inInventory = !deleted && !target.searchParams.has("parentID")
+      return Response.json({ data: inInventory ? [item] : [], cursor: {} })
+    }
+    if (init?.method === "DELETE") {
+      deleted = true
+      return new Response(null, { status: 204 })
+    }
+    return Response.json({ data: item })
+  })
+  directory = project.directory
+  const files = path.join(directory, "data.csv")
+  await writeFile(files, "keep")
+  await folders.startProjectMove({ directory, move: { sessionID: "chat", destination: directory } })
+
+  await expect(operations.execute({ type: "deleteProject", id: "reports" })).rejects.toMatchObject({
+    issue: "actionProjectMovePending",
+  })
+  expect(await readFile(files, "utf8")).toBe("keep")
+
+  arrived = true
+  await operations.execute({ type: "deleteProject", id: "reports" })
+  expect(deleted).toBe(true)
+  await expect(stat(directory)).rejects.toMatchObject({ code: "ENOENT" })
+})

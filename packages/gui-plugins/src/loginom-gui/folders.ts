@@ -39,6 +39,9 @@ const MoveFilesResult = Schema.Union([
 ])
 export type MoveFilesResult = typeof MoveFilesResult.Type
 
+export const PendingProjectMove = Schema.Struct({ sessionID: Schema.String, destination: Schema.String })
+export type PendingProjectMove = typeof PendingProjectMove.Type
+
 export const ManagedFolders = Ipc.define({
   id: "loginom-gui.folders",
   methods: {
@@ -53,6 +56,14 @@ export const ManagedFolders = Ipc.define({
       input: Schema.Struct({ directory: Schema.String, text: Schema.String }),
       output: Schema.Void,
     },
+    claimSidebarChange: { output: Schema.NullOr(Schema.String) },
+    releaseSidebarChange: { input: Schema.String, output: Schema.Void },
+    startProjectMove: {
+      input: Schema.Struct({ directory: Schema.String, move: PendingProjectMove }),
+      output: Schema.Void,
+    },
+    finishProjectMove: { input: Schema.String, output: Schema.Void },
+    projectMovePending: { input: Schema.String, output: Schema.NullOr(PendingProjectMove) },
     countConversationFiles: { input: Schema.String, output: Schema.Number },
     validateProject: { input: Schema.String, output: Schema.Void },
     removeConversation: { input: Schema.String, output: Schema.Void },
