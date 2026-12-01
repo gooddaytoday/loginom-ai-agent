@@ -14,6 +14,7 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES: Readonly<{
   agentCopy: number
   outputConfiguration: number
   package_schema: number
+  error: number
 }>
 
 type Identity = { operationId: string; state: "running" | "settled" }

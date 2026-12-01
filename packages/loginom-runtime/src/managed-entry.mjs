@@ -359,12 +359,22 @@ async function handle(message) {
             const projection = project({ outputFiles, knownSecrets })
             if (projection) {
               const { outputConfiguration, ...receipt } = projection
-              result = withLoginomMetadata(reply, { receipt, evidence: receipt.evidence, receiptWindow: receipt.receiptWindow })
+              const nativeError = receipt.error?.source === "loginom" ? receipt.error : undefined
+              result = withLoginomMetadata(reply, {
+                receipt: nativeError ? { ...receipt, error: undefined } : receipt,
+                evidence: receipt.evidence,
+                receiptWindow: receipt.receiptWindow,
+              })
               const snapshot = state.protectedOperation.snapshot()
               const busy = snapshot?.operationId === receipt.operationId ? snapshot : undefined
-              if (result._meta?.loginom?.operationId === receipt.operationId && (busy || outputConfiguration))
+              const base = result._meta?.loginom
+              const own = base?.v === 1 && base.operationId === receipt.operationId
+              const error = nativeError && own && base.state === "settled" ? nativeError : undefined
+              const configuration = own ? outputConfiguration : undefined
+              if (error || busy || configuration)
                 result = { ...result, _meta: { ...result._meta, loginomFields: {
-                  ...result._meta.loginomFields, ...(busy && { busy }), ...(outputConfiguration && { outputConfiguration }),
+                  ...result._meta?.loginomFields, ...(error && { error }), ...(busy && { busy }),
+                  ...(configuration && { outputConfiguration: configuration }),
                 } } }
             }
           } catch (error) {
