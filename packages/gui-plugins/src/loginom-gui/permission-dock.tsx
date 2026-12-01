@@ -62,6 +62,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const path = details?.path
   const { name, folder } = packageLocation(path)
   const save = scope === "scopeSave" && request.action !== "dashboard_publish"
+  const copying = scope === "scopePackageCopy"
   const uploadingPackage = isPackageUpload(request)
   const descriptionKey = permissionDescription(request)
   const uploading = descriptionKey === "permissionUploadData"
@@ -98,7 +99,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       : operation
 
   const input = uploading ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
-  const resources = uploading ? [] : request.resources.filter((resource) => !save || resource !== "*")
+  const resources = uploading || copying ? [] : request.resources.filter((resource) => !save || resource !== "*")
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
   function receipt(decision: keyof typeof traces) {
@@ -212,7 +213,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       kind="permission"
       header={
         <>
-          <strong class="block px-3 py-2 text-sm">{ctx.t("permissionTitle", { action: description })}</strong>
+          <strong class="block px-3 py-2 text-sm">{copying && request.message ? request.message : ctx.t("permissionTitle", { action: description })}</strong>
           <Show when={upload} fallback={
             <Show when={legacyUpload}>
               {(target) => (
@@ -237,7 +238,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
               </div>
             )}
           </Show>
-          <Show when={request.message}>
+          <Show when={!copying && request.message}>
             <p class="m-0 max-h-[12vh] overflow-auto px-3 text-sm" data-scrollable>
               {request.message}
             </p>

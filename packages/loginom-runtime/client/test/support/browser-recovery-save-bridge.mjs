@@ -1,12 +1,13 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client as AgentClient} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import * as executor from '../../lib/executor.mjs';
+import { nodeApiTools } from '../../lib/node-api.mjs';
 import * as workspace from '../../lib/workspace.mjs';
 import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
@@ -40,12 +41,16 @@ class ExternalClient {
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
     else if(code.includes('async function prepareWorkspace')){
       const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      if(f.copy){
+        assert.equal(packagePath,f.copy.opening ?? null);
+        f.copy.active=packagePath;
+        f.copy.opened.push(packagePath);
+      }
       value={status:'READY',authenticated:true,target_verified:true,target:f.catalog.compatibility,loginom_account:'test-2',
-        operation_id:operationId,document_id:packagePath?'replacement-doc':'own-doc',created_draft:!packagePath,effect_possible:true,
+        operation_id:operationId,document_id:!f.copy&&packagePath?'replacement-doc':'own-doc',created_draft:!packagePath,effect_possible:true,
         workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
-        package_ref:{path:packagePath,persisted:packagePath!==null}};
-    }
-    else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
+        package_ref:{path:packagePath,persisted:packagePath!==null,...(f.copy&&{read_only:false})}};
+    } else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
     else if(f.recoveryPage) {
       if(code.includes('"mode":"reconcile"'))throw Error('Saved graph reread is unavailable');
       value=await f.recoveryPage.execute(code);
@@ -79,13 +84,38 @@ mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:Ex
 mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
 mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{StreamableHTTPClientTransport:ExternalTransport}});
 mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExports:{...workspace,
-  makeWorkspacePrepareCode:options=>workspace.makeWorkspacePrepareCode({...options,platform:'darwin'})}});
+  makeWorkspacePrepareCode:options=>{
+    if(f.copy)f.copy.opening=options.packagePath;
+    return workspace.makeWorkspacePrepareCode({...options,platform:'darwin'});
+  }}});
 mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports:{...executor,createActionRuntime:options=>{
   if(f.recoveryPage)return executor.createActionRuntime(options);
   reopenSavedPackage=options.reopenNodePackage;
   return {
-    tools:executor.executorTools,describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
-    run:async(key,parameters,{operationId})=>{
+    tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
+    requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
+      operation_id:null,effect_possible:false,request_rejected:true,output:{},
+      error:{code:'REQUEST_REJECTED',message:error.message},trace:[]}),
+    run:async(key,parameters,{operationId,sharedPackageDestination})=>{
+      if(f.copy){
+        const destination=parameters.path;
+        if (key === 'package.save_checkpoint') {
+          assert.equal(destination,f.copy.active);
+          return {status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
+            effect_possible:true,cleanup_complete:true,error:null,trace:[],
+            output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:false}};
+        }
+        assert.equal(key,'package.save_as');
+        if (destination.startsWith('/common/')) assert.equal(sharedPackageDestination,destination);
+        const previous=f.copy.files.get(destination);
+        f.copy.files.set(destination.slice(0,-4)+'.~lgp',previous);
+        f.copy.files.set(destination,f.copy.files.get(f.copy.active));
+        f.copy.active=destination;
+        return {status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
+          effect_possible:true,cleanup_complete:true,error:null,
+          trace:[{event:'reopened_package_observed'},{event:'postcondition_verified'}],
+          output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:true}};
+      }
       f.saveCalls++;
       f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,cleanup_complete:true,
         output:{package_ref:{path:parameters.path,active_identity:parameters.path},...(f.reopened&&{reopened:true})},
@@ -551,4 +581,104 @@ test('Close of an unprepared conversation keeps a window that still holds a pack
     assert.deepEqual(await close(),{status:'closed'});
     assert.equal(f.cleanups.length,0);
   }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test('the bridge restores the backup in the same window after confirmed replacement',async t=>{
+  f.lost=false;
+  f.stateReads=1;
+  const original='/test-2/packages/Plan.lgp';
+  const draft='/test-2/packages/Копии агента/Plan.lgp';
+  const files=new Map([[original,'original'],[draft,'edited']]);
+  f.copy={files,opened:[],active:null,opening:null};
+  const directory=await mkdtemp(join(tmpdir(),'package-copy-save-bridge-'));
+  t.after(async()=>{delete f.copy;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);
+  f.catalog=await createActionCatalogFixture(target);
+  const file=join(directory,'package-copy.json');
+  const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const storage={
+    digest:async candidate=>files.get(candidate)??null,
+    workspace:async candidate=>f.copy.active===candidate?{modified:false}:null,
+    busy:async candidate=>f.copy.active===candidate,
+    close:async candidate=>{if(f.copy.active===candidate)f.copy.active=null;},
+    ensureDirectory:async()=>{},
+    names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
+      .map(candidate=>candidate.slice(directory.length+1)).filter(name=>!name.includes('/')),
+    copy:async(source,destination)=>{files.set(destination,files.get(source));},
+  };
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
+    actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
+    endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
+    storageDirectories:{inputs:'/test-2/inputs',packages:'/test-2/packages',exports:'/test-2/exports'}},session,{
+    browserTransport:new ExternalTransport(),packageCopy:{file,root:'/test-2/packages',storage},
+  });
+  const client=new AgentClient({name:'package-copy-review',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const denied=await client.callTool({name:'dock_prepare',arguments:{
+      intent:'open_package',package_path:'/foreign/Plan.lgp',operation_id:'refused-copy',copy_for_edit:true,
+    }});
+    assert.equal(JSON.parse(denied.content[0].text).status,'NOT_APPLIED');
+    const opened=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:original,operation_id:'ordinary-open'}});
+    assert.notEqual(opened.isError,true,JSON.stringify(opened));
+    for (const action_key of ['package.save_checkpoint','package.save_as']) {
+      const result=await client.callTool({name:'dock_action_run',arguments:{
+        action_key,operation_id:'direct-'+action_key,parameters:{path:original,conflict_policy:'replace'},
+      }});
+      assert.equal(JSON.parse(result.content[0].text).effect_possible,false,JSON.stringify(result));
+      assert.match(result.content[0].text,/owned agent copy/);
+      assert.equal(files.get(original),'original');
+    }
+    const edit=await client.callTool({name:'dock_node_delete',arguments:{}});
+    assert.match(edit.content[0].text,/copy_for_edit/);
+    const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),
+      evaluate:async()=>({open:true,path:f.copy.active,modified:true,packageId:1,packageCount:1})};
+    const saveAtQuit=async path=>{
+      const {targetId}=await bridge.packageState(page,false,true);
+      return bridge.packageAction(page,{decision:'save',path,close:false,targetId});
+    };
+    const manualSave=await saveAtQuit(original);
+    assert.equal(manualSave.status,'saved');
+    assert.equal(manualSave.lastSave.path,original);
+    await writeFile(file,JSON.stringify({copy:{original,path:draft},versions:{},backups:{}}));
+    const signal=new AbortController().signal;
+    const replaced=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:draft},signal);
+    assert.equal(replaced.path,original);
+    assert.equal(files.get(original),'edited');
+    assert.equal(files.get(replaced.backupPath),'original');
+    const {lastSave}=await bridge.packageState(undefined,false);
+    assert.equal(lastSave?.path,original);
+    assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath},signal),{path:original});
+    assert.equal(files.get(original),'original');
+    const restored=await bridge.packageState(undefined,false);
+    assert.equal(restored.lastSave?.path,original);
+    assert.ok(restored.lastSave.confirmedAt>=lastSave.confirmedAt);
+    assert.deepEqual(f.copy.opened,[original,draft,replaced.backupPath]);
+    const shared='/common/Team/Shared.lgp';
+    files.set(shared,'shared original');
+    const prepared=await client.callTool({name:'dock_prepare',arguments:{
+      intent:'open_package',package_path:shared,operation_id:'common-copy',copy_for_edit:true,
+    }});
+    assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+    const agentCopy=prepared._meta?.loginomFields?.agentCopy;
+    assert.match(agentCopy?.revision,/^[0-9a-f]{64}$/);
+    assert.deepEqual(agentCopy,{revision:agentCopy.revision,
+      originalPath:shared,path:'/test-2/packages/Копии агента/Shared — правка агента.lgp',
+    });
+    const ownPath=prepared._meta.loginomFields.agentCopy.path;
+    const quitCopySave=await saveAtQuit(ownPath);
+    assert.equal(quitCopySave.status,'saved');
+    assert.equal(quitCopySave.lastSave.path,ownPath);
+    const saved=await client.callTool({name:'dock_action_run',arguments:{
+      action_key:'package.save_checkpoint',operation_id:'shared-copy-save',parameters:{path:ownPath,conflict_policy:'replace'},
+    }});
+    assert.equal(JSON.parse(saved.content[0].text).status,'SUCCEEDED',JSON.stringify(saved));
+    assert.equal(files.get(shared),'shared original');
+    files.set(ownPath,'shared edited');
+    const changed=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:ownPath},signal);
+    assert.equal(changed.path,shared);
+    assert.equal(files.get(changed.backupPath),'shared original');
+    assert.equal(files.get(shared),'shared edited');
+  }finally{await client.close();await bridge.close();}
 });
