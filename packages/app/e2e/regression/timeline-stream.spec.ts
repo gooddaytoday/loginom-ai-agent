@@ -2,6 +2,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
+import { readFile } from "node:fs/promises"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
+import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import { Schema } from "effect"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
@@ -3410,6 +3415,70 @@ function summaryDiff(index: number) {
     patch: `@@ -1 +1 @@\n-export const value = ${index}\n+export const value = ${index + 1}`,
   }
 }
+
+test("delivers the persisted Save comparison and host fields to the Loginom timeline", async ({ page }) => {
+  const packagePath = "/user/ABC-анализ.lgp"
+  const operationId = "save"
+  const nodeId = "770a65bc-5ea0-47f2-80f8-ab900e5e43c2"
+  const bytes = await readFile(
+    new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
+  )
+  const graph = await compareSavedPackageGraph({
+    bytes,
+    before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
+  })
+  const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
+  const save = {
+    action_key: "package.save_checkpoint",
+    operation_id: operationId,
+    status: "SUCCEEDED",
+    output: { package_ref: { path: packagePath } },
+  }
+  const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
+  const packageAccess = { kind: "writable", packagePath }
+  const raw = withSavedPackageGraph(
+    {
+      content: [{ type: "text", text: savedGraphMessage(report) }],
+      _meta: { loginomFields: { busy, packageAccess } },
+    },
+    save,
+    report,
+    (value: string) => value,
+  )
+  const receipt = { operationId, state: "settled", status: save.status } as const
+  const { _meta } = withLoginomMetadata(raw, { receipt })
+  const loginom = decodeLoginomMetadata(_meta?.loginom, {
+    toolCallId: operationId,
+    host: _meta?.loginomFields,
+    agent: { kind: "save", evidence: [{ kind: "saved", path: packagePath }] },
+  })
+  expect(loginom).toMatchObject({
+    v: 1,
+    operationId,
+    busy,
+    packageAccess,
+    savedPackageGraph: {
+      saveOperationId: operationId,
+      packagePath,
+      scope: "activeWorkflow",
+      renameAttribution: "unconfirmed",
+      savedLabels: [{ nodeId, label: "По убыванию выручки" }],
+      changes: expect.arrayContaining([
+        expect.objectContaining({ kind: "node_renamed", nodeId, before: "Сортировка", saved: "По убыванию выручки" }),
+      ]),
+    },
+  })
+  await setupTimeline(page, {
+    locale: "ru",
+    messages: [
+      userMessage(),
+      assistantMessage([
+        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, { metadata: { loginom } }),
+      ]),
+    ],
+  })
+  await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+})
 
 for (const width of [1280, 390]) {
   test(`Loginom shows live, completed and failed steps in both detail modes at ${width}px`, async ({

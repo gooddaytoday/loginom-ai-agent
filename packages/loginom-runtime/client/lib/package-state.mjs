@@ -16,24 +16,40 @@ export async function readPackageState({ origin, build, documentId, operationId,
       || !connection.Session || receipt.stepSession?.connection !== connection
       || receipt.stepSession.nativeSession !== connection.Session
       || !receipt.packageNode || !Number.isSafeInteger(map.PackageNodes?.Count) || map.PackageNodes.Count < 0) return null;
-    const node = receipt.packageNode;
+    const boundNode = receipt.packageNode;
+    const inventory = Array.from({ length: map.PackageNodes.Count }, (_, i) => map.PackageNodes.Items(i));
+    const bindings = preparation.packageStateBindings ??= new WeakMap();
+    const previous = bindings.get(boundNode);
+    // A native proxy can survive a tree rebuild. A new node or matching name
+    // alone cannot establish that an opened package is the result of Save As.
+    const proxy = previous?.proxy ?? boundNode.Package;
+    const replacements = !inventory.includes(boundNode) && proxy
+      ? inventory.filter(candidate => candidate?.Package === proxy)
+      : [];
+    const node = inventory.includes(boundNode) ? boundNode : replacements.length === 1 ? replacements[0] : null;
     // The first issued workflow ID for this native package is stable across branches.
     const workflowIds = [...new Set([...preparation.receipts.values()]
-      .filter(entry => entry.packageNode === node && entry.workflowId && ['verified', 'superseded'].includes(entry.phase)
+      .filter(entry => entry.packageNode === boundNode && entry.workflowId && ['verified', 'superseded'].includes(entry.phase)
         && (entry.stepSession?.connection ?? entry.openConnection) === connection
         && (entry.stepSession?.nativeSession ?? entry.openServerSession) === connection.Session
         && JSON.parse(entry.request).session === sessionId)
       .map(entry => entry.workflowId))];
-    const open = Array.from({ length: map.PackageNodes.Count }, (_, i) => map.PackageNodes.Items(i)).includes(node);
-    const path = open && typeof node.PackageFileName === 'string' && node.PackageFileName
+    const path = typeof node?.PackageFileName === 'string' && node.PackageFileName
       ? '/' + node.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '')
       : null;
-    return { preparation, receipt, node, connection, session: connection.Session, proxy: open ? node.Package : null, open, path, workflowIds };
+    return { preparation, receipt, boundNode, bindings, previous, inventory, node, connection,
+      session: connection.Session, proxy: node?.Package, path, workflowIds };
   };
 
   const before = snapshot();
   if (!before) return null;
-  if (!before.open) return { open: false, path: null, modified: null, workflowIds: before.workflowIds };
+  if (!before.node) {
+    if (before.previous?.unresolved || before.inventory.some(node => !before.previous?.inventory.includes(node))) {
+      before.bindings.set(before.boundNode, { ...before.previous, unresolved: true });
+      return null;
+    }
+    return { open: false, path: null, modified: null, workflowIds: before.workflowIds };
+  }
   const { preparation } = before;
   let modified = null;
   // The RPC deadline only bounds the wait. Keep the native read registered
@@ -56,8 +72,10 @@ export async function readPackageState({ origin, build, documentId, operationId,
     }
   }
   const after = snapshot();
-  if (!after || Object.keys(before).some(key => key !== 'workflowIds' && before[key] !== after[key])
+  if (!after || Object.keys(before).some(key => key !== 'workflowIds' && key !== 'inventory' && before[key] !== after[key])
+    || before.inventory.length !== after.inventory.length || before.inventory.some((node, i) => node !== after.inventory[i])
     || before.workflowIds.join() !== after.workflowIds.join()) return null;
+  before.bindings.set(before.boundNode, { proxy: before.proxy, inventory: before.inventory });
   // A pathless draft and a replacement node can have identical paths.
   if (preparation.packageStateIdentity?.node !== before.node) {
     preparation.packageStateIdentity = { node: before.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };

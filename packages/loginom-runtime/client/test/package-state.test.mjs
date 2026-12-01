@@ -345,3 +345,38 @@ test('busy polling keeps the aged state but cannot copy a path that may have cha
   assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
   assert.equal(closed.copy.lastSave, true);
 });
+
+for (const proof of ['native package proxy', 'verified preparation', 'unverified replacement'])
+test('Save As with a new native package node uses '+proof, async () => {
+  const { snapshot, data, owned, packages, metadata, stepRefresh } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  data.modified = true;
+  assert.equal((await snapshot(undefined, false, options)).copy.path, '/user/Sales.lgp');
+
+  const proxy = proof === 'native package proxy' ? owned.Package : {};
+  packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: proxy };
+  data.time += 2000;
+  data.modified = false;
+  const busy = await snapshot(undefined, true, options);
+  assert.equal(busy.staleForSeconds, 2);
+  assert.equal(busy.copy, undefined);
+
+  if (proof === 'verified preparation') stepRefresh('workflow', packages[0]);
+  const fresh = await snapshot(undefined, false, options);
+  if (proof === 'unverified replacement') {
+    assert.equal(fresh.open, null);
+    assert.equal(fresh.copy, undefined);
+    packages.shift();
+    assert.equal((await snapshot(undefined, false, options)).copy, undefined);
+  } else {
+    assert.equal(fresh.open, true);
+    assert.equal(fresh.copy.path, '/user/Sales-v2.lgp');
+    assert.equal(fresh.copy.lastSave, false);
+    packages.shift();
+    const closed = await snapshot(undefined, false, options);
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
+  }
+});

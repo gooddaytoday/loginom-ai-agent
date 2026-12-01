@@ -35,7 +35,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const load = (request: Request) => {
     controller?.abort()
     controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(request.node ? 24_000 : 15_000)])
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(request.node ? 43_000 : 15_000)])
     dispatch({ type: "open", request })
     void Promise.try(() => {
       const server = ctx.servers.get(request.serverID)
