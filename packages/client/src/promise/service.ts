@@ -4,7 +4,7 @@ import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
-import { decide, fallback, headers, isServiceProcessAlive, probeResult, requestStop, same } from "../service-probe.js"
+import { decide, fallback, headers, isRegisteredServiceAlive, isServiceProcessAlive, probeResult, requestStop, same } from "../service-probe.js"
 import { lockRegistration } from "../service-registration-lock.js"
 
 export * from "../service.js"
@@ -105,7 +105,7 @@ export async function stop(options: StopOptions = {}) {
   const info = await read(options.file)
   // Terminal handoff is best-effort; it must never keep the old service running.
   await (
-    options.pty === "handoff" && info !== undefined
+    options.pty === "handoff" && info !== undefined && (await isRegisteredServiceAlive(info))
       ? PtyHandoff.prepare(options.file ?? fallback(), info, defaultEnsureTiming.requestTimeout)
       : PtyHandoff.clear(options.file ?? fallback())
   ).catch((cause: unknown) => console.warn("Failed to prepare persistent terminals for replacement", cause))
@@ -148,7 +148,7 @@ async function terminate(info: Info, options: { readonly file?: string }, timing
   if (current === undefined || !same(current, info)) return
   // Loginom AI Agent (B2.3b): ask the service to close its plugins and exit; signals are the fallback. On Windows
   // SIGTERM ends the process at once, so only the request lets plugins clean up there.
-  if (await isServiceProcessAlive(info.pid)) {
+  if (await isRegisteredServiceAlive(info)) {
     const exited =
       (await requestStop(info, timing.requestTimeout)) &&
       (await waitUntilStopped(info.pid, timing, Math.ceil(timing.softStopTimeout / timing.stopPollInterval)))

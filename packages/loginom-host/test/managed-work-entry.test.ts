@@ -488,6 +488,39 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       },
     })
     expect(updates).toEqual([{ busy: { ...busy, active: true } }, { busy }])
+    const nativeMessage = "ODBC: PWD=sample phrase with spaces;UID=reader"
+    const failure = {
+      ...receipt,
+      operation_id: "native-failure",
+      status: "FAILED",
+      error: {
+        code: "NODE_EXECUTION_FAILED",
+        message: nativeMessage,
+        native: { source: "native_group_error_details", message: nativeMessage },
+      },
+    }
+    const terminal = await runtime.request("call", {
+      name: "dock_node_apply",
+      arguments: { content, structuredContent: failure },
+      scanReceipt: {},
+    })
+    expect(terminal).toMatchObject({
+      result: {
+        _meta: {
+          loginom: { operationId: "native-failure", status: "FAILED" },
+          loginomFields: {
+            busy: { ...busy, operationId: "native-failure" },
+            error: {
+              code: "NODE_EXECUTION_FAILED",
+              source: "loginom",
+              attribution: "after_launch",
+              message: "ODBC: [redacted];UID=reader",
+            },
+          },
+        },
+      },
+    })
+    expect(terminal).not.toMatchObject({ result: { _meta: { loginom: { error: expect.any(Object) } } } })
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
       arguments: { content, structuredContent: { ...receipt, operation_id: "projection-error", projectionError: true } },

@@ -684,6 +684,7 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
     assert.deepEqual(unknown.arguments,{intent:'open_package'});assert.match(unknown.instruction,/does not know/);
     await client.callTool({name:'dock_prepare',arguments:{}});
     const first=(await save('first-save','package.save_checkpoint',path))._meta.loginom;
+    assert.equal(first.kind,'save');
     assert.deepEqual(first.evidence,[{kind:'saved',path}]);
     assert.equal(first.verificationStale,true);
     assert.equal(first.state,'settled');
@@ -712,6 +713,7 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
     const ambiguous=(await save('ambiguous-save','package.save_checkpoint',path))._meta.loginom;
     assert.equal(ambiguous.operationId,'ambiguous-save');
     assert.equal(ambiguous.status,'AMBIGUOUS');
+    assert.equal(ambiguous.kind,'save');
     assert.equal(ambiguous.evidence,undefined);
     assert.equal(ambiguous.receiptWindow,undefined);
     const retry=(await save('ambiguous-save','package.save_checkpoint',path))._meta.loginom;

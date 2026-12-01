@@ -195,7 +195,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let actionRuntime = null;
   let pinnedActions = null;
   let recoveryContext = null;
-  const redactor=createRedactor([config.apiKey]);
+  const redactor=createRedactor(knownSecrets,{sanitizeNativeErrors:true});
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
   const startup = catalogStartup(startupOptions);

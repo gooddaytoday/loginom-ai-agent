@@ -13,6 +13,7 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES = Object.freeze({
   packageVariables: 8 * 1024,
   agentCopy: 8 * 1024,
   package_schema: 1024,
+  error: 4 * 1024,
 });
 
 const lists = {
@@ -115,7 +116,7 @@ const withinBlock = metadata => loginomMetadataBytes(metadata) <= LOGINOM_METADA
 const listBytes = value => Array.isArray(value) && value.length ? loginomMetadataBytes(value) : 0;
 const summaryLists = ['files', 'ports'];
 const receiptKeys = new Set(['v','operationId','state','attempt','status','phase','node','executionId','executionStatus',
-  'effectPossible','cleanupComplete','limitations','nextStep','ports','error','files','omitted','dropped']);
+  'effectPossible','cleanupComplete','limitations','nextStep','ports','files','omitted','dropped']);
 
 function fit(metadata) {
   if (withinBlock(metadata)) return metadata;
