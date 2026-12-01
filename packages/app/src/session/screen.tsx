@@ -1,3 +1,5 @@
+import { PermissionDock } from "@opencode/plugin/gui/builtin"
+import { usePluginHost } from "@/runtime/plugin/host"
 import {
   batch,
   ErrorBoundary,
@@ -261,6 +263,14 @@ function SessionScreenContent(props: {
   }
 
   const platform = usePlatform()
+  const pluginHost = usePluginHost()
+
+  const permissionWaiting = createMemo(() => {
+    const request = composer.requests.permissionRequest()
+
+    return request && pluginHost.items(PermissionDock).find((item) => item.value.matches(request))?.value.waiting
+  })
+
   const [headerGap, setHeaderGap] = createSignal<HTMLElement>()
 
   const registerHeaderGap = (gap: HTMLElement) => {
@@ -307,6 +317,17 @@ function SessionScreenContent(props: {
             reserveReviewToggle={!sideVisible()}
             onContentResize={timeline.view.contentResized}
             bottomInset={timeline.inset()}
+            footer={
+              <div classList={{ "md:max-w-session md:mx-auto": screen.centered() }}>
+                <Show when={active() && permissionWaiting()}>
+                  {(text) => (
+                    <div role="status" class="px-4 py-1 text-sm text-text-weak">
+                      {text()}
+                    </div>
+                  )}
+                </Show>
+              </div>
+            }
             setVisibleRef={timeline.view.setVisibleRef}
             anchor={timeline.view.anchor}
             setRevealMessage={timeline.view.setRevealMessage}
@@ -343,6 +364,14 @@ function SessionScreenContent(props: {
     </Show>
   )
 
+  const mobileHeader = {
+    get session() {
+      return props.view()
+    },
+    screen: props.screen,
+    active: true,
+  }
+
   const sessionPanelContent = () => (
     <>
       <ComposerDropzone
@@ -369,18 +398,11 @@ function SessionScreenContent(props: {
               screen: props.screen,
             }}
           />
-          <div class="ms-auto flex shrink-0 items-center">
-            <PluginSlot
-              at="session.header.mobile"
-              input={{
-                get session() {
-                  return props.view()
-                },
-                screen: props.screen,
-              }}
-            />
+          <div class="ms-auto flex shrink-0 items-center gap-2">
+            <PluginSlot at="session.header.mobile" input={mobileHeader} />
           </div>
         </div>
+        <PluginSlot at="session.header.below" input={mobileHeader} />
       </Show>
       {/* Surface query errors without suspending session metadata while messages load. */}
       <Show when={timeline.resource.error}>

@@ -18,6 +18,7 @@ import {
   MockNotFound,
   MockPtyFeatureUnsupported,
   MockPtyNotFound,
+  MockRpcUnavailable,
   MockServiceUnavailable,
   MockSessionNotFound,
   MockShellNotFound,
@@ -31,6 +32,8 @@ type Resolvable<T> = T | (() => T)
 
 // A hook's replacement response.
 export type MockAnswer = { status: number; body: unknown }
+
+type MockRpcAnswer = { output: unknown } | { unavailable: true | "rpc" } | undefined
 
 // The legacy `/provider` catalog: `all` lists providers with `id`, `name` and `models` keyed by model ID.
 export type MockProviderCatalog = {
@@ -113,7 +116,7 @@ export interface MockServerConfig {
     method: string
     directory: string | null
     body: unknown
-  }) => { output: unknown } | { unavailable: true } | undefined
+  }) => MockRpcAnswer | Promise<MockRpcAnswer>
   events?: () => OpenCodeEvent[]
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
@@ -174,6 +177,7 @@ export interface MockServerConfig {
   sessionStatus?: Resolvable<Record<string, { type: string }>>
   inbox?: unknown[] | (() => unknown[])
   onPrompt?: (input: { sessionID: string; body: Schema.JsonObject }) => void
+  onSynthetic?: (input: { sessionID: string; body: Schema.Json }) => Schema.Json
   onCompact?: (input: { sessionID: string; body: Schema.JsonObject }) => void
   // POST /api/session/:id/fork creates `<id>_fork` in the same directory. The hook may hold the request, or return an
   // answer to replace the response.
@@ -941,13 +945,9 @@ function mockHandlers(
                   data: { resources: [], templates: [] },
                 }),
           ),
-        projectList: () =>
-          Effect.sync(() => {
-            if (config.projects) return resolve(config.projects)
-            const seed = projectSeed(config)
-
-            return [{ ...projectFields(config), canonical: seed?.canonical ?? seed?.worktree ?? config.directory }]
-          }),
+        projectList: () => Effect.sync(() => projectInventory(config)),
+        // The built-in desktop navigation also reads hidden projects; the mock seeds none.
+        experimentalProjectList: () => Effect.sync(() => projectInventory(config)),
         projectUpdate: (ctx) =>
           Effect.succeed({
             ...projectFields(config),
@@ -1256,27 +1256,33 @@ function mockHandlers(
           })
         },
         // The goal plugin's pill reads each routed session's goal; no scenario sets one.
-        rpcCall: (ctx) => {
-          const url = new URL(ctx.request.url, config.server ?? SERVER)
+        rpcCall: (ctx) =>
+          Effect.gen(function* () {
+            const url = new URL(ctx.request.url, config.server ?? SERVER)
 
-          const response = config.onRpc?.({
-            ...ctx.params,
-            directory: url.searchParams.get("location[directory]"),
-            body: ctx.payload,
-          })
+            const response = yield* Effect.promise(async () =>
+              config.onRpc?.({
+                ...ctx.params,
+                directory: url.searchParams.get("location[directory]"),
+                body: ctx.payload,
+              }),
+            )
 
-          if (response && "unavailable" in response)
-            return Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
+            if (response && "unavailable" in response) {
+              if (response.unavailable === "rpc")
+                return yield* Effect.fail(new MockRpcUnavailable({ type: "rpc.unavailable", message: "RPC unavailable" }))
 
-          if (response) return Effect.succeed(response)
+              return yield* Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
+            }
 
-          if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get")
-            return Effect.succeed({ output: null })
+            if (response) return response
 
-          return Effect.fail(
-            new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
-          )
-        },
+            if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return { output: null }
+
+            return yield* Effect.fail(
+              new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
+            )
+          }),
         sessionActive: () => {
           const status = resolve(config.sessionStatus ?? {})
 
@@ -1367,6 +1373,13 @@ function mockHandlers(
               },
             }
           }),
+        sessionSynthetic: (ctx) => {
+          const synthetic = config.onSynthetic
+
+          return synthetic
+            ? Effect.sync(() => ({ data: synthetic({ sessionID: ctx.params.sessionID, body: ctx.payload }) }))
+            : Effect.fail(new MockUnsupported({ message: "The mock server cannot resume a session" }))
+        },
         // Like the server, a compaction is admitted as a steered inbox item under the proposed ID.
         sessionCompact: (ctx) =>
           Effect.sync(() => {
@@ -1548,6 +1561,14 @@ function location(config: MockServerConfig, directory = config.directory) {
     directory,
     project: { id: projectSeed(config)?.id, directory: config.directory, canonical: config.directory },
   }
+}
+
+// The `/api/project` inventory: the listed projects, else the configured one.
+function projectInventory(config: MockServerConfig) {
+  if (config.projects) return resolve(config.projects)
+  const seed = projectSeed(config)
+
+  return [{ ...projectFields(config), canonical: seed?.canonical ?? seed?.worktree ?? config.directory }]
 }
 
 // The project fields the mock reads.

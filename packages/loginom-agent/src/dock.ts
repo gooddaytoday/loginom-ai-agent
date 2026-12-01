@@ -282,13 +282,28 @@ export async function dockTools(input: {
     // node writes outside the package.
     const nodeType = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
     const resource = localPackage ? "local_package" : artifactTarget?.destination ?? (typeof nodeType === "string" ? nodeType : "*")
+    const actionInput = args.parameters
+    const path = actionInput && typeof actionInput === "object" && "path" in actionInput ? actionInput.path : undefined
+    const targetPath = typeof path === "string" ? path : args.package_path
+    const operation = args.action_key
+    const savePackage =
+      name === "dock_action_run" && (operation === "package.save_as" || operation === "package.save_checkpoint")
+    const conflictPolicy =
+      savePackage && actionInput && typeof actionInput === "object" && "conflict_policy" in actionInput
+        ? actionInput.conflict_policy
+        : undefined
+    const details = {
+      ...(typeof operation === "string" ? { operation } : {}),
+      ...(typeof targetPath === "string" ? { path: targetPath } : {}),
+      ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
+    }
     await input.files.ask(call, {
       action: key,
       resources: [resource],
       save: uploadTarget ? [] : ["*"],
-      ...(uploadTarget
-        ? { metadata: { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } } }
-        : {}),
+      metadata: uploadTarget
+        ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
+        : { loginom: details },
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })

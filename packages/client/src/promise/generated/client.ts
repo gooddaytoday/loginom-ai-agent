@@ -273,6 +273,11 @@ import type {
   ExperimentalArtifactsViewOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
+  ExperimentalProjectListOutput,
+  ExperimentalProjectRegisterInput,
+  ExperimentalProjectRegisterOutput,
+  ExperimentalProjectForgetInput,
+  ExperimentalProjectForgetOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -610,6 +615,7 @@ export function make(options: ClientOptions) {
             query: {
               limit: input?.["limit"],
               order: input?.["order"],
+              "experimental.sortBy": input?.["experimental.sortBy"],
               search: input?.["search"],
               searchField: input?.["searchField"],
               parentID: input?.["parentID"],
@@ -796,6 +802,7 @@ export function make(options: ClientOptions) {
               metadata: input["metadata"],
               delivery: input["delivery"],
               resume: input["resume"],
+              ifLastInput: input["ifLastInput"],
             },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 409],
@@ -1723,6 +1730,47 @@ export function make(options: ClientOptions) {
             requestOptions,
           ).then((value) => value.data),
       },
+      project: {
+        list: (requestOptions?: RequestOptions) =>
+          request<ExperimentalProjectListOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/project`,
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        register: (input: ExperimentalProjectRegisterInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProjectRegisterOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/project`,
+              body: { directory: input["directory"], name: input["name"], experimental: input["experimental"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        forget: (input: ExperimentalProjectForgetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProjectForgetOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/project/${encodeURIComponent(input.projectID)}`,
+              query: {
+                includeVisible: input["includeVisible"],
+                emptyDirectory: input["emptyDirectory"],
+                expectedCreatedAt: input["expectedCreatedAt"],
+              },
+              successStatus: 204,
+              declaredStatuses: [400, 401],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
       migration: {
         v1: {
           status: (requestOptions?: RequestOptions) =>
@@ -2213,9 +2261,9 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/permission/${encodeURIComponent(input.requestID)}/reply`,
-            body: { decision: input["decision"], message: input["message"] },
+            body: { decision: input["decision"], message: input["message"], notice: input["notice"] },
             successStatus: 204,
-            declaredStatuses: [400, 401, 404],
+            declaredStatuses: [400, 401, 404, 409],
             empty: true,
           },
           requestOptions,

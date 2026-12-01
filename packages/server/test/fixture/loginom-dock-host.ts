@@ -33,7 +33,7 @@ export function scriptedHost(
   const log: Request[] = []
   const send = (data: unknown) => listeners.forEach((listener) => listener({ data }))
 
-  const handle = (request: Request & { id: string }) => {
+  const handle = async (request: Request & { id: string }) => {
     log.push({ method: request.method, input: request.input })
     const reply = (result: unknown) => send({ id: request.id, result, generation: state.generation })
     const fail = (error: string) => send({ id: request.id, error })
@@ -48,8 +48,6 @@ export function scriptedHost(
     if (!run) return fail("LOGINOM_RUN_INVALID")
     if (request.method === "interrupt") options.interrupt?.()
     if (request.method === "release" || request.method === "interrupt") return reply(true)
-    if (request.method === "packageUploadTarget")
-      return reply({ generation: state.generation, destination: `/user/${"a".repeat(64)}-0-${input.name}` })
     if (request.method === "artifactUploadTarget") return reply(options.artifactUploadTarget)
     if (request.method === "scope") {
       const mode = input.mode
@@ -89,6 +87,11 @@ export function scriptedHost(
       if (refused) return fail(refused)
       return reply({ tools: options.catalog?.(state.generation) ?? [] })
     }
+    if (request.method === "packageUploadTarget") {
+      if (run.scope?.profile !== "loginom-automation") return fail("LOGINOM_SCOPE_DENIED")
+      const folder = "/sales-user"
+      return reply({ generation: state.generation, folder, destination: `${folder}/${"a".repeat(64)}-0-${input.name}` })
+    }
     if (request.method === "admit") {
       if (run.scope?.profile !== "loginom-automation" || !run.prepared) return fail("LOGINOM_SCOPE_DENIED")
       const files = input.files as { name: string }[]
@@ -108,9 +111,13 @@ export function scriptedHost(
     }
     if (request.method === "call") {
       if (input.name === "dock_prepare") run.prepared = true
-      return void Promise.resolve(
-        options.call?.(input, (progress) => send({ id: request.id, progress })) ?? { content: [{ type: "text", text: JSON.stringify({ called: input.name }) }] },
-      ).then(reply, (error: unknown) => fail(error instanceof Error ? error.message : String(error)))
+      try {
+        return reply(
+          (await options.call?.(input, (progress) => send({ id: request.id, progress }))) ?? { content: [{ type: "text", text: JSON.stringify({ called: input.name }) }] },
+        )
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error))
+      }
     }
     return fail("LOGINOM_HOST_REQUEST_FAILED")
   }

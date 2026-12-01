@@ -12,6 +12,7 @@ import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
 import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
@@ -20,7 +21,10 @@ import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-hos
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
+import { PackageSnapshot } from "./package-state-contract"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -31,6 +35,8 @@ export type Connection = {
 
 type Started = {
   readonly directory: string
+  readonly network?: NetworkMode.Mode
+  readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
@@ -54,6 +60,7 @@ const decodeView = Schema.decodeUnknownOption(Schema.Struct({
   failure: Schema.optional(Schema.String),
 }))
 const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSource), { onExcessProperty: "error" })
+const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExcessProperty: "error" })
 
 /**
  * Starts the process's Host in `<data>/loginom`, the Loginom directory of the server's profile: connection, recovery
@@ -65,7 +72,9 @@ const decodePublication = Schema.decodeUnknownOption(Schema.NullOr(PublicationSo
  */
 export async function start(input: {
   data: string
+  networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
+  network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -90,6 +99,8 @@ export async function start(input: {
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
     directory,
+    network: input.network,
+    networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
@@ -122,6 +133,11 @@ export async function start(input: {
   )
   state.current = current
   return { recovered, close }
+}
+
+export async function networkMode(config: string) {
+  const current = state.current
+  return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
 
 /** Read the conversation's existing runtime without taking a run lease. */
@@ -181,9 +197,12 @@ export function recheckPackage(input: typeof PackageRecheck.Type) {
   return request("package.recheck", input)
 }
 
-export async function packageState(sessionID: string) {
-  const result = await request("package.state", { sessionID }).catch(() => null)
-  return result ?? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+export async function packageState(sessionID: string, signal: AbortSignal) {
+  const result = await request("package.state", { sessionID }, undefined, signal).catch(() => null)
+  signal.throwIfAborted()
+  return result == null
+    ? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+    : decodePackageSnapshot(result)
 }
 
 export async function checkStepState(input: typeof StepCheckRequest.Type): Promise<typeof StepCheckResult.Type> {
@@ -191,6 +210,8 @@ export async function checkStepState(input: typeof StepCheckRequest.Type): Promi
     .then(Schema.decodeUnknownSync(StepCheckResult))
     .catch(() => ({ state: "unavailable", retryAvailable: false }))
 }
+
+export const networkSettings = () => state.current?.networkSettings
 
 export const connectionSettings = {
   request,

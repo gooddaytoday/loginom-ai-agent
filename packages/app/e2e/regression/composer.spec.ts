@@ -5,6 +5,152 @@ import { mockPluginsActivating, type MockServerConfig } from "../utils/mock-serv
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
+const loginomModel = {
+  all: [
+    {
+      id: "test",
+      name: "Test",
+      models: { composer: { id: "composer", name: "Stub composer model", limit: { context: 200_000 } } },
+    },
+  ],
+  connected: ["test"],
+  default: { providerID: "test", modelID: "composer" },
+}
+
+const packageFixture = {
+  name: "Продажи.LGP",
+  mimeType: "application/octet-stream",
+  buffer: Buffer.from("fixture package"),
+}
+
+test("Loginom composer offers the package menu and shows an .lgp above the editor", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+
+  const view = await openDraft(page, {
+    name: "LoginomComposer",
+    provider: loginomModel,
+    seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+    onFileWrite: () => {},
+  })
+
+  const plus = page.locator('[data-action="composer-attach"]')
+  const actions = page.getByRole("group", { name: "Что сделать с пакетом", exact: true })
+  await expect(actions).toHaveCount(0)
+  await plus.click()
+  const menu = page.getByRole("menu")
+  await expect(menu.getByRole("menuitem", { name: "Пакет из Loginom…", exact: true })).toBeVisible()
+  await expect(menu.getByRole("menuitem", { name: /Файл с компьютера/ })).toBeVisible()
+  await expect(menu.getByRole("menuitem", { name: "Каталог…", exact: true })).toBeVisible()
+  await menu.getByRole("menuitem", { name: "Пакет из Loginom…", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "Из Loginom" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+
+  await plus.click()
+  const chooser = page.waitForEvent("filechooser")
+  await menu.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
+  await (await chooser).setFiles(packageFixture)
+  const remove = page.getByRole("button", { name: `Убрать пакет ${packageFixture.name}` })
+  await expect(remove).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Схема/ })).toHaveCount(0)
+  // Installed package actions come from the PackagePicker registry, before the built-in check and catalog entries.
+  // Other built-ins may register more actions, such as Document from the documentation wizard.
+  await expect(actions.getByRole("button")).toContainText(["Example package action", "Проверить", "Улучшить", "Сравнить", "Ещё"])
+  await expect(actions.getByRole("button").last()).toHaveText("Ещё")
+  await expect(actions.getByRole("button", { name: "Улучшить" })).toHaveAttribute("title", "Добавить из каталога")
+  await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
+  const actionsBounds = await actions.boundingBox()
+  const editorBounds = await view.editor.boundingBox()
+  expect(actionsBounds!.y + actionsBounds!.height).toBeLessThan(editorBounds!.y)
+  await view.editor.pressSequentially("Inspect package")
+  await expect(view.editor).toHaveText("Inspect package")
+
+  await page.screenshot({ path: testInfo.outputPath("composer-1440x900.png"), animations: "disabled" })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(actions).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("composer-390x844.png"), animations: "disabled" })
+
+  await actions.getByRole("button", { name: "Example package action" }).click()
+  await expect(page.getByText(/^Package action 1: .*Продажи\.LGP$/)).toBeVisible()
+  await expect(view.editor).toHaveText("Inspect package")
+
+  await actions.getByRole("button", { name: "Улучшить" }).click()
+  await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
+  await page.goBack()
+  await expect(remove).toBeVisible()
+  await remove.click()
+  await expect(actions).toHaveCount(0)
+  await expect(view.editor).toHaveText("Inspect package")
+})
+
+test("Loginom Check prepares and sends the built-in skill with the package", async ({ page }) => {
+  const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
+
+  const view = await openDraft(page, {
+    name: "LoginomPackageAction",
+    provider: loginomModel,
+    skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
+    onFileWrite: () => {},
+    onPrompt: ({ body }) => void prompts.push(body),
+  })
+
+  await page.locator('input[type="file"]').setInputFiles(packageFixture)
+  await view.editor.fill("Keep my notes")
+  await page.getByRole("button", { name: "Check", exact: true }).click()
+  await expect(view.editor).toContainText("Keep my notes")
+  await expect(view.editor).toContainText(`@package-linter Check the Loginom package ${packageFixture.name}`)
+  await expect(page.getByRole("button", { name: `Remove package ${packageFixture.name}` })).toBeVisible()
+  expect(prompts).toHaveLength(0)
+
+  await view.editor.press("Enter")
+  await expect.poll(() => prompts).toMatchObject([
+    {
+      skills: [{ id: "package-linter" }],
+      text: expect.stringContaining("Attached file: `"),
+      metadata: { attachments: [{ name: packageFixture.name, mime: "application/vnd.loginom.package" }] },
+    },
+  ])
+})
+
+test("Loginom disables a package action when its skill is missing", async ({ page }) => {
+  const view = await openDraft(page, {
+    name: "LoginomUnavailablePackageSkill",
+    provider: loginomModel,
+    skills: [{ id: "package-docs", name: "package-docs", path: "skill://package-docs/SKILL.md", content: "fixture" }],
+    onFileWrite: () => {},
+  })
+
+  await page.locator('input[type="file"]').setInputFiles(packageFixture)
+  await view.editor.fill("Keep my notes")
+
+  const check = page.getByRole("button", { name: "Check", exact: true })
+  const hint = "The package-linter skill is not available in this workspace."
+  await expect(check).toBeDisabled()
+  await expect(check).toHaveAccessibleDescription(hint)
+  const trigger = page.locator('[data-component="tooltip-v2-trigger"]').filter({ has: check })
+  await trigger.hover()
+  await expect(page.getByRole("tooltip")).toHaveText(hint)
+  await trigger.press("Enter")
+  await expect(view.editor).toHaveText("Keep my notes")
+})
+
+test("without Loginom the composer keeps the native menu and .lgp attachment", async ({ page }) => {
+  await openDraft(page, {
+    name: "ComposerWithoutLoginom",
+    provider: loginomModel,
+    seed: { storage: { "opencode.e2e.disable-loginom-gui": "1" } },
+    onFileWrite: () => {},
+  })
+  await page.locator('[data-action="composer-attach"]').click()
+  const menu = page.getByRole("menu")
+  await expect(menu.getByRole("menuitem", { name: /Images and files/ })).toBeVisible()
+  await expect(menu.getByRole("menuitem", { name: /Package from Loginom|File from computer|Catalog/ })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await page.locator('input[type="file"]').setInputFiles(packageFixture)
+  await expect(page.locator('[data-component="composer-attachments"]')).toContainText(packageFixture.name)
+  await expect(page.getByRole("group", { name: "What to do with the package" })).toHaveCount(0)
+})
+
 test("mention a session by title, send its stable token, and open its own tab", async ({ page }) => {
   const target = "ses_0123456789abcdefghijklmnop"
   const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
@@ -196,7 +342,6 @@ test("the free usage limit offers model connection without an upsell and restore
           : []),
       ],
       connected: state.authorized ? ["opencode", "opencode-go"] : ["opencode"],
-      default: { build: "opencode/big-pickle" },
     }),
     integrations: () => [
       {
@@ -322,7 +467,7 @@ for (const action of ["tray", "picker"] as const) {
     const sessionID = "ses_go_limit"
     const model = { id: "glm-5-go", providerID: "opencode-go" }
 
-    const view = await openSession(page, {
+    const view = await mockWorkspace(page, {
       name: "GoLimit",
       sessions: [{ id: sessionID, agent: "build", model }],
       onFileWrite: () => undefined,
@@ -354,7 +499,6 @@ for (const action of ["tray", "picker"] as const) {
           },
         ],
         connected: ["opencode", "opencode-go"],
-        default: { build: "opencode-go/glm-5-go" },
       }),
       pageMessages: () => ({
         items: [
@@ -364,7 +508,12 @@ for (const action of ["tray", "picker"] as const) {
       }),
     })
 
+    // The limit can arrive before a cold workspace has loaded the chosen model's catalog.
+    const catalog = await holdRoute(page, /\/api\/model(\?|$)/, { method: "GET" })
+    await page.goto(sessionHref(sessionID))
+    const editor = page.locator('[data-component="composer-editor"]')
     await expect(page.getByText("Refactor the parser", { exact: true })).toBeVisible()
+    await catalog.arrived
 
     // The refusal OpenCode Console sends a Go subscriber at a limit, as core records it.
     const body = {
@@ -395,11 +544,15 @@ for (const action of ["tray", "picker"] as const) {
     ])
 
     const tray = page.locator('[data-component="session-go-limit-tray"]')
-    await expect(tray).toContainText(/Go 5 hour usage limit reached\. It resets at .+?\./)
+    const limitMessage = /Go 5 hour usage limit reached\. It resets at .+?\./
+    await expect(tray).toContainText(limitMessage)
+    catalog.release()
+    await expect(page.locator('[data-action="composer-model"]')).toContainText("GLM-5 Go")
+    await expect(tray).toContainText(limitMessage)
     await expect(
       page.getByRole("status").filter({ hasText: /^You've reached your OpenCode Go usage limit\. It resets at / }),
     ).toBeVisible()
-    await expect(view.editor).toHaveText("Refactor the parser")
+    await expect(editor).toHaveText("Refactor the parser")
     await expect(page.getByText("OpenCode Go 5 hour usage limit reached.")).toHaveCount(0)
     await expect(page.getByRole("dialog")).toHaveCount(0)
 
@@ -419,7 +572,7 @@ for (const action of ["tray", "picker"] as const) {
 
     await expect(page.locator('[data-action="composer-model"]')).toContainText("Big Pickle")
     await expect(tray).toHaveCount(0)
-    await expect(view.editor).toHaveText("Refactor the parser")
+    await expect(editor).toHaveText("Refactor the parser")
   })
 }
 
@@ -935,6 +1088,16 @@ test("Enter that confirms an IME candidate never sends, even after Safari's earl
 
 test.describe("touch keyboard", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test("the Loginom plus menu is usable from the touch bar", async ({ page }) => {
+    await openDraft(page, { name: "LoginomComposerTouch", provider: loginomModel })
+    const add = page.locator('[data-slot="composer-touch-bar"] [data-action="composer-attach-file"]')
+    await add.tap()
+    const menu = page.getByRole("menu")
+    await expect(menu.getByRole("menuitem", { name: "Package from Loginom…" })).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: /File from computer/ })).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: "Catalog…" })).toBeVisible()
+  })
 
   test("Return only adds a line, even over suggestions; the touch bar and Cmd+Return send", async ({ page }) => {
     const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []

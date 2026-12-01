@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { basename, join } from "node:path"
+import { Schema } from "effect"
 import { hostException } from "./errors"
+
+// Private Host IPC, pinned while the user is deciding whether to upload a local package.
+export const PackageUploadTarget = Schema.Struct({
+  generation: Schema.Int.check(Schema.isGreaterThan(0)),
+  folder: Schema.NonEmptyString,
+  destination: Schema.NonEmptyString,
+})
+export type PackageUploadTarget = typeof PackageUploadTarget.Type
 
 export type InputFile = { name: string; data: string }
 

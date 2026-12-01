@@ -8,7 +8,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 import { tmpdir } from "node:os"
 import { supervise } from "../src/supervisor"
 import { createLoginomHost } from "../src/host"
@@ -168,17 +168,41 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           get workspaceReady() { return JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).prepared === true; }
         } };
       }`,
-    "runtime/client/lib/artifacts.mjs": `const artifacts=await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)});
-       export const admitStartupArtifacts=artifacts.admitStartupArtifacts;
-       export const artifactFailure=artifacts.artifactFailure ?? (()=>null);`,
+    "runtime/client/lib/artifacts.mjs": `
+      import { lstatSync, promises } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      // Root can open mode-000 files. Inject the OS error only for those files in this fixture.
+      if (process.geteuid?.() === 0) {
+        const open = promises.open;
+        promises.open = async (path, ...args) => {
+          if (typeof path === 'string' && path.startsWith(${JSON.stringify(directory + sep)})) {
+            const info = lstatSync(path, { throwIfNoEntry: false });
+            if (info?.isFile() && (info.mode & 0o777) === 0)
+              throw Object.assign(new Error('fixture open denied'), { code: 'EACCES' });
+          }
+          return open(path, ...args);
+        };
+        syncBuiltinESMExports();
+      }
+      const artifacts = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)});
+      export const admitStartupArtifacts = artifacts.admitStartupArtifacts;
+      export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
       import { existsSync, readFileSync } from 'node:fs';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
-      import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
+      import { loginomFeedMetadata, loginomSaveMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
+      export let saveReply;
       export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
        protect = protectOperation;
+       saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
+        const end = await protectOperation(operation_id);
+        end();
+        return presentNodeReply({content:[{type:'text',text:status}]}, options => status === 'SUCCEEDED'
+          ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
+          : {operationId:operation_id,state:'settled',status});
+       };
        return {
         server: { connect: async () => {} }, close: async () => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
@@ -236,6 +260,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         }
         async callTool(input, _unused, { signal }) {
           if (input.name === 'dock_artifact_delivery_status') return input.arguments.reply;
+          if (input.name === 'dock_action_run') {
+            const { saveReply } = await import('../../../../lib/bridge.mjs');
+            return saveReply(input.arguments);
+          }
           if (input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph') {
             const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
             return actionReply({
@@ -320,6 +348,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     if (Schema.is(WindowSnapshot)(value) && value.package) packageObserved.resolve(value)
   })
   try {
+    expect(runtime.ready).toMatchObject({ windowOpenedAt: expect.any(Number) })
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
     )
@@ -432,6 +461,34 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       recoveryPending: false,
       activeWork: false,
     })
+    const savedPath = "/account/saved.lgp"
+    const savedFileRead = {
+      kind: "savedFileRead", scope: "package", nodeCount: 2, workflowGuidMatch: true,
+      file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
+    }
+    for (const status of ["NOT_APPLIED", "FAILED", "SUCCEEDED"]) {
+      const operationId = "save-" + status.toLowerCase()
+      const result = await runtime.request("call", {
+        name: "dock_action_run",
+        arguments: { operation_id: operationId, action_key: "package.save_checkpoint", status, path: savedPath,
+          savedFile: { fileExists: true, evidence: savedFileRead } },
+      })
+      expect(result).toMatchObject({
+        result: {
+          content: [{ type: "text", text: status }],
+          _meta: {
+            loginomFields: { busy: { version: 1, windowId: expect.any(String), operationId, active: false } },
+            loginom: {
+              v: 1, operationId, status, state: "settled",
+              ...(status === "SUCCEEDED" && {
+                evidence: [{ kind: "saved", path: savedPath }, { kind: "savedFilePresence", fileExists: true }, savedFileRead],
+              }),
+            },
+          },
+        },
+      })
+      if (status !== "SUCCEEDED") expect(result).not.toHaveProperty("result._meta.loginom.evidence")
+    }
     const receipt = {
       result_version: "user-v1",
       operation_id: "test-operation",
@@ -485,6 +542,39 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       },
     })
     expect(updates).toEqual([{ busy: { ...busy, active: true } }, { busy }])
+    const nativeMessage = "ODBC: PWD=sample phrase with spaces;UID=reader"
+    const failure = {
+      ...receipt,
+      operation_id: "native-failure",
+      status: "FAILED",
+      error: {
+        code: "NODE_EXECUTION_FAILED",
+        message: nativeMessage,
+        native: { source: "native_group_error_details", message: nativeMessage },
+      },
+    }
+    const terminal = await runtime.request("call", {
+      name: "dock_node_apply",
+      arguments: { content, structuredContent: failure },
+      scanReceipt: {},
+    })
+    expect(terminal).toMatchObject({
+      result: {
+        _meta: {
+          loginom: { operationId: "native-failure", status: "FAILED" },
+          loginomFields: {
+            busy: { ...busy, operationId: "native-failure" },
+            error: {
+              code: "NODE_EXECUTION_FAILED",
+              source: "loginom",
+              attribution: "after_launch",
+              message: "ODBC: [redacted];UID=reader",
+            },
+          },
+        },
+      },
+    })
+    expect(terminal).not.toMatchObject({ result: { _meta: { loginom: { error: expect.any(Object) } } } })
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
       arguments: { content, structuredContent: { ...receipt, operation_id: "projection-error", projectionError: true } },

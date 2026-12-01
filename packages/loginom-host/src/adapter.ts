@@ -1,4 +1,4 @@
-import type { InputFile } from "./inputs"
+import { PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference, ReferenceSnapshot } from "./file-reference"
 export * as LoginomHost from "./adapter"
 
@@ -11,8 +11,6 @@ import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { Busy, decodeBusy, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
-
-const PackageUploadTarget = Schema.Struct({ generation: Schema.Int, destination: Schema.NonEmptyString })
 
 const state: { connection?: ReturnType<typeof transport> } = {}
 export function connect(port: Port) {
@@ -152,7 +150,7 @@ export async function acquire(session: string) {
       userMessage: string,
       signal?: AbortSignal,
       admissions?: { userMessage: string; files: InputFile[] }[],
-      packageInput?: { admissionID: string; file: InputFile; target: typeof PackageUploadTarget.Type },
+      packageInput?: { admissionID: string; file: InputFile; target: PackageUploadTarget },
       scanReceipt?: { profile_id: string; records: number; sha256: string; bytes: number; identity: unknown; basis: "backend_exact_scan" },
       progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },

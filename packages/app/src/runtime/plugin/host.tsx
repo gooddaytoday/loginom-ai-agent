@@ -27,8 +27,11 @@ import {
   BuiltinProviderSetup,
   BuiltinSlot,
   ComposerAddItem,
+  ComposerFileType,
   Page,
+  PermissionDock,
   QuestionRenderer,
+  ShellNavigation,
   ToolRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
@@ -830,21 +833,30 @@ function createHost(input: HostInput) {
       add<T>(registry: Registry<T>, item: T | (() => T | undefined)) {
         if (late()) return () => {}
 
-        const toolRenderer = registry.id === ToolRenderer.id
-        const restrictSlot = registry.id === BuiltinSlot.id && !builtin
+        const registryID = registry.id
+        const toolRenderer = registryID === ToolRenderer.id
+        const restrictSlot = registryID === BuiltinSlot.id && !builtin
 
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
 
-        if (registry.id === ComposerAddItem.id && !input.builtins?.has(plugin))
+        if (registryID === ComposerAddItem.id && !builtin)
           throw new Error("Only built-in plugins can add composer menu items")
 
-        if (registry.id === QuestionRenderer.id && !input.builtins?.has(plugin))
+        if (registryID === ComposerFileType.id && !builtin)
+          throw new Error("Only built-in plugins can add composer file types")
+
+        if (registryID === QuestionRenderer.id && !builtin)
           throw new Error("Only built-in plugins can add question renderers")
 
-        if (registry.id === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
+        if (registryID === PermissionDock.id && !builtin) throw new Error("Only built-in plugins can add permission docks")
 
-        if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
+        if (registryID === Page.id && !builtin) throw new Error("Only built-in plugins can add pages")
+
+        if (registryID === BuiltinProviderSetup.id && !builtin)
           throw new Error("Only built-in plugins can add provider setup forms")
+
+        if (registry.id === ShellNavigation.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add shell navigation")
 
         let active = toolRenderer
         let claimed: string | undefined
@@ -856,8 +868,15 @@ function createHost(input: HostInput) {
         }
 
         const validate = (value: T | undefined) => {
-          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
-            throw new Error("Only built-in plugins can add narrow session header slots")
+          if (
+            restrictSlot &&
+            Predicate.hasProperty(value, "at") &&
+            (value.at === "session.header.mobile" || value.at === "session.header.below")
+          )
+            throw new Error("Only built-in plugins can add this session header slot")
+
+          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "composer.above")
+            throw new Error("Only built-in plugins can add composer content")
 
           if (!active) return value
 
@@ -914,20 +933,15 @@ function createHost(input: HostInput) {
 
         const key = `${plugin}/${++sequence.value}`
 
-        setState("entries", registry.id, (entries = []) => [
+        setState("entries", registryID, (entries = []) => [
           ...entries,
-          {
-            key,
-            registry: registry.id,
-            plugin,
-            value: value ?? (() => initial),
-          },
+          { key, registry: registryID, plugin, value: value ?? (() => initial) },
         ])
 
         return register(() => {
           active = false
           releaseName()
-          setState("entries", registry.id, (entries = []) => entries.filter((entry) => entry.key !== key))
+          setState("entries", registryID, (entries = []) => entries.filter((entry) => entry.key !== key))
         })
       },
       list,

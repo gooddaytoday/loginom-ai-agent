@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import { HostTaskScope } from "../src/task-scope"
+import { PackageUploadTarget } from "../src/inputs"
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises"
@@ -14,7 +15,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-async function fixture(configured = false, admissionResult?: unknown) {
+async function fixture(configured = false, admissionResult?: unknown, username = "user") {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-task-scope-"))
@@ -62,7 +63,11 @@ async function fixture(configured = false, admissionResult?: unknown) {
       if (message.operation === 'fixture.exit') process.send({ id: message.id, result: true }, () => process.disconnect());
       if (message.operation === 'admit') {
         appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ operation: 'admit', ...message.input }) + '\\n');
-        send(${JSON.stringify(admissionResult) ?? "undefined"} ?? message.input.files.map((file, index) => ({ artifact_id: 'artifact-' + index, name: file.name, upload: { grant_id: 'grant-' + index } })));
+        send(${JSON.stringify(admissionResult) ?? "undefined"} ?? message.input.files.map((file, index) => ({
+          artifact_id: 'artifact-' + index,
+          name: file.name,
+          upload: { grant_id: 'grant-' + index, destination: file.upload.directory + '/' + file.name },
+        })));
       }
       if (message.operation === 'artifactUploadTarget') {
         if (message.input.artifactId === 'sales' && message.input.grantId === 'sales-grant')
@@ -84,7 +89,7 @@ async function fixture(configured = false, admissionResult?: unknown) {
       generation: 1,
       revision: 1,
       url: "http://example.test",
-      username: "user",
+      username,
       apiKey: "fixture",
       password: "",
     })
@@ -263,10 +268,17 @@ test("first authorized prepare admits original bytes before workspace work and n
   }
 })
 
+const previewInput = (f: Awaited<ReturnType<typeof fixture>>, admissionID: string) =>
+  f.client.request("packageUploadTarget", { run: "one", admissionID, name: "input.lgp" })
+
 test("private package input is rejected before startup or input staging outside its prepare contract", async () => {
   const f = await fixture(true)
   try {
-    const packageInput = { admissionID: "local-package-1", file: { name: "input.lgp", data: "YQ==" } }
+    const packageInput = {
+      admissionID: "local-package-1",
+      file: { name: "input.lgp", data: "YQ==" },
+      target: { generation: 1, folder: "/user", destination: "/user/input.lgp" },
+    }
     const call = {
       run: "one",
       name: "dock_prepare",
@@ -275,6 +287,7 @@ test("private package input is rejected before startup or input staging outside 
       packageInput,
     }
     await expect(f.client.request("call", call)).rejects.toThrow("LOGINOM_SCOPE_DENIED")
+    await expect(f.client.request("packageUploadTarget", { run: "one" })).rejects.toThrow("LOGINOM_SCOPE_DENIED")
     await f.scope("bind", "loginom-automation")
     for (const request of [
       { method: "tools", input: call },
@@ -334,14 +347,16 @@ test("upload permission can inspect a grant only in a prepared automation run", 
 })
 
 test("private package prepare stages exact bytes and forwards only one admitted artifact and grant", async () => {
-  const f = await fixture(true)
+  const f = await fixture(true, undefined, "sales-user")
   try {
     await f.scope("bind", "loginom-automation")
     const bytes = Buffer.from([0, 255, 128, 10])
     const args = { intent: "open_package", operation_id: "open-local-1" }
     const admissionID = "local-package-1"
     const file = { name: "План #2.lgp", data: bytes.toString("base64") }
-    const target = await f.client.request("packageUploadTarget", { run: "one", admissionID, name: file.name })
+    const target = Schema.decodeUnknownSync(PackageUploadTarget)(
+      await f.client.request("packageUploadTarget", { run: "one", admissionID, name: file.name }),
+    )
     const call = {
       run: "one",
       name: "dock_prepare",
@@ -349,14 +364,16 @@ test("private package prepare stages exact bytes and forwards only one admitted 
       args,
       packageInput: { admissionID, file, target },
     }
-    await expect(f.client.request("call", {
-      ...call,
-      packageInput: { admissionID, file, target: { generation: 1, destination: "/other/План _2.lgp" } },
-    })).rejects.toThrow("LOGINOM_INPUT_INVALID")
-    await expect(f.client.request("call", {
-      ...call,
-      packageInput: { admissionID, file, target: { generation: 2, destination: "/user/План _2.lgp" } },
-    })).rejects.toThrow("LOGINOM_CONNECTION_NOT_READY")
+    for (const [change, code] of [
+      [{ generation: 2 }, "LOGINOM_CONNECTION_NOT_READY"],
+      [{ folder: "/other-user" }, "LOGINOM_CONNECTION_NOT_READY"],
+      [{ destination: "/sales-user/other.lgp" }, "LOGINOM_INPUT_INVALID"],
+    ] as const) {
+      await expect(f.client.request("call", { ...call, packageInput: { admissionID, file, target: { ...target, ...change } } }))
+        .rejects.toThrow(code)
+    }
+    await expect(access(f.marker)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(await readdir(f.root)).not.toContain("inputs")
     await f.client.request("call", call)
     const events = (await readFile(f.marker, "utf8"))
       .trim()
@@ -365,12 +382,12 @@ test("private package prepare stages exact bytes and forwards only one admitted 
     expect(events.map((event) => event.operation)).toEqual(["start", "admit", "call"])
     expect(events[1].userMessage).toBe("local-package-1")
     expect(events[1].files).toHaveLength(1)
-    expect(target).toEqual({ generation: 1, destination: "/user/" + events[1].files[0].name })
+    expect(target).toEqual({ generation: 1, folder: "/sales-user", destination: "/sales-user/" + events[1].files[0].name })
     expect(events[1].files[0]).toMatchObject({
       name: expect.stringMatching(/-0-План _2\.lgp$/),
       bytes: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),
-      upload: { directory: "/user", overwrite: "reject" },
+      upload: { directory: "/sales-user", overwrite: "reject" },
     })
     expect(await readFile(events[1].files[0].sourcePath)).toEqual(bytes)
     expect(events[2].arguments).toEqual(args)
@@ -400,22 +417,34 @@ test("private package prepare stages exact bytes and forwards only one admitted 
 })
 
 test.each([
-  { admissionResult: [] },
-  { admissionResult: [{ artifact_id: "artifact-0" }] },
-  { admissionResult: [0, 1].map((id) => ({ artifact_id: "artifact-" + id, upload: { grant_id: "grant-" + id } })) },
-])("private package prepare refuses an invalid admission reply before dispatch: %j", async ({ admissionResult }) => {
+  { admissionResult: [], code: "LOGINOM_HOST_REQUEST_FAILED" },
+  { admissionResult: [{ artifact_id: "artifact-0" }], code: "LOGINOM_HOST_REQUEST_FAILED" },
+  {
+    admissionResult: [0, 1].map((id) => ({ artifact_id: "artifact-" + id, upload: { grant_id: "grant-" + id } })),
+    code: "LOGINOM_HOST_REQUEST_FAILED",
+  },
+  {
+    admissionResult: [{ artifact_id: "artifact-0", upload: { grant_id: "grant-0", destination: "/other/input.lgp" } }],
+    code: "LOGINOM_INPUT_INVALID",
+  },
+])("private package prepare refuses an invalid admission reply before dispatch: %j", async ({ admissionResult, code }) => {
   const f = await fixture(true, admissionResult)
   try {
     await f.scope("bind", "loginom-automation")
+    const target = await previewInput(f, "local-package-1")
     await expect(
       f.client.request("call", {
         run: "one",
         name: "dock_prepare",
         userMessage: "msg_original",
         args: { intent: "open_package" },
-        packageInput: { admissionID: "local-package-1", file: { name: "input.lgp", data: "YQ==" } },
+        packageInput: {
+          admissionID: "local-package-1",
+          file: { name: "input.lgp", data: "YQ==" },
+          target,
+        },
       }),
-    ).rejects.toThrow("LOGINOM_HOST_REQUEST_FAILED")
+    ).rejects.toThrow(code)
     const events = (await readFile(f.marker, "utf8"))
       .trim()
       .split("\n")
@@ -445,7 +474,11 @@ test("interrupt during private package staging prevents runtime startup and does
       name: "dock_prepare",
       userMessage: "msg_original",
       args: { intent: "open_package" },
-      packageInput: { admissionID: "local-package-1", file: { name: "input.lgp", data: "YQ==" } },
+      packageInput: {
+        admissionID: "local-package-1",
+        file: { name: "input.lgp", data: "YQ==" },
+        target: await previewInput(f, "local-package-1"),
+      },
     }
     const preparing = f.client.request("call", call).then(
       () => undefined,
@@ -460,7 +493,8 @@ test("interrupt during private package staging prevents runtime startup and does
     await expect(access(f.marker)).rejects.toMatchObject({ code: "ENOENT" })
     expect(await readdir(f.root)).not.toContain("runtime")
     expect(await readdir(join(f.root, "recovery"))).toEqual([])
-    await f.client.request("call", { ...call, packageInput: { ...call.packageInput, admissionID: "local-package-2" } })
+    const target = await previewInput(f, "local-package-2")
+    await f.client.request("call", { ...call, packageInput: { ...call.packageInput, admissionID: "local-package-2", target } })
     const events = (await readFile(f.marker, "utf8"))
       .trim()
       .split("\n")

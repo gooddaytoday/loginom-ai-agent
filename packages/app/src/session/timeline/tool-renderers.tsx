@@ -14,7 +14,7 @@ type RendererEntry = {
 
 const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
 
-export function createToolRenderers(): ToolRenderers {
+export function createToolRenderers(messages?: () => readonly SessionMessageInfo[]): ToolRenderers {
   const host = usePluginHost()
   const wrapped = new WeakMap<Item<ToolRenderer>, ToolRenderContribution>()
 
@@ -44,6 +44,12 @@ export function createToolRenderers(): ToolRenderers {
                       mergeProps(props, {
                         get title() {
                           return item.value.title
+                        },
+                        get latest() {
+                          const turn = latest()
+                          const call = props.call
+
+                          return !!call && call.turnID === turn.turnID && turn.calls.get(props.tool) === call.toolCallID
                         },
                       }),
                     )
@@ -142,7 +148,30 @@ export function createToolRenderers(): ToolRenderers {
       })
     }
 
-    return { find, separate, project }
+    return { find, separate, project, hasRenderers: byTool.size > 0 || prefixes.length > 0 }
+  })
+
+  const latest = createMemo(() => {
+    const calls = new Map<string, string>()
+
+    if (!items().hasRenderers) return { calls, turnID: undefined }
+    const history = messages?.() ?? []
+
+    for (let index = history.length - 1; index >= 0; index--) {
+      const message = history[index]
+
+      if (message?.type === "user" || message?.type === "synthetic") return { calls, turnID: message.id }
+
+      if (message?.type !== "assistant") continue
+
+      for (let index = message.content.length - 1; index >= 0; index--) {
+        const part = message.content[index]
+
+        if (part?.type === "tool" && !calls.has(part.name)) calls.set(part.name, part.id)
+      }
+    }
+
+    return { calls, turnID: undefined }
   })
 
   return {

@@ -12,9 +12,12 @@ import createLoginomAgent, {
   ModelServerRpc,
   profileInstructions,
   registerWindowRpc,
+  usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
+import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
@@ -29,6 +32,10 @@ import { Session } from "../session.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 import { storageNamespace } from "./storage.js"
+
+export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
+  return productUsesSessionRpcLocation(rpcID, method)
+}
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 
@@ -64,13 +71,14 @@ export const plugins: readonly InternalPlugin[] = [
       Effect.gen(function* () {
         const sessions = yield* Session.Service
         const formatter = yield* Formatter.Service
+        const policy = yield* Policy
         const dashboard = Dashboard.latch(ctx.location.directory)
         yield* formatter.transform((editor) => {
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
-        const product = createLoginomAgent((id) =>
+        const ownsSession = (id: string) =>
           Effect.runPromise(
             decodeSessionID(id).pipe(
               Effect.flatMap(sessions.get),
@@ -79,8 +87,8 @@ export const plugins: readonly InternalPlugin[] = [
               ),
               Effect.orElseSucceed(() => false),
             ),
-          ),
-        )
+          )
+        const product = createLoginomAgent(ownsSession, policy.terminalDisabled)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service
@@ -171,14 +179,26 @@ export const plugins: readonly InternalPlugin[] = [
 ]
 export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 
-// Whether plugin packages from config and plugin directories load (В-80). The library keeps OpenCode's default for its
-// own tests and embedders; the product server turns packages off (`pluginPackages: false`, `cli/src/server-process.ts`).
-export class Packages extends Context.Service<Packages, { readonly allowed: boolean }>()(
-  "@opencode/PluginProduct/Packages",
-) {}
+// One snapshot for all Locations. The product CLI supplies its startup network mode through the process's Host.
+// An embedded server without that Host reads its profile when this global layer starts.
+export class Policy extends Context.Service<
+  Policy,
+  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean }
+>()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
-  return makeGlobalNode({ service: Packages, layer: Layer.succeed(Packages, Packages.of({ allowed })), deps: [] })
+  return makeGlobalNode({
+    service: Policy,
+    layer: Layer.effect(
+      Policy,
+      Effect.gen(function* () {
+        const global = yield* Global.Service
+        const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
+        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device" })
+      }),
+    ),
+    deps: [Global.node],
+  })
 }
 
 export const node = configured()

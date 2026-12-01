@@ -311,6 +311,117 @@ const boot = (
 
 describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
   it.live(
+    "offers the connection card before package work, including after a recoverable disconnect",
+    () =>
+      Effect.gen(function* () {
+        const host = scriptedHost()
+        const card = "loginom_connection_required"
+        let state: "unconfigured" | "recoverable-error" | "ready" = "unconfigured"
+        let browserFailed = false
+        const app = yield* boot({
+          ...host,
+          connect: async () => ({
+            ...(await host.connect()),
+            async request(method: string) {
+              if (method !== "connection.status") return
+              return {
+                revision: 0,
+                generation: 0,
+                url: "https://app.loginom.ai/",
+                username: "user",
+                folder: "/user",
+                hasPassword: false,
+                state,
+                browser: browserFailed ? { state: "failed", failure: "LOGINOM_LOGIN_REJECTED" } : { state: "verified" },
+              }
+            },
+          }),
+        })
+        yield* until(() => Effect.succeed(ServiceHost.connected() || undefined))
+        const session = yield* app.create("connect Loginom")
+        yield* app.prompt(session, script({ text: "A normal answer" }))
+        const [first] = yield* app.requests(session)
+        expect(first.tools.map((tool) => tool.name)).toContain(card)
+        expect(system(first)).toContain(`call ${card} first`)
+        expect(yield* app.calls(session)).toEqual([])
+
+        state = "recoverable-error"
+        yield* app.prompt(session, script({ tool: card }, { text: "Waiting for Loginom" }))
+        expect(yield* app.calls(session)).toMatchObject([
+          { name: card, state: { status: "completed", metadata: { connectionRequired: true } } },
+        ])
+
+        state = "ready"
+        browserFailed = true
+        yield* app.prompt(session, script({ tool: card }, { text: "Waiting for browser login" }))
+        const browserRequest = (yield* app.requests(session)).at(-2)
+        expect(browserRequest?.tools.map((tool) => tool.name)).toContain(card)
+
+        browserFailed = false
+        yield* app.prompt(session, script({ text: "Ready" }))
+        const latest = (yield* app.requests(session)).at(-1)
+        expect(latest?.tools.map((tool) => tool.name)).not.toContain(card)
+      }),
+    timeout,
+  )
+
+  for (const state of ["unconfigured", "ready"] as const) {
+    it.live(
+      `checks the first package request during the Host handshake (connection settles as ${state})`,
+      () =>
+        Effect.gen(function* () {
+          const configured = state === "ready"
+          const host = scriptedHost({ catalog: () => (configured ? [dockTool("find")] : []) })
+          const handshake = Promise.withResolvers<void>()
+          const app = yield* boot({
+            ...host,
+            connect: async () => {
+              await handshake.promise
+              return {
+                ...(await host.connect()),
+                async request(method: string) {
+                  if (method !== "connection.status") throw Error(method)
+                  return {
+                    revision: 0,
+                    generation: configured ? 1 : 0,
+                    url: "https://loginom.example/",
+                    username: "user",
+                    folder: "/",
+                    hasPassword: false,
+                    state,
+                  }
+                },
+              }
+            },
+          })
+          yield* Effect.addFinalizer(() => Effect.sync(() => handshake.resolve()))
+          const session = yield* app.create("first package request")
+          const card = "loginom_connection_required"
+          const prompt = yield* app.call(`/api/session/${session}/prompt`, {
+            text: `Открой пакет «План» из Loginom. ${script({ tool: card }, { text: "Checked Loginom" })}`,
+          })
+          expect(prompt.status).toBe(200)
+          const first = yield* until(() => app.requests(session).pipe(Effect.map((requests) => requests[0])))
+          expect(loginom(first)).toEqual([card])
+          expect(system(first)).toContain(`call ${card} first`)
+
+          const pending = yield* until(() => app.calls(session).pipe(Effect.map((calls) => calls[0])))
+          expect(pending.state.status).toBe("running")
+          handshake.resolve()
+          yield* app.sessions.wait(session)
+
+          const [call] = yield* app.calls(session)
+          expect(call).toMatchObject({ name: card, state: { status: "completed" } })
+          expect(call.state.status === "completed" && call.state.metadata?.connectionRequired).toBe(
+            configured ? undefined : true,
+          )
+          if (configured) expect(loginom((yield* app.requests(session))[1])).toEqual(["loginom_find"])
+        }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+      timeout,
+    )
+  }
+
+  it.live(
     "the default profile receives only the read-only local tools; automation the whole catalog without the host token",
     () =>
       Effect.gen(function* () {
@@ -325,7 +436,9 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         expect(system(plain)).toContain("Loginom is available through the bundled loginom_* tools.")
         // 0.4.2: quality reviews go to package-linter, scenario documentation stays with package-docs.
         expect(system(plain)).toContain("use package-linter if available")
-        expect(system(plain)).toContain("If package-linter is unavailable, report that it is missing; do not substitute package-docs")
+        expect(system(plain)).toContain(
+          "If package-linter is unavailable, report that it is missing; do not substitute package-docs",
+        )
         expect(system(plain)).toContain("other than quality assessment or linting, always activate package-docs")
 
         const automation = yield* test.create("automation")
@@ -466,11 +579,13 @@ describe("loginom.product Dock catalog (B2.5d, 0.4 toolContributor)", () => {
         const host = scriptedHost({ catalog: () => [dockTool("find")] })
         const handshake = Promise.withResolvers<void>()
         const test = yield* boot({ ...host, connect: () => handshake.promise.then(host.connect) })
+        yield* Effect.addFinalizer(() => Effect.sync(() => handshake.resolve()))
         const early = yield* test.create("early")
         yield* test.prompt(early, script({ text: "end" }))
         const [before] = yield* test.requests(early)
-        expect(loginom(before)).toEqual([])
-        expect(system(before)).not.toContain("Loginom")
+        expect(loginom(before)).toEqual(["loginom_connection_required"])
+        expect(yield* test.calls(early)).toEqual([])
+        expect(yield* test.answers(early)).toMatchObject([{ text: "end" }])
         expect(host.log).toEqual([])
         handshake.resolve()
         yield* until(() => Effect.succeed(ServiceHost.connected() || undefined))
@@ -622,7 +737,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             required: ["host_context_token", "intent"],
           },
         }
-        const destination = `/user/${"a".repeat(64)}-0-Демо.lgp`
+        const destination = `/sales-user/${"a".repeat(64)}-0-Демо.lgp`
         const receipt = {
           status: "SUCCEEDED",
           upload_operation_id: "package:upload",
@@ -637,7 +752,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             structuredContent: { local_package_upload: receipt },
             _meta: {
               loginomFields: {
-                upload: { operationId: "package:upload", name: "Демо.lgp", folder: "/user", destination },
+                upload: { operationId: "package:upload", name: "Демо.lgp", folder: "/sales-user", destination },
               },
             },
           }),
@@ -677,16 +792,17 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(prepared.state.metadata?.loginom).toMatchObject({
           kind: "upload",
           operationId: "package:upload",
-          upload: { operationId: "package:upload", name: "Демо.lgp", folder: "/user", destination },
+          upload: { operationId: "package:upload", name: "Демо.lgp", folder: "/sales-user", destination },
         })
         const calls = host.requests("call")
         expect(calls).toHaveLength(1)
         const args = calls[0].args as Record<string, unknown>
-        const packageInput = calls[0].packageInput as { admissionID: string; file: unknown }
+        const packageInput = calls[0].packageInput as { admissionID: string; file: unknown; target: unknown }
         expect(args.local_package_path).toBeUndefined()
         expect(args.intent).toBe("open_package")
         expect(typeof args.operation_id).toBe("string")
         expect(packageInput.file).toEqual({ name: "Демо.lgp", data: bytes.toString("base64") })
+        expect(packageInput.target).toEqual({ generation: 1, folder: "/sales-user", destination })
         expect(JSON.parse(packageInput.admissionID)).toEqual(["local-file", prepared.messageID, prepared.id])
         expect(JSON.stringify(calls[0])).not.toContain(test.dir)
         if (combined.state.status !== "error" || other.state.status !== "error") throw Error("expected failures")
@@ -860,6 +976,77 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   )
 
   it.live(
+    "session messages expose terminal Loginom metadata only for native failures",
+    () =>
+      Effect.gen(function* () {
+        const node = { document_id: "doc", workflow_id: "workflow", node_id: "fc94c88b-6b37-451b-9d57-a9378122d8a3" }
+        const version = { v: 1, state: "settled", status: "FAILED" }
+        const refused = {
+          ...version,
+          operationId: "refused",
+          error: {
+            code: "NODE_EXECUTION_FAILED",
+            message: "Не удалось прочитать вход",
+            source: "loginom",
+            attribution: "verified_node",
+            node,
+          },
+        }
+        const reported = {
+          ...version,
+          operationId: "reported",
+          error: {
+            code: "NODE_EXECUTION_FAILED",
+            message: "Ошибка после запуска",
+            source: "loginom",
+            attribution: "after_launch",
+          },
+        }
+        const host = scriptedHost({
+          catalog: () => [tool("dock_node_wait", { operation_id: { type: "string" } })],
+          call: (input) => {
+            const args = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(input.args)
+            if (args.operation_id === "host") throw Error("LOGINOM_CALL_BUSY")
+            if (args.operation_id === "host-async") return Promise.reject(Error("LOGINOM_CALL_BUSY"))
+            const receipt = { operation_id: args.operation_id, state: "settled", status: "FAILED" }
+            const { error, ...loginom } = args.operation_id === "refused" ? refused : reported
+            return {
+              content: [{ type: "text", text: JSON.stringify(receipt) }],
+              structuredContent: receipt,
+              _meta: { loginom, loginomFields: { error } },
+            }
+          },
+        })
+        const test = yield* boot(host)
+        const id = yield* test.create("native Loginom errors")
+        yield* test.wizard(
+          id,
+          script(
+            { tool: "loginom_dock_node_wait", input: { operation_id: "refused" } },
+            { tool: "loginom_dock_node_wait", input: { operation_id: "reported" } },
+            { tool: "loginom_dock_node_wait", input: { operation_id: "host" } },
+            { tool: "loginom_dock_node_wait", input: { operation_id: "host-async" } },
+            { text: "end" },
+          ),
+        )
+        const messages = yield* test.call(`/api/session/${id}/message?order=asc&type=assistant`)
+        expect(messages.status).toBe(200)
+        const calls = yield* test.calls(id)
+        expect(calls.map((part) => part.state.status)).toEqual(["error", "error", "error", "error"])
+        expect(calls.map((part) => (part.state.status === "error" ? part.state.metadata?.loginom : undefined))).toEqual([
+          refused,
+          reported,
+          undefined,
+          undefined,
+        ])
+        expect(JSON.stringify(messages.body)).toContain(JSON.stringify(refused.error))
+        expect(JSON.stringify(messages.body)).toContain(JSON.stringify(reported.error))
+        expect(JSON.stringify(messages.body)).toContain("LOGINOM_CALL_BUSY")
+      }),
+    timeout,
+  )
+
+  it.live(
     "the full text of an oversized Dock reply is read without the «outside the project» question (B2.6a2)",
     () =>
       Effect.gen(function* () {
@@ -957,7 +1144,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   const saving = () =>
     scriptedHost({
       catalog: () => [
-        tool("dock_action_run", { action_key: { type: "string" } }),
+        tool("dock_action_run", { action_key: { type: "string" }, parameters: { type: "object" } }),
         tool("dock_prepare", { intent: { type: "string" } }),
       ],
     })
@@ -1023,9 +1210,16 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           permissions: [{ action: "*", resource: "*", effect: "ask" }],
         })
         yield* test.wizard(id, script(save, upload, { text: "end" }), false)
-        for (const action of ["loginom_dock_action_run", "loginom_dock_prepare"]) {
+        for (const [action, metadata] of [
+          ["loginom_dock_action_run", { loginom: { operation: "package.save_as" } }],
+          ["loginom_dock_prepare", {
+            requireUserDecision: true,
+            input: { file: "Демо.lgp", destination: `/sales-user/${"a".repeat(64)}-0-Демо.lgp` },
+          }],
+        ] as const) {
           const pending = yield* test.question(id)
           expect(pending.action).toBe(action)
+          expect(pending.metadata).toMatchObject(metadata)
           expect(
             (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "reject" })).status,
           ).toBe(204)
@@ -1060,8 +1254,19 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const host = saving()
         const test = yield* boot(host)
         const id = yield* test.create("save corrected", true)
-        yield* test.wizard(id, script(save, { text: "end" }), false)
+        const path = "C:\\Работа\\Демо.lgp"
+        yield* test.wizard(
+          id,
+          script(
+            { ...save, input: { ...save.input, parameters: { path, conflict_policy: "replace" } } },
+            { text: "end" },
+          ),
+          false,
+        )
         const pending = yield* test.question(id)
+        expect(pending.metadata).toMatchObject({
+          loginom: { operation: "package.save_as", path, conflictPolicy: "replace" },
+        })
         const words = "Не сохраняй, сначала покажи итог"
         expect(
           (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, {

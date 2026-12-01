@@ -140,7 +140,9 @@ export function createSessionRequestModel() {
       data.session.list(),
       data.session.permission.list,
       id,
-      (item) => needsUser(autoApprove.state(item.id), enabled && canAutoApproveRequest(item)) && !isPermissionReplied(replyState(item.id)),
+      (item) =>
+        needsUser(autoApprove.state(item.id), enabled && canAutoApproveRequest(item)) &&
+        !isPermissionReplied(replyState(item.id)),
     )
   })
 
@@ -272,6 +274,8 @@ export function createSessionRequestModel() {
       steer,
     },
     decide,
+    confirmPermission: (requestID: string) =>
+      setReplies((current) => pruneReplied({ ...current, [requestID]: { status: "replied" } })),
   }
 }
 

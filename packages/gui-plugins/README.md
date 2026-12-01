@@ -210,7 +210,8 @@ error card if rendering throws and retries rendering at the next call status. An
 namespace prefixes ending in `*`. Use `matches(status, metadata, stopped)` to restrict rendering, labels and separation to
 the calls the contribution can present. When the timeline reports stops, it passes `stopped` to both `matches` and
 the rendering props. A renderer can provide `handlesFailure(metadata)` to render failures with the
-facts it understands. The host keeps the standard error card for other failures.
+facts it understands. The host keeps the standard error card for other failures. In a turn, `props.call` carries the user
+message, assistant message and original tool call IDs for a disclosure or a read tied to the recorded call.
 
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
 `session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
@@ -289,8 +290,9 @@ SDK icon fields take an `IconName` from `@opencode/plugin/gui`: the names of the
 | [`MenubarItem`](../plugin/src/gui/main.ts)           | main    | An item of the native app menu                                                                                                                                                                                                       |
 
 `BuiltinSlot` has separate draft-screen slots: `session.new.heading`, `session.new.composer.placeholder`,
-`session.new.composer.project`, `session.new.composer.add.menu` and `session.new.below`. Render Add-menu rows with
-`ctx.ui.MenuItem`. In `session.new.below`, `insertPrompt(text, origin)` replaces the draft text without submitting it;
+`session.new.composer.project` and `session.new.below`. Register Add-menu rows in `ComposerAddItem`;
+check `input.isNewSession` in `when` for draft-only rows. In `session.new.below`,
+`insertPrompt(text, origin)` replaces the draft text without submitting it;
 `onStarted` reports the captured origin once the draft becomes a session. Use a plugin-prefixed origin and dispose
 the listener with the contribution.
 
@@ -351,6 +353,13 @@ to the displayed repository or worktree instead of adding a second menu item.
 
 ### Built-in only
 
+`ShellNavigation` replaces the local Desktop sidecar's conversation navigation. Register it with
+`ctx.add(ShellNavigation, navigation)` from `@opencode/plugin/gui/builtin`; the host rejects external registrations.
+Its render input supplies live inventories, on-demand project history, and navigation actions. A cancelled project
+creation can forget its metadata after removing the newly allocated empty folder. The draft policy chooses
+an empty private directory when the user is not in a project, honors the host's timeout signal, and discards that
+directory when a draft is closed or promoted. An explicit project directory is never removed by the policy.
+
 `@opencode/plugin/gui/builtin` holds what only the built-ins use. It is never published and is not in the modules a plugin bundle may require; a public SDK module never imports it.
 
 `BuiltinProviderSetup` contributes a form to the Connect Provider dialog. The host checks the contributing plugin's built-in identity at registration and rejects third-party bundles even if they recreate the registry token. The form receives the Location fixed when the dialog opens. `preferFirst` can use the host's event subscription, which survives server-stream reconnects; unsubscribe when the dialog's signal aborts.
@@ -362,7 +371,8 @@ to the displayed repository or worktree instead of adding a second menu item.
 | `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
 | `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
 | `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
-| `ComposerAddItem`                                       | A menu item under the composer `+`, optionally with content above the current draft           |
+| `ComposerAddItem`                                       | A menu item under the composer `+`                                                             |
+| `ComposerFileType`                                      | A file type the composer attaches by path                                                      |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
 | `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
@@ -380,7 +390,10 @@ For example, open a contributed page from the composer menu:
 ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
 ```
 
-Use `ComposerAddItem` to extend the `+` menu. The opaque `draft` identity passed to `run` and `renderSelection` survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI provides one `PackagePicker` contract for opening the package dialog.
+Only built-in plugins can register `ComposerAddItem`, `ComposerFileType`, or fill `composer.above`.
+Use the shared menu for adding items and the slot above the editor for package cards. The opaque `draft` identity
+passed to both survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI
+provides one `PackagePicker` contract for opening the package dialog and listing package actions.
 
 ## Ipc: main ↔ window
 

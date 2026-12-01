@@ -18,29 +18,50 @@ import { expect, sourceURL, story } from "../../stories/playwright/story"
 
 const fixture = sourceURL(new URL("./plugin-host.fixture.tsx", import.meta.url))
 
-story("only built-ins may register composer attachment menu items", async ({ page }) => {
-  const result = await page.evaluate(async (source) => {
-    const { ComposerAddItem, mountPluginHost, until } = await import(source)
-    const counts = []
+for (const extension of ["menu item", "file type", "content above the editor"] as const) {
+  story(`only built-ins may register composer ${extension}`, async ({ page }) => {
+    const result = await page.evaluate(async ({ source, extension }) => {
+      const { BuiltinSlot, ComposerAddItem, ComposerFileType, mountPluginHost, until } = await import(source)
 
-    for (const builtin of [false, true]) {
-      const host = mountPluginHost({ builtins: new Set(builtin ? ["fixture"] : []) })
-
-      try {
-        await until(() => host.count() > 0)
-        host.load((ctx: Context) => { ctx.add(ComposerAddItem, { title: "Open assets", run: () => undefined }) })
-        await until(() => host.status() === (builtin ? "active" : "failed"))
-        counts.push(host.entries(ComposerAddItem.id))
-      } finally {
-        host.unmount()
+      const contributions = {
+        "menu item": {
+          registry: ComposerAddItem,
+          item: { title: "Open assets", run: () => undefined },
+        },
+        "file type": {
+          registry: ComposerFileType,
+          item: { mime: "application/example", matches: (filename: string) => filename.endsWith(".example") },
+        },
+        "content above the editor": {
+          registry: BuiltinSlot,
+          item: { at: "composer.above", render: () => "Assets" },
+        },
       }
-    }
 
-    return counts
-  }, fixture)
+      const { registry, item } = contributions[extension]
+      const counts = []
 
-  expect(result).toEqual([0, 1])
-})
+      for (const builtin of [false, true]) {
+        const host = mountPluginHost({ builtins: new Set(builtin ? ["fixture"] : []) })
+
+        try {
+          await until(() => host.count() > 0)
+          host.load((ctx: Context) => {
+            ctx.add(registry, item)
+          })
+          await until(() => host.status() === (builtin ? "active" : "failed"))
+          counts.push(host.entries(registry.id))
+        } finally {
+          host.unmount()
+        }
+      }
+
+      return counts
+    }, { source: fixture, extension })
+
+    expect(result).toEqual([0, 1])
+  })
+}
 
 /** What the code block cases drive from the page. */
 type CodeBlocksHost = ReturnType<typeof mountCodeBlocks>
@@ -222,7 +243,7 @@ story("a restored plugin page shows a loader while waiting for settings and whil
   await host.evaluate((host) => host.unmount())
 })
 
-for (const registry of ["page", "question.renderer"]) {
+for (const registry of ["page", "question.renderer", "shell-navigation"]) {
   story(`a third-party plugin cannot register ${registry} with a public registry token`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
@@ -245,45 +266,78 @@ for (const registry of ["page", "question.renderer"]) {
   })
 }
 
-story("the narrow session header and timeline preferences are restricted to built-in plugins", async ({ page }) => {
-  const results = await page.evaluate(async (fixture) => {
-    const { mountPluginHost, Registry, until } = await import(fixture)
-    const result = []
+story("uses the checked registry ID for registration and cleanup when a third-party token changes", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, until } = await import(fixture)
+    const host = mountPluginHost()
+    const publicID = "fixture-public"
+    const protectedID = "permission-dock"
+    let evaluated = false
+    let remove = () => {}
 
-    for (const builtin of [false, true]) {
-      const host = mountPluginHost({
-        builtins: new Set(builtin ? ["fixture"] : []),
+    try {
+      host.load((ctx: Context) => {
+        remove = ctx.add(
+          {
+            kind: "registry",
+            get id() {
+              return evaluated ? protectedID : publicID
+            },
+          },
+          () => {
+            evaluated = true
+
+            return { id: "fixture", waiting: "", matches: () => true, render: () => null }
+          },
+        )
       })
+      await until(() => host.status() === "active")
+      const registered = [host.entries(publicID), host.entries(protectedID)]
+      remove()
 
-      let hasTimeline = false
-
-      try {
-        host.load((ctx: Context) => {
-          hasTimeline = "timeline" in ctx
-          ctx.add(Registry.define("slot"), () => ({
-            at: "session.header.mobile",
-            render: () => "Header action",
-          }))
-        })
-        await until(() => host.status() === "failed" || host.status() === "active")
-        result.push({
-          status: host.status(),
-          slots: host.entries("slot"),
-          hasTimeline,
-        })
-      } finally {
-        host.unmount()
-      }
+      return { registered, afterRemoval: [host.entries(publicID), host.entries(protectedID)] }
+    } finally {
+      host.unmount()
     }
-
-    return result
   }, fixture)
 
-  expect(results).toEqual([
-    { status: "failed", slots: 0, hasTimeline: false },
-    { status: "active", slots: 1, hasTimeline: true },
-  ])
+  expect(result).toEqual({ registered: [1, 0], afterRemoval: [0, 0] })
 })
+
+for (const at of ["session.header.mobile", "session.header.below"]) {
+  story(`${at} and timeline preferences are restricted to built-in plugins`, async ({ page }) => {
+    const results = await page.evaluate(
+      async ({ fixture, at }) => {
+        const { mountPluginHost, Registry, until } = await import(fixture)
+        const result = []
+
+        for (const builtin of [false, true]) {
+          const host = mountPluginHost({ builtins: new Set(builtin ? ["fixture"] : []) })
+          let hasTimeline = false
+
+          try {
+            host.load((ctx: Context) => {
+              hasTimeline = "timeline" in ctx
+              ctx.add(Registry.define("slot"), () => ({ at, render: () => "Header action" }))
+            })
+            await until(() => host.status() === "failed" || host.status() === "active")
+            result.push({ status: host.status(), slots: host.entries("slot"), hasTimeline })
+          } finally {
+            host.unmount()
+          }
+        }
+
+        return result
+      },
+      { fixture, at },
+    )
+
+    expect(results).toEqual([
+      { status: "failed", slots: 0, hasTimeline: false },
+      { status: "active", slots: 1, hasTimeline: true },
+    ])
+  })
+}
 
 story("a plugin that finishes loading after the host unmounts is never set up", async ({ page }) => {
   const setups = await page.evaluate(async (fixture) => {
@@ -2505,3 +2559,78 @@ story("code block content follows plugins that join and leave after the message 
   await expect(root.getByTestId("chart")).toHaveCount(0)
   await expect(root.locator("pre code")).toHaveText("A,B")
 })
+
+story("a third-party plugin cannot register a permission dock", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const host = mountPluginHost()
+
+    try {
+      host.load((ctx: Context) =>
+        ctx.add(Registry.define("permission-dock"), {
+          id: "third-party",
+          waiting: "",
+          matches: () => true,
+          render: () => null,
+        }),
+      )
+      await until(() => host.status() === "failed" || host.status() === "active")
+
+      return { status: host.status(), entries: host.entries("permission-dock") }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ status: "failed", entries: 0 })
+})
+
+story("falls back to the native permission dock when the Loginom plugin is disabled", async ({ page }) => {
+  const host = await page.evaluateHandle(async (fixture) => {
+    const { mountPermissionComposer } = await import(fixture)
+    const host = mountPermissionComposer()
+    host.release()
+
+    return host
+  }, fixture)
+
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toBeVisible()
+  await host.evaluate((fixture) => fixture.disable(["loginom-gui"]))
+  await expect(dock.getByText("Permission required")).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+  await expect(dock.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
+})
+
+for (const terminal of [false, true]) {
+  const action = terminal ? "shell" : "edit"
+
+  story(`the native ${action} dock allows a one-time answer when a built-in renderer throws`, async ({ page }) => {
+    const host = await page.evaluateHandle(
+      async ({ fixture, terminal }) => {
+        const { mountPermissionComposer } = await import(fixture)
+        const host = mountPermissionComposer({ broken: true, terminal })
+        host.release()
+
+        return host
+      },
+      { fixture, terminal },
+    )
+
+    const allow = page.getByRole("button", { name: "Allow once", exact: true })
+    await expect(allow).toBeVisible()
+    await expect(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+    await expect
+      .poll(() => host.evaluate((fixture) => fixture.failure("broken-permission")))
+      .toMatchObject({
+        phase: "render",
+        error: expect.stringContaining("Fixture permission renderer failed"),
+      })
+    await allow.click()
+    expect(await host.evaluate((fixture) => fixture.decisions)).toEqual(["once"])
+    expect(await host.evaluate((fixture) => fixture.escaped())).toEqual([])
+  })
+}

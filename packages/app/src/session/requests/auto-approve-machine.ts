@@ -118,8 +118,13 @@ export function transitionAutoApprove(state: AutoApproveState, event: AutoApprov
   return changed({ ...state, status: "replying" }, [reply(state.sessionID, state.runId, state.attempt)])
 }
 
-export function canAutoApproveRequest(request: Pick<PermissionRequest, "metadata">) {
-  return request.metadata?.requireUserDecision !== true
+// В-31 requires an explicit decision for every terminal command.
+export function canAutoApprove(action: string) {
+  return action !== "shell"
+}
+
+export function canAutoApproveRequest(request: Pick<PermissionRequest, "action" | "metadata">) {
+  return canAutoApprove(request.action) && request.metadata?.requireUserDecision !== true
 }
 
 // Whether a pending request waits on the user, so the permission dock shows it and every badge counts it.

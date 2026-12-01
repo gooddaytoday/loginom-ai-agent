@@ -1,4 +1,8 @@
-import type { Page } from "@playwright/test"
+import { expect, type Page } from "@playwright/test"
+import { Schema } from "effect"
+import { Port, type Status } from "../../../loginom-host/src/network-settings-rpc"
+import type { Status as ConnectionStatus } from "../../../loginom-host/src/settings-rpc"
+import { serviceProxyStatus } from "../../../loginom-host/src/system-proxy/service-status"
 import { NO_PROVIDER } from "./app"
 import type { MockServerConfig } from "./mock-server"
 import { mockWorkspace } from "./workspace"
@@ -31,7 +35,7 @@ export function loginomSettingsFixture(issue?: "knowledgeAuthFailed" | "loginUna
   const checks: unknown[] = []
   const saves: unknown[] = []
 
-  const status = {
+  const status: ConnectionStatus = {
     revision: 7,
     generation: 4,
     url: loginomAddress,
@@ -40,6 +44,7 @@ export function loginomSettingsFixture(issue?: "knowledgeAuthFailed" | "loginUna
     hasPassword: true,
     state: "ready",
     failed: false,
+    recoveryPending: false,
   }
 
   const onRpc: MockServerConfig["onRpc"] = ({ rpcID, method, body }) => {
@@ -64,4 +69,68 @@ export function loginomSettingsFixture(issue?: "knowledgeAuthFailed" | "loginUna
   }
 
   return { onRpc, checks, saves, status }
+}
+
+const PortRequest = Schema.Struct({ input: Schema.Struct({ port: Port }) })
+
+const proxyEnvironments = {
+  explicit: { HTTPS_PROXY: "http://sample-user:sample-pass@proxy.example:8080" },
+  system: { HTTPS_PROXY: "http://proxy.example:8080", LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE: "windows" },
+  direct: {},
+  bypassed: { HTTP_PROXY: "http://sample-user:sample-pass@proxy.example:8080", NO_PROXY: "*" },
+}
+
+export async function openNetworkSettings(
+  page: Page,
+  input: {
+    proxy: keyof typeof proxyEnvironments
+    fallback?: boolean
+    web?: boolean
+    stallSave?: Promise<void>
+  },
+) {
+  const directory = "/repo"
+
+  let port: NonNullable<Status["port"]> = {
+    current: 28288,
+    saved: input.fallback ? 28289 : 28288,
+    maximum: 32767,
+    editable: true,
+  }
+
+  if (input.fallback) port = { ...port, fallback: port.saved }
+
+  const workspace = await mockWorkspace(page, {
+    name: "Локальный проект",
+    directory,
+    project: { id: "proj_network" },
+    provider: NO_PROVIDER,
+    sessions: [],
+    seed: { locale: "ru" },
+    async onRpc(request) {
+      if (request.rpcID !== "loginom.network") return
+      expect(request.directory).toBe(directory)
+
+      if (request.method === "status") {
+        return { output: { proxy: serviceProxyStatus(proxyEnvironments[input.proxy]), port } satisfies Status }
+      }
+
+      if (request.method !== "savePort" || !Schema.is(PortRequest)(request.body)) return
+
+      const saved = request.body.input.port
+
+      if (saved === 28289) return { output: "occupied" }
+      port = { ...port, saved }
+
+      if (input.stallSave) await input.stallSave
+
+      return { output: "saved" }
+    },
+  })
+
+  await page.goto(
+    input.web ? "/settings" : `/e2e/utils/settings-network.html?${new URLSearchParams({ server: workspace.server })}`,
+  )
+
+  return page.getByTestId("settings-screen")
 }
