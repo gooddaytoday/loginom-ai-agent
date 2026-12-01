@@ -344,16 +344,30 @@ async function handle(message) {
           let result = reply
           try {
             const projection = project({ outputFiles, knownSecrets })
-            if (projection) {
-              const { export: file, ...receipt } = projection
-              result = withLoginomMetadata(reply, { receipt, evidence: receipt.evidence, receiptWindow: receipt.receiptWindow })
-              const busy = state.protectedOperation.snapshot()
-              const fields = {
-                ...(file && { export: file }),
-                ...(busy && busy.operationId === receipt.operationId && { busy }),
-              }
-              if (Object.keys(fields).length) result = { ...result, _meta: {
-                ...result._meta, loginomFields: { ...result._meta?.loginomFields, ...fields },
+            // A confirmed export travels beside the receipt, so the Dock journals it before the step is published.
+            const file = projection?.export
+            const receipt = file ? { ...projection, export: undefined } : projection
+            const nativeError = receipt?.error?.source === "loginom" ? receipt.error : undefined
+            result = withLoginomMetadata(reply, {
+              receipt: nativeError ? { ...receipt, error: undefined } : receipt,
+              evidence: receipt?.evidence,
+              receiptWindow: receipt?.receiptWindow,
+            })
+            const busy = state.protectedOperation.snapshot()
+            const ownBusy = busy && busy.operationId === receipt?.operationId ? busy : undefined
+            const base = result._meta?.loginom
+            const error = nativeError && base?.v === 1 && base.operationId === receipt.operationId && base.state === "settled"
+              ? nativeError
+              : undefined
+            if (file || error || ownBusy) {
+              result = { ...result, _meta: {
+                ...result._meta,
+                loginomFields: {
+                  ...result._meta?.loginomFields,
+                  ...(file && { export: file }),
+                  ...(error && { error }),
+                  ...(ownBusy && { busy: ownBusy }),
+                },
               } }
             }
           } catch (error) {
