@@ -2610,7 +2610,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (outcome.operation_id !== operation.id) throw new Error('Dock capability operation identity does not match');
     if (mode !== 'prepare' && outcome.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, outcome.output, 'output');
     retainSaveGraph(operation, outcome);
-    maskSavedGraphCaptions(outcome);
+    maskSavedGraphMismatch(outcome);
     return outcome;
   };
   const retainSaveGraph = (operation, outcome) => {
@@ -2621,21 +2621,34 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   // Saved graph keys percent-encode native captions for exact comparison, which
   // hides URLs and assignments from journal redaction. Mask each caption first.
-  const maskSavedGraphCaptions = outcome => {
+  const maskSavedGraphCaptions = graph => {
     const redact = redactor ?? createRedactor();
     const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
       (key, separator, guid, caption) => separator + '@' + guid + ':'
         + encodeURIComponent(redact.text(new URLSearchParams('c=' + caption).get('c'))));
-    const maskGraph = graph => ({ nodes: graph.nodes.map(mask),
-      ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) });
+    return { nodes: graph.nodes.map(mask),
+      ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) };
+  };
+  const maskSavedGraphMismatch = outcome => {
     for (const event of outcome.trace)
       if (event.event === 'saved_graph_mismatch')
-        Object.assign(event, { expected_graph: maskGraph(event.expected_graph), actual_graph: maskGraph(event.actual_graph) });
+        Object.assign(event, { expected_graph: maskSavedGraphCaptions(event.expected_graph),
+          actual_graph: maskSavedGraphCaptions(event.actual_graph) });
   };
   const remember = async (operation, phase, outcome) => {
-    return onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
+    const record = { operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
-      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
+      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) };
+    if (['package.save_as', 'package.save_checkpoint'].includes(record.action_key)) {
+      // Reconciliation still sends the exact live checkpoint to the browser.
+      if (record.checkpoint?.graph) record.checkpoint.graph = maskSavedGraphCaptions(record.checkpoint.graph);
+      for (const event of record.outcome?.trace ?? [])
+        if (event.graph) event.graph = maskSavedGraphCaptions(event.graph);
+      const output = record.outcome?.output;
+      if (output?.expected_graph) output.expected_graph = maskSavedGraphCaptions(output.expected_graph);
+      if (output?.actual_graph) output.actual_graph = maskSavedGraphCaptions(output.actual_graph);
+    }
+    return onRecord(record);
   };
   const readReceipt = async (operation,reference=operation.lastReceipt) => {
     if (!reference) return { state: 'missing' };
@@ -2653,7 +2666,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
       retainSaveGraph(operation, receipt);
-      maskSavedGraphCaptions(receipt);
+      maskSavedGraphMismatch(receipt);
     }
     return state;
   };
