@@ -41,10 +41,12 @@ const nativeSpan = new RegExp([
 ].join('|'), 'giu');
 const nextPathRoot = new RegExp(pathRoot, 'giu');
 const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?)[^\S\r\n]+["'`«‘“]?$/iu;
-const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”]|\.(?:\s|$))/iyu;
+const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”]|[.:](?:\s|$))/iyu;
+const connectionAddress = /(?<![\p{L}\p{N}_-])(?:server|host(?:[ _]?name)?|address|data[ _]source)[ \t]*=[ \t]*$/iu;
+const connectionPort = /\d{1,5}(?=;[a-z][a-z0-9_-]*(?:=>|:=|[:=]))/iy;
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
 const nativeCredentialKey = key => secretField(key) || driverKey.test(key) ||
-  /(?:token|secret)$|(?:api|access|account|master|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
+  /(?:token|secret)$|(?:api|access|account|master|secret|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
 const horizontalSpace = /[^\S\r\n]*/y;
 const whitespace = /\s*/y;
 const escapedJsonSpace = /(?:\s|\\[nrt])*/y;
@@ -124,7 +126,8 @@ function maskNative(raw) {
   const quotedPaths = paths.filter(path => closers[raw[path.index - 1]]);
   let pathIndex = 0, quotedPathIndex = 0, lineBreak = -1;
   const newlines = /[\r\n]/g;
-  const userInfoStop = /[\s/@\\]/g;
+  // A quoted or braced connection property after a semicolon starts a new value.
+  const userInfoStop = /[\s/@\\]|;(?=[a-z][a-z0-9_-]*(?:=>|:=|[:=])(?:["{]|'[^'\s]*[ \t]))/gi;
   const userInfoHost = new RegExp(`(?:/{2})?${authorityHost}`, 'iy');
   let userInfoLimit = -1;
   const quoteCache = new Map();
@@ -133,6 +136,10 @@ function maskNative(raw) {
     if (!name || raw[start + name.length] !== ':' || authHeaderKey.test(name)) return undefined;
     const value = start + name.length + 1;
     if (field && textQuotes.includes(raw[value] ?? ' ')) return undefined;
+    if (connectionAddress.test(raw.slice(Math.max(0, start - 64), start))) {
+      connectionPort.lastIndex = value;
+      if (connectionPort.test(raw)) userInfoLimit = connectionPort.lastIndex;
+    }
     // Retry a later name in the same run without scanning the suffix again.
     if (userInfoLimit < value) userInfoLimit = firstMatch(raw, value, raw.length, userInfoStop);
     if (userInfoLimit === value || raw[userInfoLimit] !== '@') return undefined;

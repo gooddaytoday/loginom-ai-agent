@@ -303,6 +303,26 @@ test('a post-launch failure remains confirmed when the prefixed journal message 
  assert.equal(observed.failure.native.message,expected);
 });
 
+for(const key of ['masterKey','api_key','password','secretkey'])test('a JSON post-launch failure survives the release journal: '+key,async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const secret='qz7private', message=JSON.stringify({[key]:secret,status:403});
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.error.code,'NODE_EXECUTION_FAILED');
+ assert.equal(result.cleanup_complete,true);
+ const metadata=waitReply(result)._meta.loginom.error;
+ assert.equal(metadata.attribution,'after_launch');
+ assert.deepEqual(JSON.parse(metadata.message),{[key]:'[redacted]',status:403});
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ assert.ok(!journal.includes(secret));
+ const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
+ assert.equal(released.result.error.message,'Loginom сообщил после запуска: '+metadata.message);
+ assert.equal(released.result.error.native.message,metadata.message);
+});
+
 test('an owned failed child yields a redacted native error and exact node identity even if cleanup is unconfirmed',async context=>{
  const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
  context.after(()=>rm(directory,{recursive:true,force:true}));
