@@ -13,11 +13,12 @@ export function savedPackagePath(value) {
 export function writeIntent(input, workspace, { owner, uploadPath, knownOperation }) {
   const { name, arguments: args } = input;
   const prepare = name === 'dock_prepare';
+  const copyForEdit = prepare && args?.copy_for_edit === true;
   if (name === 'dock_node_stop' || name === 'dock_node_cancel')
     return { effect: 'control', owner, operationId: args?.operation_id };
   if (reads.has(name) || name === 'dock_node_read' && (args?.execution ?? 'existing') === 'existing'
     || name === 'dock_browser_recovery' && args?.action === 'status'
-    || prepare && !input.packageArtifact && ['open_package', 'existing_workflow'].includes(args?.intent))
+    || prepare && !copyForEdit && !input.packageArtifact && ['open_package', 'existing_workflow'].includes(args?.intent))
     return { effect: 'read' };
   const action = name === 'dock_action_run' && typeof args?.action_key === 'string' ? args.action_key : name;
   const save = name === 'dock_action_run' && stepWriteTool(name, args);
@@ -27,14 +28,15 @@ export function writeIntent(input, workspace, { owner, uploadPath, knownOperatio
   return {
     effect: save ? 'save' : prepare ? 'package' : name.startsWith('dock_node_') || action.startsWith('node.') ? 'node' : 'other',
     operation: action,
-    paths: [...new Set([current, destination].filter(Boolean))],
+    paths: copyForEdit ? [] : [...new Set([current, destination].filter(Boolean))],
     receipt: { owner, operationID, fresh: operationID !== null && !knownOperation(operationID) },
     baseline: {
       document: workspace?.document_id ?? null,
       workflow: workspace?.workflow_ref?.workflow_id ?? null,
-      packagePath: destination ?? current,
+      packagePath: copyForEdit ? savedPackagePath(args.package_path) : destination ?? current,
       savedDigest: null,
-      draft: workspace?.package_ref?.persisted === false || prepare && !input.packageArtifact && (args?.intent ?? 'new_draft') === 'new_draft',
+      draft: !copyForEdit && (workspace?.package_ref?.persisted === false
+        || prepare && !input.packageArtifact && (args?.intent ?? 'new_draft') === 'new_draft'),
     },
   };
 }

@@ -15,7 +15,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-async function fixture(configured = false, admissionResult?: unknown, username = "user") {
+async function fixture(configured = false, admissionResult?: unknown, username = "user", url = "http://example.test") {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-task-scope-"))
@@ -88,7 +88,7 @@ async function fixture(configured = false, admissionResult?: unknown, username =
     await store.stage({
       generation: 1,
       revision: 1,
-      url: "http://example.test",
+      url,
       username,
       apiKey: "fixture",
       password: "",
@@ -271,6 +271,18 @@ test("first authorized prepare admits original bytes before workspace work and n
 const previewInput = (f: Awaited<ReturnType<typeof fixture>>, admissionID: string) =>
   f.client.request("packageUploadTarget", { run: "one", admissionID, name: "input.lgp" })
 
+test("the public stand package upload target offers only one-time approval", async () => {
+  const f = await fixture(true, undefined, "user", "https://app.loginom.ai")
+  try {
+    await f.scope("bind", "loginom-automation")
+    const target = await previewInput(f, "public-stand-upload")
+    expect(target).toMatchObject({ generation: 1, folder: "/user" })
+    expect(target).not.toHaveProperty("approvalScope")
+  } finally {
+    await f.close()
+  }
+})
+
 test("private package input is rejected before startup or input staging outside its prepare contract", async () => {
   const f = await fixture(true)
   try {
@@ -382,7 +394,10 @@ test("private package prepare stages exact bytes and forwards only one admitted 
     expect(events.map((event) => event.operation)).toEqual(["start", "admit", "call"])
     expect(events[1].userMessage).toBe("local-package-1")
     expect(events[1].files).toHaveLength(1)
-    expect(target).toEqual({ generation: 1, folder: "/sales-user", destination: "/sales-user/" + events[1].files[0].name })
+    expect(target).toEqual({
+      generation: 1, folder: "/sales-user", destination: "/sales-user/" + events[1].files[0].name,
+      approvalScope: "conversation",
+    })
     expect(events[1].files[0]).toMatchObject({
       name: expect.stringMatching(/-0-План _2\.lgp$/),
       bytes: bytes.length,
