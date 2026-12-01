@@ -531,7 +531,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     password: "secret-password",
   })
   await store.activate(1)
-  const host = await createLoginomHost({ root, resources: directory, codec, environment: {} })
+  // The window IPC below is Desktop's: only a runtime started for a desktop window controls it (#1566).
+  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, desktopWindow: true })
   const channel = new MessageChannel()
   const port = loginomHostPort(
     {
