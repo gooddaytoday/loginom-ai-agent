@@ -719,7 +719,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   }
 
   it.live(
-    "uses previously confirmed Loginom read defaults when two later reads time out",
+    "counts Loginom read timeouts using all confirmed outputs of a completed model response",
     () =>
       Effect.gen(function* () {
         const read = tool("dock_node_read", {
@@ -727,17 +727,26 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           source_operation_id: { type: "string" },
           read: { type: "object", properties: { ports: { type: "array", items: { type: "integer" } } } },
         })
+        const wait = tool("dock_node_wait", { operation_id: { type: "string" } })
         const host = scriptedHost({
-          catalog: () => [read],
+          catalog: () => [read, wait],
           call(input) {
             const args = Schema.decodeUnknownSync(
-              Schema.Struct({ operation_id: Schema.String, source_operation_id: Schema.String }),
+              Schema.Struct({
+                operation_id: Schema.String,
+                source_operation_id: Schema.optional(Schema.String),
+                read: Schema.optional(Schema.Struct({ ports: Schema.Array(Schema.Int) })),
+              }),
             )(input.args)
 
-            if (args.operation_id !== "confirmed") throw Error("LOGINOM_RUNTIME_TIMEOUT")
+            if (args.operation_id === "all" || args.operation_id === "subset") throw Error("LOGINOM_RUNTIME_TIMEOUT")
 
-            const receipt = { operation_id: args.operation_id, state: "settled", status: "SUCCEEDED" }
-            const defaults = { ports: args.source_operation_id === "wide" ? [0, 1] : [0], variablePorts: [] }
+            const pending = args.operation_id === "pending" && input.name === read.name
+            const state = pending ? "running" : "settled"
+            const status = pending ? undefined : "SUCCEEDED"
+            const defaults = { ports: args.source_operation_id === "single" ? [0] : [0, 1], variablePorts: [] }
+            const ports = args.read?.ports ?? [1]
+            const receipt = { operation_id: args.operation_id, state, status, ...(pending && { ok: true }) }
 
             return {
               content: [{ type: "text", text: JSON.stringify(receipt) }],
@@ -745,10 +754,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                 loginom: {
                   v: 1,
                   operationId: args.operation_id,
-                  state: "settled",
-                  status: "SUCCEEDED",
+                  state,
+                  status,
                   kind: "read",
-                  readSelection: { ports: [0], variablePorts: [], defaults },
+                  readSelection: pending ? undefined : { ports, variablePorts: [], defaults },
                 },
               },
             }
@@ -760,27 +769,52 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           input: { operation_id: operation, source_operation_id: source, ...(ports && { read: { ports } }) },
         })
 
-        for (const { evidence, source, continued } of [
-          { evidence: "wide", source: "wide", continued: true },
-          { evidence: "single", source: "single", continued: false },
-          { evidence: "wide", source: "unconfirmed", continued: false },
-        ]) {
-          const id = yield* test.create("compare timeouts with an earlier success")
-          const before = host.requests("call").length
-          const answer = "continued after failures of distinct reads"
+        const answer = "continued after the completed model response"
+        const observations = []
+        const scenarios = [
+          { timing: "earlier", evidence: "wide", source: "wide", ports: [1], continued: true },
+          { timing: "earlier", evidence: "single", source: "single", ports: [0], continued: false },
+          { timing: "earlier", evidence: "wide", source: "unconfirmed", ports: [1], continued: false },
+          { timing: "parallel", evidence: "wide", source: "wide", ports: [1], continued: true },
+          { timing: "parallel", evidence: "single", source: "single", ports: [], continued: false },
+          { timing: "parallel", evidence: "single", source: "single", ports: [0], continued: true },
+          { timing: "late receipt", evidence: "wide", source: "wide", ports: [1], continued: true },
+        ]
 
-          yield* test.wizard(
-            id,
-            script(start("confirmed", evidence, [0]), start("all", source), start("subset", source, [0]), { text: answer }),
-          )
+        for (const { timing, evidence, source, ports, continued } of scenarios) {
+          const all = start("all", source)
+          const subset = start("subset", source, [0])
+          const success = start("confirmed", evidence, ports)
+          const pending = start("pending", evidence, ports)
+          const receipt = { tool: "loginom_dock_node_wait", input: { operation_id: "pending" } }
+          const sibling = timing === "late receipt" ? receipt : success
+          const prefix = timing === "late receipt" ? [pending, all] : [all]
+          const steps =
+            timing === "earlier"
+              ? [[success, all, subset]]
+              : [[...prefix, { parallel: [subset, sibling] }], [...prefix, { parallel: [sibling, subset] }]]
 
-          expect({
-            modelRequests: (yield* test.requests(id)).length,
-            hostCalls: host.requests("call").length - before,
-          }).toEqual({ modelRequests: continued ? 4 : 3, hostCalls: 3 })
-          expect((yield* test.calls(id)).map((item) => item.state.status)).toEqual(["completed", "error", "error"])
-          expect((yield* test.answers(id)).some((item) => item.text === answer)).toBe(continued)
+          for (const [order, calls] of steps.entries()) {
+            const id = yield* test.create(`${timing}: ${source}, ports ${ports}, order ${order}`)
+            const before = host.requests("call").length
+            yield* test.wizard(id, script(...calls, { text: answer }))
+
+            const actual = {
+              modelRequests: (yield* test.requests(id)).length,
+              hostCalls: host.requests("call").length - before,
+              errors: (yield* test.calls(id)).filter((call) => call.state.status === "error").length,
+              answered: (yield* test.answers(id)).some((item) => item.text === answer),
+            }
+            const expected = {
+              modelRequests: calls.length + Number(continued),
+              hostCalls: timing === "late receipt" ? 4 : 3,
+              errors: 2,
+              answered: continued,
+            }
+            observations.push({ timing, source, ports, order, actual, expected })
+          }
         }
+        expect(observations).toEqual(observations.map((observation) => ({ ...observation, actual: observation.expected })))
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )

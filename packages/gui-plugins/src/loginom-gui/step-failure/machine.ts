@@ -5,7 +5,6 @@ import {
   isPoll,
   isRead,
   receiptPending,
-  repeatedRead,
   sameStep,
   succeeded,
   unresolvedWrite,
@@ -80,8 +79,7 @@ function recoverTurn(
 ): TurnRecovery {
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
   const original = source ? sources.get(source) : undefined
-  const attempts = attemptsIn<SessionMessageAssistantTool>(turn, roots)
-  const read = repeatedRead(attempts)
+  const { attempts, read } = attemptsIn<SessionMessageAssistantTool>(turn, roots)
   let write: WriteFailure | undefined
 
   for (const attempt of attempts) {

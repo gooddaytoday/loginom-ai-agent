@@ -10,7 +10,12 @@ type StepTool = Pick<SessionMessage.AssistantTool, "type" | "id" | "name"> & {
     | (CallInput & ({ status: "running" | "completed" } | { status: "error"; error: { message: string } }))
 }
 type StepMessage<Tool extends StepTool> =
-  | { type: "assistant"; id: string; content: readonly (Tool | { type: "reasoning" | "text" })[] }
+  | {
+      type: "assistant"
+      id: string
+      time: { completed?: SessionMessage.Assistant["time"]["completed"] | number }
+      content: readonly (Tool | { type: "reasoning" | "text" })[]
+    }
   | { type: Exclude<SessionMessage.Info["type"], "assistant"> }
 type ReadSelection = NonNullable<LoginomMetadata["readSelection"]>
 
@@ -117,38 +122,52 @@ function defaultedSelection(input: Record<string, unknown>, defaults: ReadSelect
   if (read) return { ports: read.ports ?? defaults.ports, variablePorts: read.variable_ports ?? defaults.variablePorts }
 }
 
-export function sameStep(original: OriginCall<StepTool>, candidate: OriginCall<StepTool>) {
-  const call = original.call
-  const next = candidate.call
-  if (call.name !== next.name || call.state.status === "streaming" || next.state.status === "streaming") return false
+function readSelection(origin: OriginCall<StepTool>) {
+  return (origin.result && facts(origin.result)?.readSelection) ?? facts(origin.call)?.readSelection
+}
 
-  const before = facts(call)
-  const after = facts(next)
+function stepTarget(origin: OriginCall<StepTool>, defaults?: ReadSelection["defaults"]) {
+  const call = origin.call
+  if (call.state.status === "streaming") return
+
   const input = call.state.input
+  return {
+    tool: call.name,
+    input,
+    receipt: facts(call),
+    selection:
+      call.name === "loginom_dock_node_read" ? (readSelection(origin) ?? defaultedSelection(input, defaults)) : undefined,
+  }
+}
 
+type StepTarget = NonNullable<ReturnType<typeof stepTarget>>
+
+function sameTarget(left: StepTarget | undefined, right: StepTarget | undefined) {
+  if (!left || !right || left.tool !== right.tool) return false
+
+  const before = left.receipt
+  const after = right.receipt
   if (before?.node && after?.node && before.node.guid !== after.node.guid) return false
-
   if (before?.kind && after?.kind && before.kind !== after.kind) return false
-
-  if (requestedPhase(input, call.name) === undefined && before?.phase && after?.phase && before.phase !== after.phase)
+  if (requestedPhase(left.input, left.tool) === undefined && before?.phase && after?.phase && before.phase !== after.phase)
     return false
 
   const nodeKnown = !!(before?.node && after?.node)
-  if (call.name === "loginom_dock_node_read") {
-    const first = (original.result && facts(original.result)?.readSelection) ?? before?.readSelection
-    const second = (candidate.result && facts(candidate.result)?.readSelection) ?? after?.readSelection
-    const sameSource =
-      typeof input.source_operation_id === "string" &&
-      input.source_operation_id === next.state.input.source_operation_id
-    // Default ports describe the retained source operation, even when one read produced no receipt.
-    const left = first ?? (sameSource ? defaultedSelection(input, second?.defaults) : undefined)
-    const right = second ?? (sameSource ? defaultedSelection(next.state.input, first?.defaults) : undefined)
+  const compareSelection = left.selection !== undefined && right.selection !== undefined
+  return (
+    stepInput(left.input, left.tool, nodeKnown, compareSelection ? left.selection : undefined) ===
+    stepInput(right.input, right.tool, nodeKnown, compareSelection ? right.selection : undefined)
+  )
+}
 
-    if (left && right)
-      return stepInput(input, call.name, nodeKnown, left) === stepInput(next.state.input, next.name, nodeKnown, right)
-  }
-
-  return stepInput(input, call.name, nodeKnown) === stepInput(next.state.input, next.name, nodeKnown)
+export function sameStep(original: OriginCall<StepTool>, candidate: OriginCall<StepTool>) {
+  const source = readSource(original)
+  const sameSource = source !== undefined && source === readSource(candidate)
+  // Default ports describe the retained source operation, even when one read produced no receipt.
+  return sameTarget(
+    stepTarget(original, sameSource ? readSelection(candidate)?.defaults : undefined),
+    stepTarget(candidate, sameSource ? readSelection(original)?.defaults : undefined),
+  )
 }
 
 export function isPoll(name: string) {
@@ -164,55 +183,70 @@ export function attemptsIn<Tool extends StepTool>(
   roots: Map<string, OriginCall<Tool>> = new Map(),
 ) {
   const attempts: Attempt<Tool>[] = []
+  const responses: Attempt<Tool>[][] = []
   const byOperation = new Map<string, Attempt<Tool>>()
 
   for (const message of messages) {
     if (message.type !== "assistant") continue
 
-    for (const part of message.content) {
-      if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+    const calls = message.content.flatMap((part) => {
+      if (part.type !== "tool" || !part.name.startsWith("loginom_")) return []
 
       const value = facts(part)
-      const current = { messageID: message.id, call: part, result: part }
       const requested = part.state.status === "streaming" ? undefined : part.state.input.operation_id
-
       // Rejections can point at the active operation so the model can wait on it.
-      if (
+      const rejected =
         value?.phase === "request_rejected" ||
         (value &&
           (part.name === "loginom_dock_node_read" || isPoll(part.name)) &&
           typeof requested === "string" &&
           requested !== value.operationId)
-      ) {
+
+      return [{ current: { messageID: message.id, call: part, result: part }, value, rejected }]
+    })
+
+    // A poll can appear before its origin in the same response.
+    for (const { current, value, rejected } of calls.toSorted((a, b) => a.current.call.id.localeCompare(b.current.call.id))) {
+      if (!value || rejected || isPoll(current.call.name)) continue
+      byOperation.set(value.operationId, current)
+      if (!roots.has(value.operationId)) roots.set(value.operationId, current)
+    }
+
+    const response: Attempt<Tool>[] = []
+    for (const { current, value, rejected } of calls) {
+      const part = current.call
+      if (rejected) {
         if (writeFailure(current)) attempts.push(current)
         continue
       }
 
-      if (isPoll(part.name)) {
-        if (value?.state !== "settled") continue
-
-        const attempt = byOperation.get(value.operationId)
-        const origin = attempt ?? roots.get(value.operationId)
-        const node = origin && facts(origin.call)?.node
-
-        if (node && value.node && node.guid !== value.node.guid) continue
-
-        if (attempt) attempt.result = part
-        else if (origin && !isRead(origin.call)) attempts.push({ ...origin, result: part })
-        else if (!origin) attempts.push(current)
-      } else {
+      if (!isPoll(part.name)) {
         attempts.push(current)
+        response.push({ ...current, result: part })
+        continue
+      }
 
-        if (value) {
-          byOperation.set(value.operationId, current)
+      if (value?.state !== "settled") continue
 
-          if (!roots.has(value.operationId)) roots.set(value.operationId, current)
-        }
+      const attempt = byOperation.get(value.operationId)
+      const origin = attempt ?? roots.get(value.operationId)
+      const node = origin && facts(origin.call)?.node
+
+      if (node && value.node && node.guid !== value.node.guid) continue
+
+      if (attempt) {
+        attempt.result = part
+        response.push({ ...attempt })
+      } else if (origin && !isRead(origin.call)) {
+        attempts.push({ ...origin, result: part })
+      } else if (!origin) {
+        attempts.push(current)
       }
     }
+    if (message.time.completed !== undefined) responses.push(response)
   }
 
-  return attempts
+  return { attempts, read: repeatedRead(responses) }
 }
 
 function writeFailure(attempt: Attempt): WriteFailure | undefined {
@@ -315,53 +349,74 @@ function repeatedTimeout(previous: Attempt, attempt: Attempt, defaults: ReadSele
   )
 }
 
-export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<Tool>[]) {
+function readSource(origin: OriginCall<StepTool>) {
+  const call = origin.call
+  if (call.name !== "loginom_dock_node_read" || call.state.status === "streaming") return
+  const source = call.state.input.source_operation_id
+  if (typeof source === "string") return source
+}
+
+function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[][]) {
   const byTarget = new Map<string, Attempt<Tool>[]>()
   const defaultsBySource = new Map<string, NonNullable<ReadSelection["defaults"]>>()
   const receipts = new Set<string>()
   const repeated = new Set<Attempt<Tool>>()
 
-  for (const attempt of attempts) {
-    const call = attempt.call
-    if (call.state.status === "streaming" || isPoll(call.name) || !isRead(call)) continue
+  for (const response of responses) {
+    const reads = response
+      .filter((attempt) => isRead(attempt.call))
+      .toSorted((a, b) => a.call.id.localeCompare(b.call.id) || a.result.id.localeCompare(b.result.id))
+      .map((attempt) => ({ attempt, source: Option.getOrUndefined(operationId(readSource(attempt))) }))
 
-    const failed = failedRead(attempt)
-    if (
-      !failed &&
-      (attempt.result.state.status !== "completed" || receiptPending(attempt.result) || unresolvedWrite(attempt))
-    )
-      continue
-
-    const receipt = facts(attempt.result)
-    if (receipt) {
-      const key = JSON.stringify([receipt.operationId, receipt.attempt])
-      if (receipts.has(key)) continue
-      receipts.add(key)
+    // Every call in this response can confirm the source defaults, including a poll of an earlier call.
+    for (const { attempt, source } of reads) {
+      const selection = readSelection(attempt)
+      if (source && selection?.defaults) defaultsBySource.set(source, selection.defaults)
     }
 
-    // The input key narrows the search. sameStep also compares receipt facts when both calls provide them.
-    const selection = call.name === "loginom_dock_node_read" ? "omit" : undefined
-    const source = selection ? Option.getOrUndefined(operationId(call.state.input.source_operation_id)) : undefined
-    if (source) {
-      const defaults = receipt?.readSelection?.defaults ?? facts(call)?.readSelection?.defaults
-      if (defaults) defaultsBySource.set(source, defaults)
-    }
+    const outcomes = reads.flatMap(({ attempt, source }) => {
+      if (receiptPending(attempt.result) || unresolvedWrite(attempt)) return []
 
-    const key = call.name + ":" + stepInput(call.state.input, call.name, true, selection)
-    const prior = byTarget.get(key) ?? []
-    const defaults = source ? defaultsBySource.get(source) : undefined
-    const index = prior.findLastIndex(
-      (previous) => sameStep(previous, attempt) || repeatedTimeout(previous, attempt, defaults),
-    )
-    const previous = prior[index]
-    if (previous) {
-      repeated.delete(previous)
-      prior.splice(index, 1)
-      if (failed) repeated.add(attempt)
-    }
-    if (failed) {
-      prior.push(attempt)
-      byTarget.set(key, prior)
+      const failed = failedRead(attempt)
+      if (!failed && attempt.result.state.status !== "completed") return []
+
+      const receipt = facts(attempt.result)
+      if (receipt) {
+        const key = JSON.stringify([receipt.operationId, receipt.attempt])
+        if (receipts.has(key)) return []
+        receipts.add(key)
+      }
+
+      const defaults = source ? defaultsBySource.get(source) : undefined
+      const target = stepTarget(attempt, defaults)
+      if (!target) return []
+
+      const selection = target.tool === "loginom_dock_node_read" ? "omit" : undefined
+      const key = target.tool + ":" + stepInput(target.input, target.tool, true, selection)
+      const order = stepInput(target.input, target.tool, true, target.selection)
+      return [{ attempt, target, key, order, defaults, failed }]
+    })
+
+    const successes = outcomes.filter((outcome) => !outcome.failed)
+    for (const { attempt, target, key, defaults, failed } of outcomes.toSorted((a, b) => a.order.localeCompare(b.order))) {
+      const matches = (previous: Attempt<Tool>) =>
+        sameTarget(stepTarget(previous, defaults), target) || repeatedTimeout(previous, attempt, defaults)
+
+      // A successful sibling resolves this target for the response, independent of tool order.
+      if (failed && successes.some((success) => success.key === key && matches(success.attempt))) continue
+
+      const prior = byTarget.get(key) ?? []
+      const index = prior.findLastIndex(matches)
+      const previous = prior[index]
+      if (previous) {
+        repeated.delete(previous)
+        prior.splice(index, 1)
+        if (failed) repeated.add(attempt)
+      }
+      if (failed) {
+        prior.push(attempt)
+        byTarget.set(key, prior)
+      }
     }
   }
 
@@ -381,5 +436,5 @@ export function succeeded(result: StepTool) {
 }
 
 export function repeatedReadFailed(messages: readonly SessionMessage.Info[]) {
-  return repeatedRead(attemptsIn(messages)) !== undefined
+  return attemptsIn(messages).read !== undefined
 }

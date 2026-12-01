@@ -606,14 +606,14 @@ for (const scenario of ["competing rejection", "receiptless timeout", "repeated 
   })
 }
 
-test("Loginom: confirmed defaults keep timeouts of distinct reads separate", async ({ page }, testInfo) => {
+test("Loginom: parallel read confirmation keeps timeouts of distinct reads separate", async ({ page }, testInfo) => {
   const source = { source_operation_id: "orders" }
 
   const confirmed = toolPart(
     "prt_read_confirmed",
     readTool,
     "completed",
-    { ...source, operation_id: "confirmed", read: { ports: [0] } },
+    { ...source, operation_id: "confirmed", read: { ports: [1] } },
     {
       metadata: {
         loginom: {
@@ -622,7 +622,7 @@ test("Loginom: confirmed defaults keep timeouts of distinct reads separate", asy
           state: "settled",
           status: "SUCCEEDED",
           kind: "read",
-          readSelection: { ports: [0], variablePorts: [], defaults: { ports: [0, 1], variablePorts: [] } },
+          readSelection: { ports: [1], variablePorts: [], defaults: { ports: [0, 1], variablePorts: [] } },
         },
       },
     },
@@ -640,7 +640,15 @@ test("Loginom: confirmed defaults keep timeouts of distinct reads separate", asy
   )
 
   await setupTimeline(page, {
-    messages: [userMessage(), assistantMessage([confirmed, all, subset])],
+    messages: [
+      userMessage(),
+      assistantMessage([all]),
+      assistantMessage([subset, confirmed], { id: "msg_parallel_reads", created: 1700000003000 }),
+      assistantMessage([textPart("prt_parallel_reads_answer", "Чтение завершилось, ход продолжился.")], {
+        id: "msg_parallel_reads_answer",
+        created: 1700000005000,
+      }),
+    ],
     locale: "ru",
     viewport: { width: 1280, height: 860 },
     tabs: [sessionID],
@@ -648,7 +656,7 @@ test("Loginom: confirmed defaults keep timeouts of distinct reads separate", asy
       rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
   })
 
-  await page.getByRole("button", { name: "Использовано 2 loginom_dock_node_read", exact: true }).click()
+  await expect(page.getByText("Чтение завершилось, ход продолжился.", { exact: true })).toBeVisible()
   await expect(page.locator('[data-timeline-part-id="prt_read_all"]')).toBeVisible()
   await expect(page.locator('[data-timeline-part-id="prt_read_subset"]')).toBeVisible()
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toHaveCount(0)
