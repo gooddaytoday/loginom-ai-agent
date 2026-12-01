@@ -1017,7 +1017,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return {native_prefix:native,node_keys:nodeKeys,nodes:labels.map(label=>({label,ports:tids.filter(t=>t.startsWith(native+label+';') && /;(?:Input|Output)_[^;]+$/.test(t)).sort()})),
         links:tids.filter(t=>{const body=t.slice(native.length);return /^[^|]+\|Output_[^;|]+\|[^|]+\|Input_[^;|]+$/.test(body);}).sort()};
     };
-    const snapshot = (captured,redraw) => {
+    const snapshot = (captured,endpointDiagnostics) => {
       const sorted = values => [...values].sort();
       const nodeKeys=new Map(captured.node_keys);
       if(nodeKeys.size!==captured.node_keys.length)throw Error('Saved graph native node binding is ambiguous');
@@ -1049,8 +1049,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         const [source, output, target, input] = value.split(';Graph;')[1].split('|');
         const sourcePort = mappings.get(source)?.get(output), targetPort = mappings.get(target)?.get(input);
         if (!sourcePort || !targetPort) {
-          if(!redraw)throw Error('Graph link endpoint is absent from its node port snapshot');
-          redraw.missingEndpoints=true;
+          if(!endpointDiagnostics)throw Error('Graph link endpoint is absent from its node port snapshot');
+          endpointDiagnostics.missingEndpoints=true;
         }
         return `${key(source)}|${sourcePort??output}|${key(target)}|${targetPort??input}`;
       });
@@ -1059,7 +1059,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     };
     if(scanOptions){
       const data=scan(target,scanOptions);
-      return scanOptions.saveSnapshot?{...data,snapshot:snapshot(data)}:data;
+      if(!scanOptions.saveSnapshot)return data;
+      const endpoints=scanOptions.allowIncompleteSnapshot?{missingEndpoints:false}:null;
+      const graph=snapshot(data,endpoints);
+      return {...data,snapshot:graph,incomplete_link_endpoints:endpoints?.missingEndpoints===true};
     }
     const snapshotMismatch=(element,ownerPrefix,expectedGraph,nativePrefix,allowPartialRedraw)=>{
       const redraw=allowPartialRedraw?{nodeKeys:[],missingEndpoints:false}:null;
@@ -1199,20 +1202,21 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     for(const record of records)record.crumbs=crumbs;
     return continuations.map((value,index)=>({...value,previous_workflow_ref:previous[index].workflow_ref}));
   };
-  const captureOwnedGraph = async (prefix, saveSnapshot = false) => {
+  const captureOwnedGraph = async (prefix, {saveSnapshot=false,allowIncompleteSnapshot=false} = {}) => {
     if(await activePrefix()!==prefix)throw new Error('Graph workflow changed');
     const containerTid=prefix+';ModelForm;cmpDiagram',container=tid('',containerTid);
     if(await container.count()!==1 || !(await container.isVisible()))throw new Error('Unique visible owned graph container is required');
     const box=await container.boundingBox(),viewport=page.viewportSize();
     if(!box || box.x+box.width<=0 || box.y+box.height<=0 || viewport && (box.x>=viewport.width || box.y>=viewport.height))throw new Error('Graph container is outside the visible viewport');
-    const data=await container.evaluate(inspectCapabilityGraph,{ownerPrefix:prefix,saveSnapshot});
+    const data=await container.evaluate(inspectCapabilityGraph,{ownerPrefix:prefix,saveSnapshot,allowIncompleteSnapshot});
     const binding={container_tid:containerTid,native_prefix:data.native_prefix};
-    return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot};
+    return {container,binding,nodes:data.nodes,links:data.links,snapshot:data.snapshot,
+      incomplete_link_endpoints:data.incomplete_link_endpoints};
   };
   const matchesGraphBinding = binding => !graphBinding || (graphBinding.container_tid===binding.container_tid
     && (graphBinding.native_prefix===null || graphBinding.native_prefix===binding.native_prefix));
   const ownedGraph = async (prefix, saveSnapshot = false) => {
-    const graph=await captureOwnedGraph(prefix,saveSnapshot);
+    const graph=await captureOwnedGraph(prefix,{saveSnapshot});
     if(!matchesGraphBinding(graph.binding))throw Error('Native graph binding changed after preflight');
     graphBinding=graph.binding;
     return graph;
@@ -1756,14 +1760,17 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     graph:before.graph,nativePrefix:graphBinding?.native_prefix??null,restNormalization,allowPartialRedraw:!!redrawDeadline}},redrawDeadline);
 
   const verifyRefreshedSavedGraph = async expectedGraph => {
-    const {binding,snapshot:actualGraph}=await captureOwnedGraph(workflow.prefix,true);
+    const {binding,snapshot:actualGraph,incomplete_link_endpoints:incomplete}=await captureOwnedGraph(workflow.prefix,
+      {saveSnapshot:true,allowIncompleteSnapshot:true});
     const bindingMatches=matchesGraphBinding(binding);
-    if(bindingMatches&&same(actualGraph,expectedGraph)){
+    if(!incomplete&&bindingMatches&&same(actualGraph,expectedGraph)){
       graphBinding=binding;
       return;
     }
     record('saved_graph_mismatch',{stage:'navigation_refresh',expected_graph:expectedGraph,actual_graph:actualGraph,
-      expected_native_prefix:graphBinding?.native_prefix??null,actual_native_prefix:binding.native_prefix});
+      expected_native_prefix:graphBinding?.native_prefix??null,actual_native_prefix:binding.native_prefix,
+      ...(incomplete?{incomplete_link_endpoints:true}:{})});
+    if(incomplete)throw Error('Graph link endpoint is absent from its node port snapshot');
     throw Error(bindingMatches?'Saved graph changed while refreshing navigation':'Native graph binding changed after preflight');
   };
   const refreshSavedNavigation = async current => {
