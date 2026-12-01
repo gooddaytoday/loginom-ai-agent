@@ -14,6 +14,7 @@ import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
+import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import { NODE_ADD_ONLY_MODE, validateNodeTargetRequest } from './node-contracts.mjs';
 import { describeNodeTypes } from './node-contracts.mjs';
@@ -833,10 +834,8 @@ export function makeArtifactDownloadCode(options) {
   return `async (page) => (${browserArtifactDownload.toString()})(page,${JSON.stringify(options)},${observe},${act},${browserArtifactReveal.toString()})`;
 }
 
-export function rebindNodeTargetLinkEpochs(context,observed) {
-  // The native output boundary follows the diagram right extent on repaint.
-  const shape=g=>({...g,nodes:g.nodes.map(({dom_epoch,...node})=>node.type==='control.supernode_output'&&node.boundary_role==='output'&&Number.isFinite(node.position?.x)?{...node,position:{...node.position,x:0}}:node)});
-  if(!context.graph_baseline||observed?.complete!==true||JSON.stringify(shape(context.graph_baseline))!==JSON.stringify(shape(observed)))
+export function rebindNodeTargetLinkEpochs(context,observed,sameGraph=samePlacementGraph) {
+  if(!context.graph_baseline||observed?.complete!==true||!sameGraph(context.graph_baseline,observed))
     throw Error('Node target link graph changed before gesture');
   return context.nodes.map(expected=>{
     const matches=observed.nodes.filter(n=>n.ref.node_id===expected.id);
@@ -904,7 +903,7 @@ export async function readNodeTargetLinkValidation(page, context, parameters, en
   },{context,parameters,endpointsOnly});
 }
 
-function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, readLinkValidation, normalizeVariablesToTableLinkGraph, readSavedState, readSaveGraph) {
+function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, readLinkValidation, normalizeVariablesToTableLinkGraph, readSavedState, readSaveGraph, sameNodeTargetGraph) {
   const started = Date.now();
   const deadline = task.deadline_at ?? started + task.action.timeout_ms;
   const trace = [];
@@ -932,7 +931,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       // and mouse.down. Rebind only after a complete unchanged graph proof;
       // the immediate DOM guard below still rejects a race after this read.
       const context=task.node_target_context;
-      const rebound=rebindTargetEpochs(context,await readNodeTargetGraph(page,context.graph_probe));
+      const rebound=rebindTargetEpochs(context,await readNodeTargetGraph(page,context.graph_probe),sameNodeTargetGraph);
       if(JSON.stringify(rebound)!==JSON.stringify(context.nodes))record('node_target_link_dom_rebound',{before:context.nodes,after:rebound,full_graph_unchanged:true});
       context.nodes=rebound;
     }
@@ -2308,7 +2307,7 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
   const task = { action: structuredClone(action), selectors: structuredClone(allowedSelectors), parameters: structuredClone(parameters), ...structuredClone(serializableOptions), handler,
     ...(['packageSaveAs','packageSaveCheckpoint'].includes(handler) ? { arrangement_selector: structuredClone(arrangementSelector),
       normalization_selector: structuredClone(selectorCatalog.native_rest_save) } : {}) };
-  const body = `(${browserCapability.toString()})(page, ${JSON.stringify(task)}, ${readNodeTargetGraph?readNodeTargetGraph.toString():'undefined'}, ${rebindNodeTargetLinkEpochs.toString()}, ${readNodeTargetLinkValidation.toString()}, ${normalizeVariablesToTableLinkGraph.toString()}, ${readSavedPackageState.toString()}, ${readSaveGraph.toString()})`;
+  const body = `(${browserCapability.toString()})(page, ${JSON.stringify(task)}, ${readNodeTargetGraph?readNodeTargetGraph.toString():'undefined'}, ${rebindNodeTargetLinkEpochs.toString()}, ${readNodeTargetLinkValidation.toString()}, ${normalizeVariablesToTableLinkGraph.toString()}, ${readSavedPackageState.toString()}, ${readSaveGraph.toString()}, ${readNodeTargetGraph?samePlacementGraph.toString():'undefined'})`;
   return ['apply', 'recover_link'].includes(task.mode) && task.receipt_namespace
     ? withBrowserReceipt(body, task) : `async (page) => ${body}`;
 }

@@ -1,3 +1,4 @@
+import type { MockResponse } from "../utils/mock-api"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Locator, type Page } from "@playwright/test"
@@ -404,18 +405,18 @@ async function setup(page: Page, events?: () => OpenCodeEvent[], nestedDepth: 0 
         headers: { "access-control-allow-origin": "*" },
         body: JSON.stringify({
           data: [
-            currentSession({
-              id: parentID,
-              slug: parentID,
-              projectID,
+            currentSession(
+              {
+                id: parentID,
+                projectID,
+                title: parentTitle,
+                time: { created: 1700000000000, updated: 1700000000000 },
+              },
               directory,
-              title: parentTitle,
-              version: "dev",
-              time: { created: 1700000000000, updated: 1700000000000 },
-            }),
+            ),
           ],
           cursor: {},
-        }),
+        } satisfies MockResponse<"sessionList">),
       }),
   )
 }

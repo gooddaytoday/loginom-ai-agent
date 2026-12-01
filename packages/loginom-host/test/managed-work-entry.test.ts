@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink } from "node:fs/promises"
 import { MessageChannel } from "node:worker_threads"
 import { Schema } from "effect"
@@ -261,12 +262,16 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
           step: { outcome: 'not_applied', retryAvailable: true, persistence: 'step_unsaved', save: null },
         },
-        prepareLocalPackage: async (args, pair, { signal }) => {
+        prepareLocalPackage: async (args, pair, { signal, onUploadVerified }) => {
           signal.throwIfAborted();
+          const proof = { status: 'SUCCEEDED', upload_operation_id: 'package:upload',
+            destination: '/user/demo.lgp', upload_completion_verified: true, cleanup_complete: true };
+          onUploadVerified?.(proof);
           session.metadata.workspacePreparation = { state: {
             status: 'READY', document_id: 'new-document', workflow_ref: { workflow_id: 'new-workflow' }
           } };
-          return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }] };
+          return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }],
+            structuredContent: { local_package_upload: proof } };
         },
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
@@ -279,6 +284,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
+          if (input.name === 'dock_artifact_delivery_status') return input.arguments.reply;
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
@@ -409,14 +415,47 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
     expect(await runtime.request("packageSchema")).toEqual(snapshot)
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
+    const sourcePath = join(directory, "sales_2025.csv")
+    const csv = "amount\n42\n"
+    await Bun.write(sourcePath, csv)
+    const admitted = await runtime.request("admit", {
+      userMessage: "msg_upload",
+      files: [{
+        sourcePath, name: "sales_2025.csv", originalName: "sales#2025.csv", bytes: Buffer.byteLength(csv),
+        sha256: createHash("sha256").update(csv).digest("hex"),
+        upload: { directory: "/user", overwrite: "reject" },
+      }],
+    }) as { artifact_id: string; upload: { grant_id: string } }[]
+    const [{ artifact_id: artifactId, upload: { grant_id: grantId } }] = admitted
+    await expect(runtime.request("artifactUploadTarget", { artifactId, grantId })).resolves.toEqual({
+      name: "sales#2025.csv", destination: "/user/sales_2025.csv",
+    })
+    await expect(runtime.request("artifactUploadTarget", { artifactId, grantId: `typo-${grantId}` })).rejects.toMatchObject({
+      message: "LOGINOM_UPLOAD_GRANT_NOT_FOUND",
+      details: { reason: expect.stringContaining("dock_action_describe") },
+    })
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
-    expect(await runtime.request("call", {
-      name: "dock_prepare", arguments: args, packageArtifact, writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
-    })).toEqual({
+    const uploadProgress: unknown[] = []
+    const packageResult = await runtime.request("call", {
+      name: "dock_prepare", arguments: args, packageArtifact, stepProgress: true,
+      writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
+    }, undefined, (progress) => uploadProgress.push(progress))
+    const [verified] = uploadProgress.flatMap((progress) =>
+      progress && typeof progress === "object" && "upload" in progress ? [progress.upload] : [],
+    )
+    expect(verified).toMatchObject({
+      operationId: "package:upload", name: "demo.lgp", folder: "/user", destination: "/user/demo.lgp",
+      runtimeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    })
+    expect(packageResult).toEqual({
       result: {
         content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }],
-        _meta: { loginomFields: { package_schema: {
+        structuredContent: { local_package_upload: {
+          status: "SUCCEEDED", upload_operation_id: "package:upload", destination: "/user/demo.lgp",
+          upload_completion_verified: true, cleanup_complete: true,
+        } },
+        _meta: { loginomFields: { upload: verified, package_schema: {
           source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
         } } },
       },
@@ -430,6 +469,37 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp", fingerprint: "a".repeat(64),
     })).toEqual({
       output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
+    })
+    const transfer = {
+      operation_id: "delivery",
+      status: "SUCCEEDED",
+      output: {
+        status: "SUCCEEDED",
+        upload_operation_id: "delivery:upload",
+        destination: "/user/sales.tsv",
+        upload_completion_verified: true,
+        cleanup_complete: true,
+      },
+    }
+    const statusArgs = (state: string) => ({
+      name: "dock_artifact_delivery_status",
+      arguments: { reply: { content: [], structuredContent: { ...transfer, state } } },
+    })
+    expect(await runtime.request("call", statusArgs("running"))).toEqual({
+      result: statusArgs("running").arguments.reply,
+      recoveryPending: false,
+      activeWork: false,
+    })
+    expect(await runtime.request("call", statusArgs("settled"))).toEqual({
+      result: {
+        ...statusArgs("settled").arguments.reply,
+        _meta: { loginomFields: { upload: {
+          operationId: "delivery:upload", name: "sales.tsv", folder: "/user", destination: "/user/sales.tsv",
+          runtimeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        } } },
+      },
+      recoveryPending: false,
+      activeWork: false,
     })
     const savedPath = "/account/saved.lgp"
     const savedFileRead = {

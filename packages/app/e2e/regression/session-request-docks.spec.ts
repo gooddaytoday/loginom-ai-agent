@@ -1,5 +1,5 @@
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
-import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
+import type { FormInfo, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import { Option, Schema } from "effect"
 import { ConflictError, PermissionNotFoundError, RpcError } from "../../../protocol/src/errors"
@@ -193,7 +193,7 @@ test("keeps a choice when a custom answer with its value is turned off, and repl
         custom: true,
       },
     ],
-  }
+  } satisfies FormInfo
 
   const replies: unknown[] = []
   const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
@@ -260,7 +260,7 @@ test("offers only one-time consent for a terminal permission", async ({ page }) 
           permission: "shell",
           patterns: ["git status", "git diff"],
           metadata: {},
-          always: [],
+          always: ["git status"],
         },
       ],
     },
@@ -388,7 +388,7 @@ test("sends one permission reply and closes the dock when it lands, before permi
           permission: "shell",
           patterns: ["git status"],
           metadata: {},
-          always: [],
+          always: ["git status"],
         },
       ],
     },
@@ -519,7 +519,7 @@ test("keeps a typed MCP elicitation answer across a session switch and submits i
     title: "Deploy",
     metadata: { kind: "mcp-elicitation", server: "release" },
     fields: [{ key: "env", type: "string", title: "Environment" }],
-  }
+  } satisfies FormInfo
 
   const replies: unknown[] = []
   await mockWorkspace(page, {
@@ -557,7 +557,7 @@ test("gives a Location elicitation's hung reply back after 30 s and closes it on
     title: "Deploy",
     metadata: { kind: "mcp-elicitation", server: "release" },
     fields: [{ key: "env", type: "string", title: "Environment" }],
-  }
+  } satisfies FormInfo
 
   const replies: { body: unknown; directory: string | undefined }[] = []
   const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
@@ -774,6 +774,136 @@ function mockServer(
 
 const decodeNotice = Schema.decodeUnknownOption(Schema.Struct({ notice: Schema.String }))
 
+for (const [file, serverName, action] of [
+  ["sales#2025.csv", "sales_2025.csv", "loginom_dock_artifact_deliver"],
+  ["sales#2025.tsv", "sales_2025.tsv", "loginom_dock_artifact_deliver"],
+  ["Analysis.lgp", "Analysis.lgp", "loginom_dock_prepare"],
+] as const) {
+  for (const width of [1280, 390]) {
+    test(`Loginom product upload permission records a one-time decision for ${file} at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: 844 })
+      const locale = width === 1280 ? "en" : "ru"
+      const destination = `/user/${"a".repeat(64)}-0-${serverName}`
+      const id = "per_product_upload"
+      const history: SessionMessageInfo[] = [
+        { id: "msg_before", type: "user", text: "Upload file", time: { created: 1700000000000 } },
+      ]
+      const replies: unknown[] = []
+      const { push } = await mockWorkspace(page, {
+        name: "RequestDocks",
+        directory,
+        sessions: [{ id: sessionID, title }],
+        seed: { locale, settings: { permissions: { autoApprove: true } } },
+        sessionPermissions: {
+          [sessionID]: [
+            {
+              id,
+              sessionID,
+              action,
+              resources: [action === "loginom_dock_prepare" ? "local_package" : destination],
+              save: [],
+              metadata: { requireUserDecision: true, input: { file, destination } },
+            },
+          ],
+        },
+        pageMessages: () => ({ items: history }),
+        onPermissionReply: ({ body }) => {
+          replies.push(body)
+          const description = Option.getOrThrow(decodeNotice(body)).notice
+          const created = 1700000001000
+          history.push({
+            id: "msg_permission_receipt",
+            type: "system",
+            time: { created },
+            description,
+            text: "",
+            metadata: { notice: "permission-replied" },
+          })
+          void push([
+            {
+              id: "evt_permission_receipt",
+              created,
+              type: "session.permission.replied",
+              location: { directory },
+              durable: { aggregateID: sessionID, seq: 0, version: 1 },
+              data: { sessionID, requestID: id, description },
+            },
+          ])
+        },
+      })
+
+      await page.goto(sessionHref(sessionID))
+      await expectSessionTitle(page, title)
+      const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+      const uploadLabel = action === "loginom_dock_prepare"
+        ? (locale === "ru" ? `Загрузить копию «${file}» в Loginom` : `Upload a copy of “${file}” to Loginom`)
+        : `${locale === "ru" ? "Загрузить в Loginom" : "Upload to Loginom"} «${file}»`
+      const fileLabel = locale === "ru" ? "Файл" : "File"
+      const destinationLabel = locale === "ru" ? "Место назначения" : "Destination"
+      await expect(dock.getByText(`${uploadLabel}?`, { exact: true })).toBeVisible()
+      await expect(dock.getByRole("row", { name: new RegExp(fileLabel) })).toHaveText(`${fileLabel}${file}`)
+      await expect(
+        dock.getByRole("row", { name: new RegExp(destinationLabel) }).getByText(destination, { exact: true }),
+      ).toBeInViewport({ ratio: 1 })
+      await expect(dock.getByText(destination, { exact: true })).toHaveCount(1)
+      await expect(dock.getByText(action, { exact: true })).toHaveCount(0)
+      await expect(dock.getByRole("button", {
+        name: /Allow always|Allow in this conversation|Разрешить всегда|Разрешать в этом разговоре/,
+      })).toHaveCount(0)
+      const once = dock.getByRole("button", { name: locale === "ru" ? "Разрешить один раз" : "Allow once", exact: true })
+      await expect(once).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: info.outputPath(`product-upload-${file.split(".").at(-1)}-${width}.png`) })
+      const notice = `${locale === "ru" ? "Вы разрешили один раз" : "You allowed once"}: ${uploadLabel}`
+      const receipt = page.getByText(notice, { exact: true })
+      const delivered = page.getByText(
+        locale === "ru" ? `Загрузил «${file}» в /user` : `Uploaded “${file}” to /user`,
+        { exact: true },
+      )
+      expect(replies).toEqual([])
+      await expect(receipt).toHaveCount(0)
+      await expect(delivered).toHaveCount(0)
+      await once.click()
+      await expect(receipt).toHaveCount(1)
+      await expect(receipt).toBeVisible()
+      expect(replies).toEqual([{ decision: "once", notice }])
+      await expect(delivered).toHaveCount(0)
+
+      const operationId = "transfer:upload"
+      const created = 1700000002000
+      history.push({
+        id: "msg_upload_verified",
+        type: "assistant",
+        agent: "build",
+        model: { id: "test-model", providerID: "test" },
+        time: { created, completed: created + 1 },
+        content: [{
+          id: "call_verified_upload",
+          type: "tool",
+          name: action === "loginom_dock_prepare" ? action : "loginom_dock_artifact_delivery_status",
+          time: { created, ran: created, completed: created + 1 },
+          state: {
+            status: "completed",
+            input: {},
+            content: [{ type: "text", text: "Upload confirmed." }],
+            metadata: { loginom: {
+              v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId,
+              upload: { operationId, name: file, folder: "/user", destination },
+            } },
+          },
+        }],
+      })
+      await page.reload()
+      await expect(receipt).toBeVisible()
+      await expect(receipt).toHaveCount(1)
+      await expect(delivered).toBeVisible()
+      await expect(delivered).toHaveCount(1)
+      await page.screenshot({ path: info.outputPath(`product-upload-verified-${file.split(".").at(-1)}-${width}.png`) })
+    })
+  }
+}
+
 test("shows the Loginom upload folder before asking to upload a local package copy", async ({ page }, info) => {
   const replies: unknown[] = []
   await mockWorkspace(page, {
@@ -808,9 +938,8 @@ test("shows the Loginom upload folder before asking to upload a local package co
   const folder = dock.getByText("Папка в Loginom: /sales-user", { exact: true })
   await expect(dock.getByText("Загрузить копию «Продажи.lgp» в Loginom?", { exact: true })).toBeVisible()
   await expect(folder).toBeVisible()
-  await dock.getByText("Подробности разрешения", { exact: true }).click()
   await expect(dock.getByText(/Исходники/)).toHaveCount(0)
-  await dock.getByText("Подробности разрешения", { exact: true }).click()
+  await expect(dock.getByRole("button", { name: "Разрешать в этом разговоре" })).toHaveCount(0)
 
   for (const [width, height] of [
     [1440, 900],
@@ -871,9 +1000,9 @@ for (const decision of [
           {
             id,
             sessionID,
-            action: "loginom_dock_action_run",
-            resources: ["*"],
-            save: ["*"],
+            action: copying ? "loginom_dock_prepare" : "loginom_dock_action_run",
+            resources: [copying ? "local_package" : "*"],
+            save: copying ? [] : ["*"],
             message: copying ? copyQuestion : undefined,
             metadata: copying
               ? {

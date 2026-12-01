@@ -10,11 +10,10 @@ export function conversationScope(request: Request) {
     case "edit":
       return "scopeWrite"
     case "loginom_dock_action_run":
-      return isCopyQuestion(request.metadata) ? "scopeCopy" : "scopeSave"
     case "dashboard_publish":
       return "scopeSave"
     case "loginom_dock_prepare":
-      return request.resources.every((resource) => resource === "local_package") ? "scopeSave" : undefined
+      return isLocalPackagePreparation(request) && isCopyQuestion(request.metadata) ? "scopeCopy" : undefined
     case "loginom_dock_node_apply":
       return request.resources.every((resource) => resource.startsWith("exports.")) ? "scopeExport" : undefined
     case "webfetch":
@@ -24,6 +23,7 @@ export function conversationScope(request: Request) {
 }
 
 const productDescriptions = {
+  loginom_dock_artifact_deliver: "permissionUploadData",
   loginom_file_admit: "permissionRead",
   loginom_file_profile: "permissionRead",
   loginom_file_scan: "permissionRead",
@@ -35,7 +35,17 @@ const productDescriptions = {
 
 const coreActions: readonly string[] = ["read", "glob", "grep", "edit", "external_directory", "webfetch", "websearch"]
 
+function isLocalPackagePreparation(request: Request) {
+  return request.action === "loginom_dock_prepare" && request.resources.length === 1 && request.resources[0] === "local_package"
+}
+
+export function isPackageUpload(request: Request) {
+  return isLocalPackagePreparation(request) && !isCopyQuestion(request.metadata)
+}
+
 export function permissionDescription(request: Request) {
+  if (isPackageUpload(request)) return "permissionUploadData"
+
   if (Object.hasOwn(productDescriptions, request.action)) {
     // SAFETY: The own-key check above rules out inherited and missing properties.
     return productDescriptions[request.action as keyof typeof productDescriptions]

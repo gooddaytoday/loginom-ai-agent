@@ -9,11 +9,24 @@ test("offers the scope of the approved product action", () => {
   expect(conversationScope(request("grep", "*.md"))).toBe("scopeRead")
   expect(conversationScope(request("edit", "a.md"))).toBe("scopeWrite")
   expect(conversationScope(request("loginom_dock_action_run", "*"))).toBe("scopeSave")
+  const copy = { ...request("loginom_dock_prepare", "local_package"), metadata: { loginomCopy: true } }
+  expect(conversationScope(copy)).toBe("scopeCopy")
+  expect(permissionDescription(copy)).toBe("permissionCopy")
   expect(conversationScope(request("dashboard_publish", "*"))).toBe("scopeSave")
-  expect(conversationScope(request("loginom_dock_prepare", "local_package"))).toBe("scopeSave")
   expect(conversationScope(request("loginom_dock_node_apply", "exports.csv", "exports.text"))).toBe("scopeExport")
   expect(conversationScope(request("webfetch", "https://example.test"))).toBe("scopeWeb")
   expect(conversationScope(request("websearch", "words"))).toBe("scopeWeb")
+})
+
+test("describes data and package uploads with a one-time decision", () => {
+  for (const upload of [
+    request("loginom_dock_artifact_deliver", "/user/sales.csv"),
+    request("loginom_dock_artifact_deliver", "/user/sales.tsv"),
+    request("loginom_dock_prepare", "local_package"),
+  ]) {
+    expect(conversationScope(upload)).toBeUndefined()
+    expect(permissionDescription(upload)).toBe("permissionUploadData")
+  }
 })
 
 test("keeps one-time answers in the product dock and leaves unrelated actions to the native dock", () => {

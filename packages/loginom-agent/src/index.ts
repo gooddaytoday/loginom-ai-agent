@@ -367,7 +367,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
     const offered = new Map<string, Set<string>>()
     // The product's defaults and settings: the rules of the default agent `build`, which has none of its own (B2.6b2).
     const settings: Permission.Rule[] = []
-    const eligible = (entry: ReturnType<typeof classify>) => conversationGrantable(entry, settings)
+    const eligible = (entry: ReturnType<typeof classify>, copying = false) => conversationGrantable(entry, settings, copying)
     await ctx.agent.transform((editor) => {
       subagents.clear()
       editor.list().forEach((agent) => {
@@ -437,7 +437,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       const granted =
         event.effect !== "deny" &&
         entry &&
-        eligible(entry) &&
+        eligible(entry, copying) &&
         ((await ctx.storage.get(conversationKey(event.sessionID, entry.kind))) === true ||
           (copying && (await ctx.storage.get(conversationKey(event.sessionID, "agent-copy"))) === true))
       const settled = settle(
@@ -445,7 +445,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         event.agent !== undefined && subagents.has(event.agent),
         granted && entry ? new Set([entry.kind]) : new Set(),
         ownRead(tool, event, own),
-        eligible,
+        (entry) => eligible(entry, copying),
       )
       const copyAllowed = settled.effect === "ask" && copying && copyGrants.has(event.sessionID)
       event.effect = copyAllowed ? "allow" : settled.effect
@@ -878,7 +878,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         })
         if (!request) return closed()
         const entry = classify(request.action, request.resources)
-        if (!entry || !eligible(entry))
+        const copying = isCopyQuestion(request.metadata)
+        if (!entry || !eligible(entry, copying))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -894,7 +895,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           return call.error("not_grantable", `the administrator's policy sets «${kinds[entry.kind]}»`, {
             action: request.action,
           })
-        const key = conversationKey(input.sessionID, isCopyQuestion(request.metadata) ? "agent-copy" : entry.kind)
+        const key = conversationKey(input.sessionID, copying ? "agent-copy" : entry.kind)
         let saved = false
         // Only the client whose reply was accepted can grant this kind for the conversation.
         try {
@@ -930,7 +931,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return eligible(other) && other?.kind === entry.kind
+              const otherCopying = isCopyQuestion(item.metadata)
+              return (!copying || otherCopying) && eligible(other, otherCopying) && other?.kind === entry.kind
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )
