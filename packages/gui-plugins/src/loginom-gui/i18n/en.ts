@@ -498,6 +498,8 @@ export default {
   permissionDetails: "Permission details",
   permissionScope: "In this conversation: {{scope}}",
   permissionSave: "Save a package in Loginom",
+  permissionUpload: "Upload a copy of “{{name}}” to Loginom",
+  permissionUploadFolder: "Loginom folder: {{folder}}",
   permissionSaveAs: "A package will be saved at this location",
   permissionReplace: "Save or replace a package in Loginom",
   permissionSaveWithReplace: "If a package already exists at this location, it will be replaced",

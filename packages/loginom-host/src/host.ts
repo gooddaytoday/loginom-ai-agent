@@ -819,6 +819,12 @@ export async function createLoginomHost(options: {
     return Schema.is(StepCheckResult)(result) ? result : unavailable
   }
 
+  function uploadDirectory(generation: number) {
+    const current = generations.get(generation)
+    if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
+    return `/${current.connection.username}`
+  }
+
   return {
     ...service,
     beginClose,
@@ -1069,10 +1075,9 @@ export async function createLoginomHost(options: {
       )
       if (results.some((result) => result.status === "rejected")) throw new Error("LOGINOM_RUNTIME_INTERRUPT_FAILED")
     },
+    uploadDirectory,
     async inputs(generation: number, chat: string, userMessage: string, files: InputFile[]) {
-      const current = generations.get(generation)
-      if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
-      return inputs.admit(`${generation}:${chat}`, userMessage, files, `/${current.connection.username}`)
+      return inputs.admit(`${generation}:${chat}`, userMessage, files, uploadDirectory(generation))
     },
     async packageState(sessionID: string) {
       const chat = createHash("sha256").update(sessionID).digest("hex")

@@ -642,11 +642,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const calls = host.requests("call")
         expect(calls).toHaveLength(1)
         const args = calls[0].args as Record<string, unknown>
-        const packageInput = calls[0].packageInput as { admissionID: string; file: unknown }
+        const packageInput = calls[0].packageInput as { admissionID: string; file: unknown; target: unknown }
         expect(args.local_package_path).toBeUndefined()
         expect(args.intent).toBe("open_package")
         expect(typeof args.operation_id).toBe("string")
         expect(packageInput.file).toEqual({ name: "Демо.lgp", data: bytes.toString("base64") })
+        expect(packageInput.target).toEqual({ generation: 1, folder: "/sales-user" })
         expect(JSON.parse(packageInput.admissionID)).toEqual(["local-file", prepared.messageID, prepared.id])
         expect(JSON.stringify(calls[0])).not.toContain(test.dir)
         if (combined.state.status !== "error" || other.state.status !== "error") throw Error("expected failures")
@@ -893,11 +894,11 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         yield* test.wizard(id, script(save, upload, { text: "end" }), false)
         for (const [action, details] of [
           ["loginom_dock_action_run", { operation: "package.save_as" }],
-          ["loginom_dock_prepare", { path: "Демо.lgp" }],
+          ["loginom_dock_prepare", { upload: { name: "Демо.lgp", folder: "/sales-user" } }],
         ] as const) {
           const pending = yield* test.question(id)
           expect(pending.action).toBe(action)
-          expect(pending.metadata).toMatchObject({ loginom: details })
+          expect(pending.metadata).toHaveProperty("loginom", details)
           expect(
             (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "reject" })).status,
           ).toBe(204)

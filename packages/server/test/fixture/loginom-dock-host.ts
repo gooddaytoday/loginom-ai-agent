@@ -85,6 +85,10 @@ export function scriptedHost(
       if (refused) return fail(refused)
       return reply({ tools: options.catalog?.(state.generation) ?? [] })
     }
+    if (request.method === "packageUploadTarget") {
+      if (run.scope?.profile !== "loginom-automation") return fail("LOGINOM_SCOPE_DENIED")
+      return reply({ generation: state.generation, folder: "/sales-user" })
+    }
     if (request.method === "admit") {
       if (run.scope?.profile !== "loginom-automation" || !run.prepared) return fail("LOGINOM_SCOPE_DENIED")
       const files = input.files as { name: string }[]

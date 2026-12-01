@@ -765,11 +765,69 @@ test("restores the draft caret before typing after a request dock closes", async
   await expect(editor).toHaveText(`${draft.slice(0, cursor)}x${draft.slice(cursor)}`)
 })
 
-function mockServer(page: Page, requests: Pick<WorkspaceInput, "sessionPermissions" | "onPermissionReply" | "forms">) {
+function mockServer(
+  page: Page,
+  requests: Pick<WorkspaceInput, "sessionPermissions" | "onPermissionReply" | "forms" | "onRpc">,
+) {
   return mockWorkspace(page, { name: "RequestDocks", directory, sessions: [{ id: sessionID, title }], ...requests })
 }
 
 const decodeNotice = Schema.decodeUnknownOption(Schema.Struct({ notice: Schema.String }))
+
+test("shows the Loginom upload folder before asking to upload a local package copy", async ({ page }, info) => {
+  const replies: unknown[] = []
+  await mockWorkspace(page, {
+    name: "RequestDocks",
+    directory,
+    sessions: [{ id: sessionID, title }],
+    seed: { locale: "ru" },
+    onPermissionReply: (reply) => replies.push(reply.body),
+    sessionPermissions: {
+      [sessionID]: [
+        {
+          id: "per_upload_package",
+          sessionID,
+          action: "loginom_dock_prepare",
+          resources: ["local_package"],
+          save: ["*"],
+          metadata: {
+            loginom: {
+              path: "C:\\Исходники\\Продажи.lgp",
+              upload: { name: "Продажи.lgp", folder: "/sales-user" },
+            },
+          },
+        },
+      ],
+    },
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const once = dock.getByRole("button", { name: "Разрешить один раз", exact: true })
+  const folder = dock.getByText("Папка в Loginom: /sales-user", { exact: true })
+  await expect(dock.getByText("Загрузить копию «Продажи.lgp» в Loginom?", { exact: true })).toBeVisible()
+  await expect(folder).toBeVisible()
+  await dock.getByText("Подробности разрешения", { exact: true }).click()
+  await expect(dock.getByText(/Исходники/)).toHaveCount(0)
+  await dock.getByText("Подробности разрешения", { exact: true }).click()
+
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(folder).toBeInViewport({ ratio: 1 })
+    await expect(once).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath(`package-upload-${width}x${height}.png`), animations: "disabled" })
+  }
+
+  await once.click()
+  await expect(dock).toHaveCount(0)
+  expect(replies).toEqual([
+    { decision: "once", notice: "Вы разрешили один раз: Загрузить копию «Продажи.lgp» в Loginom" },
+  ])
+})
 
 for (const decision of [
   "once",

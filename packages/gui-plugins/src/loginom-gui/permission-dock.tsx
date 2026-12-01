@@ -15,6 +15,7 @@ import { conversationScope, packageLocation, permissionDescription } from "./per
 const decodeDetails = Schema.decodeUnknownOption(
   Schema.Struct({
     path: Schema.optional(Schema.String),
+    upload: Schema.optional(Schema.Struct({ name: Schema.NonEmptyString, folder: Schema.NonEmptyString })),
     operation: Schema.optional(Schema.String),
     conflictPolicy: Schema.optional(Schema.Literals(["fail", "replace"])),
   }),
@@ -58,6 +59,9 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const path = details?.path
   const { name, folder } = packageLocation(path)
   const save = scope === "scopeSave" && request.action !== "dashboard_publish"
+  const uploading = request.action === "loginom_dock_prepare" && request.resources.includes("local_package")
+  const upload = uploading ? details?.upload : undefined
+  const showTable = !uploading && (save || path)
 
   const savingPackage =
     request.action === "loginom_dock_action_run" &&
@@ -79,9 +83,14 @@ export default function PermissionPrompt(props: PermissionDockInput) {
           ? ctx.t("permissionSaveAs")
           : operation
 
-  const description = name ? `${operation} «${name}»` : operation
+  const description = upload
+    ? ctx.t("permissionUpload", { name: upload.name })
+    : name
+      ? `${operation} «${name}»`
+      : operation
+
   const input = Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
-  const resources = request.resources.filter((resource) => !save || resource !== "*")
+  const resources = uploading ? [] : request.resources.filter((resource) => !save || resource !== "*")
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
   function receipt(decision: keyof typeof traces) {
@@ -196,6 +205,11 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       header={
         <>
           <strong class="block px-3 py-2 text-sm">{ctx.t("permissionTitle", { action: description })}</strong>
+          <Show when={upload}>
+            {(target) => (
+              <p class="m-0 px-3 text-sm break-all">{ctx.t("permissionUploadFolder", { folder: target().folder })}</p>
+            )}
+          </Show>
           <Show when={request.message}>
             <p class="m-0 max-h-[12vh] overflow-auto px-3 text-sm" data-scrollable>
               {request.message}
@@ -282,7 +296,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       }
     >
       <Show
-        when={save || path || availableScope()}
+        when={showTable || availableScope()}
         fallback={
           <div class="max-h-[36vh] overflow-auto px-3 text-sm" data-scrollable>
             {argumentsView()}
@@ -292,7 +306,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
         <details class="px-3 text-sm">
           <summary class="cursor-pointer py-1">{ctx.t("permissionDetails")}</summary>
           <div class="max-h-[36vh] overflow-auto" data-scrollable>
-            <Show when={save || path}>
+            <Show when={showTable}>
               <table class="w-full table-fixed text-start break-words">
                 <tbody>
                   <tr>
