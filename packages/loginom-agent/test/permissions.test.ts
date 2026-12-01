@@ -43,7 +43,6 @@ describe("permission kinds", () => {
       save: [
         ["loginom_dock_action_run"],
         ["loginom_dock_prepare", ["local_package"]],
-        ["loginom_dock_prepare", ["agent_copy"]],
         ["dashboard_publish"],
         ["dashboard_delete"],
       ],
