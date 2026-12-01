@@ -3957,7 +3957,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             const toolbar=await detail(initial,one(initial.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar'),'main_toolbar'));
             if(toolbar.navigation_context?.kind==='workflow'&&toolbar.navigation_context.status==='observed'
               &&toolbar.active_tab_ref&&toolbar.package_identity){
-              const tabs=await tabStrip(initial);
+              let tabs;
+              try{tabs=await tabStrip(initial);}catch(error){
+                if(error.code!=='UI_ROOT_STALE')throw error;
+                const fresh=await roots();
+                if(!same(owner(fresh),owner(toolbar)))throw Error('Original workflow owner could not be verified');
+                tabs=await tabStrip(fresh);
+              }
               if(!quiet(tabs)||!same(binding(tabs),binding(toolbar))||!same(tabs.navigation_context,toolbar.navigation_context)
                 ||tabs.ui.elements.filter(tab=>tabMatches(tab,toolbar)).length!==1)
                 throw Error('Original workflow owner could not be verified');

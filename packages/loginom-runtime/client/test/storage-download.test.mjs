@@ -229,7 +229,7 @@ for(const fault of ['owner','directory','target'])test('source epoch refresh ref
  assert.equal(f.records.filter(r=>r.phase==='completed'&&r.action_key==='ui.act').length,1);
 });
 
-async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,extension='csv',returnFault,signal,abortReturn,beforeReturnClick,options,restoredFiles}={}){
+async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,extension='csv',returnFault,signal,abortReturn,beforeReturnClick,options,restoredFiles,initialStrip}={}){
  const f=await fixture(t),page=new Page(),base=page.uiSnapshot(),records=[];
  const toolbar='MF;cntMain;tlbMainToolbar',button=toolbar+';btnFilestorage';
  const strip='MF;cntMain;cntWorkspace;Workspace;t.br',firstFiles={tab_tid:strip+';tb-2',prefix:'MF;TF-2'};
@@ -249,6 +249,8 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
   navigation_context:{status:'observed',kind:'workflow',path:[{tid:base.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Сценарий',label:'Сценарий'}]}});
  let directory=startInFiles?'/worker':null,top=0,revision=0,attempts=0,scrolls=0,rowRef='ui-parent-row';
  let retrySamples=0,folderClicks=0,downloadStarts=0,mtime='native-time',returnDeadline,returnReceiptReadable=false,returnClicked=false,staleStrip=false;
+ const initialStripRef=initialStrip?page.uiReference(strip):null;
+ let initialStripChanged=false,initialStripRefreshes=0;
  const filesTab=page.app.Application.FInstance.FMainForm.Items.Workspace;
  const getActiveTab=filesTab.getActiveTab;
  filesTab.getActiveTab=()=>directory===null?getActiveTab():{};
@@ -278,6 +280,7 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
   if(fault==='deadline'&&storageName===filename)page.clock=91000;
   if(inFiles)Object.assign(state,{workflow_ref:files,active_tab_ref:page.uiReference(files.tab_tid),package_identity:null,
    file_storage:{status:'observed',directory},navigation_context:{status:'unobserved'}});
+  else state.active_tab_ref=page.uiReference(base.workflow_ref.tab_tid);
   if(discoverRoots){
    state.observation_kind='roots';
    delete state.active_tab_ref;
@@ -315,6 +318,19 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
   if(fn.toString().includes("Symbol.for('loginom-dock.workspace-ui.identity.v1')")){
    if(returnClicked&&['unknown verification','lost return verification'].includes(returnFault)&&arg.discoverRoots)
     throw Error('Return observation was lost');
+   if(initialStripRef&&directory===null&&!returnClicked){
+    if(arg.discoverRoots&&initialStripChanged)initialStripRefreshes++;
+    if(arg.rootRef===initialStripRef){
+     if(!initialStripChanged){
+      initialStripChanged=true;
+      page.uiRefs.set(strip,'ui-redrawn-strip');
+      if(initialStrip==='owner changed')page.uiRefs.set(base.workflow_ref.tab_tid,'ui-replacement-workflow');
+      revision++;
+     }
+     return {ui_read_failure:{code:'UI_ROOT_STALE'}};
+    }
+    if(initialStrip==='still stale'&&arg.rootRef===page.uiReference(strip))return {ui_read_failure:{code:'UI_ROOT_STALE'}};
+   }
    if(directory!==null&&arg.rootRef===page.uiReference(strip)){
     abortReturn?.();
     if(nested&&directory===destination&&!staleStrip){
@@ -385,7 +401,7 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
  const request={operation_id:'scroll',path:listing?destination:destination+'/'+filename};
  if(listing&&restoredFiles)request.pattern='*.csv';
  const result=await r.serverDownload(request,listing?'dock_storage_list':'dock_storage_source',{signal,onWorkflowReturn});
- return {result,notices,returnDeadline,records,attempts,scrolls,retrySamples,folderClicks,r,page,downloadStarts:()=>downloadStarts,
+ return {result,notices,returnDeadline,records,attempts,scrolls,retrySamples,folderClicks,initialStripRefreshes,r,page,downloadStarts:()=>downloadStarts,
   changeFile:()=>{mtime='new-native-time';},failReturn:fault=>{returnFault=fault;returnClicked=false;},
   revealReturnReceipt:()=>{returnReceiptReadable=true;},
   workflow:{...base.workflow_ref,workflow_id:'flow',navigation_path:base.navigation_context.path},showGraph:()=>{directory=null;}};
@@ -436,6 +452,25 @@ for(const restoredFiles of ['new tab','reused TID'])test('folder mask listing re
  assert.equal(f.result.error.code,'STORAGE_SOURCE_REFUSED');
  assert.deepEqual(f.notices,[]);
  assert.equal(f.page.events.filter(e=>e==='mouse_click').length,2);
+});
+
+test('Files lookup returns to the graph after a pre-click tab strip redraw',async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,initialStrip:'redraw'});
+ assert.equal(f.result.status,'SUCCEEDED',JSON.stringify(f.result));
+ assert.deepEqual(f.result.output.entries.map(entry=>entry.path),['/worker/full.csv']);
+ assert.deepEqual(f.notices,['restored']);
+ assert.equal(f.initialStripRefreshes,1);
+ assert.equal(f.page.events.filter(e=>e==='mouse_click').length,3);
+});
+
+for(const initialStrip of ['owner changed','still stale'])test('Files lookup refuses a pre-click tab strip redraw: '+initialStrip,async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,initialStrip});
+ assert.equal(f.result.status,'FAILED',JSON.stringify(f.result));
+ assert.equal(f.result.error.code,'STORAGE_SOURCE_REFUSED');
+ assert.equal(f.result.error.details.code,initialStrip==='still stale'?'UI_ROOT_STALE':undefined);
+ assert.equal(f.result.effect_possible,false);
+ assert.equal(f.initialStripRefreshes,1);
+ assert.equal(f.page.events.filter(e=>e==='mouse_click').length,0);
 });
 
 test('Files scroll waits for two stable observations before reissuing',async t=>{
