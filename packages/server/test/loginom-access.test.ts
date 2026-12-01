@@ -398,19 +398,29 @@ it.live(
       const sessionID = yield* test.create("package copy permissions")
       yield* test.skills
       const at = `location[directory]=${encodeURIComponent(test.directory)}`
-      const call = () => test.post(`/api/rpc/loginom.package-copy/save-version?${at}`, {
-        input: { sessionID, revision: "a".repeat(64) },
-      })
-      const allowed = yield* call()
-      expect(yield* Effect.promise(() => allowed.json())).toMatchObject({ _tag: "RpcError", type: "not_applied" })
+      const revision = "a".repeat(64)
+      const calls = [
+        () => test.post(`/api/rpc/loginom.package-copy/save-version?${at}`, {
+          input: { sessionID, revision },
+        }),
+        () => test.post(`/api/rpc/loginom.package-copy/check-save?${at}`, {
+          input: { sessionID, revision, copyPath: "/user/copy.lgp" },
+        }),
+      ]
+      for (const call of calls) {
+        const allowed = yield* call()
+        expect(yield* Effect.promise(() => allowed.json())).toMatchObject({ _tag: "RpcError", type: "not_applied" })
+      }
       yield* test.sessions.setPermissions({
         sessionID,
         permissions: table.filter(({ kind }) => kind === "save").map(({ action, resource }) => ({
           action, resource, effect: "deny" as const,
         })),
       })
-      const denied = yield* call()
-      expect(yield* Effect.promise(() => denied.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
+      for (const call of calls) {
+        const denied = yield* call()
+        expect(yield* Effect.promise(() => denied.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
+      }
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )

@@ -1,4 +1,4 @@
-import { replacementFingerprint, replacementSource } from '../../src/package-copy-source.mjs';
+import { readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
@@ -117,19 +117,32 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         }
         return reconcile(state);
       }
+      const backupStage = pending.nativeSave && !pending.nativeSave.restore && pending.backupOnly;
+      if (backupStage) {
+        const part = pending.paths.at(-1);
+        const hash = pending.before[pending.nativeSave.path];
+        if (!hash || pending.before[part] !== null || observed[part] !== hash
+            || !matches({...pending.before, [part]:hash})) throw uncertain();
+        await storage.removeStagedCopy(part, hash).catch(() => { throw uncertain(); });
+        return reconcile(state);
+      }
       if (!['begin', 'save-version'].includes(pending.action)
           || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
       const [source, target, part] = pending.paths;
       const hash = pending.before[source];
-      // Roll back only our verified staging file. The retry takes a fresh
-      // checkpoint and chooses its destination through normal admission.
+      // The surviving verified staging file proves that the move never
+      // published this version. The source can already have been edited.
       if (!hash || pending.before[target] !== null || pending.before[part] !== null
           || pending.after[target] !== hash || observed[target] !== null
-          || observed[source] !== hash || observed[part] !== hash) throw uncertain();
-      await storage.removeStagedCopy(part, hash).catch(() => { throw uncertain(); });
-      return reconcile(state);
+          || (observed[part] !== null && observed[part] !== hash)) throw uncertain();
+      if (observed[part] !== null) await storage.removeStagedCopy(part, hash).catch(() => { throw uncertain(); });
+      if (await storage.digest(target) !== null) throw uncertain();
     }
     const next = applied ? pending.next : previous;
+    if (!applied && matches(pending.backupOnly)) {
+      const {path, backupPath} = pending.nativeSave;
+      next.preparedBackups = {...previous.preparedBackups, [path]:{path:backupPath, hash:pending.before[path]}};
+    }
     await event(pending, applied ? 'package_copy_reconciled' : 'package_copy_not_applied');
     await persist(next);
     return next;
@@ -169,7 +182,21 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   async function run(action, input = {}, signal) {
     abortBeforeDispatch(signal);
-    const state = await reconcile(await read(), {action, input}, signal);
+    const journal = await read();
+    if (action === 'check-save') {
+      const {pending} = journal;
+      if (pending && (pending.action !== 'save-version' || pending.review !== input.revision ||
+          journal.copy?.path !== input.copyPath)) throw stale();
+      const settled = await reconcile(journal, {action:'save-version', input}, signal);
+      const status = await readPackageCopyStatus(file, input);
+      if (status.kind === 'saved') {
+        if (await storage.digest(status.path) !== settled.versions[status.path]?.hash) throw stale();
+        return status;
+      }
+      if (status.kind === 'draft') return status;
+      throw stale();
+    }
+    const state = await reconcile(journal, {action, input}, signal);
     const copy = state.copy;
     if (action === 'discard' && copy?.discarded) {
       if (input.revision && copy.discardedReview !== input.revision) throw stale();
@@ -195,7 +222,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await storage.ensureDirectory(directory);
       await transaction(state, action, {
         before:snapshot([original, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
-        next:{...state, copy:{original, path, baseline:hash}},
+        next:{...state, copy:{original, path, baseline:hash}, versions:copy?.version && state.versions[copy.version]
+          ? {...state.versions, [copy.version]:{...state.versions[copy.version], original:copy.original}}
+          : state.versions},
       }, () => storage.copy(original, path, hash, part, signal), signal);
       return {originalPath:original, path};
     }
@@ -290,49 +319,58 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const fingerprint = bound ? revisionOf(copy,originalHash,hash,path) : undefined;
       await transaction(state, action, {
         before:snapshot([copy.path, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
-        next:{...state, versions:{...state.versions, [path]:{hash,fingerprint,review:input.revision}}, copy:{...copy, version:path}},
+        next:{...state, versions:{...state.versions, [path]:{hash,original:copy.original,fingerprint,review:input.revision}}, copy:{...copy, version:path}},
         review:input.revision,
       }, () => storage.copy(copy.path, path, hash, part, signal), signal);
       return {path, name:posix.basename(path), ...(fingerprint && {fingerprint})};
     }
     if (action !== 'replace-original' || input.confirmed !== true) throw new PackageCopyError('access_denied');
-    const source = replacementSource(copy);
-    if (!source) throw missing();
-    if (input.sourcePath !== source) throw input.fingerprint ? stale() : notApplied();
-    if (copy.replacement) {
-      const replacedHash = state.backups[copy.replacement.backupPath]?.replacementHash;
+    const card = replacementCard(state, input.sourcePath);
+    if (!card || card.sourcePath !== input.sourcePath) throw input.fingerprint ? stale() : notApplied();
+    const {sourcePath:source, originalPath:path, version} = card;
+    const activeCard = version ? copy.version === source : copy.path === source;
+    const replaced = version?.replacement ?? (activeCard ? copy.replacement : undefined);
+    const replacedFrom = version?.replacedFrom ?? (activeCard ? copy.replacedFrom : undefined);
+    if (replaced) {
+      const replacedHash = state.backups[replaced.backupPath]?.replacementHash;
       if (!replacedHash) throw uncertain();
-      if (copy.replacedFrom) {
-        if (copy.replacedFrom.path !== source
-            || (input.fingerprint && input.fingerprint !== copy.replacedFrom.fingerprint)) throw notApplied();
+      if (replacedFrom) {
+        if (replacedFrom.path !== source
+            || (input.fingerprint && input.fingerprint !== replacedFrom.fingerprint)) throw notApplied();
       } else if (input.fingerprint || await storage.digest(source) !== replacedHash) {
         throw notApplied();
       }
-      await exact(copy.original, replacedHash);
-      return copy.replacement;
+      await exact(path, replacedHash);
+      return replaced;
     }
-    const path = copy.original;
-    const savedHash = source === copy.version ? state.versions[source]?.hash : undefined;
-    if (source === copy.version && (!savedHash || state.versions[source].undone)) throw missing();
-    await exact(source, savedHash);
-    if (source === copy.path) {
+    await exact(source, version?.hash);
+    if (!version) {
       if (input.fingerprint && (await storage.workspace(source))?.modified) throw stale();
       await checkpoint(source, signal, Boolean(input.fingerprint));
     }
-    const sourceHash = await exact(source, savedHash);
+    const sourceHash = await exact(source, version?.hash);
     const previous = await exact(path);
     const fingerprint = replacementFingerprint({originalPath:path, copyPath:source, originalHash:previous, copyHash:sourceHash});
     if (input.fingerprint && input.fingerprint !== fingerprint) throw stale();
     const stem = posix.basename(path).slice(0,-4) + ' — до правки';
-    const backupPath = await nextPath(posix.dirname(path), n => stem + (n === 1 ? '' : ' ' + n) + '.lgp', 1);
+    const prepared = state.preparedBackups?.[path];
+    const reuseBackup = prepared?.hash === previous && await storage.digest(prepared.path) === previous;
+    const backupPath = reuseBackup ? prepared.path
+      : await nextPath(posix.dirname(path), n => stem + (n === 1 ? '' : ' ' + n) + '.lgp', 1);
     const output = {path, backupPath};
-    const review = source === copy.version ? state.versions[source]?.review : input.fingerprint;
-    const next = {...state, backups:{...state.backups, [backupPath]:{original:path, hash:previous, replacementHash:sourceHash, review}},
-      copy:{...copy, replacement:output, replacedFrom:{path:source, fingerprint}}};
-    await replace({path, source, sourceHash, previous, backupPath, next, review});
+    const review = version ? version.review : input.fingerprint;
+    const confirmation = {replacement:output, replacedFrom:{path:source, fingerprint}};
+    const next = {...state,
+      backups:{...state.backups, [backupPath]:{original:path, hash:previous, replacementHash:sourceHash, review}},
+      ...(version && {versions:{...state.versions,[source]:{...version,...confirmation}}}),
+      ...(activeCard && {copy:{...copy,...confirmation}}),
+      preparedBackups:{...state.preparedBackups},
+    };
+    delete next.preparedBackups[path];
+    await replace({path, source, sourceHash, previous, backupPath, next, review, reuseBackup});
     return output;
 
-    async function replace({path, source, sourceHash, previous, backupPath, next, review, restore = false}) {
+    async function replace({path, source, sourceHash, previous, backupPath, next, review, restore = false, reuseBackup = false}) {
       await exact(path, previous);
       await exact(source, sourceHash);
       abortBeforeDispatch(signal);
@@ -343,16 +381,19 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const backupPart = stage(backupPath);
       const oldSidecar = await storage.digest(sidecar(path));
       const before = snapshot([source, sourceHash], [path, previous], [sidecar(path), oldSidecar]);
-      if (!restore) Object.assign(before, snapshot([backupPath, null], [backupPart, null]));
-      const backupOnly = restore ? undefined : {...before, [backupPath]:previous};
+      const needsBackup = !restore && !reuseBackup;
+      if (needsBackup) Object.assign(before, snapshot([backupPath, null], [backupPart, null]));
+      if (reuseBackup) before[backupPath] = previous;
+      const backupOnly = needsBackup ? {...before, [backupPath]:previous} : undefined;
       const after = snapshot([path, sourceHash], [sidecar(path), previous], [backupPath, restore ? sourceHash : previous]);
-      if (!restore) after[backupPart] = null;
+      if (needsBackup) after[backupPart] = null;
       await transaction(state, action, {before, after, next, backupOnly, review, nativeSave:{path, backupPath, restore}}, async id => {
-        if (!restore) await storage.copy(path, backupPath, previous, backupPart, signal);
+        if (needsBackup) await storage.copy(path, backupPath, previous, backupPart, signal);
+        if (!restore) await exact(backupPath, previous);
         try { return await executeSave(id); }
         catch (error) {
           // A published backup remains part of the transaction outcome.
-          if (!restore && error instanceof PackageCopyError) error.noEffect = false;
+          if (needsBackup && error instanceof PackageCopyError) error.noEffect = false;
           throw error;
         }
       }, signal);

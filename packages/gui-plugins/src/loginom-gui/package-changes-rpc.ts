@@ -5,6 +5,7 @@ import {
   CopyReplacement,
   CopyRestore,
   CopyRevision,
+  CopySaveCheck,
   CopyStatus,
   CopyStatusRequest,
   ReplacementSelection,
@@ -20,6 +21,7 @@ export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
+    "check-save": { input: json(CopyStatusRequest), output: json(CopySaveCheck) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(CopyVersion) },
     open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
     "undo-save": { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyEmpty) },
@@ -37,6 +39,7 @@ export const packageCopy = {
 }
 
 export const decodeSaved = Schema.decodeUnknownSync(CopyVersion)
+export const decodeSaveCheck = Schema.decodeUnknownSync(CopySaveCheck)
 export const decodeStatus = Schema.decodeUnknownSync(CopyStatus)
 export const decodeReplaced = Schema.decodeUnknownSync(CopyReplacement)
 export const decodeRestored = Schema.decodeUnknownSync(CopyRestore)

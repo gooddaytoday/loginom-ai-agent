@@ -339,6 +339,55 @@ test('lost response after publish is reconciled from storage and never dispatche
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
 });
 
+test('checking an interrupted reviewed save confirms the existing version without publishing again', async t => {
+  const {files, native, runtime, server, events, review, status, storage, copy} = await fixture(t);
+  const {revision} = await review();
+  const move = native.MoveFile.bind(native);
+  const digest = storage.digest;
+  native.MoveFile = (source, target, ...options) => {
+    const result = move(source, target, ...options);
+    if (target === firstVersion) {
+      storage.digest = async () => { throw Error('lost connection after publication'); };
+      throw Error('lost MoveFile reply');
+    }
+    return result;
+  };
+  await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
+  assert.equal(files.get(firstVersion), edited);
+  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version'});
+
+  storage.digest = digest;
+  const reopened = runtime();
+  const input = {revision, copyPath:copy};
+  await assert.rejects(reopened.execute('check-save', {...input, revision:'3'.repeat(64)}), {code:'copy_changed'});
+  const saved = await reopened.execute('check-save', input);
+  assert.equal(saved.kind, 'saved');
+  assert.equal(saved.path, firstVersion);
+  assert.match(saved.fingerprint, /^[a-f0-9]{64}$/);
+  assert.deepEqual(await status(revision), saved);
+  assert.deepEqual(await reopened.execute('check-save', input), saved);
+  assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
+  assert.equal(files.size, 3);
+});
+
+test('checking an interrupted save clears its staged file and creates no public version', async t => {
+  const {files, native, runtime, server, review, status, copy} = await fixture(t);
+  const {revision} = await review();
+  const move = native.MoveFile.bind(native);
+  native.MoveFile = (source, target, ...options) => {
+    if (target === firstVersion) throw Error('lost connection before publication');
+    return move(source, target, ...options);
+  };
+  await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
+  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version'});
+  assert.equal([...files.keys()].filter(path => path.endsWith('.part')).length, 1);
+
+  assert.deepEqual(await runtime().execute('check-save', {revision, copyPath:copy}), {kind:'draft'});
+  assert.deepEqual(await status(revision), {kind:'draft'});
+  assert.equal(files.has(firstVersion), false);
+  assert.equal(files.size, 2);
+});
+
 test('a known storage denial has no effect and a later authorized save can proceed', async t => {
   const {files, native, runtime, server} = await fixture(t);
   const copy = native.CopyFile.bind(native);
@@ -506,13 +555,14 @@ test('an undo interrupted after moving the version can finish after restart', as
 });
 
 test('retry after staged publication takes a fresh checkpoint without an extra version', async t => {
-  const {files, native, runtime, server, save} = await fixture(t);
+  const {copy, files, native, runtime, server, save} = await fixture(t);
   const move = native.MoveFile.bind(native);
   native.MoveFile = () => { throw Error('transport disconnected before publication'); };
   await assert.rejects(server.execute('save-version'), {code:'state_check_required'});
   assert.equal(files.has(firstVersion), false);
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), true);
   native.MoveFile = move;
+  files.set(copy, 'manual save after transport loss');
   save.checkpoint = async path => files.set(path, 'latest checkpoint');
   assert.equal((await runtime().execute('save-version')).path, firstVersion);
   assert.equal(files.get(firstVersion), 'latest checkpoint');
@@ -583,4 +633,47 @@ test('a readable common source is copied into the private drafts directory', asy
   assert.match(result.path, /^\/user\/Копии агента\//);
   assert.equal(files.get(result.path), 'shared original');
   assert.equal(files.get(source), 'shared original');
+});
+
+
+test('a staged backup is recovered and a rejected Save reuses its published backup', async t => {
+  const {copy, files, native, runtime, server, save} = await fixture(t);
+  const move = native.MoveFile.bind(native);
+  native.MoveFile = (part, to, overwrite) => {
+    if (to === backupPath) throw Error('disconnected before publishing backup');
+    return move(part, to, overwrite);
+  };
+  const confirmation = {confirmed:true, sourcePath:copy};
+  await assert.rejects(server.execute('replace-original', confirmation), {code:'state_check_required'});
+  assert.equal(files.get(original), 'original package');
+  assert.equal(files.has(backupPath), false);
+  assert.equal([...files.keys()].filter(path => path.endsWith('.part')).length, 1);
+  native.MoveFile = move;
+  const prepareSave = save.prepareSave;
+  save.prepareSave = async () => async () => { throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true}); };
+  for (let attempt = 0; attempt < 2; attempt++)
+    await assert.rejects(runtime().execute('replace-original', confirmation), {code:'not_applied'});
+  assert.deepEqual([...files.keys()].filter(path => path.includes('до правки')), [backupPath]);
+  assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
+  assert.equal(files.get(backupPath), 'original package');
+  save.prepareSave = prepareSave;
+  assert.equal((await runtime().execute('replace-original', confirmation)).backupPath, backupPath);
+  assert.equal(files.get(original), edited);
+});
+
+test('a published card keeps its original and version after a new draft starts', async t => {
+  const {copy, files, storage, runtime, server} = await fixture(t);
+  const version = await server.execute('save-version');
+  const restarted = runtime();
+  const active = await restarted.execute('begin', {originalPath:original});
+  assert.notEqual(active.path, copy);
+  files.set(active.path, 'new draft contents');
+  const fingerprint = replacementFingerprint({originalPath:original, copyPath:version.path,
+    originalHash:await storage.digest(original),copyHash:await storage.digest(version.path)});
+  const selection = {sourcePath:version.path, confirmed:true, fingerprint};
+  const replaced = await restarted.execute('replace-original', selection);
+  assert.equal(files.get(original), edited);
+  assert.equal(files.get(active.path), 'new draft contents');
+  assert.equal(await restarted.guard(active.path), active.path);
+  assert.deepEqual(await runtime().execute('replace-original', selection), replaced);
 });

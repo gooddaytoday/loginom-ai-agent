@@ -28,6 +28,8 @@ const revision = "9".repeat(64)
 const savedFingerprint = "a".repeat(64)
 
 const schemaUrl = "https://loginom.example/agent-copy/schema"
+export const finalMessageID = "msg_loginom_final"
+export const finalPartID = "prt_loginom_final"
 
 const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({ input: Schema.Json }))
 
@@ -44,6 +46,7 @@ type Case = "changes" | "setting" | "hidden" | "ports" | "range" | "union" | "sn
 
 type CopyOutcome =
   | { kind: "draft" | "discarded" }
+  | { kind: "pending"; action: "save-version" | "discard" }
   | { kind: "saved"; path: string; name: string; fingerprint: string }
   | { kind: "replaced"; path: string; backupPath: string }
   | { kind: "restored"; path: string }
@@ -72,12 +75,23 @@ function publishedReview(scenario: Case) {
 
 export async function setupPackageChanges(
   page: Page,
-  options: { width?: number; busy?: boolean; stale?: boolean; changed?: boolean; schema?: boolean; review?: Case } = {},
+  options: {
+    width?: number
+    busy?: boolean
+    stale?: boolean
+    changed?: boolean
+    schema?: boolean
+    interrupted?: "saved" | "draft"
+    interruptedDiscard?: boolean
+    truncated?: boolean
+    renames?: number
+    newTimeline?: boolean
+    review?: Case
+  } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
-
+  let statusReads = 0
   let outcome: CopyOutcome = { kind: "draft" }
-
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
 
   const edits: JsonValue[] = [
@@ -108,7 +122,13 @@ export async function setupPackageChanges(
     copyPath: copy,
     originalPath: original,
     revision,
-    edits,
+    ...(options.truncated ? { summary: { added: 1, changed: 148, removed: 1 } } : {}),
+    edits: options.renames ? Array.from({ length: options.renames }, (_, index) => ({
+      kind: "node_renamed",
+      guid: `node-${index + 1}`,
+      from: `Старое имя ${index + 1} ${"a".repeat(110)}`,
+      to: `Узел ${index + 1} ${"b".repeat(110)}`,
+    })) : edits,
     comparison: { original: evidence("original-run", 120), copy: evidence("copy-run", 120) },
   } satisfies Record<string, JsonValue>
 
@@ -129,23 +149,27 @@ export async function setupPackageChanges(
         },
       ),
     ]),
-    assistantMessage([textPart("prt_loginom_final", "Внёс изменения в копию пакета.")], {
-      id: "msg_loginom_final",
+    assistantMessage([textPart(finalPartID, "Внёс изменения в копию пакета.")], {
+      id: finalMessageID,
       created: 1700000003000,
     }),
     ...(options.stale ? [userMessage(undefined, { id: "msg_loginom_new_user", created: 1700000005000 })] : []),
   ]
 
   await page.context().route("https://loginom.example/**", (route) => route.fulfill({ body: "Пакет Loginom" }))
-  await setupTimeline(page, {
+  const timeline = await setupTimeline(page, {
     locale: "ru",
     viewport: { width: options.width ?? 1280, height: 900 },
+    settings: { newTimeline: options.newTimeline ?? false },
     messages,
     onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = Option.getOrUndefined(decodeRequest(body))?.input
 
-      if (method === "status") return { output: outcome }
+      if (method === "status") {
+        statusReads++
+        return { output: outcome }
+      }
       calls.push({ method, input })
 
       if (method === "replace-original" && options.busy)
@@ -161,14 +185,21 @@ export async function setupPackageChanges(
       if (method === "open") {
         const path = Option.getOrUndefined(decodePath(input))
 
-        if (path) return { output: path }
+        if (path) return { output: { path } }
       }
 
-      if (method === "save-version") {
+      if (method === "save-version" && options.interrupted) {
+        outcome = { kind: "pending", action: "save-version" }
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
+      if (method === "check-save" && options.interrupted === "draft") {
+        outcome = { kind: "draft" }
+        return { output: outcome }
+      }
+      if (method === "save-version" || method === "check-save") {
         const output = { path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint }
         outcome = { kind: "saved", ...output }
-
-        return { output }
+        return { output: method === "check-save" ? outcome : output }
       }
 
       if (method === "replace-original") {
@@ -183,7 +214,10 @@ export async function setupPackageChanges(
 
         return { output: { path: original } }
       }
-
+      if (method === "discard" && options.interruptedDiscard && outcome.kind === "draft") {
+        outcome = { kind: "pending", action: "discard" }
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
       if (method === "undo-save" || method === "discard") {
         outcome = { kind: method === "undo-save" ? "draft" : "discarded" }
 
@@ -195,6 +229,8 @@ export async function setupPackageChanges(
   return {
     card: page.getByRole("region", { name: "Изменения пакета" }),
     calls,
+    statusReads: () => statusReads,
+    timeline,
     sessionID,
     version,
     backup,

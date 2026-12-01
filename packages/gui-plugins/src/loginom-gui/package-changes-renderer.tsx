@@ -18,14 +18,21 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           for (const part of message.content.toReversed()) {
             if (part.type !== "tool" || part.state.status !== "completed") continue
             const review = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
-            if (review?.sessionID === props.session.id && review.turnID === message.id && review.edits.length) return review
+            if (review?.sessionID === props.session.id && review.turnID === message.id &&
+                (review.edits.length || review.summary)) {
+              return { key: JSON.stringify([props.session.key, message.id, part.id, review.revision]), review }
+            }
           }
         }
       })
 
       return (
-        <Show when={changes()} keyed>
-          {(review) => <Suspense><Card changes={review} session={props.session} /></Suspense>}
+        <Show when={changes()?.key} keyed>
+          {(key) => (
+            <Show when={changes()?.key === key && changes()?.review}>
+              {(review) => <Suspense><Card changes={review()} session={props.session} /></Suspense>}
+            </Show>
+          )}
         </Show>
       )
     },

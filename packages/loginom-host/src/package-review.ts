@@ -105,9 +105,20 @@ export const PackageReview = Schema.Struct({
   originalPath: PackagePath,
   revision: CopyRevision,
   schemaUrl: Schema.optionalKey(Schema.String),
-  edits: Schema.Array(edit).check(Schema.isMinLength(1), Schema.isMaxLength(1600)),
+  edits: Schema.Array(edit),
+  summary: Schema.optionalKey(Schema.Struct({
+    added: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    changed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    removed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  })),
   schemas: Schema.optionalKey(
     Schema.UndefinedOr(reviewSchemas).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   ),
   comparison: Schema.optionalKey(Schema.Struct({ original: PackageRun, copy: PackageRun })),
 })
+
+export function nodeCounts(rows: readonly { kind: "added" | "changed" | "removed" }[]) {
+  const counts = { added: 0, changed: 0, removed: 0 }
+  for (const row of rows) counts[row.kind]++
+  return counts
+}

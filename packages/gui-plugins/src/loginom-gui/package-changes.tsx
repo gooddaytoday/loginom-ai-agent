@@ -1,14 +1,17 @@
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
+import { Collapsible } from "@opencode/ui/collapsible"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
-import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
+import { canRecover, initial, transition, type Action, type Outcome } from "./package-changes-machine"
 import { comparisonRows, nodeRows, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
 import {
   decodeEmpty,
   decodeReplaced,
   decodeRestored,
+  decodeSaveCheck,
   decodeSaved,
   decodeStatus,
   packageCopy,
@@ -46,15 +49,9 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
 
       if (controller.signal.aborted) return
       const known = decodeStatus(reply)
-
-      const loaded: Outcome =
-        known.kind === "saved" || known.kind === "replaced" || known.kind === "restored"
-          ? known
-          : {
-              kind:
-                known.kind === "pending" ? (known.action === "discard" ? "pendingDiscard" : "unavailable") : known.kind,
-            }
-
+      const loaded: Outcome = known.kind !== "pending" ? known
+        : known.action === "discard" ? { kind: "pendingDiscard", recorded: true }
+        : { kind: known.action === "save-version" ? "pendingSave" : "unavailable" }
       send({ kind: "loaded", outcome: loaded })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
@@ -63,6 +60,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     }
   })
   const rows = createMemo(() => nodeRows(card(), ctx.t))
+  const counts = createMemo(() => card().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => comparisonRows(card().comparison))
   const outcome = () => state().outcome
 
@@ -77,17 +75,12 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
 
     if (value.kind === "ready") return value.failure
   }
-
+  const discardWarning = () => outcome().kind === "pendingDiscard" && failure() === "unconfirmed"
   const [opening, setOpening] = createSignal(false)
   const [openFailed, setOpenFailed] = createSignal(false)
-
-  const disabled = () =>
-    !session() ||
-    loading() ||
-    opening() ||
-    state().kind === "working" ||
-    failure() === "stale" ||
-    failure() === "unconfirmed"
+  const disabled = (action?: Action) =>
+    !session() || loading() || opening() || state().kind === "working" || failure() === "stale" ||
+    (failure() === "unconfirmed" && !canRecover(outcome(), action))
 
   async function openPackage(path: string) {
     const current = session()
@@ -111,8 +104,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
 
   async function act(action: Action) {
     const current = session()
-
-    if (!current || disabled()) return
+    if (!current || disabled(action)) return
     const before = state()
     const working = transition(before, { kind: "start", action })
 
@@ -137,36 +129,31 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       const client = current.server.client
       const sessionID = current.id
       const revision = card().revision
-
-      const mutatesCopy =
-        action === "save" ||
-        (action === "replace" && working.outcome.kind === "draft") ||
-        (action === "discard" && working.outcome.kind !== "pendingDiscard")
-
-      const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
-      const boundary = latest.data.findIndex((message) => message.type === "user")
-
-      const last = latest.data
-        .slice(0, boundary < 0 ? undefined : boundary)
-        .find(
-          (message) =>
-            message.type === "assistant" &&
-            message.content.some(
-              (part) =>
-                part.type === "tool" &&
-                part.state.status === "completed" &&
-                Boolean(part.state.metadata?.loginomPackageChanges),
-            ),
-        )
-
+      const mutatesCopy = action === "save" || (action === "replace" && working.outcome.kind === "draft") ||
+        (action === "discard" && !(working.outcome.kind === "pendingDiscard" && working.outcome.recorded))
+      let outdated = false
+      if (mutatesCopy) {
+        const latest = await client.message.list({ sessionID, limit: 20, order: "desc" })
+        const boundary = latest.data.findIndex((message) => message.type === "user")
+        const last = latest.data
+          .slice(0, boundary < 0 ? undefined : boundary)
+          .find(
+            (message) =>
+              message.type === "assistant" &&
+              message.content.some(
+                (part) =>
+                  part.type === "tool" &&
+                  part.state.status === "completed" &&
+                  Boolean(part.state.metadata?.loginomPackageChanges),
+              ),
+          )
+        outdated = current.server.data.session.status(sessionID) === "running" ||
+          last?.type !== "assistant" || last.id !== card().turnID || last.time.completed === undefined
+      }
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
-        (mutatesCopy &&
-          (current.server.data.session.status(sessionID) === "running" ||
-            last?.type !== "assistant" ||
-            last.id !== card().turnID ||
-            last.time.completed === undefined))
+        outdated
       ) {
         send({ kind: "failure", failure: "stale" })
 
@@ -180,6 +167,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         switch (action) {
           case "save":
             return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision }, options)) }
+          case "checkSave":
+            return decodeSaveCheck(await rpc["check-save"]({ sessionID, revision, copyPath: card().copyPath }, options))
           case "undo":
             if (working.outcome.kind !== "saved") return working.outcome
             decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
@@ -249,6 +238,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         return ctx.t(loading() ? "changes.loading" : "changes.unavailable")
       case "pendingDiscard":
         return ctx.t("changes.pendingDiscard")
+      case "pendingSave":
+        return ctx.t("changes.pendingSave")
     }
   }
 
@@ -280,19 +271,19 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                 { kind: "added", sign: "+", color: "text-text-diff-add-base" },
                 { kind: "changed", sign: "~", color: "text-text-strong" },
                 { kind: "removed", sign: "−", color: "text-text-diff-delete-base" },
-              ]}
+              ] satisfies readonly { kind: keyof ReturnType<typeof nodeCounts>; sign: string; color: string }[]}
             >
               {(counter) => (
                 <li class={counter.color}>
                   {counter.sign}
-                  {rows().filter((row) => row.kind === counter.kind).length} {ctx.t(`changes.${counter.kind}`)}
+                  {counts()[counter.kind]} {ctx.t(`changes.${counter.kind}`)}
                 </li>
               )}
             </For>
           </ul>
         </Show>
       </header>
-      <p role="status" class="break-words text-text-weak">
+      <p role={discardWarning() ? "alert" : "status"} class="break-words text-text-weak">
         {status()}
       </p>
       <Show when={outcome().kind !== "discarded"}>
@@ -306,7 +297,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           )}
         </Show>
       </Show>
-      <Show when={failure()}>
+            <Show when={discardWarning() ? undefined : failure()}>
         {(issue) => (
           <p role="alert" class="text-text-danger-base">
             {ctx.t(`changes.error.${issue()}`)}
@@ -326,6 +317,11 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                 {ctx.t("changes.save")}
               </Button>
             </Match>
+            <Match when={outcome().kind === "pendingSave"}>
+              <Button size="small" variant="contrast" disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
+                {ctx.t("changes.checkSave")}
+              </Button>
+            </Match>
             <Match when={outcome().kind === "saved"}>
               <Button
                 size="small"
@@ -343,7 +339,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
               </Button>
             )}
           </Show>
-          <Show when={outcome().kind !== "saved" && outcome().kind !== "pendingDiscard"}>
+          <Show when={outcome().kind !== "saved" && outcome().kind !== "pendingDiscard" && outcome().kind !== "pendingSave"}>
             <Button
               size="small"
               disabled={!session() || opening() || state().kind === "working"}
@@ -359,7 +355,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           </Show>
           <Switch>
             <Match when={outcome().kind === "pendingDiscard"}>
-              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("discard")}>
+              <Button size="small" variant="ghost" disabled={disabled("discard")} onClick={() => void act("discard")}>
                 {ctx.t("changes.resumeDiscard")}
               </Button>
             </Match>
@@ -382,46 +378,54 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         </div>
       </Show>
       <Show when={outcome().kind !== "discarded"}>
-        <details class="min-w-0 border-t border-border-weak-base pt-3">
-          <summary class="w-fit cursor-pointer font-medium text-text-strong">{ctx.t("changes.nodes")}</summary>
-          <ul aria-label={ctx.t("changes.nodes")} class="mt-2 grid gap-2">
-            <For each={rows()}>
-              {(row) => (
-                <li class="flex min-w-0 gap-2 break-words">
-                  <span class="w-3 shrink-0">
-                    <span aria-hidden="true">{{ added: "+", changed: "~", removed: "−" }[row.kind]}</span>
-                    <span class="sr-only">{ctx.t(`facts.status.${row.kind}`)}</span>
-                  </span>
-                  <div class="min-w-0 flex-1">
-                    <span>
-                      <strong class="font-medium">
-                        <Show when={row.kind === "removed"} fallback={row.label}>
-                          <del>{row.label}</del>
-                        </Show>
-                      </strong>
-                      <Show when={row.reasons.length > 0}>
-                        <span class="text-text-weak">
-                          {" — "}
-                          {row.reasons
-                            .map((reason) =>
-                              reason.kind === "renamed"
-                                ? ctx.t("changes.renamed", { name: reason.from })
-                                : ctx.t(`changes.${reason.kind}`),
-                            )
-                            .join("; ")}
-                        </span>
-                      </Show>
+        <Collapsible variant="ghost">
+          <Collapsible.Trigger class="gap-1">
+            <Collapsible.Arrow class="!opacity-100" />
+            {ctx.t("changes.nodeList", { count: String(counts().added + counts().changed + counts().removed) })}
+          </Collapsible.Trigger>
+          <Collapsible.Content>
+            <ul aria-label={ctx.t("changes.nodes")} class="mt-2 grid gap-2">
+              <For each={rows()}>
+                {(row) => (
+                  <li class="flex min-w-0 gap-2 break-words">
+                    <span class="w-3 shrink-0">
+                      <span aria-hidden="true">{{ added: "+", changed: "~", removed: "−" }[row.kind]}</span>
+                      <span class="sr-only">{ctx.t(`facts.status.${row.kind}`)}</span>
                     </span>
-                    <details class="mt-1">
-                      <summary class="w-fit cursor-pointer text-text-interactive-base">{ctx.t("facts.title")}</summary>
-                      <FactsTable facts={row.facts} component={row.component} />
-                    </details>
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
-        </details>
+                    <div class="min-w-0 flex-1">
+                      <span>
+                        <strong class="font-medium">
+                          <Show when={row.kind === "removed"} fallback={row.label}>
+                            <del>{row.label}</del>
+                          </Show>
+                        </strong>
+                        <Show when={row.reasons.length > 0}>
+                          <span class="text-text-weak">
+                            {" — "}
+                            {row.reasons
+                              .map((reason) =>
+                                reason.kind === "renamed"
+                                  ? ctx.t("changes.renamed", { name: reason.from })
+                                  : ctx.t(`changes.${reason.kind}`),
+                              )
+                              .join("; ")}
+                          </span>
+                        </Show>
+                      </span>
+                      <details class="mt-1">
+                        <summary class="w-fit cursor-pointer text-text-interactive-base">{ctx.t("facts.title")}</summary>
+                        <FactsTable facts={row.facts} component={row.component} />
+                      </details>
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={card().summary}>
+              <p class="text-text-weak">{ctx.t("changes.partialDetails")}</p>
+            </Show>
+          </Collapsible.Content>
+        </Collapsible>
       </Show>
     </section>
   )

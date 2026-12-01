@@ -72,7 +72,7 @@ export async function projectPackageReview(value: unknown) {
     }
   }
 
-  if (!edits.length || Buffer.byteLength(JSON.stringify(edits), "utf8") > 32 * 1024) return
+  if (!edits.length) return
   const affected = new Set(
     edits.flatMap((edit) =>
       "link" in edit ? [edit.link.source, edit.link.target] : ["node" in edit ? edit.node.guid : edit.guid],
