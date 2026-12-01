@@ -153,6 +153,7 @@ export function refusal(cause: unknown) {
   if (!entry) return
   if (blocked.reason === undefined) return deniedText(entry)
   if (policy(blocked.reason)) return policyDeniedText(entry)
+  if (blocked.reason === terminalClosedText) return blocked.reason
 }
 
 /** Whether a check failed on the administrator's policy (B2.6c): a `Permission.BlockedError` with its reason. */
@@ -174,6 +175,8 @@ export const declinedText =
   "LOGINOM_PERMISSION_DECLINED: пользователь отклонил это действие, оно не выполнено. Не повторяйте его и не обходите " +
   "другим инструментом. Скажите пользователю, что не сделали, и продолжайте задачу без этого действия или спросите, " +
   "как поступить."
+
+export const terminalClosedText = "Терминал недоступен в закрытом контуре."
 
 export const deniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_PERMISSION_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено правилами разрешений, действие не ` +
