@@ -34,7 +34,10 @@ test("Dock keeps the read-only status when a conversation link cannot be resolve
     content,
     metadata: {
       generation: 4,
-      loginom: { ...loginom, packageAccess: { packagePath, kind: "read_only", lockMarker: "unknown" } },
+      loginom: {
+        ...loginom,
+        packageAccess: { packagePath, kind: "read_only", lockMarker: "unknown", ownWindowsChecked: false },
+      },
     },
   })
 })
