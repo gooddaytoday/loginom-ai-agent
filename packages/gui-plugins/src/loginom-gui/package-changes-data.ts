@@ -1,8 +1,9 @@
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
-import { Option, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { schemaNodeChanges } from "./compare-schemas"
 import type { SchemaPair } from "./package-schema/contract"
 import {
+  capturedSchema,
   compareFacts,
   diagramSchemas,
   packageChangeSchemas,
@@ -72,6 +73,11 @@ const packagePath = Schema.String.check(
 
 const AgentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
 
+const revision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const reviewSchemaPair = Schema.UndefinedOr(
+  Schema.Struct({ revision, before: capturedSchema, after: capturedSchema }),
+).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined))))
+
 const metadata = Schema.Struct({
   loginom: Schema.optionalKey(
     Schema.Struct({
@@ -86,7 +92,7 @@ const metadata = Schema.Struct({
     packageName: Schema.NonEmptyString,
     originalPath: packagePath,
     copyPath: packagePath,
-    revision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+    revision,
     copyUrl: Schema.optionalKey(Schema.String),
     originalUrl: Schema.optionalKey(Schema.String),
     schemaUrl: Schema.optionalKey(Schema.String),
@@ -99,6 +105,7 @@ const metadata = Schema.Struct({
     ),
     edits: Schema.Array(edit),
     schemas: Schema.optionalKey(packageChangeSchemas),
+    schemaPair: Schema.optionalKey(reviewSchemaPair),
     comparison: Schema.optionalKey(Schema.Struct({ original: run, copy: run })),
   }),
 })
@@ -114,10 +121,17 @@ export function decodePackageChanges(value?: ToolRendererProps["metadata"]): Pac
 
   if (!decoded) return
 
-  const { loginom, loginomPackageChanges: changes } = decoded
-  const { schemas } = changes
+  const { loginom, loginomPackageChanges } = decoded
+  const { schemas, schemaPair, revision, originalPath, copyPath } = loginomPackageChanges
 
-  if (changes.originalPath === changes.copyPath) return
+  if (originalPath === copyPath) return
+
+  const matchesSave =
+    schemaPair?.revision === revision &&
+    schemaPair.before.packagePath === originalPath &&
+    schemaPair.after.packagePath === copyPath
+
+  const changes = { ...loginomPackageChanges, schemaPair: matchesSave ? schemaPair : undefined }
 
   // Confirmed Save receipts can carry partial projections. A full pair also carries capture paths.
   if (!schemas || "scope" in schemas) return changes
@@ -135,6 +149,10 @@ export function decodePackageChanges(value?: ToolRendererProps["metadata"]): Pac
     return changes
 
   return { ...changes, schemas: undefined }
+}
+
+export function packageChangeDiagram(changes: PackageChanges): SchemaPair | undefined {
+  return changes.schemaPair ?? diagramSchemas(changes.schemas)
 }
 
 type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "settings" }
@@ -227,7 +245,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     }
   }
 
-  const pair = diagramSchemas(changes.schemas)
+  const pair = packageChangeDiagram(changes)
 
   if (pair) {
     for (const change of schemaNodeChanges(pair).values()) {
@@ -239,7 +257,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
 
   const { schemas } = changes
   const settingsOnly = schemas && "scope" in schemas && schemas.scope === "changed_settings"
-  const snapshots = snapshotFacts(schemas, t)
+  const snapshots = snapshotFacts(schemas ?? pair, t)
 
   for (const [guid, after] of snapshots?.after ?? []) {
     const before = snapshots?.before.get(guid)

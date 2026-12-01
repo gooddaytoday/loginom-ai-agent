@@ -28,6 +28,8 @@ const fingerprint = "cd".repeat(32)
 
 const schemaUrl = "https://loginom.example/agent-copy/schema"
 
+type DiagramFixture = boolean | "unrelated" | "missing-lineage" | "different-revision" | "different-path" | "incomplete"
+
 const evidence = (executionId: string, rowCount: number) => ({
   run: { kind: "executed", scope: "workspace", executionId },
   table: { kind: "tableRead", executionId, rowCount },
@@ -168,7 +170,7 @@ export async function setupPackageChanges(
     schema?: boolean
     facts?: true | "changed_settings"
     renameCount?: number
-    diagram?: boolean | "unrelated" | "missing-lineage"
+    diagram?: DiagramFixture
   } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
@@ -217,24 +219,36 @@ export async function setupPackageChanges(
 
   if (options.diagram) {
     const { before, after } = packageSchemaDiffFixture()
+    const captures = {
+      before: { ...before, packagePath: options.diagram === "unrelated" ? "/other/Продажи.lgp" : original },
+      after: {
+        ...after,
+        complete: options.diagram !== "incomplete",
+        packagePath: options.diagram === "different-path" ? "/other/Продажи.lgp" : copy,
+      },
+    }
+
     Object.assign(changes, {
       edits:
         options.diagram === true
           ? []
           : [{ kind: "node_renamed", guid: "manual", from: "Вручную", to: "Ручная правка" }],
-      schemas: {
-        before: { ...before, packagePath: options.diagram === "unrelated" ? "/other/Продажи.lgp" : original },
-        after: { ...after, packagePath: copy },
-      },
     })
+
+    if (options.diagram === "unrelated" || options.diagram === "missing-lineage") {
+      Object.assign(changes, { schemas: captures })
+    } else {
+      Object.assign(changes, {
+        schemaPair: { ...captures, revision: options.diagram === "different-revision" ? "ef".repeat(32) : revision },
+      })
+    }
   }
 
   if (options.schema) Object.assign(changes, { schemaUrl })
 
   const loginom = { v: 1, operationId: "fixture-package-changes", state: "settled" } satisfies Record<string, JsonValue>
 
-  if (options.diagram && options.diagram !== "missing-lineage")
-    Object.assign(loginom, { agentCopy: { originalPath: original, path: copy } })
+  if (options.diagram === "unrelated") Object.assign(loginom, { agentCopy: { originalPath: original, path: copy } })
 
   const metadata = { loginom, loginomPackageChanges: changes }
 

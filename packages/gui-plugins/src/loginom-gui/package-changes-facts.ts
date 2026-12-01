@@ -58,7 +58,7 @@ const workflow: Schema.Codec<Workflow> = Schema.Struct({
   submodels: Schema.Array(Schema.suspend((): Schema.Codec<Workflow> => workflow)),
 })
 
-const capturedSchema = Schema.Struct({ ...SchemaPair.fields.before.fields, packagePath: Schema.NonEmptyString })
+export const capturedSchema = Schema.Struct({ ...SchemaPair.fields.before.fields, packagePath: Schema.NonEmptyString })
 
 const changedNodes = Schema.Struct({ nodes: Schema.Array(node), links: Schema.Array(link) })
 
@@ -261,7 +261,7 @@ function snapshot(workflows: readonly Workflow[], t: TranslateFacts) {
   return result
 }
 
-export function snapshotFacts(pair: typeof packageChangeSchemas.Type, t: TranslateFacts) {
+export function snapshotFacts(pair: typeof packageChangeSchemas.Type | SchemaPair, t: TranslateFacts) {
   if (!pair) return
 
   if ("scope" in pair)

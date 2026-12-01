@@ -4,8 +4,13 @@ import { FactsTable } from "./facts-table"
 import type definition from "./index"
 import type { SessionRequest } from "./package-schema/machine"
 import { createPackageChangeActions, PackageChangeActions } from "./package-change-actions"
-import { comparisonRows, nodeRows, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
-import { diagramSchemas } from "./package-changes-facts"
+import {
+  comparisonRows,
+  nodeRows,
+  packageChangeDiagram,
+  type ChangesWithSchema,
+  type PackageChanges,
+} from "./package-changes-data"
 
 export function PackageChangesCard(props: {
   changes: PackageChanges
@@ -35,12 +40,12 @@ export function PackageChangesCard(props: {
   const comparison = createMemo(() => comparisonRows(card().comparison))
 
   const schema = () => {
-    if (!diagramSchemas(card().schemas)) return { url: card().schemaUrl }
+    if (!packageChangeDiagram(card())) return { url: card().schemaUrl }
 
     return {
       open: () => {
         const current = session()
-        const schemaDiff = diagramSchemas(card().schemas)
+        const schemaDiff = packageChangeDiagram(card())
 
         if (current && schemaDiff) props.openSchema(current, { ...card(), schemaDiff })
       },

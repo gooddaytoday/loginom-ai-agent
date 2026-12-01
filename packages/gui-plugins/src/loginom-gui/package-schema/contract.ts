@@ -17,6 +17,7 @@ const node = Schema.Struct({
   position: Schema.NullOr(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
   ports: Schema.Array(port),
   boundary_role: Schema.optionalKey(Schema.Literals(["input", "output"])),
+  hidden_filter_changed: Schema.optionalKey(Schema.Boolean),
   filter_conditions: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -41,6 +42,7 @@ const node = Schema.Struct({
   text_import: Schema.optionalKey(
     Schema.Struct({
       file_or_url: Schema.optionalKey(Schema.String),
+      hidden_source_changed: Schema.optionalKey(Schema.Boolean),
       column_separator: Schema.optionalKey(Schema.String),
     }),
   ),

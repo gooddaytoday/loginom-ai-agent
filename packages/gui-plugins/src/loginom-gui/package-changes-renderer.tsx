@@ -47,7 +47,11 @@ export function registerPackageChanges(
           <Show when={target()} keyed>
             {(request) => (
               <Show
-                when={changes()?.edits.length || changes()?.schemas || changes()?.summary ? changes() : undefined}
+                when={
+                  changes()?.edits.length || changes()?.schemas || changes()?.schemaPair || changes()?.summary
+                    ? changes()
+                    : undefined
+                }
                 keyed
               >
                 {(value) => (
