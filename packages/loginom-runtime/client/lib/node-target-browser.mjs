@@ -340,7 +340,7 @@ export async function readGraph(page, task) {
 
 // Fixed UI gestures used only through the enclosing graph phase. The complete
 // pre-effect graph must still match immediately before the gesture.
-export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph, overflow, gap, addOnlyWindow) {
+export async function mutateGraph(page, task, read, scrollExport, readViewport, projectPosition, revealPosition, sameGraph=samePlacementGraph, overflow, gap, addOnlyWindow) {
   const graphConflict=message=>Object.assign(Error(message),{code:'NODE_GRAPH_CONFLICT'});
   let effectPossible=false, held=false, transient=false, outcome,placementRefusal,placementNavigation,placementNavigationUncertain=false,paletteScroll=null,paletteScrollUncertain=false,moveGeometry,deletion;
   let gestureBefore=task.effect.before;
@@ -377,9 +377,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       return stable?next:null;
     }):await point(source);
     remaining();const current=await read(page,task);
-    // Deselection can replace node SVG after its first readback. Only moves
-    // permit fresh node drawing epochs; root/document and all graph data match.
-    if(task.effect.kind==='move'?!sameGraph(gestureBefore,current):JSON.stringify(current)!==JSON.stringify(gestureBefore))throw new Error('Graph or DOM epoch changed before drag');
+    if(!sameGraph(gestureBefore,current,{allowOutputBoundaryRelayout:task.effect.kind==='move'}))throw new Error('Graph or DOM epoch changed before drag');
     await page.mouse.move(from.x,from.y);
     if(paletteTid){
       placementNavigation.palette_source={tid:paletteTid,point:from};
@@ -391,7 +389,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
     try{remaining();await page.mouse.down();for(let step=1;step<=24;step++){remaining();await ensureContext();await page.mouse.move(from.x+(to.x-from.x)*step/24,from.y+(to.y-from.y)*step/24);}}finally{await page.mouse.up();held=false;}};
   try {
     const before=await read(page,task);
-    if(JSON.stringify(before)!==JSON.stringify(task.effect.before))throw graphConflict('Graph changed before gesture');
+    if(!sameGraph(task.effect.before,before,{allowOutputBoundaryRelayout:false}))throw graphConflict('Graph changed before gesture');
     if(!before.interaction_ready)throw Error('Graph interaction is not ready');
     const p=task.effect.parameters,kind=task.effect.kind;
     if(kind==='rename'||kind==='move'||kind==='reveal_control'||kind==='delete_node'){
@@ -458,7 +456,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         try{
           const plan=await handle.evaluate(scrollExport,args);paletteScroll={before:plan,applied:false};
           if(!plan.visible){
-            remaining();await ensureContext();if(JSON.stringify(await read(page,task))!==JSON.stringify(gestureBefore))throw graphConflict('Graph changed before palette scroll');
+            remaining();await ensureContext();if(!sameGraph(gestureBefore,await read(page,task),{allowOutputBoundaryRelayout:false}))throw graphConflict('Graph changed before palette scroll');
             effectPossible=true;paletteScrollUncertain=true;
             const moved=await handle.evaluate(scrollExport,{...args,before:plan,apply:true});
             paletteScroll={before:plan,...moved};paletteScrollUncertain=false;
@@ -580,7 +578,7 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
       // rendered as Input_Data-2; resolve both ends with the same native reader
       // used by link creation before selecting the exact owned edge.
       const {native_bindings:bindings,...boundGraph}=await read(page,{...task,read_bindings:true});
-      if(JSON.stringify(boundGraph)!==JSON.stringify(before))throw graphConflict('Graph changed before owned link binding');
+      if(!sameGraph(before,boundGraph,{allowOutputBoundaryRelayout:false}))throw graphConflict('Graph changed before owned link binding');
       const resolve=(id,direction,index)=>{
         const matches=bindings.filter(b=>b.node_id===id);
         if(p.edge.kind){
@@ -1070,7 +1068,7 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       // reserved argument) use the larger footprint; other nodes keep policy.
       const clearance=value.target.kind==='new'&&!value.target.position&&(['integration.rest_request','imports.database'].includes(value.target.type)||reserved!==undefined);
       signal?.throwIfAborted();
-      if(JSON.stringify(await observeGraph(value,deadline))!==JSON.stringify(graph))
+      if(!samePlacementGraph(graph,await observeGraph(value,deadline),{allowOutputBoundaryRelayout:false}))
         throw Object.assign(Error('Graph changed before automatic placement'),{code:'NODE_PLACEMENT_GRAPH_CHANGED'});
       const tid=value.workflow_ref.prefix+';ModelForm;cmpDiagram';
       return call(`async page=>page.locator('[data-tid='+${JSON.stringify(JSON.stringify(tid))}+']').evaluate(e=>{
