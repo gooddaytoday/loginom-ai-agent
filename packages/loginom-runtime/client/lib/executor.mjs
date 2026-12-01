@@ -3931,7 +3931,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const dispatch=async(code,{timeout=Infinity}={})=>{
         const remaining=options.deadline-now();
         const response=await execute('async page=>({...'+JSON.stringify(envelope)+',output:{value:await ('+code+')(page)}})',{
-          timeout:Math.min(timeout,remaining+nodeOutputCleanupAllowance),onStorageIdentityRefusal});
+          timeout:Math.min(timeout,remaining+nodeOutputCleanupAllowance),storageSession:'node-output-read',onStorageIdentityRefusal});
         if(response?.action_key!==envelope.action_key||response.operation_id!==operation.id)return;
         if(response.status==='NOT_APPLIED'&&response.phase===onStorageIdentityRefusal.phase
           &&response.effect_possible===false&&response.cleanup_complete===true)return onStorageIdentityRefusal.output.value;

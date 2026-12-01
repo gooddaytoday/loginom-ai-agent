@@ -13,7 +13,8 @@ export function sensitiveOutputColumn(column) {
  return [column.name,column.label].some(name=>{
   if(typeof name!=='string')return false;
   const words=name.replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2');
-  return /password|passwd|secret|token(?!i[sz](?:e|ing|ation))|(?:api|access|private).?key|authorization|cookie|credential|пароль|токен/iu.test(words)
+  return /password|passwd|token(?!i[sz](?:e|ing|ation))|(?:api|access|private).?key|authorization|cookie|credential|пароль|токен/iu.test(words)
+   || /secret(?:s|key|value)?(?=$|[^\p{L}])/iu.test(words)
    || /^ключ$/iu.test(words.trim())
    || /(?:^|[^\p{L}\p{N}])(?:pwd|pass|ключ[^\p{L}\p{N}]+(?:api|доступа)|секретн\p{L}*[^\p{L}\p{N}]+ключ)(?=$|[^\p{L}\p{N}])/iu.test(words);
  });

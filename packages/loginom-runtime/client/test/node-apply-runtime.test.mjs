@@ -39,22 +39,29 @@ function fixture({execute=async()=>{throw Error('Unexpected public transport')},
  return {runtime,adapter,calls,events,graph,drivers,handler,handlers,failRecord:p=>{failRecord=p}};
 }
 
-test('selected storage identity refusal does not retain sample cleanup, but a lost native read does',async()=>{
+test('sample refuses a changed document or disconnected session without restoring it, but a lost native read requires cleanup',async()=>{
  const origin='https://loginom.invalid',build='7.4.2',document_id='doc';
  const binding=createStorageBinding({sessionId:'worker',origin,build,documentId:document_id,account:'fixture',
   directories:{packages:'/fixture',inputs:'/fixture',exports:'/fixture'}});
  const nativePreparation={id:'foreign'};
+ const connection={UserName:'fixture',Connected:true,FRemoteSession:{},FSession:{}};
  const globals={location:{origin},document:{},__loginomDockPreparationV1:nativePreparation,
+  Ext:{Msg:{cfg:{}}},
   bg:{app:{Version:build,Application:{FInstance:{FMainForm:{FMapTree:{
-   FServerConnection:{UserName:'fixture',Connected:true},PackageNodes:{Count:0},
+   FServerConnection:connection,PackageNodes:{Count:0},
   }}}}}}};
  const execution={verified:true,owner_verified:true,status:'completed',execution_id:'exec',process_id:'1',process_record_id:'row'};
  const node={document_id,workflow_id:'wf',node_id:'new',verified:true,surface:'graph'};
  const port={port:0,port_guid:'output',fresh:true,freshness_basis:'completed_execution_port_source',execution_id:'exec',
   schema:[{index:0,name:'value',type:'string'}],row_count:1,sample:[[{type:'string',is_null:false,value:'row'}]],
   sample_rows:1,sample_complete:true,precision:{numbers_verified:true,limitations:[],strings:'exact'}};
- let guardChecks=0,opens=0,loseReply=false;
- const page={evaluate:async(fn,input)=>{
+ let guardChecks=0,opens=0,restores=0,loseReply=false;
+ const page={locator:selector=>({
+  waitFor:async()=>{},count:async()=>1,isVisible:async()=>true,
+  innerText:async()=>selector.includes('p.h;p.t')?'Восстановление сессии':
+   selector.includes('tlb;yes')?'Восстановить':'Обнаружен разрыв связи. Восстановить сессию?',
+  click:async()=>{restores++;},
+ }),waitForFunction:async()=>{throw Error('recovery did not settle');},evaluate:async(fn,input)=>{
   if(input?.node)return node;
   if(input?.context)return {verified:true,ports:[{index:0,port_guid:port.port_guid,kind:'table',active:true}]};
   if(input?.decoder){
@@ -67,8 +74,8 @@ test('selected storage identity refusal does not retain sample cleanup, but a lo
  }};
  const {runtime}=fixture({
   sampleRuntime:{nodeOutputRedactor:createRedactor(),nodeOutputPages:()=>[page],targetOrigin:origin,targetBuild:build},
-  execute:async(code,{onStorageIdentityRefusal}={})=>{
-   const run=vm.runInNewContext('('+withStorageIdentity(code,binding,undefined,undefined,onStorageIdentityRefusal)+')');
+  execute:async(code,{storageSession,onStorageIdentityRefusal}={})=>{
+   const run=vm.runInNewContext('('+withStorageIdentity(code,binding,storageSession,undefined,onStorageIdentityRefusal)+')');
    let response;
    try{response={content:[{type:'text',text:JSON.stringify(await run(page))}]};}
    catch(error){response={isError:true,content:[{type:'text',text:String(error)}]};}
@@ -94,9 +101,14 @@ test('selected storage identity refusal does not retain sample cleanup, but a lo
  nativePreparation.id=document_id;
  assert.deepEqual(JSON.parse(JSON.stringify(await runtime.readNodeOutput(receipt))),{rows:port.sample});
  assert.deepEqual([guardChecks,opens],[2,1]);
+ connection.Connected=false;
+ assert.equal(await runtime.readNodeOutput(receipt),null);
+ assert.deepEqual([restores,opens,runtime.hasUnconfirmedNodeOutputCleanup()],[0,1,false]);
+ connection.Connected=true;
+ assert.deepEqual(JSON.parse(JSON.stringify(await runtime.readNodeOutput(receipt))),{rows:port.sample});
  loseReply=true;
  assert.equal(await runtime.readNodeOutput(receipt),null);
- assert.equal(opens,2);
+ assert.equal(opens,3);
  assert.equal(runtime.hasUnconfirmedNodeOutputCleanup(),true);
  assert.equal(await runtime.recheckNodeOutputCleanup(),false);
 });

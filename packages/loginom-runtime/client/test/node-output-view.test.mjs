@@ -128,7 +128,7 @@ test('the shared budget never presents a shortened or dropped table as the origi
 });
 
 test('expanded rows and the stored preview share credential masking without changing NULL',()=>{
- for(const name of ['password','cookie','accessKey','API.Key','Ключ','Секретный ключ','REFRESHTOKEN','CLIENTSECRET','DBPASSWORD','OAUTH2TOKEN']){
+ for(const name of ['password','cookie','accessKey','API.Key','Ключ','Секретный ключ','REFRESHTOKEN','CLIENTSECRET','CLIENTSECRETVALUE','DBPASSWORD','OAUTH2TOKEN']){
   const receipt=makeReceipt({values:['opaque value',null]});
   const port=readPort(receipt);
   port.schema[0].name=name;
@@ -141,6 +141,20 @@ test('expanded rows and the stored preview share credential masking without chan
   assert.deepEqual(preview.map(row=>row[0].value),expanded.rows.map(row=>row[0].value));
   assert.ok(!JSON.stringify(metadata).includes('opaque value'));
  }
+});
+
+test('ordinary personnel columns retain every delivered cell and the live sample',()=>{
+ const receipt=makeReceipt({values:['staff member']});
+ const port=readPort(receipt);
+ port.schema[0].name='SECRETARY';
+ port.schema[0].label='Executive Secretary';
+ port.schema.push({index:1,name:'DEPARTMENT',type:'string'});
+ port.sample[0].push(makeCell('Operations'));
+ const projected=project(receipt).ports[0];
+ assert.deepEqual(projected.details.delivered,{kind:'preview'});
+ assert.deepEqual(projected.preview.sample,port.sample);
+ const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output:port},createRedactor());
+ assert.deepEqual(JSON.parse(JSON.stringify(sample)),{rows:port.sample});
 });
 
 test('rereading rejects reordered columns rather than pairing values with old headers',()=>{
