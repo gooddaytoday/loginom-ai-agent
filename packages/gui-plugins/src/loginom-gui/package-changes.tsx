@@ -2,14 +2,14 @@ import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { createMemo, For, Show } from "solid-js"
 import { FactsTable } from "./facts-table"
 import type definition from "./index"
-import type { Request } from "./schema-machine"
+import type { SessionRequest } from "./package-schema/machine"
 import { createPackageChangeActions, PackageChangeActions } from "./package-change-actions"
 import { comparisonRows, nodeRows, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import { diagramSchemas } from "./package-changes-facts"
 
 export function PackageChangesCard(props: {
   changes: PackageChanges
-  target: Request
+  target: SessionRequest
   openSchema: (session: MountedSession, changes: ChangesWithSchema) => void
 }) {
   const ctx = usePlugin<typeof definition>()

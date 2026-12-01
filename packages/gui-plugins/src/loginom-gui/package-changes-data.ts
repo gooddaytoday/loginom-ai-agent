@@ -1,7 +1,7 @@
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
 import { schemaNodeChanges } from "./compare-schemas"
-import type { SchemaPair } from "./schema-contract"
+import type { SchemaPair } from "./package-schema/contract"
 import {
   compareFacts,
   diagramSchemas,

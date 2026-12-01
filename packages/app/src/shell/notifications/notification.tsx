@@ -1,19 +1,25 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import { Schema } from "effect"
 import { isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
+import { ComposerNoteHandler } from "@opencode/plugin/gui/builtin"
 import type { ServerSDK } from "@/runtime/server/client"
 import type { Data } from "@opencode/client/solid"
+import { showToast } from "@/shell/notifications/toast"
+import { useOptionalPluginHost } from "@/runtime/plugin/host"
 import { usePlatform } from "@/runtime/platform/platform"
 import en from "@/runtime/i18n/en"
 import { useLanguage } from "@/runtime/i18n/language"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { canAutoApproveRequest } from "@/session/requests/auto-approve-machine"
 import { Persist, persisted, removePersisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { playSoundById } from "@/shell/notifications/sound"
 import type { createNotificationCoordinator } from "@/shell/notifications/coordinator"
 import { ServerConnection } from "@/runtime/server/registry"
-import { sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
+import { findSessionTab, sessionIDHasOpenTab, useTabs } from "@/shell/tabs/tabs"
 import { useServer } from "@/runtime/server/current"
+import { queueRecoveryRequests } from "@/session/composer/queue-recovery"
+import type { ComposerState } from "@/composer/persistence"
 import {
   INITIAL_LEGACY_MIGRATION_STATE,
   INITIAL_VIEW_REPORT_STATE,
@@ -66,12 +72,17 @@ function systemNotificationDescription(title: string | undefined, fallback: stri
   return original
 }
 
-export function openNotificationSession(tabs: NotificationTabs, server: ServerConnection.Key, sessionID: string) {
+export function openNotificationSession(
+  tabs: NotificationTabs,
+  server: ServerConnection.Key,
+  sessionID: string,
+  options?: { messageID?: string },
+) {
   const tab = tabs.addSessionTab({ server, sessionId: sessionID })
 
   if (tab.type !== "session") return
   tabs.rememberSessionRoute(tab, sessionID)
-  tabs.select(tab)
+  tabs.select(tab, options)
 }
 
 // Only direct children: a grandchild reports to its own parent, so waiting on it could mean no sound at all. Running
@@ -116,6 +127,7 @@ export function createServerNotificationState(input: {
   const settings = useSettings()
   const language = useLanguage()
   const tabs = useTabs()
+  const plugins = useOptionalPluginHost()
   const disposed = { value: false }
   const connected = createMemo(() => input.sdk.connection.status() === "connected")
 
@@ -425,9 +437,11 @@ export function createServerNotificationState(input: {
 
       if (kind !== "permission") return input.data.session.form.list(sessionID)?.find((form) => form.id === requestID)
 
-      if (settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))) return
+      const autoApprove = settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))
 
-      return input.data.session.permission.list(sessionID)?.find((request) => request.id === requestID)
+      return input.data.session.permission.list(sessionID)?.find((request) =>
+        request.id === requestID && !(autoApprove && canAutoApproveRequest(request)),
+      )
     }
 
     if (!pending()) return
@@ -463,6 +477,38 @@ export function createServerNotificationState(input: {
   }
 
   const unsub = input.sdk.event.listen((event) => {
+    if (event.type === "session.inbox.cancelled" && event.data.reason) {
+      const { reason, sessionID, inboxID } = event.data
+
+      const description = plugins
+        ?.items(ComposerNoteHandler)
+        .map((item) => item.value.deliveryWarning?.(reason))
+        .find((message) => message !== undefined)
+
+      const tab = findSessionTab(tabs.store, input.key, sessionID)
+      const composer = tab && tabs.stateValue<ComposerState>(tab, "prompt")
+      const canRestore = composer && composer.store[0]().queueEdits?.some((edit) => edit.id === inboxID)
+
+      showToast({
+        variant: "error",
+        title: language.t("prompt.toast.promptSendFailed.title"),
+        description,
+        actions: canRestore
+          ? [
+              {
+                label: language.t("session.queue.recoverRejected"),
+                onClick: () => {
+                  openNotificationSession(tabs, input.key, sessionID)
+                  queueRecoveryRequests(tabs, input.key, sessionID).request(inboxID)
+                },
+              },
+            ]
+          : undefined,
+      })
+
+      return
+    }
+
     if (event.type === "session.deleted") {
       updateManual(event.data.sessionID, false)
 

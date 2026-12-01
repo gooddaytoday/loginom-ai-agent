@@ -1,3 +1,4 @@
+import { StoredPackage, StoredPackageSchemaErrors } from "@loginom-ai-agent/loginom-host/package-folder"
 import { Rpc } from "@opencode/schema/rpc"
 import { Option, Schema } from "effect"
 
@@ -23,6 +24,8 @@ const node = Schema.Struct({
         relation: Schema.String,
         join: Schema.NullOr(Schema.String),
         value: Schema.NullOr(Schema.String),
+        lower_bound: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        upper_bound: Schema.optionalKey(Schema.NullOr(Schema.String)),
       }),
     ),
   ),
@@ -56,8 +59,6 @@ const graph = Schema.Struct({
 })
 
 export type Graph = typeof graph.Type
-
-export type Link = Graph["links"][number]
 
 export type Node = typeof node.Type
 
@@ -114,6 +115,11 @@ export type Snapshot = typeof snapshot.Type
 export const PackageSchema = Rpc.define({
   id: "loginom.package",
   methods: {
+    storedSchema: {
+      input: Schema.toStandardSchemaV1(StoredPackage),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ snapshot: Schema.NullOr(snapshot) })),
+      errors: StoredPackageSchemaErrors,
+    },
     schema: {
       input: Schema.toStandardSchemaV1(
         Schema.Struct({

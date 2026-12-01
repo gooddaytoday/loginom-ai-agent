@@ -8,7 +8,8 @@ import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } fro
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
 import { NodeOutputPort } from "./node-output-view"
-import { decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { completedUpload, decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails, uploadPhrase } from "./step-phrase"
+import { projectUploadSteps } from "./upload-timeline"
 
 const modes = ["compact", "detailed"] as const
 
@@ -70,11 +71,15 @@ const setup = (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
       return ctx.t("step.label")
     },
     separate: true,
+    project: projectUploadSteps,
     matches: (status, metadata, stopped) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((stopped || status === "running" || status === "streaming") &&
         Option.isSome(decodeProgress(metadata.loginomStep))),
-    handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
+    handlesFailure: (metadata) => {
+      const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+      return Boolean(completedUpload(facts) || failureReason(ctx, facts))
+    },
     render: RenderStep,
   })
 
@@ -86,6 +91,9 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
+
+  const upload = () => completedUpload(facts())
+  const uploadIsPrimary = () => facts()?.kind === "upload"
 
   const output = createMemo(() => decodeNodeOutput(props.metadata.loginom))
   const ports = createMemo(() => output()?.ports.filter((port) => port.details) ?? [])
@@ -106,9 +114,9 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
 
   const failed = () =>
     !props.stopped &&
-    (props.status === "error" ||
-      props.metadata.isError === true ||
-      (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED"))
+    (upload()?.issue === "open_unconfirmed" ||
+      (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
+      (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
 
   const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
@@ -141,7 +149,8 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const title = () => {
     if (props.stopped) return ctx.t("step.stopped")
 
-    if (failed()) return failureTitle(ctx, facts())
+    if (failed())
+      return upload()?.issue === "open_unconfirmed" ? ctx.t("failure.packageOpenUnconfirmed") : failureTitle(ctx, facts())
 
     if (!running())
       return loginomStepPhrase(ctx, outcome(), {
@@ -178,6 +187,20 @@ function Step(props: ToolRendererProps & { selection: OutputSelection }) {
 
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
+      <Show
+        when={props.metadata.loginomUploadRepeated !== true && (running() || props.stopped || failed() || !uploadIsPrimary())
+          ? upload()
+          : undefined}
+      >
+        {(receipt) => (
+          <div class="flex min-w-0 items-start gap-2">
+            <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+              <Icon name="check" size="small" />
+            </span>
+            <span class="min-w-0 break-words leading-5">{uploadPhrase(ctx, receipt())}</span>
+          </div>
+        )}
+      </Show>
       <div class="flex min-w-0 items-start gap-2">
         <span class="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
           <Show when={running()} fallback={<Icon name={icon()} size="small" />}>

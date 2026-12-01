@@ -1,4 +1,3 @@
-import { Predicate } from "effect"
 import type { Page } from "@playwright/test"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { pageMessagesFrom, T0 } from "./app"
@@ -35,7 +34,7 @@ const root = {
       ports: [port(50, "input", 0, "Входной источник данных"), port(51, "output", 0, "Набор данных")],
       grouping_fields: [
         { field: "Регион", role: "group", functions: null },
-        { field: "Выручка", role: "measure", functions: "gdSum" },
+        { field: "Выручка", role: "measure", functions: "gdSum, gdMin, gdMax, gdAvg" },
       ],
     },
     {
@@ -91,7 +90,7 @@ const root = {
   ],
 }
 
-const saved = {
+export const savedPackageFixture = {
   source: "saved",
   scope: "package",
   complete: true,
@@ -154,12 +153,14 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
     pageMessages: pageMessagesFrom({ [sessionID]: source === "saved" ? messages : messages.slice(0, 1) }),
     onRpc: ({ rpcID, method, body }) => {
       if (rpcID !== "loginom.package" || method !== "schema") return
-      const requested = JSON.stringify(Predicate.hasProperty(body, "input") ? body.input : undefined)
 
-      if (requested === JSON.stringify({ sessionID, source: "saved" })) return { output: { snapshot: saved } }
+      const requested = JSON.stringify(body)
 
-      if (requested === JSON.stringify({ sessionID })) {
-        return { output: { snapshot: source === "window" ? windowSnapshot : saved } }
+      if (requested === JSON.stringify({ input: { sessionID, source: "saved" } }))
+        return { output: { snapshot: savedPackageFixture } }
+
+      if (requested === JSON.stringify({ input: { sessionID } })) {
+        return { output: { snapshot: source === "window" ? windowSnapshot : savedPackageFixture } }
       }
 
       return { output: { snapshot: null } }
@@ -182,7 +183,17 @@ export function packageSchemaDiffFixture() {
         }
       }
 
-      if (node.guid === id(5)) return { ...node, label: "Выручка по регионам", position: point(530, 45) }
+      if (node.guid === id(5)) {
+        return {
+          ...node,
+          label: "Выручка по регионам",
+          position: point(530, 45),
+          grouping_fields: [
+            { field: "Регион", role: "group", functions: null },
+            { field: "Выручка", role: "measure", functions: "gdSum" },
+          ],
+        }
+      }
 
       return { ...node, label: "Фильтр по дате", position: point(300, 225) }
     })
@@ -207,7 +218,7 @@ export function packageSchemaDiffFixture() {
 
   return {
     before: {
-      ...saved,
+      ...savedPackageFixture,
       workflows: [
         {
           ...root,
@@ -218,7 +229,7 @@ export function packageSchemaDiffFixture() {
       ],
     },
     after: {
-      ...saved,
+      ...savedPackageFixture,
       workflows: [
         {
           ...root,

@@ -1,5 +1,7 @@
-import type { Endpoint, Link, Node, SchemaPair, Workflow } from "./schema-contract"
-import { cardHeight, cardWidth } from "./graph"
+import type { Endpoint, Graph, Node, SchemaPair, Workflow } from "./package-schema/contract"
+import { cardHeight, cardWidth } from "./package-schema/graph"
+
+type Link = Graph["links"][number]
 
 function key(workflow: Workflow) {
   return JSON.stringify(workflow.key)
@@ -96,15 +98,6 @@ export function pathIn(workflows: readonly Workflow[], previous: readonly Workfl
   }
 
   return path
-}
-
-export function findNodePath(workflows: readonly Workflow[], guid: string): readonly Workflow[] | undefined {
-  for (const workflow of workflows) {
-    if (workflow.nodes.some((node) => nodeID(node) === guid)) return [workflow]
-    const nested = findNodePath(workflow.submodels, guid)
-
-    if (nested) return [workflow, ...nested]
-  }
 }
 
 export function workflowAt(workflows: readonly Workflow[], path: readonly Workflow[]) {

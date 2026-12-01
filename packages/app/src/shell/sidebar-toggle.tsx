@@ -7,8 +7,9 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useManagedNavigationConnection } from "@/runtime/plugin/navigation"
 import { useSettings } from "@/settings/model"
-import { sidebarUnread } from "@/shell/sidebar-peek"
+import { sidebarConversationActivity, sidebarUnread } from "@/shell/sidebar-peek"
 
 export function SidebarSearchButton() {
   const command = useCommand()
@@ -80,6 +81,35 @@ const contentStart = 18
 /** Where the collapsed toggle's slot ends without traffic lights, in pixels from the window's start edge. */
 export const collapsedSidebarToggleEnd = contentStart + slotWidth
 
+function ConversationActivity(props: { status: "input" | "running" | "idle" }) {
+  return (
+    <>
+      <svg
+        aria-hidden="true"
+        width="20"
+        height="20"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+      >
+        <circle cx="10" cy="10" r="7" />
+        <path d="M10 6v4l2.5 1.5" />
+      </svg>
+      <Show when={props.status !== "idle"}>
+        <span
+          aria-hidden="true"
+          class="absolute -top-0.5 -end-0.5 size-2 rounded-full"
+          style={{
+            "background-color": props.status === "input" ? "var(--v2-state-fg-warning)" : "var(--v2-state-fg-info)",
+          }}
+        />
+      </Show>
+    </>
+  )
+}
+
 /**
  * `handoff` makes this one of the two vertical-tabs toggles that read as one icon: "out" sits in the sidebar's header
  * and shows only while the sidebar rests open; "in" shows otherwise, travelling from the header's spot to the
@@ -94,6 +124,11 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
   let full: SVGSVGElement | undefined
   let outline: HTMLSpanElement | undefined
   const unread = () => !settings.appearance.sidebarOpen() && sidebarUnread()
+
+  const conversation = () =>
+    side !== "out" && !settings.appearance.sidebarOpen() ? sidebarConversationActivity() : undefined
+
+  const conversationStatus = () => conversation()?.status
 
   const paints = {
     out: (button: HTMLElement, closed: number) => {
@@ -139,7 +174,9 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
         class="shrink-0"
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => settings.appearance.setSidebarOpen(!settings.appearance.sidebarOpen())}
-        aria-label={language.t(unread() ? "command.sidebar.toggle.unread" : "command.sidebar.toggle")}
+        aria-label={
+          conversation()?.label ?? language.t(unread() ? "command.sidebar.toggle.unread" : "command.sidebar.toggle")
+        }
         aria-expanded={settings.appearance.sidebarOpen()}
         aria-controls="vertical-tabs-sidebar"
         icon={
@@ -147,18 +184,36 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
             <span class="relative flex">
               <Icon ref={full} name="layout-left-full" />
               <span ref={outline} class="absolute inset-0 flex">
-                <Icon name="layout-left" />
-                <UnreadBadge show={unread()} ring="base" />
+                <Show
+                  when={conversationStatus()}
+                  fallback={
+                    <>
+                      <Icon name="layout-left" />
+                      <UnreadBadge show={unread()} ring="base" />
+                    </>
+                  }
+                >
+                  {(status) => <ConversationActivity status={status()} />}
+                </Show>
               </span>
             </span>
           ) : (
             <span class="relative flex">
-              <Icon
-                name={
-                  side === "out" || (!side && settings.appearance.sidebarOpen()) ? "layout-left-full" : "layout-left"
+              <Show
+                when={conversationStatus()}
+                fallback={
+                  <>
+                    <Icon
+                      name={
+                        side === "out" || (!side && settings.appearance.sidebarOpen()) ? "layout-left-full" : "layout-left"
+                      }
+                    />
+                    <UnreadBadge show={!side && unread()} ring="deep" />
+                  </>
                 }
-              />
-              <UnreadBadge show={!side && unread()} ring="deep" />
+              >
+                {(status) => <ConversationActivity status={status()} />}
+              </Show>
             </span>
           )
         }
@@ -172,12 +227,13 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
 function useCollapsedSlot() {
   const platform = usePlatform()
   const settings = useSettings()
+  const managedConnection = useManagedNavigationConnection()
   const desktop = createMediaQuery("(min-width: 768px)")
   const windows = () => platform.platform === "desktop" && platform.os === "windows"
   const mac = () => platform.platform === "desktop" && platform.os === "macos" && !platform.windowFullscreen?.()
 
   return {
-    visible: () => desktop() && !windows() && settings.appearance.tabLayout() !== "horizontal",
+    visible: () => desktop() && !windows() && (!!managedConnection() || settings.appearance.tabLayout() !== "horizontal"),
     open: settings.appearance.sidebarOpen,
     // Lays the toggle out as if the traffic lights were the header's first control.
     width: () =>

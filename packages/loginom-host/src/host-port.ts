@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import type { createLoginomHost } from "./host"
-import type { InputFile } from "./inputs"
+import { packageUploadDestination, PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference } from "./file-reference"
 import { hostException, hostFailure, uncertainCall } from "./errors"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
@@ -26,9 +26,15 @@ const Admissions = Schema.Array(
 const PackageInput = Schema.Struct({
   admissionID: Schema.NonEmptyString,
   file: Schema.Struct({ name: Schema.String, data: Schema.String }),
+  target: PackageUploadTarget,
 })
+const PackagePreview = Schema.Struct({ admissionID: Schema.NonEmptyString, name: Schema.NonEmptyString })
+const ArtifactPreview = Schema.Struct({ artifactId: Schema.NonEmptyString, grantId: Schema.NonEmptyString })
 const PackageAdmission = Schema.Tuple([
-  Schema.Struct({ artifact_id: Schema.NonEmptyString, upload: Schema.Struct({ grant_id: Schema.NonEmptyString }) }),
+  Schema.Struct({
+    artifact_id: Schema.NonEmptyString,
+    upload: Schema.Struct({ grant_id: Schema.NonEmptyString, destination: Schema.NonEmptyString }),
+  }),
 ])
 const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
 const diagnosticTool = {
@@ -317,6 +323,23 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       }
       const run = runs.get(input.run)
       if (!run || run.released) throw new Error("LOGINOM_RUN_INVALID")
+      if (data.method === "packageUploadTarget") {
+        if (run.scope?.profile !== "loginom-automation" || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
+        const preview = Schema.decodeUnknownSync(PackagePreview)(input)
+        const connection = await service.api.status()
+        if (!connection.generation) throw Error("LOGINOM_CONFIG_REQUIRED")
+        if (state.closed || run.released) throw Error("LOGINOM_RUN_ABORTED")
+        if (run.lease && run.lease.generation !== connection.generation) throw Error("LOGINOM_CONNECTION_NOT_READY")
+        const folder = service.uploadDirectory(connection.generation)
+        const destination = packageUploadDestination({
+          ...preview,
+          generation: connection.generation,
+          chat: run.chat,
+          folder,
+        })
+        reply({ id: data.id, result: { generation: connection.generation, folder, destination } }, connection.generation)
+        return
+      }
       if (data.method === "release") {
         run.released = true
         run.packagePreparation?.abort()
@@ -433,11 +456,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         !knowledgeTools.has(input.name) &&
         input.name !== diagnosticTool.name
       const referenceCall = ["referenceReserve", "referenceAdmit", "referenceDiscard"].includes(data.method)
+      const artifactPreview = data.method === "artifactUploadTarget"
       if (
-        (data.method === "admit" || referenceCall || browserCall) &&
+        (data.method === "admit" || referenceCall || artifactPreview || browserCall) &&
         (run.applyingScope ||
           run.scope?.profile !== "loginom-automation" ||
-          ((data.method === "admit" || referenceCall) && !service.hasRuntime(run.lease?.generation ?? -1, run.chat)) ||
+          ((data.method === "admit" || referenceCall || artifactPreview) &&
+            !service.hasRuntime(run.lease?.generation ?? -1, run.chat)) ||
+          (artifactPreview && !run.catalog.has("dock_artifact_deliver")) ||
           (browserCall &&
             "name" in input &&
             typeof input.name === "string" &&
@@ -553,6 +579,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           )
           return
         }
+        if (artifactPreview) {
+          const target = Schema.decodeUnknownSync(ArtifactPreview)(input)
+          const lease = await connectionLease(input.run, run)
+          if (!service.hasRuntime(lease.generation, run.chat)) throw Error("LOGINOM_SCOPE_DENIED")
+          const runtime = await service.runtime(lease.generation, run.chat)
+          reply({ id: data.id, result: await runtime.request("artifactUploadTarget", target) }, lease.generation)
+          return
+        }
         if (referenceCall) {
           const lease = await connectionLease(input.run, run)
           const owner = {
@@ -650,6 +684,20 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         if (admissions.some((admission) => admission.files.some((file) => file.name.toLowerCase().endsWith(".lgp"))))
           throw new Error("LOGINOM_SCOPE_DENIED")
         const lease = await connectionLease(input.run, run, preparation)
+        const target = packageInput?.target
+        if (
+          target &&
+          (target.generation !== lease.generation || target.folder !== service.uploadDirectory(lease.generation))
+        )
+          throw Error("LOGINOM_CONNECTION_NOT_READY")
+
+        if (packageInput && target && target.destination !== packageUploadDestination({
+          generation: lease.generation,
+          chat: run.chat,
+          admissionID: packageInput.admissionID,
+          name: packageInput.file.name,
+          folder: target.folder,
+        })) throw Error("LOGINOM_INPUT_INVALID")
         if (input.name !== prepareTool.name && !service.hasRuntime(lease.generation, run.chat))
           throw new Error("LOGINOM_SCOPE_DENIED")
         const stepWrite = stepWriteTool(input.name, args)
@@ -682,9 +730,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           const runtime = await service.runtime(lease.generation, run.chat, run.sessionID, preparation)
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
-          const packageArtifact = packageAdmission
+          const packageArtifact = packageAdmission && target
             ? await runtime.request("admit", packageAdmission).then((value) => {
                 const [artifact] = Schema.decodeUnknownSync(PackageAdmission)(value)
+                if (artifact.upload.destination !== target.destination)
+                  throw Error("LOGINOM_INPUT_INVALID")
+
                 return { artifactID: artifact.artifact_id, uploadGrantID: artifact.upload.grant_id }
               })
             : undefined
@@ -764,7 +815,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
-            stepProgress ? (progress) => reply({ id: requestID, progress }) : undefined,
+            stepProgress ? (progress) => reply({
+              id: requestID,
+              progress: progress && typeof progress === "object" && "upload" in progress
+                ? { upload: progress.upload, generation: lease.generation }
+                : progress,
+            }) : undefined,
           )
           if (
             !result ||
@@ -816,7 +872,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined
           const packageAccess = Schema.is(PackageRecheck)(candidate)
-            ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
+            ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
           const body = result.result
           if ((packageAccess || manualEdits) && body && typeof body === "object") {
@@ -837,9 +893,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               },
             }
             reply({ id: data.id, result: enriched }, lease.generation)
-          } else {
-            reply({ id: data.id, result: body }, lease.generation)
+            return
           }
+          reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)

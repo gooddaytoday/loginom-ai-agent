@@ -1,8 +1,12 @@
-import { findNodePath, overlayWorkflows, pathIn } from "./compare-schemas"
-import type { Finding, Snapshot, Workflow } from "./schema-contract"
-import type { ChangesWithSchema } from "./package-changes-data"
+import { overlayWorkflows, pathIn } from "../compare-schemas"
+import type { ChangesWithSchema } from "../package-changes-data"
+import type { Finding, Snapshot, Workflow } from "./contract"
 
-export type Request = { sessionID: string; serverID: string; directory: string; finding?: Finding }
+export type SessionRequest = { sessionID: string; serverID: string; directory: string; finding?: Finding }
+
+export type StoredRequest = { serverID: string; path: string; generation: number }
+
+export type Request = SessionRequest | StoredRequest | { file: File }
 
 type Comparison = {
   changes: ChangesWithSchema
@@ -24,7 +28,7 @@ export type State =
 
 export type Event =
   | { type: "open"; request: Request }
-  | { type: "open-changes"; request: Request; changes: ChangesWithSchema }
+  | { type: "open-changes"; request: SessionRequest; changes: ChangesWithSchema }
   | { type: "mode"; mode: Comparison["mode"] }
   | { type: "loaded"; request: Request; snapshot: Snapshot | null }
   | { type: "failed"; request: Request }
@@ -33,6 +37,15 @@ export type Event =
   | { type: "select"; index: number }
   | { type: "enter"; workflow: Workflow }
   | { type: "leave" }
+
+function findPath(workflows: readonly Workflow[], guid: string): readonly Workflow[] | undefined {
+  for (const workflow of workflows) {
+    if (workflow.nodes.some((node) => node.guid === guid)) return [workflow]
+    const nested = findPath(workflow.submodels, guid)
+
+    if (nested) return [workflow, ...nested]
+  }
+}
 
 export function transition(state: State, event: Event): State {
   switch (event.type) {
@@ -74,15 +87,17 @@ export function transition(state: State, event: Event): State {
     case "loaded": {
       if (state.status !== "loading" || state.request !== event.request) return state
       const snapshot = event.snapshot
-      const finding = state.request.finding
+      const finding = "sessionID" in state.request ? state.request.finding : undefined
 
       if (!snapshot || (finding && (snapshot.source !== "saved" || snapshot.package.guid !== finding.packageGuid))) {
         return { ...state, status: "empty" }
       }
 
+      if (!("sessionID" in state.request) && snapshot.source !== "saved") return { ...state, status: "empty" }
+
       if (snapshot.source === "saved" && finding) {
         for (const guid of finding.nodeGuids) {
-          const path = findNodePath(snapshot.workflows, guid)
+          const path = findPath(snapshot.workflows, guid)
 
           if (!path) continue
           const selected = path.at(-1)?.nodes.findIndex((node) => node.guid === guid)

@@ -1,5 +1,5 @@
 import { Effect, Option, Schema } from "effect"
-import { SchemaPair } from "./schema-contract"
+import { SchemaPair } from "./package-schema/contract"
 import type en from "./i18n/en"
 import { importSourceLabel } from "./import-source-label"
 
@@ -24,8 +24,8 @@ const node = Schema.Struct({
         relation: Schema.String,
         join: guid,
         value: guid,
-        lower_bound: Schema.optionalKey(Schema.String),
-        upper_bound: Schema.optionalKey(Schema.String),
+        lower_bound: Schema.optionalKey(guid),
+        upper_bound: Schema.optionalKey(guid),
       }),
     ),
   ),

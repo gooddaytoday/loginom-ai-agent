@@ -1,19 +1,21 @@
-import { usePlugin } from "@opencode/plugin/gui"
+import { usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
-import { linkKey, workflowAt } from "./compare-schemas"
-import type { Node, Port } from "./schema-contract"
-import { buildDiagram, cardHeight, cardWidth, componentKey, nativePortKey, type Diagram } from "./graph"
-import type definition from "./index"
-import { createPackageChangeActions, PackageChangeActions } from "./package-change-actions"
-import { nodeRows, type ChangesWithSchema } from "./package-changes-data"
-import { FactsTable } from "./facts-table"
-import type en from "./i18n/en"
-import { importSourceLabel } from "./import-source-label"
-import type { Event, Request, State } from "./schema-machine"
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import { linkKey, workflowAt } from "../compare-schemas"
+import type { PackageSelection } from "../contract"
+import { FactsTable } from "../facts-table"
+import { createPackageChangeActions, PackageChangeActions } from "../package-change-actions"
+import { nodeRows, type ChangesWithSchema } from "../package-changes-data"
+import { profileDirectory } from "../profile-service"
+import { PackageSchema, type Node, type Port } from "./contract"
+import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
+import { settings } from "./settings"
+import type definition from "../index"
+import type { Event, SessionRequest, State } from "./machine"
+import { createSchemaModel } from "./model"
 
-type Translate = (key: keyof typeof en, args?: Record<string, string | number>) => string
+type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
 
 type Ready = Extract<State, { status: "ready" }>
 
@@ -26,9 +28,7 @@ function nodeLabel(node: Node, translate: Translate) {
 }
 
 function componentLabel(node: Node, translate: Translate) {
-  const key = componentKey(node)
-
-  return key ? translate(key) : node.type || translate("node")
+  return translate(componentName(node))
 }
 
 function portLabel(node: Node, port: Port, translate: Translate) {
@@ -37,81 +37,6 @@ function portLabel(node: Node, port: Port, translate: Translate) {
   if (port.name && !/^(Input|Output)_Data(Tree)?-\d+$/.test(port.name)) return port.name
 
   return key ? translate(key) : translate("port", { number: port.index + 1 })
-}
-
-const relations = [
-  ["frtEqual", "="],
-  ["frtNotEqual", "≠"],
-  ["frtGreater", ">"],
-  ["frtGreaterOrEqual", "≥"],
-  ["frtLess", "<"],
-  ["frtLessOrEqual", "≤"],
-] as const
-
-const unaryOperations = [
-  ["frtIsTrue", "true"],
-  ["frtIsFalse", "false"],
-  ["frtIsNull", "emptyValue"],
-  ["frtIsNotNull", "nonEmptyValue"],
-] as const
-
-const aggregates = [
-  ["gdSum", "sum"],
-  ["gdAvg", "average"],
-  ["gdCount", "count"],
-] as const
-
-function settings(node: Node, translate: Translate) {
-  const conditions = node.filter_conditions
-    ?.map((condition, index) => {
-      const operation = unaryOperations.find(([code]) => code === condition.relation)?.[1]
-
-      return [
-        index ? translate(condition.join === "ctOr" ? "or" : "and") : undefined,
-        condition.field,
-        operation
-          ? translate(operation)
-          : (relations.find(([code]) => code === condition.relation)?.[1] ?? condition.relation),
-        condition.value,
-      ]
-        .filter((part) => part != null && part !== "")
-        .join(" ")
-    })
-    .join(" ")
-
-  const groups = node.grouping_fields
-    ?.filter((field) => field.role === "group")
-    .map((field) => field.field)
-    .join(", ")
-
-  const measures = node.grouping_fields
-    ?.filter((field) => field.role === "measure")
-    .map((field) => {
-      const functions = field.functions
-        ?.match(/\w+/g)
-        ?.map((name) => {
-          const key = aggregates.find(([code]) => code === name)?.[1]
-
-          return key ? translate(key) : name
-        })
-        .join(", ")
-
-      return functions ? `${field.field} · ${functions}` : field.field
-    })
-    .join("; ")
-
-  let separator = node.text_import?.column_separator
-
-  if (separator === "\t") separator = translate("tab")
-  else if (separator === " ") separator = translate("space")
-
-  return [
-    { label: translate("condition"), value: conditions || undefined },
-    { label: translate("keys"), value: groups || undefined },
-    { label: translate("measures"), value: measures || undefined },
-    { label: translate("file"), value: importSourceLabel(node.text_import?.file_or_url) },
-    { label: translate("separator"), value: separator },
-  ].filter((setting) => setting.value !== undefined)
 }
 
 function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
@@ -152,7 +77,7 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
                     <dd>
                       {connected.length
                         ? `${output ? "→" : "←"} ${connected.join(", ")}`
-                        : props.t("schema.disconnected")}
+                        : props.t("schemaDisconnected")}
                     </dd>
                   </div>
                 )
@@ -165,7 +90,9 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
   )
 }
 
-function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t: Translate }) {
+function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t: Translate; embedded?: boolean }) {
+  let details: HTMLDivElement | undefined
+
   const snapshot = () => props.state.snapshot
 
   const savedSnapshot = () => {
@@ -195,7 +122,12 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
     if (current?.nodes.length) return buildDiagram(current, parent())
   })
 
-  const finding = () => props.state.request.finding
+  const finding = () => {
+    const request = props.state.request
+
+    return "sessionID" in request ? request.finding : undefined
+  }
+
   const marked = (node: Node) => !!node.guid && !node.boundary_role && !!finding()?.nodeGuids.includes(node.guid)
 
   const selection = () => {
@@ -207,7 +139,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   const selectedSubmodel = () => {
     const node = selection()
 
-    return node && componentKey(node) === "submodel"
+    return node && componentKey(node) === "modelgeneric"
   }
 
   const nested = () => {
@@ -262,20 +194,15 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   const currentEdges = createMemo(() => new Set(workflowAt(diff()?.after.workflows ?? [], path())?.links.map(linkKey)))
 
   const [overflow, setOverflow] = createSignal(false)
-  let details: HTMLDivElement | undefined
-
-  const select = (index: number) => {
-    props.dispatch({ type: "select", index })
-
-    if (comparison()) details?.scrollIntoView({ block: "nearest" })
-  }
 
   return (
     <>
       <header class="loginom-schema-section loginom-schema-title">
         <Icon name="branch" size="large" />
         <div>
-          <h2>{packageName()}</h2>
+          <Show when={!props.embedded}>
+            <h2>{packageName()}</h2>
+          </Show>
           <p class="loginom-schema-muted">{comparison() ? props.t("changes.copy") : props.t(snapshot().source)}</p>
           <Show when={snapshot().source === "window"}>
             <p class="loginom-schema-muted">{props.t("windowScope")}</p>
@@ -431,7 +358,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                                 classList={{ "is-connected": connected }}
                                 title={
                                   portLabel(item.node, port.port, props.t) +
-                                  (connected ? "" : ` — ${props.t("schema.disconnected")}`)
+                                  (connected ? "" : ` — ${props.t("schemaDisconnected")}`)
                                 }
                                 style={{ left: `${port.x - item.x}px`, top: `${port.y - item.y}px` }}
                               />
@@ -458,7 +385,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                         class="loginom-schema-card"
                         classList={{
                           "is-marked": marked(item.node),
-                          "is-submodel": componentKey(item.node) === "submodel",
+                          "is-submodel": componentKey(item.node) === "modelgeneric",
                           "is-added": changeMark(item.node) === "added",
                           "is-changed": changeMark(item.node) === "changed",
                           "is-removed": changeMark(item.node) === "removed",
@@ -467,7 +394,10 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                         aria-description={description(item.node)}
                         aria-pressed={props.state.selected === index}
                         style={style}
-                        onClick={() => select(index)}
+                        onClick={() => {
+                          props.dispatch({ type: "select", index })
+                          queueMicrotask(() => details?.scrollIntoView({ block: "nearest", inline: "nearest" }))
+                        }}
                       >
                         {content}
                       </button>
@@ -525,7 +455,7 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   )
 }
 
-function SchemaChangeActions(props: { changes: ChangesWithSchema; request: Request }) {
+function SchemaChangeActions(props: { changes: ChangesWithSchema; request: SessionRequest }) {
   const ctx = usePlugin<typeof definition>()
 
   const actions = createPackageChangeActions(props.changes, props.request, () =>
@@ -550,13 +480,16 @@ function SchemaChangeActions(props: { changes: ChangesWithSchema; request: Reque
   )
 }
 
-export default function SchemaPage(props: {
+type DiagramProps = {
   state: Accessor<State>
   dispatch: (event: Event) => void
   t: Translate
   retry: () => void
-  back: () => void
-}) {
+  embedded?: boolean
+  back?: () => void
+}
+
+function SchemaDiagram(props: DiagramProps) {
   const ready = () => {
     const current = props.state()
 
@@ -564,48 +497,109 @@ export default function SchemaPage(props: {
   }
 
   return (
+    <section class="loginom-schema-frame">
+      <Show when={ready()}>
+        {(current) => (
+          <WorkflowView state={current()} dispatch={props.dispatch} t={props.t} embedded={props.embedded} />
+        )}
+      </Show>
+      <Show when={!ready()}>
+        <div class="loginom-schema-section" role="status">
+          <Show when={props.state().status === "loading"}>{props.t("schemaLoading")}</Show>
+          <Show when={props.state().status === "empty" || props.state().status === "closed"}>
+            {props.t(props.embedded ? "storedSchemaEmpty" : "empty")}
+          </Show>
+          <Show when={props.state().status === "failed"}>
+            <p>{props.t("failed")}</p>
+            <Button type="button" variant="neutral" onClick={props.retry}>
+              {props.t("schemaRetry")}
+            </Button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={props.back && props.state().status !== "closed"}>
+        <footer class="loginom-schema-section" classList={{ "loginom-schema-actions": !!ready()?.comparison }}>
+          <Show when={ready()?.comparison?.changes} keyed>
+            {(changes) => {
+              const request = ready()?.request
+
+              if (request && "sessionID" in request) return <SchemaChangeActions changes={changes} request={request} />
+            }}
+          </Show>
+          <Button type="button" variant="neutral" onClick={props.back}>
+            {props.t("back")}
+          </Button>
+        </footer>
+      </Show>
+    </section>
+  )
+}
+
+export default function SchemaPage(props: DiagramProps) {
+  const changes = () => {
+    const current = props.state()
+
+    if (current.status === "ready") return current.comparison?.changes
+  }
+
+  return (
     <main class="loginom-schema-page">
       <div class="loginom-schema-content">
         <p class="loginom-schema-muted">{props.t("loginom")}</p>
         <h1>
-          <Show when={ready()?.comparison} fallback={props.t("packages")}>
-            {(change) => props.t("schema.changesTitle", { name: change().changes.packageName })}
+          <Show when={changes()} fallback={props.t("packages")}>
+            {(changes) => props.t("schema.changesTitle", { name: changes().packageName })}
           </Show>
         </h1>
-        <section class="loginom-schema-frame">
-          <Show when={ready()}>
-            {(current) => <WorkflowView state={current()} dispatch={props.dispatch} t={props.t} />}
-          </Show>
-          <Show when={!ready()}>
-            <div class="loginom-schema-section" role="status">
-              <Show when={props.state().status === "loading"}>{props.t("schema.loading")}</Show>
-              <Show when={props.state().status === "empty" || props.state().status === "closed"}>
-                {props.t("empty")}
-              </Show>
-              <Show when={props.state().status === "failed"}>
-                <p>{props.t("failed")}</p>
-                <Button type="button" variant="neutral" onClick={props.retry}>
-                  {props.t("schema.retry")}
-                </Button>
-              </Show>
-            </div>
-          </Show>
-          <Show when={props.state().status !== "closed"}>
-            <footer class="loginom-schema-section loginom-schema-actions">
-              <Show when={ready()?.comparison?.changes} keyed>
-                {(changes) => {
-                  const current = ready()
-
-                  if (current) return <SchemaChangeActions changes={changes} request={current.request} />
-                }}
-              </Show>
-              <Button type="button" variant="neutral" onClick={props.back}>
-                {props.t("back")}
-              </Button>
-            </footer>
-          </Show>
-        </section>
+        <SchemaDiagram {...props} />
       </div>
     </main>
   )
+}
+
+export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
+  const ctx = usePlugin<typeof definition>()
+
+  const model = createSchemaModel(async (request, lifetime) => {
+    if ("file" in request) {
+      const { maxPackageBytes, savedPackageSchema } = await import("@loginom-ai-agent/loginom-host/package-schema")
+      const { file } = request
+
+      lifetime.throwIfAborted()
+
+      if (file.size > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
+      const bytes = new Uint8Array(await file.arrayBuffer())
+
+      lifetime.throwIfAborted()
+
+      return savedPackageSchema(file.name, bytes)
+    }
+
+    if (!("path" in request)) return null
+    const server = ctx.servers.get(request.serverID)
+
+    if (!server) throw Error("Server unavailable")
+    const client = server.client
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(145_000)])
+    const directory = await profileDirectory(server, signal)
+
+    if (!directory) throw Error("Loginom location unavailable")
+    const location = { directory }
+
+    const { snapshot } = await client
+      .rpc(PackageSchema)
+      .storedSchema({ path: request.path, generation: request.generation }, { location, signal })
+
+    return ctx.servers.get(request.serverID)?.client === client ? snapshot : null
+  })
+
+  onMount(() => {
+    const entry = props.entry
+
+    model.load(entry.kind === "file"
+      ? { file: entry.file }
+      : { serverID: entry.connection.server, generation: entry.connection.generation, path: entry.package.path })
+  })
+
+  return <SchemaDiagram {...model} t={ctx.t} embedded />
 }

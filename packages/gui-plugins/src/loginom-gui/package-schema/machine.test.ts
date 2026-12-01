@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { PackageSchema, readFinding, type Snapshot } from "./schema-contract"
-import { transition, type Request, type State } from "./schema-machine"
+import { PackageSchema, readFinding, type Snapshot } from "./contract"
+import { transition, type Request, type State } from "./machine"
 
 const packageGuid = "28978996-a242-4ee9-9070-36c1cc0a4908"
 

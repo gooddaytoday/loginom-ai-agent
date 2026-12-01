@@ -2,7 +2,7 @@ import { usePlugin, type SessionRef } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Match, Show, Switch } from "solid-js"
 import type definition from "./index"
-import type { Request } from "./schema-machine"
+import type { SessionRequest } from "./package-schema/machine"
 import { initial, transition, type Action, type Outcome } from "./package-changes-machine"
 import { decodePackageChanges, packageChangesTool, type PackageChanges } from "./package-changes-data"
 import {
@@ -16,7 +16,7 @@ import {
 
 export function createPackageChangeActions(
   card: PackageChanges,
-  target: Request,
+  target: SessionRequest,
   session: () => SessionRef | undefined,
 ) {
   const ctx = usePlugin<typeof definition>()
