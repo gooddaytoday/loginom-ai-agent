@@ -1,6 +1,11 @@
 const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
 const forbiddenKey = /^(?:reasoning|reasoning_content|reasoning_details|codex_reasoning_items|system_prompt|systemPrompt|developer_prompt|browser_profile|binary|base64)$/i;
 const marker = '[redacted]';
+const providerToken = /\b(?:sk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,})\b|AIza[A-Za-z0-9_-]{35}/g;
+const authToken = /\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi;
+const headerValue = /\b(?:Cookie|Set-Cookie|Authorization)\s*:\s*[^\r\n]+/gi;
+const binaryValue = /data:(?:image|audio|video|application)\/[^\s"']+/gi;
+const maskHeader = value => value.split(':', 1)[0] + ': ' + marker;
 const usageCounters = new Set(['input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens', 'total_tokens',
   'cache_read_tokens', 'cache_write_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'cached_tokens', 'reasoning_tokens']);
 const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
@@ -27,21 +32,52 @@ const textQuotes = '"\'`‘‚‛“„‟«‹’”»';
 const knownMark = '';
 const pathRoot = String.raw`(?<![\p{L}\p{N}_.~$%@\\/-])(?:file:(?:\\?\/)+|[a-z]:[\\/]|(?<!:)[\\/]{2}[^\s\\/]|\\(?:users|documents and settings)[\\/]|\/[^\s\\/]+\/|~[\p{L}\p{N}_.-]*\/)`;
 const nativeKey = String.raw`(?<![?&#\p{L}\p{N}_])(?:[a-z][a-z0-9_]*(?:key|token|secret|password)|api[_-]?key|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|token|secret|sessionid|signature)(?![\p{L}\p{N}_])["']?\s*[:=]\s*|(?:пароль|токен|секретный ключ)\s*[:=]\s*`;
-const nativeSpan = new RegExp([
-  String.raw`(?<url>\b(?!file:)[a-z][a-z0-9+.-]*(?::(?:\\?\/){2}|%3a%2f%2f))`,
+const baseNativeSpan = new RegExp([
   `(?<path>${pathRoot})`,
   `(?<driver>${driverAssignment})`,
   `(?<field>${nativeKey})`,
   String.raw`(?<query>[?&#][^\s?&#=]+=)`,
 ].join('|'), 'giu');
+const authHeader = '(?:(?:proxy-)?authorization|(?:set-)?cookie)';
+const authHeaderKey = new RegExp(`^${authHeader}$`, 'i');
+const authorityName = String.raw`(?<![\p{L}\p{N}_.%+/-])[\p{L}\p{N}_.%+-]+`;
+const authorityHost = String.raw`(?:[a-z0-9]|\[[0-9a-f:])`;
+const connectionAddress = '(?:server|host(?:[ _]?name)?|addr(?:ess)?|network[ _]address|data[ _]source)';
+const connectionAddressKey = new RegExp(`^${connectionAddress}$`, 'i');
+const additionalNativeSpan = new RegExp([
+  String.raw`(?<scheme>(?<![a-z0-9+.-])[a-z0-9+.-]+)(?::(?:\\?\/){2}|%3a%2f%2f)`,
+  `(?<path>${pathRoot})`,
+  String.raw`(?<oracle>${authorityName}/(?:"[^"\r\n]*"|(?<oracleBare>[^\s:/@\\]+))@(?<oracleEasy>/{2})?${authorityHost})`,
+  String.raw`(?<![?&#\p{L}\p{N}_-])(?<key>${connectionAddress}|[a-z][a-z0-9_-]*|пароль|токен|секретный ключ)(?:(?<keyQuote>\\?"|')(?:\s|\\[nrt])*|[^\S\r\n]*)(?<separator>=>|:=|[:=])`,
+  // Consume just one character when a speculative name is not an authority;
+  // a sensitive field can still start inside it, for example cfg.masterKey.
+  String.raw`(?=(?<colonUser>${authorityName}):)[\s\S]`,
+  String.raw`(?<query>[?&#][^\s?&#=]+=)`,
+].join('|'), 'giu');
 const nextPathRoot = new RegExp(pathRoot, 'giu');
+const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?|не удалось открыть)[^\S\r\n]+["'`«‘“„]?$/iu;
+const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”“]|[.:](?:\s|$))/iyu;
+const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
+const nativeCredentialKey = key => secretField(key) || driverKey.test(key) ||
+  /(?:token|secret)$|(?:api|access|account|master|secret|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
+const relationalKey = /^(?:primary|foreign)[_-]?key$/i;
+const horizontalSpace = /[^\S\r\n]*/y;
+const whitespace = /\s*/y;
+const escapedJsonSpace = /(?:\s|\\[nrt])*/y;
+const skipSpace = (raw, start, pattern) => {
+  pattern.lastIndex = start;
+  pattern.test(raw);
+  return pattern.lastIndex;
+};
 const wordChar = char => char !== undefined && /[\p{L}\p{N}]/u.test(char);
 const inWord = (raw, index) => wordChar(raw[index - 1]) && wordChar(raw[index + 1]);
 const firstMatch = (raw, from, end, pattern) => {
-  const index = raw.slice(from, end).search(pattern);
-  return index < 0 ? end : from + index;
+  if (from >= end) return end;
+  pattern.lastIndex = 0;
+  const match = pattern.exec(raw.slice(from, end));
+  return match ? from + match.index : end;
 };
-const lineEnd = (raw, from) => firstMatch(raw, from, raw.length, /[\r\n]/);
+const lineEnd = (raw, from) => firstMatch(raw, from, raw.length, /[\r\n]/g);
 
 const oauthField = (value, key) => /^(?:access|refresh)$/i.test(key) &&
   (value.type === 'oauth' || ('access' in value && 'refresh' in value));
@@ -83,7 +119,7 @@ function redactDriverPasswords(raw, logQueries) {
   return output + raw.slice(copiedUntil);
 }
 
-function driverValueEnd(raw, start) {
+function driverValueEnd(raw, start, endOfLine = from => lineEnd(raw, from), findCloser = closingQuote.bind(null, raw)) {
   const quoted = raw[start] === '"' || raw[start] === "'";
   let longestEnd = -1;
   for (const parser of quoted ? quotedDriverValues : [otherDriverValue]) {
@@ -93,112 +129,458 @@ function driverValueEnd(raw, start) {
   // Drivers do not quote with typographic marks, but a separator inside them
   // still must not end the masked value. An unclosed mark hides the rest.
   if (!quoted && textQuotes.includes(raw[start])) {
-    const close = closingQuote(raw, raw[start], start + 1, lineEnd(raw, start));
+    const close = findCloser(raw[start], start + 1, endOfLine(start));
     longestEnd = close < 0 ? raw.length : Math.max(longestEnd, close + 1);
   }
   return longestEnd < 0 ? raw.length : longestEnd;
 }
 
-// One left-to-right pass over native text: each recognizer consumes its whole
-// span, so no later rule sees a secret that an earlier rule already cut.
-function maskNative(raw) {
-  nativeSpan.lastIndex = 0;
-  let output = '', copied = 0, match;
-  while ((match = nativeSpan.exec(raw))) {
-    const span = nativeMask(raw, match, nativeSpan.lastIndex);
-    if (!span) continue;
-    output += raw.slice(copied, match.index) + span.text;
-    copied = nativeSpan.lastIndex = Math.max(span.end, nativeSpan.lastIndex);
+function nativeScanBounds(raw) {
+  const paths = [...raw.matchAll(nextPathRoot)];
+  const quotedPaths = paths.filter(path => closers[raw[path.index - 1]]);
+  let pathIndex = 0, quotedPathIndex = 0, lineBreak = -1;
+  const newlines = /[\r\n]/g;
+  const quoteCache = new Map();
+
+  function endOfLine(start) {
+    if (lineBreak < start) {
+      newlines.lastIndex = start;
+      lineBreak = newlines.exec(raw)?.index ?? raw.length;
+    }
+    return lineBreak;
+  }
+
+  function nextPath(from, quoted) {
+    if (quoted) {
+      while (quotedPaths[quotedPathIndex]?.index < from) quotedPathIndex++;
+      return quotedPaths[quotedPathIndex];
+    }
+    while (paths[pathIndex]?.index < from) pathIndex++;
+    return paths[pathIndex];
+  }
+
+  function findCloser(opener, from, bound, escape = false) {
+    const key = (escape ? '\\' : '') + opener + bound;
+    let candidates = quoteCache.get(key);
+    if (!candidates) {
+      candidates = quoteCandidates(raw, opener, from, bound, escape);
+      quoteCache.set(key, candidates);
+    }
+    while (candidates.at(-1) < from) candidates.pop();
+    return candidates.at(-1) ?? -1;
+  }
+
+  // Inside quotes, a path can include unquoted paths but stops before the next
+  // quoted path. Outside quotes, any next path or line break ends the span.
+  function pathEnd(start, rootEnd) {
+    const end = endOfLine(start);
+    const opener = raw[start - 1];
+    const quoted = Boolean(closers[opener]);
+    const next = nextPath(rootEnd, quoted);
+    const bound = next && next.index < end ? next.index - (closers[raw[next.index - 1]] ? 1 : 0) : end;
+    const close = quoted ? findCloser(opener, start, bound) : -1;
+    return close < 0 ? bound : close;
+  }
+
+  function withInnerPath(from, end) {
+    const inner = nextPath(from, false);
+    return inner && inner.index < end ? Math.max(end, pathEnd(inner.index, inner.index + inner[0].length)) : end;
+  }
+
+  function urlEnd(start, matchEnd, bound) {
+    const end = Math.min(endOfLine(start), bound);
+    const space = firstMatch(raw, matchEnd, end, /\s/g);
+    const opener = raw[start - 1];
+    const close = closers[opener] ? findCloser(opener, matchEnd, end) : -1;
+    if (close < 0) return space;
+    const after = firstMatch(raw, close, end, /\s/g);
+    return /^[^\p{L}\p{N}&=?#%+/\\@~_-]*$/u.test(raw.slice(close + 1, after)) ? close : Math.max(space, after);
+  }
+
+  return {endOfLine, nextPath, findCloser, pathEnd, withInnerPath, urlEnd};
+}
+
+function isOrdinaryToken(raw, start, key, separator, value) {
+  return /^token$/i.test(key) && separator === ':' &&
+    /\b(?:un)?expected[ \t]+$/i.test(raw.slice(Math.max(0, start - 24), start)) &&
+    /^(['"])[\p{P}\p{S}]\1/u.test(raw.slice(value, value + 4));
+}
+
+// Ordinary diagnostics can keep a verified identifier prefix. The legacy scan
+// still claims the rest of its span, including adjacent fields in compact JSON.
+function ordinaryNativePrefix(raw, start, key, separator, value, end, json) {
+  const contents = raw.slice(value,end);
+  if (raw[start - 1] !== '-' && relationalKey.test(key)) {
+    if (json) {
+      return contents.match(/^"[\p{L}_][\p{L}\p{N}_.-]*"(?:\s*,\s*"(?:primary|foreign)[_-]?key"\s*:\s*"[\p{L}_][\p{L}\p{N}_.-]*")*[}\]]*/iu)?.[0].length ?? 0;
+    }
+    return contents.match(/^[\p{L}_][\p{L}\p{N}_.-]*(?=$|[\s;,}\]])(?:;(?=$|\s))?/u)?.[0].length ?? 0;
+  }
+  if (isOrdinaryToken(raw, start, key, separator, value)) {
+    return contents.match(/^(['"])[\p{P}\p{S}]\1/u)?.[0].length ?? 0;
+  }
+  return 0;
+}
+
+// Look for the base scheme delimiter once per run of scheme characters. A
+// failed delimiter search from each hyphen in a long run is quadratic.
+function nextBaseUrl(raw) {
+  const runs = raw.matchAll(/[a-z0-9+.-]+/giu);
+  const delimiter = /(?::(?:\\?\/){2}|%3a%2f%2f)/iy;
+  let run, url, schemeEnd, end;
+  return from => {
+    while (true) {
+      if (url?.start >= from) return url;
+      if (!run || from >= schemeEnd) {
+        do {
+          run = runs.next().value;
+          if (!run) return undefined;
+          schemeEnd = run.index + run[0].length;
+          delimiter.lastIndex = schemeEnd;
+        } while (schemeEnd <= from || !delimiter.test(raw));
+        end = delimiter.lastIndex;
+      }
+      for (let start = Math.max(run.index, from); start < schemeEnd; start++) {
+        if (/[a-z]/iu.test(raw[start]) && !/\w/iu.test(raw[start - 1] ?? '') &&
+            !/^file:/i.test(raw.slice(start, start + 5))) {
+          return url = {start, value: end, groups: {url:true}};
+        }
+      }
+      run = undefined;
+    }
+  };
+}
+
+// Keep the migration scanner's matching order, name grammar and value stops.
+// Store edits in source coordinates so an extension can mask a continuation
+// without having to reconstruct a discarded quote or separator from a marker.
+function baseNativeEdits(raw) {
+  const {endOfLine, findCloser, pathEnd, withInnerPath, urlEnd} = nativeScanBounds(raw);
+  const edits = [];
+  function valueEnd(start, stop) {
+    if (raw.startsWith(marker, start)) return start + marker.length;
+    const end = endOfLine(start), plain = firstMatch(raw, start, end, stop);
+    if (start >= end || !textQuotes.includes(raw[start])) return plain;
+    const close = findCloser(raw[start], start + 1, end);
+    return close < 0 ? end : Math.max(plain, close + 1);
+  }
+  const nextUrl = nextBaseUrl(raw);
+  let from = 0, fieldMatch;
+  while (from < raw.length) {
+    if (fieldMatch === undefined || fieldMatch && fieldMatch.index < from) {
+      baseNativeSpan.lastIndex = from;
+      fieldMatch = baseNativeSpan.exec(raw);
+    }
+    const urlMatch = nextUrl(from);
+    if (!fieldMatch && !urlMatch) break;
+    const {start, value, groups} = urlMatch && (!fieldMatch || urlMatch.start <= fieldMatch.index) ? urlMatch : {
+      start:fieldMatch.index, value:fieldMatch.index + fieldMatch[0].length, groups:fieldMatch.groups,
+    };
+    const {path, url, driver, field, query} = groups;
+    from = value;
+    let end, replacement, maskStart = start;
+    if (path) {
+      replacement = '[путь скрыт]';
+      end = pathEnd(start, value);
+    } else if (url) {
+      replacement = '[URL скрыт]';
+      end = withInnerPath(start + 1, urlEnd(start, start, raw.length));
+    } else if (driver) {
+      const bare = /^pwd/i.test(driver);
+      if (!bare) maskStart = start + driver.trimEnd().length;
+      replacement = bare ? marker : ' ' + marker;
+      end = driverValueEnd(raw, value, endOfLine, findCloser);
+    } else if (field) {
+      const name = field.match(/^[^"'=:]+/)?.[0].trim();
+      const separator = field.trimEnd().at(-1);
+      const quote = separator === ':' && field.trimEnd().slice(0, -1).trimEnd().endsWith('"');
+      // Check the whole property name even if the base matched a suffix.
+      let keyStart = start;
+      if (quote) while (/[\p{L}\p{N}_-]/u.test(raw[keyStart - 1] ?? '')) keyStart--;
+      const jsonProperty = quote && raw[keyStart - 1] === '"' &&
+        /[{,]\s*$/u.test(raw.slice(Math.max(0, keyStart - 64), keyStart - 1));
+      end = withInnerPath(value, valueEnd(value, /\s/));
+      const ordinary = ordinaryNativePrefix(raw, start, name, separator, value, end, jsonProperty);
+      maskStart = ordinary ? value + ordinary : start + field.trimEnd().length;
+      replacement = jsonProperty && !ordinary ? ' "' + marker + '"' : ' ' + marker;
+    } else {
+      const key = new URLSearchParams(query.slice(1)).keys().next().value;
+      if (!key || !secretParam(key)) continue;
+      maskStart = value;
+      replacement = marker;
+      end = withInnerPath(value, valueEnd(value, /[\s&#]/));
+    }
+    from = Math.max(end, value);
+    if (maskStart < from) edits.push({start:maskStart, end:from, replacement});
+  }
+  return edits;
+}
+
+function additionalNativeEdits({raw,tokens}) {
+  const {endOfLine, nextPath, findCloser, pathEnd, withInnerPath, urlEnd} = nativeScanBounds(raw);
+  // A quoted or braced connection property after a semicolon starts a new value.
+  const userInfoStop = /[\s/@\\]|;(?=[a-z][a-z0-9_-]*(?:=>|:=|[:=])(?:["{]|'[^'\s]*[ \t]))/gi;
+  const userInfoHost = new RegExp(`(?:/{2})?${authorityHost}`, 'iy');
+  let userInfoLimit = -1, addressEnd = -1;
+
+  function userInfoHostEnd(start, name, field, bound) {
+    if (!name || raw[start + name.length] !== ':' || authHeaderKey.test(name)) return undefined;
+    const value = start + name.length + 1;
+    if (field && textQuotes.includes(raw[value] ?? ' ')) return undefined;
+    // Retry a later name in the same run without scanning the suffix again.
+    if (userInfoLimit < value) userInfoLimit = firstMatch(raw, value, raw.length, userInfoStop);
+    if (userInfoLimit === value || userInfoLimit >= bound || raw[userInfoLimit] !== '@') return undefined;
+    userInfoHost.lastIndex = userInfoLimit + 1;
+    return userInfoHost.test(raw) && userInfoHost.lastIndex <= bound ? userInfoHost.lastIndex : undefined;
+  }
+
+  function valueEnd(start, stop) {
+    if (raw.startsWith(marker, start)) return start + marker.length;
+    const opener = raw[start];
+    const end = endOfLine(start);
+    if (start >= end || !textQuotes.includes(opener)) return firstMatch(raw, start, end, stop);
+    const escape = opener === '"' || opener === "'";
+    const close = findCloser(opener, start + 1, end, escape);
+    if (close >= 0) return Math.max(firstMatch(raw, start, end, stop), close + 1);
+    // A continuation is part of the quoted secret until its closer.
+    for (let index = end + 1; index < raw.length; index++) {
+      if (closers[opener].includes(raw[index]) && !wordChar(raw[index + 1]) && !(escape && escapedQuote(raw, index))) return index + 1;
+    }
+    return raw.length;
+  }
+
+  additionalNativeSpan.lastIndex = 0;
+  const edits = [];
+  let match, tokenIndex = 0;
+  while ((match = additionalNativeSpan.exec(raw))) {
+    let start = match.index;
+    while (tokens[tokenIndex]?.end <= start) tokenIndex++;
+    const masked = tokens[tokenIndex];
+    if (masked && masked.start <= start) {
+      additionalNativeSpan.lastIndex = masked.end;
+      continue;
+    }
+    const matchEnd = additionalNativeSpan.lastIndex;
+    let maskStart;
+    const {path, scheme, oracle, oracleBare, oracleEasy, query, key, keyQuote, separator, colonUser} = match.groups;
+    // Find the driver property boundary before interpreting anything inside its value.
+    if (start >= addressEnd && key && !keyQuote && separator === '=' && connectionAddressKey.test(key)) {
+      const value = skipSpace(raw, matchEnd, horizontalSpace);
+      const pathStart = closers[raw[value]] ? value + 1 : value;
+      // An absolute path can include a semicolon in its name.
+      if (nextPath(pathStart, false)?.index !== pathStart) {
+        addressEnd = driverValueEnd(raw, value, endOfLine, findCloser);
+        const closer = closers[raw[value]];
+        if (closer && addressEnd > value + 1 && closer.includes(raw[addressEnd - 1])) addressEnd--;
+      }
+      continue;
+    }
+    const bound = start < addressEnd ? addressEnd : raw.length;
+    if (matchEnd > bound) {
+      additionalNativeSpan.lastIndex = bound;
+      continue;
+    }
+    const field = key && nativeCredentialKey(key);
+    const driverAssignment = field && driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key));
+    const hostEnd = driverAssignment ? undefined : userInfoHostEnd(start, colonUser ?? key, field, bound);
+    let replacement, end;
+    if (scheme) {
+      const offset = scheme.search(/\b[a-z]/iu);
+      if (offset < 0) continue;
+      start += offset;
+    }
+    if (path || scheme && /^file:/i.test(raw.slice(start, start + 5))) {
+      replacement = '[путь скрыт]';
+      end = pathEnd(start, matchEnd);
+    } else if (scheme || oracle || hostEnd !== undefined) {
+      // The unquoted Oracle short form is ambiguous in a file diagnostic.
+      if (oracleBare && !oracleEasy && fileContext.test(raw.slice(Math.max(0, start - 24), start)) &&
+          /^[\p{L}\p{N}_.-]+$/u.test(oracleBare)) {
+        fileNameTail.lastIndex = matchEnd;
+        if (fileNameTail.test(raw)) continue;
+      }
+      replacement = '[URL скрыт]';
+      const authorityEnd = hostEnd ?? matchEnd;
+      end = withInnerPath(scheme ? start + 1 : authorityEnd, urlEnd(start, authorityEnd, bound));
+    } else if (query) {
+      const param = new URLSearchParams(query.slice(1)).keys().next().value;
+      if (!param || !(secretParam(param) || nativeCredentialKey(param) || /^code$/i.test(param))) continue;
+      maskStart = matchEnd;
+      replacement = marker;
+      end = withInnerPath(matchEnd, valueEnd(matchEnd, /[\s&#]/g));
+    } else {
+      if (!field) continue;
+      const escapedJson = keyQuote === '\\"';
+      let beforeQuote = start - 2;
+      if (keyQuote === '"' && raw[start - 1] === '"') {
+        while (beforeQuote >= 0 && /\s/.test(raw[beforeQuote])) beforeQuote--;
+      }
+      const json = separator === ':' && (escapedJson || keyQuote === '"' && /[{,]/.test(raw[beforeQuote] ?? ''));
+      const header = !keyQuote && authHeaderKey.test(key);
+      const driver = !json && driverAssignment;
+      const value = skipSpace(raw, matchEnd, escapedJson ? escapedJsonSpace : driver ? horizontalSpace : whitespace);
+      if (!json && isOrdinaryToken(raw, start, key, separator, value)) continue;
+      maskStart = matchEnd;
+      replacement = ' ' + marker;
+      if (json && raw.startsWith(keyQuote, start - keyQuote.length)) {
+        replacement = ' ' + keyQuote + marker + keyQuote;
+        end = jsonValueEnd(raw, value, keyQuote);
+      } else if (driver) {
+        if (/^pwd$/i.test(key)) { maskStart = start; replacement = marker; }
+        end = driverValueEnd(raw, value, endOfLine, findCloser);
+      } else if (header) {
+        end = endOfLine(value);
+      } else {
+        end = withInnerPath(value, valueEnd(value, /\s/g));
+      }
+    }
+    additionalNativeSpan.lastIndex = Math.min(Math.max(end, matchEnd), bound);
+    edits.push({start:maskStart ?? start, end:additionalNativeSpan.lastIndex, replacement});
+  }
+  return edits;
+}
+
+// Each edit replaces only its protected source range. Overlaps keep a constant
+// marker from the first edit and extend its end to cover both ranges.
+function unionNativeIntervals(...passes) {
+  const merged = [];
+  for (const edit of passes.flat().sort((a,b) => a.start - b.start)) {
+    const last = merged.at(-1);
+    if (last && edit.start <= last.end) last.end = Math.max(last.end, edit.end);
+    else merged.push({...edit});
+  }
+  return merged;
+}
+
+// A JSON escape layer uses one backslash for a delimiter and three for an
+// embedded quote. A run of four backslashes encodes a literal backslash.
+function jsonValueEnd(raw, start, quote) {
+  function stringEnd(from) {
+    const remainder = quote === '"' ? 0 : 1;
+    for (let index = from + quote.length; index < raw.length; index++) {
+      const runStart = index;
+      while (raw[index] === '\\') index++;
+      if (raw[index] === '"' && (index - runStart) % (remainder ? 4 : 2) === remainder) return index + 1;
+    }
+    return raw.length;
+  }
+  if (raw.startsWith(quote, start)) return stringEnd(start);
+  if (raw[start] !== '[' && raw[start] !== '{') {
+    const stop = quote === '"' ? /[\s,}\]]/g : /[\s,}\]]|\\[nrt]/g;
+    stop.lastIndex = start;
+    return stop.exec(raw)?.index ?? raw.length;
+  }
+  let depth = 0;
+  for (let index = start; index < raw.length; index++) {
+    if (raw.startsWith(quote, index)) index = stringEnd(index) - 1;
+    else if (raw[index] === '[' || raw[index] === '{') depth++;
+    else if ((raw[index] === ']' || raw[index] === '}') && --depth === 0) return index + 1;
+  }
+  return raw.length;
+}
+
+function closingQuote(raw, opener, from, bound) {
+  return quoteCandidates(raw, opener, from, bound).at(-1) ?? -1;
+}
+
+function escapedQuote(raw, index) {
+  let start = index;
+  while (raw[start - 1] === '\\') start--;
+  return (index - start) % 2 !== 0;
+}
+
+// A reverse scan tracks the number of openings the suffix needs to avoid an
+// unmatched closer. Cache candidates per quote family and line or path bound.
+function quoteCandidates(raw, opener, from, bound, escape) {
+  const close = closers[opener];
+  const candidates = [];
+  let required = 0;
+  for (let index = bound - 1; index >= from; index--) {
+    const char = raw[index];
+    const opens = char === opener, closes = close.includes(char);
+    if (!opens && !closes || inWord(raw, index) || escape && escapedQuote(raw, index)) continue;
+    if (closes && !required && !wordChar(raw[index + 1])) candidates.push(index);
+    // A symmetric quote opens after a non-word before text and closes after text.
+    const openLike = opens && (!closes || !wordChar(raw[index - 1]) && /\S/.test(raw[index + 1] ?? ' '));
+    const closeLike = closes && (!opens || /\S/.test(raw[index - 1] ?? ' ') && !wordChar(raw[index + 1]));
+    required = openLike && !closeLike ? Math.max(0, required - 1) : required + 1;
+  }
+  return candidates;
+}
+
+function* privateKeySpans(raw) {
+  const open = /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/g;
+  const close = /-----END (?:[A-Z ]+ )?PRIVATE KEY-----/g;
+  let begin;
+  while ((begin = open.exec(raw))) {
+    close.lastIndex = open.lastIndex;
+    if (!close.test(raw)) break;
+    yield {start:begin.index, end:close.lastIndex, replacement:marker};
+    open.lastIndex = close.lastIndex;
+  }
+}
+
+function* jwtSpans(raw) {
+  const segments = /[A-Za-z0-9_-]+/g;
+  const tail = /\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/y;
+  let segment;
+  // Check each segment once, even when it contains many possible JWT prefixes.
+  while ((segment = segments.exec(raw))) {
+    const prefix = segment[0].search(/\beyJ(?=[A-Za-z0-9_-])/);
+    if (prefix < 0) continue;
+    tail.lastIndex = segments.lastIndex;
+    if (!tail.test(raw)) continue;
+    yield {start:segment.index + prefix, end:tail.lastIndex, replacement:'[секрет скрыт]'};
+    segments.lastIndex = tail.lastIndex;
+  }
+}
+
+function renderEdits(raw, edits) {
+  let output = '', copied = 0;
+  for (const {start,end,replacement} of edits) {
+    output += raw.slice(copied, start) + replacement;
+    copied = end;
   }
   return output + raw.slice(copied);
 }
 
-function nativeMask(raw, match, matchEnd) {
-  const group = match.groups;
-  if (group.path) return {text: '[путь скрыт]', end: pathEnd(raw, match.index, matchEnd)};
-  if (group.driver) return {text: /^pwd/i.test(group.driver) ? marker : group.driver.trimEnd() + ' ' + marker,
-    end: driverValueEnd(raw, matchEnd)};
-  if (group.url) return {text: '[URL скрыт]', end: withInnerPath(raw, match.index + 1, urlEnd(raw, match.index))};
-  if (group.field) return {text: group.field.replace(/([:=])\s*$/, '$1 ') + marker,
-    end: withInnerPath(raw, matchEnd, valueEnd(raw, matchEnd, /\s/))};
-  const key = new URLSearchParams(group.query.slice(1)).keys().next().value;
-  if (!key || !secretParam(key)) return undefined;
-  return {text: group.query + marker, end: withInnerPath(raw, matchEnd, valueEnd(raw, matchEnd, /[\s&#]/))};
-}
-
-// A URL runs to whitespace. Inside quotes it runs to the matching closer; text
-// glued to that closer, other than punctuation, still belongs to the URL.
-function urlEnd(raw, start) {
-  const end = lineEnd(raw, start), space = firstMatch(raw, start, end, /\s/);
-  const opener = closers[raw[start - 1]] ? raw[start - 1] : undefined;
-  const close = opener ? closingQuote(raw, opener, start, end) : -1;
-  if (close < 0) return space;
-  const after = firstMatch(raw, close, end, /\s/);
-  return /^[^\p{L}\p{N}&=?#%+/\\@~_-]*$/u.test(raw.slice(close + 1, after)) ? close : Math.max(space, after);
-}
-
-// An absolute path runs to the end of its line or to the next path. Inside
-// quotes it ends at the matching closer when one is found before the next
-// quoted path; an unquoted path inside the quotes is part of this one.
-function pathEnd(raw, start, rootEnd) {
-  const end = lineEnd(raw, start), opener = closers[raw[start - 1]] ? raw[start - 1] : undefined;
-  nextPathRoot.lastIndex = rootEnd;
-  let bound = end, match;
-  while ((match = nextPathRoot.exec(raw)) && match.index < end) {
-    const quoted = closers[raw[match.index - 1]] !== undefined;
-    if (!opener || quoted) { bound = quoted ? match.index - 1 : match.index; break; }
+// Token recognizers see the result of the base field pass. Record its source
+// coordinates so a later extension cannot cut a PEM footer or another boundary
+// and make the earlier mask disappear.
+function baseNativePlan(raw) {
+  const fields = baseNativeEdits(raw);
+  const offsets = [];
+  let visible = '', copied = 0;
+  for (const edit of fields) {
+    visible += raw.slice(copied, edit.start);
+    const from = visible.length;
+    visible += edit.replacement;
+    offsets.push({from, to:visible.length, start:edit.start, end:edit.end});
+    copied = edit.end;
   }
-  if (!opener) return bound;
-  const close = closingQuote(raw, opener, start, bound);
-  return close < 0 ? bound : close;
-}
-
-// A secret value runs to `stop`; a quoted one also through its closer, and an
-// unclosed one to the end of its line. A value that arrived already masked ends
-// at its marker, so text sanitized twice keeps the same punctuation; known values
-// replaced in this call carry `knownMark` instead and never end a value early.
-function valueEnd(raw, start, stop) {
-  if (raw.startsWith(marker, start)) return start + marker.length;
-  const end = lineEnd(raw, start), plain = firstMatch(raw, start, end, stop);
-  if (start >= end || !textQuotes.includes(raw[start])) return plain;
-  const close = closingQuote(raw, raw[start], start + 1, end);
-  return close < 0 ? end : Math.max(plain, close + 1);
-}
-
-// A path inside a URL or value, such as an unencoded file parameter, keeps the path rule.
-function withInnerPath(raw, from, end) {
-  nextPathRoot.lastIndex = from;
-  const inner = nextPathRoot.exec(raw);
-  return inner && inner.index < end ? Math.max(end, pathEnd(raw, inner.index, nextPathRoot.lastIndex)) : end;
-}
-
-// Apostrophes inside words never close. A closer must end a token and leave the
-// rest of the bounded line balanced, so an apostrophe followed by more of the
-// path, such as `Teachers' Notes\x'`, leaves an unmatched closer behind it.
-function closingQuote(raw, opener, from, bound) {
-  for (let index = from; index < bound; index++) {
-    if (closers[opener].includes(raw[index]) && !inWord(raw, index) && !wordChar(raw[index + 1])
-      && balancedTail(raw, opener, index + 1, bound)) return index;
+  visible += raw.slice(copied);
+  function sourceIndex(index, last) {
+    let low = 0, high = offsets.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (offsets[mid].from <= index) low = mid + 1;
+      else high = mid;
+    }
+    const offset = offsets[low - 1];
+    if (!offset) return index;
+    if (index >= offset.to) return offset.end + index - offset.to;
+    return last ? offset.end - 1 : offset.start;
   }
-  return -1;
-}
-
-function balancedTail(raw, opener, from, bound) {
-  const close = closers[opener];
-  let depth = 0;
-  for (let index = from; index < bound; index++) {
-    const char = raw[index];
-    const opens = char === opener, closes = close.includes(char);
-    if (!opens && !closes || inWord(raw, index)) continue;
-    // A symmetric quote opens after a non-word before text and closes after text.
-    // An ambiguous one, such as `)'.`, counts as a closer: the farther boundary wins.
-    const openLike = opens && (!closes || !wordChar(raw[index - 1]) && /\S/.test(raw[index + 1] ?? ' '));
-    const closeLike = closes && (!opens || /\S/.test(raw[index - 1] ?? ' ') && !wordChar(raw[index + 1]));
-    if (openLike && !closeLike) depth++;
-    else if (depth) depth--;
-    else return false;
-  }
-  return true;
+  const regexSpans = (pattern, replacement, prefix = () => 0) => Array.from(visible.matchAll(pattern), match => ({
+    start:match.index + prefix(match[0]), end:match.index + match[0].length, replacement,
+  }));
+  const headerPrefix = value => value.indexOf(':') + 1;
+  const tokens = [...privateKeySpans(visible), ...regexSpans(providerToken, marker),
+    ...regexSpans(authToken, marker), ...regexSpans(headerValue, ' ' + marker, headerPrefix),
+    ...regexSpans(binaryValue, '[binary omitted]'), ...jwtSpans(visible)]
+    .map(edit => ({...edit, start:sourceIndex(edit.start, false), end:sourceIndex(edit.end - 1, true) + 1}))
+    .sort((a,b) => a.start - b.start);
+  return {raw, fields, tokens};
 }
 
 function omitWorkspaceUiText(ui) {
@@ -262,17 +644,14 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     let value = raw;
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
-        value = value.replaceAll(variant, replacement);
+        value = value.replaceAll(variant, replacement === knownMark ? knownMark.repeat(variant.length) : replacement);
       }
     }
     return value;
   }
   function tokens(value) {
-    return value.replace(/-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z ]+ )?PRIVATE KEY-----/g, marker)
-      .replace(/\b(?:sk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,})\b|AIza[A-Za-z0-9_-]{35}/g, marker)
-      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, marker)
-      .replace(/\b(?:Cookie|Set-Cookie|Authorization)\s*:\s*[^\r\n]+/gi, match => match.split(':', 1)[0] + ': ' + marker)
-      .replace(/data:(?:image|audio|video|application)\/[^\s"']+/gi, '[binary omitted]');
+    return renderEdits(value, privateKeySpans(value)).replace(providerToken, marker).replace(authToken, marker)
+      .replace(headerValue, maskHeader).replace(binaryValue, '[binary omitted]');
   }
   function text(raw) {
     const value = tokens(redactDriverPasswords(replaceKnown(raw), logQueries));
@@ -290,16 +669,21 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       } catch { return '[URL omitted: invalid]'; }
     });
   }
-  function nativeText(raw) {
+  function nativeIntervals(raw) {
     if(shortKnown.some(value=>raw.includes(value)||raw.includes(encodeURIComponent(value))||raw.includes(JSON.stringify(value).slice(1,-1))))
-      return '[сообщение скрыто]';
-    // maskNative already covers URLs, queries, driver passwords and key fields.
-    // An auth scheme token goes first, as part of any key value around it.
-    const schemed = replaceKnown(raw, knownMark).replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, knownMark);
-    return tokens(maskNative(schemed).replaceAll(knownMark, marker))
-      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[секрет скрыт]')
-      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'')
-      .trim().slice(0,1000)||'[сообщение скрыто]';
+      return [{start:0,end:raw.length,replacement:'[сообщение скрыто]'}];
+    // Keep source offsets while shielding known values and schemes for both scanners.
+    const schemed = replaceKnown(raw, knownMark)
+      .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, match=>knownMark.repeat(match.length));
+    const prepared = Array.from(schemed.matchAll(/+/g), match=>({
+      start:match.index,end:match.index + match[0].length,replacement:marker,
+    }));
+    const base = baseNativePlan(schemed);
+    return unionNativeIntervals(base.tokens,additionalNativeEdits(base),base.fields,prepared);
+  }
+  function nativeText(raw) {
+    return renderEdits(raw, nativeIntervals(raw))
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 1000).trimEnd() || '[сообщение скрыто]';
   }
   function collect(value, depth = 0) {
     if (depth > 40) throw new Error('Redaction nesting limit');
@@ -367,5 +751,5 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
   return { redact(value, options = {}) {
     try { collect(value); return clean(value, new Set(), 0, options); }
     catch { return { type: 'redaction_failure', omitted: true, reason: 'Content omitted because redaction could not complete' }; }
-  }, prime(value) { collect(value); }, text, nativeText };
+  }, prime(value) { collect(value); }, text, nativeText, nativeIntervals };
 }

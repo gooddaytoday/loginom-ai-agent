@@ -1129,7 +1129,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
               throw Error('Owned execution error toast settlement context changed');
             const toastFailure=owned=>{
               const message=channel.nativeErrorText(toast.message);
-              return {code:'NODE_EXECUTION_FAILED',message:owned?message:('Loginom сообщил после запуска: '+message).slice(0,1000),
+              return {code:'NODE_EXECUTION_FAILED',message:owned?message:('Loginom сообщил после запуска: '+message).slice(0,1000).trimEnd(),
                 native:{source:owned?'loginom_error_toast':'loginom_post_launch_error_toast',message,
                   node:structuredClone(launchEvidence.baseline.node),launch_operation_id:launchEvidence.operation_id,
                   ...(owned?{execution_id:execution.execution_id,
