@@ -295,7 +295,10 @@
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/e2e/regression/composer.spec.ts",
         "packages/app/e2e/regression/tabs.spec.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model."
+      }
     },
     {
       "id": "CAT-21",
