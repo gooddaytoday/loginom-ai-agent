@@ -31,14 +31,14 @@ const fixtureBuiltins = fixture ? [...enabled, pagePlugin({ packageAction: fixtu
 export { fixtureBuiltins as builtins }
 
 /** The plugin's setup context, with `ShellNavigation` contributions dropped. */
-function withoutNavigation<T extends Parameters<typeof loginomSetup>[0]>(ctx: T): T {
+function withoutNavigation(ctx: Parameters<typeof loginomSetup>[0]) {
   return new Proxy(ctx, {
     get(target, key, receiver) {
       // SAFETY: every read other than `add` forwards unchanged, with the receiver the context's getters expect.
       // oxlint-disable-next-line no-restricted-globals, anti-slop/no-reflect-get -- Proxy forwarding requires receiver-aware property access.
       if (key !== "add") return Reflect.get(target, key, receiver)
 
-      return (...args: Parameters<T["add"]>) => (args[0] === ShellNavigation ? () => undefined : target.add(...args))
+      return (...args: Parameters<typeof ctx.add>) => (args[0] === ShellNavigation ? () => undefined : target.add(...args))
     },
   })
 }
