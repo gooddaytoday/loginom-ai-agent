@@ -29,6 +29,7 @@ const reason = Schema.Literals([
   "noExecutionReceipt",
   "noSaveReceipt",
   "noReopenedGraphReadReceipt",
+  "noSavedFileReadReceipt",
   "noSavedVersionExecutionReceipt",
 ])
 export const call = Schema.Struct({ messageID: Schema.String, toolCallID: Schema.String })

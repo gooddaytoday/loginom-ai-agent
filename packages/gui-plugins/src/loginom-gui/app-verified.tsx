@@ -1,10 +1,11 @@
-import { createLatest, usePlugin, type Plugin } from "@opencode/plugin/gui"
+import { usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { TurnResultRenderer, type TurnResultProps } from "@opencode/plugin/gui/builtin"
 import { AppVerifiedRpc, Report } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Schema } from "effect"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, For, Show } from "solid-js"
+import { createAppVerification } from "./app-verified-request"
 import type definition from "./index"
 import { loginomStepPhrase } from "./step-phrase"
 
@@ -43,34 +44,29 @@ function AppVerified(input: TurnResultProps) {
   return (
     <Show when={request()} keyed>
       {({ client, location, sessionID }) => {
-        const [attempt, setAttempt] = createSignal(0)
-
-        const summary = createLatest(attempt, async (_attempt, signal) =>
-          decodeReport(
-            await client.rpc(AppVerifiedRpc).summary(
-              { sessionID, promptID: input.promptID },
-              { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
-            ),
-          ),
+        const verification = createAppVerification(async (signal) =>
+          decodeReport(await client.rpc(AppVerifiedRpc).summary({ sessionID, promptID: input.promptID }, { location, signal })),
         )
 
-        const hasFacts = () => Boolean(summary.latest?.facts.length)
+        const report = () => verification.view().report
+
+        const hasFacts = () => Boolean(report()?.facts.length)
 
         const gaps = createMemo(
-          () => summary.latest?.notVerified.filter((gap) => hasFacts() || gap.status === "unconfirmed") ?? [],
+          () => report()?.notVerified.filter((gap) => hasFacts() || gap.status === "unconfirmed") ?? [],
         )
 
         return (
           <>
-            <Show when={summary.error !== undefined}>
+            <Show when={verification.view().failed}>
               <div role="status" class="mt-6 mb-3 flex flex-wrap items-center gap-2 text-14-regular">
                 <span>{ctx.t("verified.loadFailed")}</span>
-                <Button type="button" size="small" variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+                <Button type="button" size="small" variant="outline" onClick={verification.retry}>
                   {ctx.t("verified.retry")}
                 </Button>
               </div>
             </Show>
-            <Show when={summary.latest && (hasFacts() || gaps().length) ? summary.latest : undefined}>
+            <Show when={report() && (hasFacts() || gaps().length) ? report() : undefined}>
               {(report) => (
                 <section
                   aria-label={ctx.t(hasFacts() ? "verified.title" : "verified.unchecked")}

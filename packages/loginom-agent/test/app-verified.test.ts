@@ -11,11 +11,12 @@ const order = { runtimeId: "32ef40ff-08d2-476a-ad73-1ef3feb17ce8", documentId: "
 const step = (
   id: string,
   operationId: string,
-  evidence: Evidence,
+  evidence: Evidence | Evidence[],
   receiptWindow?: LoginomMetadata["receiptWindow"],
   saveSource: "original" | "replay" | "inspection" | "unmarked" = "original",
 ) => {
-  const isSave = evidence.kind === "saved"
+  const facts = Array.isArray(evidence) ? evidence : [evidence]
+  const isSave = facts.some((fact) => fact.kind === "saved")
   const window = receiptWindow ?? (isSave ? { ...order, startSequence: 1, confirmedSequence: 2 } : undefined)
   const verificationRequest =
     isSave && window && saveSource !== "unmarked"
@@ -49,7 +50,7 @@ const step = (
               operationId,
               state: "settled",
               status: "SUCCEEDED",
-              evidence: [evidence],
+              evidence: facts,
               receiptWindow: window,
               verificationRequest,
             },
@@ -61,10 +62,47 @@ const step = (
 }
 const executed = { kind: "executed", executionId: "execution", scope: "activeWorkflow" } satisfies Evidence
 const saved = { kind: "saved", path: "/analyst/result.lgp" } satisfies Evidence
+const savedFileRead = {
+  kind: "savedFileRead",
+  scope: "package",
+  nodeCount: 2,
+  workflowGuidMatch: true,
+  file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
+} satisfies Evidence
 type Gap = ReturnType<typeof appVerifiedSummary>["notVerified"][number]
 const notRequested = (reason: Gap["reason"]): Gap => ({ reason, status: "notRequested" })
 const unconfirmed = (reason: Gap["reason"], call?: Gap["call"]): Gap => ({ reason, status: "unconfirmed", call })
 const ref = (messageID: string, toolCallID: string) => ({ messageID, toolCallID })
+
+test("saved-file evidence belongs to the original Save turn, not a later inspection or replay", () => {
+  const evidence = [saved, { kind: "savedFilePresence", fileExists: true }, savedFileRead] satisfies Evidence[]
+  const history = [
+    user("original"),
+    step("save", "save-op", evidence),
+    user("later-inspect"),
+    step("inspect", "save-op", evidence, undefined, "inspection"),
+    user("later-replay"),
+    step("replay", "save-op", evidence, undefined, "replay"),
+  ]
+  const original = appVerifiedSummary(history, "original")
+  expect(original.facts.map(({ evidence }) => evidence)).toEqual(evidence)
+  expect(original.notVerified.some(({ reason }) => reason === "noSavedFileReadReceipt")).toBe(false)
+  for (const prompt of ["later-inspect", "later-replay"]) {
+    const later = appVerifiedSummary(history, prompt)
+    expect(later.facts).toEqual([])
+    expect(later.notVerified).toContainEqual({ reason: "noSavedFileReadReceipt", status: "notRequested" })
+  }
+})
+
+test.each([undefined, null, false, true])("Save without a file-read receipt reports the gap (presence %s)", (fileExists) => {
+  const evidence: Evidence[] = [saved]
+  if (fileExists !== undefined) evidence.push({ kind: "savedFilePresence", fileExists })
+  const result = appVerifiedSummary([user("prompt"), step("save", "save-op", evidence)], "prompt")
+  expect(result.facts.map(({ evidence }) => evidence)).toEqual(evidence)
+  expect(result.notVerified).toContainEqual({
+    reason: "noSavedFileReadReceipt", status: "unconfirmed", call: ref("save", "save-tool"),
+  })
+})
 
 test("turn summary cites the read step and does not inherit launches or saves from other turns", () => {
   const read = {
@@ -95,6 +133,7 @@ test("turn summary cites the read step and does not inherit launches or saves fr
       notRequested("noExecutionReceipt"),
       notRequested("noSaveReceipt"),
       notRequested("noReopenedGraphReadReceipt"),
+      notRequested("noSavedFileReadReceipt"),
       notRequested("noSavedVersionExecutionReceipt"),
     ],
   })
@@ -103,6 +142,7 @@ test("turn summary cites the read step and does not inherit launches or saves fr
 test("save and workspace execution are separate and do not prove the saved version ran", () => {
   const history = [user("prompt"), step("save", "save-op", saved)]
   expect(appVerifiedSummary(history, "prompt").notVerified).toEqual([
+    unconfirmed("noSavedFileReadReceipt", ref("save", "save-tool")),
     notRequested("noTableReadReceipt"),
     notRequested("noExecutionReceipt"),
     notRequested("noReopenedGraphReadReceipt"),
@@ -111,6 +151,7 @@ test("save and workspace execution are separate and do not prove the saved versi
   const result = appVerifiedSummary([...history, step("launch", "launch-op", executed)], "prompt")
   expect(result.facts.map(({ evidence }) => evidence)).toEqual([saved, executed])
   expect(result.notVerified).toEqual([
+    unconfirmed("noSavedFileReadReceipt", ref("save", "save-tool")),
     notRequested("noTableReadReceipt"),
     notRequested("noReopenedGraphReadReceipt"),
     notRequested("noSavedVersionExecutionReceipt"),
@@ -167,6 +208,7 @@ test("an attempted check without a receipt is unconfirmed, not unrequested", () 
     unconfirmed("noExecutionReceipt", ref("failed", "apply")),
     unconfirmed("noSaveReceipt", ref("failed", "save")),
     unconfirmed("noReopenedGraphReadReceipt", ref("failed", "save")),
+    unconfirmed("noSavedFileReadReceipt", ref("failed", "save")),
     notRequested("noTableReadReceipt"),
     notRequested("noSavedVersionExecutionReceipt"),
   ])
@@ -289,16 +331,20 @@ test("a late Save receipt resolves the original and does not count an ambiguous 
   expect(unverified.facts).toEqual([])
   expect(unverified.notVerified.filter(({ status }) => status === "unconfirmed")).toEqual([
     unconfirmed("noSaveReceipt", ref("save", "save-tool")),
+    unconfirmed("noSavedFileReadReceipt", ref("save", "save-tool")),
   ])
 
-  const inspection = inspect("inspection", "save-1", admission)
-  const replay = step("replay", "save-1", saved, { ...admission, confirmedSequence: 12 }, "replay")
+  const savedAndRead = [saved, { kind: "savedFilePresence", fileExists: true }, savedFileRead] satisfies Evidence[]
+  const window = { ...admission, confirmedSequence: 12 }
+  const inspection = step("inspection", "save-1", savedAndRead, window, "inspection")
+  const replay = step("replay", "save-1", savedAndRead, window, "replay")
   for (const confirmation of [inspection, replay]) {
     const verified = appVerifiedSummary([...history, confirmation], "prompt")
-    expect(verified.facts.map(({ evidence, source }) => [evidence, source.toolCallID])).toEqual([
-      [saved, confirmation.id + "-tool"],
-    ])
+    expect(verified.facts.map(({ evidence, source }) => [evidence, source.toolCallID])).toEqual(
+      savedAndRead.map((evidence) => [evidence, confirmation.id + "-tool"]),
+    )
     expect(verified.notVerified.some(({ reason }) => reason === "noSaveReceipt")).toBe(false)
+    expect(verified.notVerified.some(({ reason }) => reason === "noSavedFileReadReceipt")).toBe(false)
     expect(appVerifiedSummary([...history, user("next"), confirmation], "next").facts).toEqual([])
   }
   const confirmed = step("save", "save-1", saved, { ...admission, confirmedSequence: 12 })

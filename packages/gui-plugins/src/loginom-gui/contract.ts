@@ -1,3 +1,4 @@
+import { WindowIdentity } from "@loginom-ai-agent/loginom-host/window-identity"
 import { Contract, Ipc } from "@opencode/plugin/gui"
 import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
@@ -5,7 +6,11 @@ import type { Package } from "./package-model"
 
 export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
 
-export type PackageInput = { kind: "loginom"; package: Package } | { kind: "file"; file: File }
+/** A package for an action: from Loginom, a file picked on this computer, or an `.lgp` attached to the composer by its server path. */
+export type PackageInput =
+  | { kind: "loginom"; package: Package }
+  | { kind: "file"; file: File }
+  | { kind: "path"; name: string; path: string }
 
 export type RemotePackageSelection = Extract<PackageInput, { kind: "loginom" }> & {
   connection: PackageConnectionIdentity
@@ -32,7 +37,11 @@ export const PackagePicker = Contract.define<
 
 const Session = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 
-export const WindowTarget = Schema.Struct({ sessionID: Session, location: Location.Ref })
+export const WindowTarget = Schema.Struct({
+  sessionID: Session,
+  location: Location.Ref,
+  identity: Schema.optionalKey(WindowIdentity),
+})
 
 export const Focus = Schema.Literals(["focused", "no-window", "starting", "taskbar", "manual", "workspace-unavailable"])
 
@@ -45,7 +54,10 @@ export const LoginomWindow = Ipc.define({
   id: "loginom-gui.window",
   methods: {
     track: { input: Schema.Union([Session, Schema.Literal(false), Schema.Null]) },
-    show: { input: WindowTarget, output: WindowFeedback },
+    show: {
+      input: Schema.Struct({ ...WindowTarget.fields, fromSessionID: Schema.optionalKey(Session) }),
+      output: WindowFeedback,
+    },
   },
 })
 

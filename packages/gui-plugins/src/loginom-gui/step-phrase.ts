@@ -74,6 +74,8 @@ const ReopenedGraphRead = Schema.Struct({
   scope: Schema.Literals(["activeWorkflow", "package"]),
 }) satisfies Schema.Decoder<Extract<Evidence, { kind: "reopenedGraphRead" }>>
 
+export const decodeTableRead = Schema.decodeUnknownOption(TableRead)
+
 const decodeSaved = Schema.decodeUnknownOption(Saved)
 
 const decodeDetailEvidence = Schema.decodeUnknownOption(Schema.Union([TableRead, ReopenedGraphRead]))
@@ -137,6 +139,10 @@ function evidenceTitle(copy: Copy, evidence: Evidence) {
       return copy.t("verified.saved", { path: evidence.path })
     case "reopenedGraphRead":
       return copy.t(`verified.reopenedGraphRead.${evidence.scope}`, { nodeCount: evidence.nodeCount })
+    case "savedFilePresence":
+      if (evidence.fileExists === null) return copy.t("verified.savedFilePresence.unknown")
+
+      return copy.t(evidence.fileExists ? "verified.savedFilePresence.found" : "verified.savedFilePresence.missing")
     case "savedFileRead":
       return copy.t("verified.savedFileRead", { nodeCount: evidence.nodeCount })
   }
@@ -231,7 +237,7 @@ export function failureTitle(copy: Copy, facts?: Facts) {
   return action
 }
 
-export function stepDetails(copy: Copy, facts?: Facts) {
+export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>) {
   if (!facts) return []
 
   const path = savedPath(facts)
@@ -245,6 +251,8 @@ export function stepDetails(copy: Copy, facts?: Facts) {
     const fact = decoded.value
 
     if (fact.kind === "tableRead") {
+      if (shownPorts?.has(fact.portGuid)) return []
+
       return [copy.t("field.tableRead", { port: fact.port + 1, read: fact.rowsRead, total: fact.rowCount })]
     }
 
@@ -254,13 +262,15 @@ export function stepDetails(copy: Copy, facts?: Facts) {
   return [
     ...(facts.node?.label ? [copy.t("field.node", { name: facts.node.label })] : []),
     ...(path ? [copy.t("field.package", { path })] : []),
-    ...(facts.ports ?? []).map(({ index, rowCount, columnCount }) =>
-      copy.t("field.port", {
-        port: index + 1,
-        rows: rowCount,
-        columns: columnCount,
-      }),
-    ),
+    ...(facts.ports ?? [])
+      .filter((port) => !shownPorts?.has(port.guid))
+      .map(({ index, rowCount, columnCount }) =>
+        copy.t("field.port", {
+          port: index + 1,
+          rows: rowCount,
+          columns: columnCount,
+        }),
+      ),
     ...evidence,
     ...(omittedEdits ? [copy.t("field.manualEdits.omitted", { count: omittedEdits })] : []),
     ...(facts.files ?? []).map((file) => copy.t("field.file", file)),

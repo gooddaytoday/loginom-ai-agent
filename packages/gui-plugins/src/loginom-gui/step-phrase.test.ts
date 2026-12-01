@@ -112,3 +112,11 @@ test("names the scope of the graph and distinguishes it from reading the saved f
     file: { mtime: "2026-11-29T12:00:00.000Z", size: 128, hash: "a".repeat(64) },
   })).toBe("Сохранённый файл пакета прочитан · узлов 4")
 })
+
+test.each([
+  { fileExists: true, title: "Файл сохранённого пакета найден" },
+  { fileExists: false, title: "Файл сохранённого пакета отсутствует по пути сохранения" },
+  { fileExists: null, title: "Наличие файла сохранённого пакета не подтверждено" },
+])("formats saved-file presence $fileExists", ({ fileExists, title }) => {
+  expect(loginomStepPhrase(russianCopy(), { kind: "savedFilePresence", fileExists })).toBe(title)
+})

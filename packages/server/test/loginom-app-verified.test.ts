@@ -201,6 +201,11 @@ it.live("answers an application-verified Save receipt with a Windows path over H
         output: {
           facts: [{ evidence, source: { operationId: "save-op", messageID: step.id, toolCallID: "save" } }],
           notVerified: [
+            {
+              reason: "noSavedFileReadReceipt",
+              status: "unconfirmed",
+              call: { messageID: step.id, toolCallID: "save" },
+            },
             { reason: "noTableReadReceipt", status: "notRequested" },
             { reason: "noExecutionReceipt", status: "notRequested" },
             { reason: "noReopenedGraphReadReceipt", status: "notRequested" },
