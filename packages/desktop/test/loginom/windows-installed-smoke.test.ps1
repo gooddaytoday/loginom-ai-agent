@@ -6,7 +6,7 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'windows-installed-smoke.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 # Load the actual check functions, never the installer, registry or process operations.
-foreach ($name in @('Check', 'Test-StartupLog', 'Test-CrashLog', 'Test-RetiredEndpoint', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole')) {
+foreach ($name in @('Check', 'Convert-LogRecord', 'Read-LogRecords', 'Test-LogEvent', 'Test-StartupLog', 'Test-CrashLog', 'Test-ErrorLogLine', 'Stop-Requests', 'Test-RetiredEndpoint', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole')) {
     $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $fn) { throw "Missing smoke function: $name" }
     Invoke-Expression $fn.Extent.Text
@@ -24,14 +24,26 @@ foreach ($case in @(
     Assert ((Test-InstalledUriScheme $case.command 'C:\lab\installed') -eq $case.owned) 'URI ownership check failed'
 }
 Write-Output 'PASS URI ownership: quoted/unquoted, case, foreign sibling, traversal, arguments and absence'
-$start = "[2026-11-23 20:00:00.000] [info]  (main) app starting { version: '2.3.0', packaged: true, onboardingTest: false, marks: {} }`n"
-$ready = "[2026-11-23 20:00:01.000] [info]  (main)       v2 CLI background service ready {`n"
-Assert (-not (Test-StartupLog ($start + '[info]  (main) starting v2 background service') '2.3.0')) 'A starting service is not ready'
-Assert (-not (Test-StartupLog ($start + $ready) '2.3.1')) 'Wrong version accepted'
-Assert (-not (Test-StartupLog ($start.Replace('packaged: true', 'packaged: false') + $ready) '2.3.0')) 'Unpackaged app accepted'
-Assert (-not (Test-StartupLog ($start + $ready.Replace('[info]', '[error]')) '2.3.0')) 'An error line accepted as ready'
-Assert (Test-StartupLog ($start + $ready) '2.3.0') 'Healthy startup rejected'
+$start = '{"timestamp":"2026-12-01T22:28:38.109Z","level":"info","scope":"main","data":["app starting",{"packaged":true,"version":"2.3.0"}]}'
+$ready = '{"timestamp":"2026-12-01T22:28:40.176Z","level":"info","scope":"main","data":["v2 CLI background service ready",{"port":28290}]}'
+$healthy = @($start, $ready | ForEach-Object { Convert-LogRecord $_ })
+Assert (-not (Test-StartupLog @(Convert-LogRecord $start) '2.3.0')) 'Startup without service readiness accepted'
+Assert (-not (Test-StartupLog $healthy '2.3.1')) 'Wrong version accepted'
+Assert (-not (Test-StartupLog @((Convert-LogRecord $start.Replace('true', 'false')), $healthy[1]) '2.3.0')) 'Unpackaged app accepted'
+Assert (-not (Test-StartupLog @($healthy[0], (Convert-LogRecord $ready.Replace('"info"', '"error"'))) '2.3.0')) 'An error record accepted as ready'
+Assert (Test-StartupLog $healthy '2.3.0') 'Healthy startup rejected'
 Write-Output 'PASS startup log: version, packaged, the window reached its service'
+$visible = '{"timestamp":"2026-12-01T22:28:39.505Z","level":"info","scope":"main","data":["main window visible",{"window":"main"}]}'
+foreach ($case in @(
+    @{ line=$visible; revealed=$true },
+    @{ line=$visible.Replace('"main","data"', '"renderer","data"'); revealed=$false },
+    @{ line=$visible.Replace('"info"', '"warn"'); revealed=$false },
+    @{ line=$visible.Replace('"main window visible",{"window":"main"}', '"startup details",{"note":"main window visible"}'); revealed=$false },
+    @{ line=$visible.TrimEnd('}'); revealed=$false }
+)) {
+    Assert ((Test-LogEvent (Convert-LogRecord $case.line) 'main window visible') -eq $case.revealed) "Unexpected window reveal result for $($case.line)"
+}
+Write-Output 'PASS window reveal: exact event, scope and level in a complete JSON record'
 $netsh = @"
 
 Protocol tcp Port Exclusion Ranges
@@ -66,15 +78,18 @@ foreach ($case in @(
     Assert ($actual -eq $case.role) "process $($case.process.ProcessId): expected $($case.role), actual $actual"
 }
 Write-Output 'PASS process roles: service by registration and stage copy, Node host, Help, browser, runtime, Electron, foreign'
-$startup = "[2026-11-12 16:58:19.163] [info]  (crash) crash reporter started {`n  path: 'C:\\lab\\profile\\desktop\\Crashpad'`n}"
-Assert (Test-CrashLog $startup) 'Normal crash setup rejected'
-$v2 = "[2026-11-24 00:29:46.689] [info]  (crash)   crash reporter started {`r`n  path: 'C:\\Users\\user\\AppData\\Roaming\\com.loginom.aiagent.dev\\Crashpad'`r`n}"
-Assert (Test-CrashLog $v2) 'Desktop v2 crash setup (indented, CRLF) rejected'
-Assert (-not (Test-CrashLog ($v2 + "`r`n[2026-11-24 00:29:47.000] [warn]  (crash)   previous session did not exit cleanly"))) 'Unexpected v2 record accepted'
+$startup = '{"timestamp":"2026-12-01T22:28:38.109Z","level":"info","scope":"crash","data":["crash reporter started",{"path":"C:\\lab\\profile\\desktop\\Crashpad"}]}'
+$crash = '{"timestamp":"2026-12-01T22:28:41.109Z","level":"error","data":["previous session ended unexpectedly"]}'
+Assert (Test-CrashLog ($startup + "`r`n")) 'Normal crash setup rejected'
+Assert (-not (Test-CrashLog ($startup + "`n" + $crash))) 'Unexpected crash record accepted'
 Assert (Test-CrashLog '') 'Empty crash log rejected'
 Assert (-not (Test-CrashLog ($startup + "`nunexpected metadata"))) 'Unexpected crash-log content accepted'
-Assert (-not (Test-CrashLog '[error] (crash) previous session ended unexpectedly')) 'Crash accepted'
+Assert (-not (Test-CrashLog $startup.TrimEnd('}'))) 'Incomplete crash setup accepted'
 Write-Output 'PASS crash records'
+Assert (Test-ErrorLogLine $crash) 'Desktop JSON error missed'
+Assert (Test-ErrorLogLine '{"level":"FATAL","data":["service stopped"]}') 'Service JSON fatal error missed'
+Assert (-not (Test-ErrorLogLine '{"level":"info","data":["diagnostic",{"level":"error"}]}')) 'Context mistaken for error level'
+Write-Output 'PASS error lines: top-level Desktop and service log levels'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('windows-smoke-regression-' + [guid]::NewGuid().ToString('N'))
 try {
     New-Item -ItemType Directory -Path $root | Out-Null
@@ -84,6 +99,14 @@ try {
     [IO.File]::WriteAllText($path, 'https://app.loginom.ai/resources/help')
     Assert (-not (Test-RetiredEndpoint $root $RipgrepPath)) 'Clean payload rejected'
     Write-Output 'PASS retired endpoint scan of binary payloads'
+
+    $service = New-Item -ItemType Directory -Path (Join-Path $root 'service')
+    $stop = '{"timestamp":"2026-12-01T22:28:43.727Z","level":"INFO","data":["shutdown started",{"reason":"service stop"},{}]}'
+    Set-Content -LiteralPath (Join-Path $service.FullName 'service-21-other.log') -Value $stop -Encoding UTF8
+    Assert ((Stop-Requests $root 42) -eq 0) 'Another service stop was counted'
+    Set-Content -LiteralPath (Join-Path $service.FullName 'service-42-current.log') -Value @($stop, $stop.Replace('"reason":"service stop"', '"signal":"SIGTERM"')) -Encoding UTF8
+    Assert ((Stop-Requests $root 42) -eq 1) 'Expected precisely one shutdown started by a service stop request'
+    Write-Output 'PASS service stop request: exact reason and process'
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
-Write-Host 'PASS: URI ownership, startup log, excluded ports, process roles, crash records and retired endpoint checks'
+Write-Host 'PASS: Windows installed smoke regression checks'
 exit 0

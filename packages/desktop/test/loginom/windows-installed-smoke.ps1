@@ -58,15 +58,39 @@ function Entries {
         'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -match ('^' + [regex]::Escape($name) + '( \d|$)') })
 }
-# Desktop v2 logs the version it starts with, then that its window reached the service.
-function Test-StartupLog([string]$Text, [string]$Version) {
-    return ($Text -match ("app starting\s*\{\s*version: '" + [regex]::Escape($Version) + "',\s*packaged: true,") -and
-        $Text -match '\[info\]\s+\(main\)\s+v2 CLI background service ready')
+function Convert-LogRecord([string]$Line) {
+    if (-not $Line.TrimStart().StartsWith('{')) { return }
+    try { ConvertFrom-Json -InputObject $Line -ErrorAction Stop } catch {
+        # A log read during launch can end in a partial record.
+    }
+}
+function Read-LogRecords([string]$Path) {
+    Get-Content -LiteralPath $Path -Encoding UTF8 | ForEach-Object { Convert-LogRecord $_ }
+}
+function Test-LogEvent($Record, [string]$Name, [string]$Scope = 'main') {
+    return ($Record.level -is [string] -and $Record.level -eq 'info' -and [string]$Record.scope -ceq $Scope -and
+        $Record.data -is [array] -and $Record.data[0] -is [string] -and $Record.data[0] -ceq $Name)
+}
+function Test-StartupLog($Records, [string]$Version) {
+    $startup = $Records | Where-Object { (Test-LogEvent $_ 'app starting') -and
+        $_.data[1].version -ceq $Version -and $_.data[1].packaged -is [bool] -and $_.data[1].packaged } | Select-Object -First 1
+    $ready = $Records | Where-Object { Test-LogEvent $_ 'v2 CLI background service ready' } | Select-Object -First 1
+    return ([bool]$startup -and [bool]$ready)
 }
 function Test-CrashLog([string]$Text) {
-    # Remove only complete startup records, including their path metadata and closing brace.
-    $startupRecord = '(?m)^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] \[info\] +\(crash\) +crash reporter started \{(?:\r?\n +path: ''[^''\r\n]+''\r?\n\}| path: ''[^''\r\n]+'' \})\r?(?:\n|\z)'
-    return (-not [regex]::Replace($Text, $startupRecord, '').Trim())
+    foreach ($line in ($Text -split '\r?\n')) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $record = Convert-LogRecord $line
+        $time = [datetime]::MinValue
+        if (-not (Test-LogEvent $record 'crash reporter started' 'crash') -or
+            -not [datetime]::TryParse([string]$record.timestamp, [ref]$time) -or
+            $record.data[1].path -isnot [string] -or [string]::IsNullOrWhiteSpace($record.data[1].path)) { return $false }
+    }
+    return $true
+}
+function Test-ErrorLogLine([string]$Line) {
+    $record = Convert-LogRecord $Line
+    return ($record.level -in @('error', 'fatal') -or $Line -match '\[(error|fatal)\]|level=(ERROR|FATAL)|uncaught|unhandled rejection|FATAL ERROR')
 }
 function Test-RetiredEndpoint([string]$Directory, [string]$Ripgrep) {
     $found = @(& $Ripgrep --text --files-with-matches --fixed-strings --hidden --no-ignore -- 'mcp.loginom.ai' $Directory)
@@ -178,9 +202,10 @@ function Owned([int]$Main, [int]$Service) {
     })
 }
 # Lines the service writes when a request, not a signal, starts its shutdown (B2.3b); TerminateProcess logs nothing.
-function Stop-Requests {
-    @(Get-ChildItem -LiteralPath (Join-Path $serviceData 'log') -Filter '*.log' -ErrorAction SilentlyContinue |
-        Select-String -SimpleMatch 'message="shutdown started" reason="service stop"').Count
+function Stop-Requests([string]$LogRoot, [int]$ServicePid) {
+    @(Get-ChildItem -LiteralPath (Join-Path $LogRoot 'service') -Filter "service-$ServicePid-*.log" -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Read-LogRecords $_.FullName } |
+        Where-Object { (Test-LogEvent $_ 'shutdown started' '') -and $_.data[1].reason -ceq 'service stop' }).Count
 }
 function Store-Hashes([string]$Root) {
     @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object {
@@ -322,16 +347,20 @@ function Launch([int]$Run, [int]$Previous) {
         $mainLog = Wait-For {
             @(Get-ChildItem -LiteralPath $logs -Filter main.log -Recurse -ErrorAction SilentlyContinue |
                 Where-Object { $_.LastWriteTime -ge $started } | Where-Object {
-                    (Get-Content -LiteralPath $_.FullName -Raw) -match 'v2 CLI background service ready' }) | Select-Object -First 1
+                    Read-LogRecords $_.FullName | Where-Object { Test-LogEvent $_ 'v2 CLI background service ready' } | Select-Object -First 1
+                }) | Select-Object -First 1
         }
         if (-not $mainLog) { throw 'WINDOW_NOT_CONNECTED' }
         $observation.mainLog = $mainLog.FullName
         if ($Connection) {
-            $moved = [regex]::Match((Get-Content -LiteralPath $mainLog.FullName -Raw), "Loginom connection of 0\.4 for the service \{ state: '(\w+)'(?:, generation: (\d+))?")
-            $observation.connection = [ordered]@{ state=$moved.Groups[1].Value; generation=$moved.Groups[2].Value }
+            $migration = Read-LogRecords $mainLog.FullName | Where-Object { Test-LogEvent $_ 'Loginom connection of 0.4 for the service' } | Select-Object -First 1
+            $details = if ($migration) { $migration.data[1] }
+            $observation.connection = [ordered]@{ state=[string]$details.state; generation=[string]$details.generation }
         }
         # The app revealed its window itself (windows/index.ts), whether or not the window station can display it.
-        if ((Get-Content -LiteralPath $mainLog.FullName -Raw) -notmatch '\(main\)\s+main window visible') { throw 'APP_WINDOW_NOT_REVEALED' }
+        if (-not (Wait-For { Read-LogRecords $mainLog.FullName | Where-Object { Test-LogEvent $_ 'main window visible' } | Select-Object -First 1 })) {
+            throw 'APP_WINDOW_NOT_REVEALED'
+        }
         $observation.renderer = Probe @('renderer', [string]$debug, [string]$TimeoutSeconds)
         if ($observation.renderer.wizard) { throw 'WIZARD_SHOWN' }
         # The window takes the channel's name until the page sets its title (B4.3), so read it again once loaded.
@@ -344,7 +373,7 @@ function Launch([int]$Run, [int]$Previous) {
         $observation.before = Roles $before
         $observation.processes = @($before | ForEach-Object { "$($_.pid):$($_.role):$($_.name)" })
         if ($Run -eq 1) { $script:firstLaunch = [ordered]@{ before=$before; mainLog=$mainLog.FullName } }
-        $requests = Stop-Requests
+        $requests = Stop-Requests $logs $service.pid
         $closing = Get-Date
         if ($CloseMethod -eq 'Window') {
             # WM_CLOSE: the user closes the last window; Electron quits on Windows (window-all-closed).
@@ -361,7 +390,7 @@ function Launch([int]$Run, [int]$Previous) {
         $observation.remaining = @($remaining | ForEach-Object { "$($_.pid):$($_.role)" })
         if ($remaining.Count) { throw ('OWN_PROCESSES_REMAIN: ' + ($observation.remaining -join ' ')) }
         # Windows has no SIGTERM: without the stop request the client ends the service with TerminateProcess (B4.10).
-        $observation.stopRequests = (Stop-Requests) - $requests
+        $observation.stopRequests = (Stop-Requests $logs $service.pid) - $requests
         if ($observation.stopRequests -ne 1) { throw "SERVICE_NOT_STOPPED_BY_REQUEST: $($observation.stopRequests)" }
         $observation.registration = $(if (Test-Path -LiteralPath $registration) { 'present' } else { 'removed' })
         if (Test-Path -LiteralPath $registration) { throw 'REGISTRATION_REMAINS' }
@@ -498,8 +527,8 @@ try {
             Check 'renderer-loaded' ([bool]$observation.renderer -and -not $observation.renderer.wizard) ($observation.renderer | ConvertTo-Json -Compress)
             Check 'service-ready' ($observation.service.port -eq $servicePort -and [bool]$observation.service.version) ($observation.service | ConvertTo-Json -Compress)
             Check 'bundled-skills' (@($observation.skills).Count -gt 0) (@($observation.skills) -join ', ')
-            $text = if ($observation.mainLog) { Get-Content -LiteralPath $observation.mainLog -Raw } else { '' }
-            Check 'app-starting-version' (Test-StartupLog $text $ExpectedVersion) ([string]$observation.mainLog)
+            $records = if ($observation.mainLog) { Read-LogRecords $observation.mainLog }
+            Check 'app-starting-version' (Test-StartupLog $records $ExpectedVersion) ([string]$observation.mainLog)
             # BRAND-01: the scheme the app registered for this user, and what Task Manager names.
             if ($Mutation -eq 'ForeignScheme') {
                 # Another program took the scheme after the launch; the next launch registers it again.
@@ -577,7 +606,7 @@ try {
         $dumps = @(Get-ChildItem -LiteralPath $userData -Recurse -File -Filter '*.dmp' -ErrorAction SilentlyContinue)
         Check 'no-minidumps' ($dumps.Count -eq 0) (($dumps | Select-Object -ExpandProperty FullName) -join '; ')
         $errors = @(Get-ChildItem -LiteralPath $logs -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue |
-            Select-String -Pattern '\[(error|fatal)\]|level=(ERROR|FATAL)|uncaught|unhandled rejection|FATAL ERROR')
+            Select-String -Pattern '.' -Encoding UTF8 | Where-Object { Test-ErrorLogLine $_.Line })
         Check 'no-error-lines' ((Test-Path -LiteralPath $logs) -and $errors.Count -eq 0) (($errors | Select-Object -First 20 | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }) -join "`n")
         foreach ($id in @('silent-install','installed-apps','install-path','verify-resources','resource-hashes','bundled-chromium','app-window','renderer-loaded','service-ready','uri-scheme-registered','process-names','silent-uninstall','uri-scheme-removed','updater-cache-removed','shortcut-removed','preserves-user-data')) {
             if (-not @($checks | Where-Object id -eq $id).Count) { Check $id $false 'Not reached; see execution/cleanup failure' }
