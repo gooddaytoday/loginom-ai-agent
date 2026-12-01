@@ -410,6 +410,9 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           metadata: SessionMessage.Synthetic.fields.metadata,
           delivery: SessionInbox.Delivery.pipe(Schema.optional),
           resume: Schema.Boolean.pipe(Schema.optional),
+          ifLastInput: SessionMessage.ID.annotate({
+            description: "Admit only while this is the latest delivered input and no other input is pending.",
+          }).pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: SessionInbox.Synthetic }),
         error: [ConflictError, SessionNotFoundError],

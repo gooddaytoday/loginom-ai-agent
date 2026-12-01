@@ -2,7 +2,7 @@ import {browserFailureCategory,browserFailureDetails,operationFailureDiagnostic,
 import {createRedactor} from './redact.mjs';
 import {browserDownloadsPath,checkDownloadStorage,downloadStorageFailure,DOWNLOAD_LOCAL_STORAGE_UNAVAILABLE} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
-import {readSavedPackageState} from './package-persistence.mjs';
+import {findSaveOutcome,readSavedPackageState} from './package-persistence.mjs';
 import {readSaveGraph} from './saved-package-graph.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
@@ -38,6 +38,33 @@ import { configureTextImportDraft, validateTextImportRequest } from './text-impo
 import selectorCatalog from '../../executor/catalog/selectors.json' with { type: 'json' };
 
 const arrangementSelector = selectorCatalog.native_save_arrangement;
+
+const isSaveAction = key => ['package.save_as', 'package.save_checkpoint'].includes(key);
+
+// Saved graph keys percent-encode native captions for exact comparison, which
+// hides URLs and assignments from journal redaction. Mask each caption first.
+function maskSavedGraphCaptions(graph, maskText) {
+  const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
+    (key, separator, guid, caption) => separator + '@' + guid + ':'
+      + encodeURIComponent(maskText(new URLSearchParams('c=' + caption).get('c'))));
+  return { nodes: graph.nodes.map(mask),
+    ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) };
+}
+
+function maskSaveOutcomeCaptions(outcome, maskText) {
+  for (const event of outcome.trace ?? [])
+    if (event.graph) event.graph = maskSavedGraphCaptions(event.graph, maskText);
+  const output = outcome.output;
+  if (output?.expected_graph) output.expected_graph = maskSavedGraphCaptions(output.expected_graph, maskText);
+  if (output?.actual_graph) output.actual_graph = maskSavedGraphCaptions(output.actual_graph, maskText);
+}
+
+export function saveResultForDiagnostics(result, maskText) {
+  if (!findSaveOutcome(result)) return result;
+  const copy = structuredClone(result);
+  maskSaveOutcomeCaptions(findSaveOutcome(copy), maskText);
+  return copy;
+}
 
 const identifier = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' };
 const operationInspectTool = { name: 'dock_operation_inspect',
@@ -2624,7 +2651,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (outcome.operation_id !== operation.id) throw new Error('Dock capability operation identity does not match');
     if (mode !== 'prepare' && outcome.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, outcome.output, 'output');
     retainSaveGraph(operation, outcome);
-    maskSavedGraphCaptions(outcome);
+    maskSavedGraphMismatch(outcome);
     return outcome;
   };
   const retainSaveGraph = (operation, outcome) => {
@@ -2633,23 +2660,23 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       operation.saveGraph = outcome.private_save_graph;
     delete outcome.private_save_graph;
   };
-  // Saved graph keys percent-encode native captions for exact comparison, which
-  // hides URLs and assignments from journal redaction. Mask each caption first.
-  const maskSavedGraphCaptions = outcome => {
-    const redact = redactor ?? createRedactor();
-    const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
-      (key, separator, guid, caption) => separator + '@' + guid + ':'
-        + encodeURIComponent(redact.text(new URLSearchParams('c=' + caption).get('c'))));
-    const maskGraph = graph => ({ nodes: graph.nodes.map(mask),
-      ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) });
+  const maskSaveCaption = (redactor ?? createRedactor()).text;
+  const maskSavedGraphMismatch = outcome => {
     for (const event of outcome.trace)
       if (event.event === 'saved_graph_mismatch')
-        Object.assign(event, { expected_graph: maskGraph(event.expected_graph), actual_graph: maskGraph(event.actual_graph) });
+        Object.assign(event, { expected_graph: maskSavedGraphCaptions(event.expected_graph, maskSaveCaption),
+          actual_graph: maskSavedGraphCaptions(event.actual_graph, maskSaveCaption) });
   };
   const remember = async (operation, phase, outcome) => {
-    return onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
+    const record = { operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
-      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
+      deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) };
+    if (isSaveAction(record.action_key)) {
+      // Reconciliation still sends the exact live checkpoint to the browser.
+      if (record.checkpoint?.graph) record.checkpoint.graph = maskSavedGraphCaptions(record.checkpoint.graph, maskSaveCaption);
+      if (record.outcome) maskSaveOutcomeCaptions(record.outcome, maskSaveCaption);
+    }
+    return onRecord(record);
   };
   const readReceipt = async (operation,reference=operation.lastReceipt) => {
     if (!reference) return { state: 'missing' };
@@ -2667,7 +2694,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
       retainSaveGraph(operation, receipt);
-      maskSavedGraphCaptions(receipt);
+      maskSavedGraphMismatch(receipt);
     }
     return state;
   };
