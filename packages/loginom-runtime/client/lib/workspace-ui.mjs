@@ -142,7 +142,6 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     apply_reform_column:'OUTPUT_COLUMN_NOT_CONFIRMED',cancel_reform_column:'OUTPUT_COLUMN_NOT_CONFIRMED',
     apply_expression_parameters:'EXPRESSION_PARAMETERS_NOT_CONFIRMED',cancel_expression_parameters:'EXPRESSION_CANCEL_NOT_CONFIRMED',
   };
-  const startWizardReadback=()=>({started:Date.now(),reads:0,mask_present:null,dialog_present:null});
   let calculatorDialogFailure;
   let cancellationSurfaceReads=0;
   let finishSurfaceReads=0;
@@ -155,7 +154,14 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
   const result = (status, output = {}, error = null) => ({ status, action_key: task.mode === 'observe' ? 'workspace.observe' : 'ui.act',
     action_revision: '1', operation_id: task.operation_id ?? null, phase, effect_possible: effectPossible, output, error, trace });
   const fail = (code, message) => { const error = new Error(message); error.code = code; throw error; };
-  const timeout = () => { const left = deadline - Date.now(); if (left <= 0) fail('UI_DEADLINE_EXCEEDED', 'Observed UI action deadline exceeded'); return left; };
+  const timeout = () => {
+    const now=Date.now(), gestureDeadline=wizardReadback?.deadline??Infinity;
+    const remaining=Math.min(deadline,gestureDeadline)-now;
+    if(remaining>0)return remaining;
+    if(gestureDeadline<deadline || wizardReadback?.waitingForDialog)
+      fail(wizardReadbackErrors[task.action.verb],'The wizard gesture readback deadline elapsed; inspect before retry');
+    fail('UI_DEADLINE_EXCEEDED','Observed UI action deadline exceeded');
+  };
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   const ownedLoadingMask = fresh => {
     const before=task.snapshot,node=before?.prepared_node_context,after=fresh.prepared_node_context;
@@ -4635,7 +4641,7 @@ function readRenderedInputMapping(observation) {
   const settleWizardDialog=async(before,fresh,effectObserved)=>{
     const dialog=fresh.ui.dialogs[0],root=before.wizard;
     const ownerMask=mask=>mask.ref===root.root_ref && mask.target_tid===root.root_tid && !mask.dialog_ref;
-    if(!wizardReadback || !dialog || (wizardReadback.dialog && wizardReadback.dialog.ref!==dialog.ref)
+    if(!wizardReadback || !dialog || (wizardReadback.dialogRef && wizardReadback.dialogRef!==dialog.ref)
       || fresh.ui.dialogs.length!==1 || before.ui.dialogs.some(d=>d.ref===dialog.ref)
       || !wizardMessageObservations.has(fresh) || fresh.ui.masks.length!==1
       || fresh.ui.masks[0].kind!=='modal_background' || !ownerMask(fresh.ui.masks[0]))return fresh;
@@ -4648,17 +4654,16 @@ function readRenderedInputMapping(observation) {
     };
     if(!waiting(fresh))return fresh;
     // Observe the proved effect under the same owner. The overlay grants no gesture.
-    wizardReadback.dialog??={ref:dialog.ref,deadline:Math.min(deadline,Date.now()+20000)};
-    const dialogDeadline=wizardReadback.dialog.deadline;
-    while(Date.now()<dialogDeadline && waiting(fresh)) {
-      await page.waitForTimeout(Math.min(250,dialogDeadline-Date.now()));
-      if(Date.now()>=dialogDeadline)break;
+    wizardReadback.dialogRef=dialog.ref;
+    wizardReadback.waitingForDialog=true;
+    while(waiting(fresh)) {
+      await page.waitForTimeout(Math.min(250,timeout()));
+      timeout();
       fresh=await readUi(false,false,false);
-      if(Date.now()>=dialogDeadline)break;
+      timeout();
       if(!sameWizardOwner(before,fresh))fail('WIZARD_CONTEXT_CHANGED','Wizard owner changed during post-gesture readback');
     }
-    if(Date.now()>=dialogDeadline || waiting(fresh))
-      fail(wizardReadbackErrors[task.action.verb],'The post-gesture wizard dialog or mask did not settle; inspect before retry');
+    wizardReadback.waitingForDialog=false;
     return fresh;
   };
 
@@ -4793,6 +4798,10 @@ function readRenderedInputMapping(observation) {
 
   const clickAt=async (target,clickCount,button='left')=>{
     timeout();mouseHeld=true;mouseButton=button;
+    if(Object.hasOwn(wizardReadbackErrors,task.action.verb)) {
+      const started=Date.now();
+      wizardReadback={started,deadline:started+20000,reads:0,mask_present:null,dialog_present:null};
+    }
     await page.mouse.click(target.point.x,target.point.y,{clickCount,button});
     mouseHeld=false;
     if(task.action.verb==='show_process_node')processShowCompleted=true;
@@ -4918,8 +4927,6 @@ function readRenderedInputMapping(observation) {
         timeout();phase='applying';effectPossible=true;
         await writeWizardField(fresh,before,text,target);
         record('ui_gesture_applied',{verb:task.action.verb,field:name});
-        wizardReadback??=startWizardReadback();
-        delete wizardReadback.dialog;
       }
       applies(fieldsOf(expected)[name],text);
     }
@@ -4936,7 +4943,7 @@ function readRenderedInputMapping(observation) {
   };
 
   return (async () => {
-    let outcome, cleanupComplete = true, refreshedAfterCleanup = false, wizardReadbackBlocked = false;
+    let outcome, cleanupComplete = true, refreshedAfterCleanup = false, wizardReadbackRefused = false;
     record('ui_observation_started');
     try {
       const current = await readUi();
@@ -5183,7 +5190,6 @@ function readRenderedInputMapping(observation) {
         } else fail('UI_ACTION_INVALID', 'Unsupported UI gesture');
         if (effectPossible) record('ui_gesture_applied', { verb: task.action.verb });
         phase = 'observing'; timeout();
-        if(effectPossible && Object.hasOwn(wizardReadbackErrors,task.action.verb))wizardReadback=startWizardReadback();
         if(['apply_expression_parameters','cancel_expression_parameters','select_wizard_option','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(task.action.verb))postActionRoot=current.wizard.root_ref;
         const exactDeactivation=fresh=>fresh.prepared_node_context?.verified===true
           &&fresh.prepared_node_context.surface==='graph'&&fresh.wizard?.status==='absent'
@@ -5800,7 +5806,7 @@ function readRenderedInputMapping(observation) {
                   const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
                     if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
                   if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','The saved Join question changed before continuing');
-                  savedJoinQuestionAnswered=true;timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
+                  savedJoinQuestionAnswered=true;await clickAt(target,1);
                   record('saved_join_mapping_preserved',{dialog_ref:dialog.ref,button:'msgbox;tlb;no',settings_applied:false});
                 }
               }finally{postActionRoot=wizardRoot;}
@@ -5842,7 +5848,7 @@ function readRenderedInputMapping(observation) {
             const epoch=await page.evaluate(()=>{const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
               if(!state?.observer)return null;state.captureMutations(state.observer.takeRecords());return {document:state.epoch,revision:state.revision};});
             if(!same(checked.dom_epoch,epoch))fail('UI_EPOCH_CHANGED','Union warning changed before its post-question Next');
-            unionNextRepeated=true;timeout();mouseHeld=true;await page.mouse.click(target.point.x,target.point.y,{clickCount:1,button:'left'});mouseHeld=false;
+            unionNextRepeated=true;await clickAt(target,1);
             record('variables_union_next_repeated_after_lost_links',{button:buttons[0].tid,warning:warning.text,settings_applied:false});
             return readUi();
           };
@@ -5969,12 +5975,16 @@ function readRenderedInputMapping(observation) {
       }
     } catch (error) {
       record('ui_action_failed', { code: error?.code ?? 'UI_BROWSER_CALL_FAILED' });
-      if(wizardReadback)record('wizard_readback_refused',{elapsed_ms:Date.now()-wizardReadback.started,
-        reads:wizardReadback.reads,mask_present:wizardReadback.mask_present,dialog_present:wizardReadback.dialog_present});
-      wizardReadbackBlocked=wizardReadback?.mask_present||wizardReadback?.dialog_present;
+      if(wizardReadback) {
+        record('wizard_readback_refused',{elapsed_ms:Date.now()-wizardReadback.started,
+          reads:wizardReadback.reads,mask_present:wizardReadback.mask_present,dialog_present:wizardReadback.dialog_present});
+        // The gesture is finished. Diagnostics can read under the operation deadline without waiting on masks.
+        wizardReadbackRefused=true;
+        wizardReadback=undefined;
+      }
       let observed = {};
       if (error?.code === 'UI_SCAN_LIMIT') observed = { observation_required: true, scan: { complete: false, limit_exceeded: true } };
-      else try { observed = await readUi(false,false,!(wizardReadback?.dialog||wizardReadbackBlocked)); } catch { /* Never replace uncertainty with a fabricated observation. */ }
+      else try { observed = await readUi(false,false,!wizardReadbackRefused); } catch { /* Never replace uncertainty with a fabricated observation. */ }
       if(error?.code==='WIZARD_CALCULATOR_VALIDATION_FAILED'&&calculatorDialogFailure
         &&observed.prepared_node_context?.verified===true&&observed.wizard?.stage==='calculator'
         &&observed.wizard.root_ref===calculatorDialogFailure.root_ref&&!observed.ui.dialogs.length&&!observed.ui.masks.length)
@@ -5989,19 +5999,8 @@ function readRenderedInputMapping(observation) {
       for (const handle of handles) { try { await handle.dispose(); } catch { /* Disposal does not mutate Loginom. */ } }
     }
     if (refreshedAfterCleanup) {
-      try { outcome.output = { ...await readUi(), verification_required: true }; }
+      try { outcome.output = { ...await readUi(false,false,!wizardReadbackRefused), verification_required: true }; }
       catch { outcome.output = { observation_required: true, verification_required: true }; }
-    }
-    if(wizardReadback && outcome.status==='AMBIGUOUS'
-      && (wizardReadbackBlocked || outcome.output.ui?.dialogs.length || outcome.output.ui?.masks.length)) {
-      // A fresh inspect must supply actionable controls. Keep the owner
-      // binding for recovery without journaling a blocked page's contents.
-      const {wizard,prepared_node_context,scan,verification_required}=outcome.output;
-      outcome.output={observation_required:true,
-        ...(wizard?{wizard:{status:wizard.status,root_ref:wizard.root_ref}}:{}),
-        ...(prepared_node_context?{prepared_node_context}:{}),
-        ...(scan?.limit_exceeded?{scan}:{}),
-        ...(verification_required?{verification_required}:{})};
     }
     return { ...outcome, cleanup_complete: cleanupComplete };
   })();
