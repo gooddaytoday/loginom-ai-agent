@@ -31,6 +31,13 @@ export const nativeFieldBoundaryCases = [
   ['CRLF before the separator', 'ClientKey\r\n: '+boundaryValue, [boundaryValue]],
 ];
 
+export const nativeProtectedTailCases = [
+  ['base mask covers an unrecognized driver property', 'Server=https://fixture.test;auth:'+boundaryValue+';UID=reader', [boundaryValue]],
+  ['base mask covers a compact JSON tail', JSON.stringify({clientKey:boundaryValue,auth:boundaryValue,status:403}), [boundaryValue]],
+  ['base mask covers a tail beyond quoted Oracle userinfo',
+    'CONNECT reader/"fixture /private/path@ other"@//fixture:1521/db auth:'+boundaryValue, [boundaryValue]],
+];
+
 // Exact expectations from earlier review rounds; each row names the round
 // whose leak or over-masking it reproduces.
 export const nativeErrorRedactionCases = [

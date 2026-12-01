@@ -6,7 +6,7 @@ import test from 'node:test';
 import {deflateRawSync,inflateRawSync} from 'node:zlib';
 import {createRedactor} from '../lib/redact.mjs';
 import {nativeErrorKnownValue,nativeErrorRedactionCases,nativeErrorRedactionClasses,
-  nativeFieldBoundaryCases,nativeJsonKeyRegressionNames,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
+  nativeFieldBoundaryCases,nativeJsonKeyRegressionNames,nativeProtectedTailCases,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 const snapshotPath = new URL('./support/native-error-redaction-baseline.json',import.meta.url);
 const exactProbes = nativeErrorRedactionCases.flatMap(([label,message,,secrets = message.match(/qz7\w+/g)]) =>
@@ -33,7 +33,7 @@ function keyProbes(key) {
   ].map(([form,message])=>({label:form+' key '+key,message,secrets:[fieldValue]}));
 }
 const makeProbes = names => [...Object.values(nativeErrorRedactionClasses).flat(),...exactProbes,...compositeProbes,
-  ...nativeFieldBoundaryCases.map(([label,message,secrets])=>({label,message,secrets})),
+  ...[...nativeFieldBoundaryCases,...nativeProtectedTailCases].map(([label,message,secrets])=>({label,message,secrets})),
   ...[...new Set([...nativeJsonKeyRegressionNames,...names])].flatMap(keyProbes)]
   .map(({label,message,secrets})=>({label,message,secrets:secrets.filter(secret=>message.includes(secret))}));
 const corpusHash = probes => createHash('sha256').update(JSON.stringify(probes)).digest('hex');
@@ -86,7 +86,7 @@ if (process.argv[2] === '--snapshot') {
     assert.equal(snapshot.corpusSha256,corpusHash(probes),'Regenerate the oracle from the base when the probe corpus changes');
     const protectedProbes = inflateRawSync(Buffer.from(snapshot.protected,'base64'));
     assert.equal(protectedProbes.length,probes.length);
-    const requiredLabels = [...[...nativeRedactionRegressionCases,...nativeFieldBoundaryCases].map(([label])=>label),
+    const requiredLabels = [...[...nativeRedactionRegressionCases,...nativeFieldBoundaryCases,...nativeProtectedTailCases].map(([label])=>label),
       ...nativeJsonKeyRegressionNames.map(name=>'JSON key '+name)];
     for (const label of requiredLabels) {
       assert.equal(protectedProbes[probes.findIndex(probe=>probe.label===label)],1,`Baseline must cover ${label}`);

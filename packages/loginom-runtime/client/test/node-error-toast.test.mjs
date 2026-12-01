@@ -10,7 +10,8 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {nativeDriverAddressCases,nativeFieldBoundaryCases,nativeJsonKeyRegressionNames,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
+import {nativeDriverAddressCases,nativeFieldBoundaryCases,nativeJsonKeyRegressionNames,nativeProtectedTailCases,
+ nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 // l667lin-diag:661–737: successful native Train, then a toast outside
 // the toolbar root for every sample. DOM template: manual train-toast.json.
@@ -325,7 +326,7 @@ for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...na
 const jsonValue='qz7private';
 const jsonToastCases=['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames].map(key=>
  ['JSON key '+key,JSON.stringify({[key]:jsonValue,status:403}),[jsonValue],{[key]:'[redacted]',status:403}]);
-for(const [label,message,secrets,expectedJson] of [...jsonToastCases,...nativeFieldBoundaryCases])test('a post-launch field survives the release journal: '+label,async context=>{
+for(const [label,message,secrets,expectedJson] of [...jsonToastCases,...nativeFieldBoundaryCases,...nativeProtectedTailCases])test('a post-launch field survives the release journal: '+label,async context=>{
  const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
  context.after(()=>rm(directory,{recursive:true,force:true}));
  const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});

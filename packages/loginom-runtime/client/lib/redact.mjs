@@ -262,7 +262,7 @@ function baseNativeEdits(raw) {
     };
     const {path, url, driver, field, query} = groups;
     from = value;
-    let end, replacement, kind;
+    let end, replacement, kind, json;
     if (path) {
       kind = 'path';
       replacement = '[путь скрыт]';
@@ -282,12 +282,14 @@ function baseNativeEdits(raw) {
       // after a hyphen. Render just the value, then continue with the sibling.
       let keyStart = start;
       if (quote) while (/[\p{L}\p{N}_-]/u.test(raw[keyStart - 1] ?? '')) keyStart--;
-      const json = quote && raw[keyStart - 1] === '"' &&
+      const jsonProperty = quote && raw[keyStart - 1] === '"' &&
         /[{,]\s*$/u.test(raw.slice(Math.max(0, keyStart - 64), keyStart - 1));
       if ((raw[start - 1] !== '-' && relationalKey.test(name)) ||
           isOrdinaryToken(raw, start, name, separator, value)) continue;
-      replacement = field.replace(/([:=])\s*$/, '$1 ') + (json ? '"' + marker + '"' : marker);
-      end = json ? jsonValueEnd(raw, value, '"') : withInnerPath(value, valueEnd(value, /\s/));
+      const label = field.replace(/([:=])\s*$/, '$1 ');
+      replacement = label + marker;
+      if (jsonProperty) json = {start, end:jsonValueEnd(raw, value, '"'), replacement:label + '"' + marker + '"', wrapped:'json'};
+      end = withInnerPath(value, valueEnd(value, /\s/));
     } else {
       const key = new URLSearchParams(query.slice(1)).keys().next().value;
       if (!key || !secretParam(key)) continue;
@@ -295,7 +297,7 @@ function baseNativeEdits(raw) {
       end = withInnerPath(value, valueEnd(value, /[\s&#]/));
     }
     from = Math.max(end, value);
-    edits.push({start, end: from, replacement, kind});
+    edits.push({start, end: from, replacement, kind, json});
   }
   return edits;
 }
@@ -364,7 +366,7 @@ function maskAdditionalNative({raw,fields,tokens}) {
     const field = key && nativeCredentialKey(key);
     const driverAssignment = field && driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key));
     const hostEnd = driverAssignment ? undefined : userInfoHostEnd(start, colonUser ?? key, field, bound);
-    let replacement, end;
+    let replacement, end, wrapped;
     if (scheme) {
       const offset = scheme.search(/\b[a-z]/iu);
       if (offset < 0) continue;
@@ -381,6 +383,7 @@ function maskAdditionalNative({raw,fields,tokens}) {
         if (fileNameTail.test(raw)) continue;
       }
       replacement = '[URL скрыт]';
+      wrapped = scheme && start < addressEnd ? 'driver-url' : oracle && !oracleBare ? 'oracle' : undefined;
       const authorityEnd = hostEnd ?? matchEnd;
       end = withInnerPath(scheme ? start + 1 : authorityEnd, urlEnd(start, authorityEnd, bound));
     } else if (query) {
@@ -402,6 +405,7 @@ function maskAdditionalNative({raw,fields,tokens}) {
       if (!json && isOrdinaryToken(raw, start, key, separator, value)) continue;
       replacement = raw.slice(start, matchEnd) + ' ' + marker;
       if (json && raw.startsWith(keyQuote, start - keyQuote.length)) {
+        wrapped = escapedJson ? undefined : 'json';
         replacement = raw.slice(start, matchEnd) + ' ' + keyQuote + marker + keyQuote;
         end = jsonValueEnd(raw, value, keyQuote);
       } else if (driver) {
@@ -414,14 +418,45 @@ function maskAdditionalNative({raw,fields,tokens}) {
       }
     }
     additionalNativeSpan.lastIndex = Math.min(Math.max(end, matchEnd), bound);
-    const wrapped = scheme && start < addressEnd ? 'driver-url' : oracle && !oracleBare ? 'oracle' : undefined;
     edits.push({start, end: additionalNativeSpan.lastIndex, replacement, wrapped});
   }
-  return combineNativeEdits(raw, fields, edits, tokens);
+  const json = fields.flatMap(edit => edit.json ? [edit.json] : []);
+  return combineNativeEdits(raw, fields, mergeByStart(edits, json), tokens);
 }
 
-// A URL inside a driver property and a path inside a quoted Oracle password
-// have an enclosing grammar. Scan the rest as separate diagnostic text.
+function mergeByStart(first, second) {
+  const result = [];
+  let a = 0, b = 0;
+  while (a < first.length || b < second.length) {
+    if (!second[b] || first[a] && first[a].start <= second[b].start) result.push(first[a++]);
+    else result.push(second[b++]);
+  }
+  return result;
+}
+
+function safeWrappedGap(gap, form, next) {
+  if (form === 'oracle') return /^[ \t]*(?:[—–][ \t]+[\p{Script=Cyrillic} \t.!?]+)?$/u.test(gap);
+  if (form === 'json') return /^[\s,{}[\]"]*(?:"?status"\s*:\s*[1-5][0-9]{2}[\s,}[\]"]*)?$/i.test(gap);
+  if (/^["']?;?$/u.test(gap)) return true;
+  if (next?.wrapped === 'driver-url' && /^["']?;\s*(?:server|host(?:[ _]?name)?|addr(?:ess)?|network[ _]address|data[ _]source)\s*=\s*["']?$/i.test(gap)) return true;
+  return /^["']?(?:;\s*(?:uid|user[ _]?id|username|database|initial catalog)\s*=\s*[\p{L}\p{N}_.-]+)+;?$/iu.test(gap);
+}
+
+// Keep a base mask if the extension cannot account for all text it covered.
+// Only known layout and ordinary metadata may be shown between narrower masks.
+function coveredWrappedTail(raw, additional, index, stop) {
+  const {end, wrapped} = additional[index];
+  let from = end;
+  for (let nextIndex = index + 1; from < stop; nextIndex++) {
+    const next = additional[nextIndex];
+    if (!next || next.start >= stop) return safeWrappedGap(raw.slice(from, stop), wrapped, next);
+    if (next.end <= from) continue;
+    if (next.start > from && !safeWrappedGap(raw.slice(from, next.start), wrapped, next)) return false;
+    from = next.end;
+  }
+  return true;
+}
+
 function* boundWrappedEdits(raw, base, additional) {
   let index = 0;
   for (const edit of base) {
@@ -429,17 +464,10 @@ function* boundWrappedEdits(raw, base, additional) {
     const enclosing = additional[index];
     if (enclosing && enclosing.start <= edit.start && enclosing.end < edit.end &&
         (enclosing.wrapped === 'driver-url' && edit.kind === 'url' && enclosing.start === edit.start ||
-         enclosing.wrapped === 'oracle' && edit.kind === 'path' && enclosing.start < edit.start)) {
+         enclosing.wrapped === 'oracle' && edit.kind === 'path' && enclosing.start < edit.start ||
+         enclosing.wrapped === 'json' && edit.json) &&
+        coveredWrappedTail(raw, additional, index, edit.end)) {
       yield {...edit, end: enclosing.end};
-      let offset = enclosing.end;
-      for (let next = index + 1; offset < edit.end; next++) {
-        while (additional[next] && !additional[next].wrapped) next++;
-        const end = Math.min(additional[next]?.end ?? edit.end, edit.end);
-        for (const tail of baseNativeEdits(raw.slice(offset, end))) {
-          yield {...tail, start: tail.start + offset, end: tail.end + offset};
-        }
-        offset = end;
-      }
     } else yield edit;
   }
 }
