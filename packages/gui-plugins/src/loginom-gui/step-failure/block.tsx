@@ -34,7 +34,7 @@ export default function Block(props: {
   const checked = () => checkedOperation(props.failure, props.state)
   const applied = () => checked()?.kind === "applied"
   const waiting = () => pending(props.state, props.retry)
-  let refresh = () => {}
+  let refresh = async () => false
 
   const statusClient = () => {
     const server = props.session.server
@@ -61,28 +61,25 @@ export default function Block(props: {
         const directory = props.session.server.data.location.default().directory || props.session.location?.directory
 
         const response = await rpc
-          .status({}, { signal, location: directory ? { directory } : undefined })
+          .probe({}, { signal, location: directory ? { directory } : undefined })
           .catch(() => undefined)
 
-        if (loop.signal.aborted || current.signal.aborted) return
-        const result = await ConnectionSettingsRpc.methods.status.output["~standard"].validate(response)
+        if (loop.signal.aborted || current.signal.aborted) return false
+        const result = await ConnectionSettingsRpc.methods.probe.output["~standard"].validate(response)
 
-        if (loop.signal.aborted || current.signal.aborted) return
-        setConnection(
-          result.issues || !result.value.ok
-            ? "unknown"
-            : "value" in result.value && result.value.value.state === "ready" && !result.value.value.failed
-              ? "ready"
-              : "not-ready",
-        )
+        if (loop.signal.aborted || current.signal.aborted) return false
+        const state = result.issues ? "unknown" : result.value.reachable ? "ready" : "not-ready"
+        setConnection(state)
         timer = setTimeout(() => void poll(false), 4000)
+
+        return state === "ready"
       }
 
-      refresh = () => void poll(true)
+      refresh = () => poll(true)
       onCleanup(() => {
         loop.abort()
         clearTimeout(timer)
-        refresh = () => {}
+        refresh = async () => false
       })
       void poll(true)
     },
@@ -149,6 +146,15 @@ export default function Block(props: {
     const failure = props.failure
 
     if (props.busy || connection() !== "ready" || !canRetry(failure, props.state, props.retry)) return
+
+    if (
+      !(await refresh()) ||
+      props.failure.id !== failure.id ||
+      props.busy ||
+      !canRetry(failure, props.state, props.retry)
+    )
+      return
+
     const requestID = props.state.kind === "retry-send-failed" ? props.state.requestID : SessionMessage.ID.create()
     dispatch({ type: "retry", requestID })
 
@@ -267,7 +273,7 @@ export default function Block(props: {
               type="button"
               variant="outline"
               disabled={connection() === "checking" || !props.session.server.connected}
-              onClick={() => refresh()}
+              onClick={() => void refresh()}
             >
               {ctx.t("failure.checkConnection")}
             </Button>

@@ -561,6 +561,17 @@ export async function connectionService(
       }
     },
     api,
+    async probe(signal: AbortSignal) {
+      const current = state.active
+      const ready = () => {
+        const status = view()
+        return !state.closing && status.state === "ready" && !status.failure
+      }
+      if (!current || !ready() || signal.aborted) return { reachable: false }
+      const lifetime = AbortSignal.any([signal, switching.signal, AbortSignal.timeout(3500)])
+      const reachable = await probeLoginom(current.url, lifetime).catch(() => false)
+      return { reachable: reachable && !lifetime.aborted && state.active === current && ready() }
+    },
     turn(id: string, task: string, active: boolean) {
       if (active) turns.set(id, task)
       else {
@@ -629,6 +640,26 @@ export async function connectionService(
       if (state.checkCleanupFailed) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
     },
   }
+}
+
+// Target the saved web entry point without opening a browser, a Loginom session or a package.
+async function probeLoginom(address: string, signal: AbortSignal) {
+  const saved = settingsAddress(address)
+  if (!Schema.is(Address)(saved)) return false
+  let url = new URL(saved)
+  for (let hop = 0; hop < 4; hop++) {
+    const response = await fetch(url, { signal, redirect: "manual", cache: "no-store", credentials: "omit" })
+    await response.body?.cancel().catch(() => undefined)
+    if (response.ok) return true
+    const location = response.headers.get("location")
+    if (!location || ![301, 302, 303, 307, 308].includes(response.status)) return false
+    const next = new URL(location, url)
+    const upgraded = url.protocol === "http:" && next.protocol === "https:" &&
+      url.hostname === next.hostname && !url.port && !next.port
+    if (next.username || next.password || (next.origin !== url.origin && !upgraded)) return false
+    url = next
+  }
+  return false
 }
 
 // The browser adds its automation flag privately; old saved URLs may contain it.

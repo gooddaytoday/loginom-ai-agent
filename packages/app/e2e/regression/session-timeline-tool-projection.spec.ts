@@ -126,22 +126,19 @@ const decodeRetry = Schema.decodeUnknownSync(
   }),
 )
 
-const connection = (ready: boolean) =>
-  ready
-    ? {
-        ok: true,
-        value: {
-          revision: 1,
-          generation: 2,
-          state: "ready",
-          failed: false,
-          url: "https://loginom.test/",
-          username: "operator",
-          folder: "/user",
-          hasPassword: true,
-        },
-      }
-    : { ok: true, state: "starting" }
+const readyConnection = {
+  ok: true,
+  value: {
+    revision: 1,
+    generation: 2,
+    state: "ready",
+    failed: false,
+    url: "https://loginom.test/",
+    username: "operator",
+    folder: "/user",
+    hasPassword: true,
+  },
+}
 
 test("Loginom: a retry with a new operation ID needs a matching terminal receipt", async ({ page, context }) => {
   const secret = "Bearer must-not-copy /private/example.lgp password=do-not-copy"
@@ -182,7 +179,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     tabs: [sessionID],
     pageMessages: () => ({ items: history }),
     onRpc: ({ rpcID, method }) =>
-      rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
     onPrompt({ body }) {
       retries++
       const prompt = decodeRetry(body)
@@ -307,6 +304,58 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await expect(succeeded).toHaveCount(1)
 })
 
+test("Loginom: retry waits for a live connection even when Host status is ready", async ({ page }) => {
+  let reachable = false
+  let probes = 0
+  const prompts: string[] = []
+
+  await setupTimeline(page, {
+    locale: "ru",
+    viewport: { width: 390, height: 844 },
+    messages: [
+      userMessage(),
+      assistantMessage([
+        toolPart("prt_connection_read_first", readTool, "error", {}),
+        toolPart("prt_connection_read_second", readTool, "error", {}),
+      ]),
+    ],
+    onRpc({ rpcID, method }) {
+      if (rpcID !== "loginom.connection") return
+
+      if (method === "status") return { output: readyConnection }
+
+      if (method !== "probe") return
+
+      probes++
+
+      return { output: { reachable } }
+    },
+    onPrompt: ({ body }) => void prompts.push(decodeRetry(body).metadata.loginomRetry),
+  })
+
+  const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+  const check = page.getByRole("button", { name: "Проверить подключение", exact: true })
+
+  await expect(page.getByText("Loginom пока не готов.", { exact: true })).toBeVisible()
+  await expect(retry).toBeDisabled()
+
+  const checkedBefore = probes
+  await check.click()
+  await expect.poll(() => probes).toBeGreaterThan(checkedBefore)
+  await expect(page.getByText("Loginom пока не готов.", { exact: true })).toBeVisible()
+  await expect(retry).toBeDisabled()
+  expect(prompts).toEqual([])
+
+  reachable = true
+  await check.click()
+  await expect(page.getByText("Loginom отвечает.", { exact: true })).toBeVisible()
+  await expect(retry).toBeEnabled()
+  const beforeRetry = probes
+  await retry.click()
+  await expect.poll(() => prompts).toEqual(["prt_connection_read_second"])
+  expect(probes).toBeGreaterThan(beforeRetry)
+})
+
 for (const count of [1, 2]) {
   test(`Loginom: unknown Execute needs a check after ${count} failure(s)`, async ({ page }) => {
     const operationId = "execute-unknown"
@@ -344,7 +393,7 @@ for (const count of [1, 2]) {
         ),
       ],
       onRpc({ rpcID, method, body }) {
-        if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+        if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
         if (rpcID !== "loginom.write-outcome" || method !== "check") return
 
@@ -421,7 +470,7 @@ test("Loginom: counts distinct terminal failures of the same asynchronous read",
     tabs: [sessionID],
     pageMessages: () => ({ items: history }),
     onRpc: ({ rpcID, method }) =>
-      rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
   })
 
   const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
@@ -495,7 +544,7 @@ test("Loginom: an unknown write survives unrelated success and the next user mes
     tabs: [sessionID],
     pageMessages: () => ({ items: history }),
     onRpc({ rpcID, method, body }) {
-      if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+      if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
       if (rpcID !== "loginom.write-outcome" || method !== "check") return
 
@@ -625,7 +674,7 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
       return before === "older" ? { items: [old], cursor: "tail" } : { items: [] }
     },
     onRpc({ rpcID, method, body }) {
-      if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+      if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
       if (rpcID !== "loginom.write-outcome" || method !== "check") return
       expect(body).toMatchObject({ input: { sessionID, operationId } })
@@ -792,7 +841,7 @@ test("Loginom: never offers a successful historical write retry again", async ({
       return before ? { items: [source, retry, repeated, other] } : { items: [...recent, latest], cursor: "older" }
     },
     onRpc: ({ rpcID, method }) =>
-      rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
     onPrompt: () => void prompts++,
   })
 
@@ -942,7 +991,7 @@ test("Loginom: a late wait authorizes retry of the original Execute", async ({ p
     locale: "ru",
     pageMessages: () => ({ items: history }),
     onRpc: ({ rpcID, method }) =>
-      rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
     onPrompt: ({ body }) => {
       sent = decodeRetry(body)
     },
@@ -1080,7 +1129,7 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
         if (reference === "message ID" && messageID === source.id) lookups++
       },
       onRpc: ({ rpcID, method }) =>
-        rpcID === "loginom.connection" && method === "status" ? { output: connection(true) } : undefined,
+        rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
     })
 
     const row = page.locator('[data-timeline-part-id="prt_paged_retry"]')
@@ -1155,7 +1204,7 @@ for (const request of ["check", "retry"] as const) {
         ),
       ],
       onRpc({ rpcID, method }) {
-        if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+        if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
         if (rpcID === "loginom.write-outcome" && method === "check")
           return { output: { operationId: "interrupted-step", status: "applied" } }
@@ -1239,7 +1288,7 @@ test("Loginom: a checked write still waits for the operation's retry permission"
       ]),
     ],
     onRpc({ rpcID, method, body }) {
-      if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+      if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
       if (rpcID !== "loginom.write-outcome" || method !== "check") return
       expect(body).toMatchObject({ input: { sessionID, operationId: "operation-1" } })
@@ -1289,7 +1338,7 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
         ]),
       ],
       onRpc({ rpcID, method, body }) {
-        if (rpcID === "loginom.connection" && method === "status") return { output: connection(ready) }
+        if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: ready } }
 
         if (rpcID !== "loginom.write-outcome" || method !== "check") return
         checks++
@@ -1383,7 +1432,7 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
       ]),
     ],
     onRpc({ rpcID, method, body }) {
-      if (rpcID === "loginom.connection" && method === "status") return { output: connection(true) }
+      if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
       if (rpcID !== "loginom.write-outcome" || method !== "check") return
 

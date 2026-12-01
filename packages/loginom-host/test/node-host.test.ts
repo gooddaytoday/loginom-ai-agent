@@ -345,6 +345,7 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   try {
     expect(host.alive).toBe(true)
     expect(await host.request("connection.status", {})).toMatchObject({ state: "unconfigured", generation: 0 })
+    expect(await host.request("connection.probe", {})).toEqual({ reachable: false })
     expect(await host.request("window.show", { sessionID: "ses_missing" })).toBe("no-window")
     expect(await host.request("window.place", { sessionID: "ses_missing", bounds: { x: 10, y: -20, width: 800, height: 600 } })).toBe("no-window")
     // Await IPC directly: the Bun rejection matcher can stall the Windows message loop.
@@ -374,6 +375,60 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   expect(host.alive).toBe(false)
   expect(await host.exited).toEqual({ code: 0, signal: null })
   await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
+}, 15_000)
+
+test("the Node Host checks live Loginom independently of configured connection status", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "connection-probe-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  let status = 200
+  const requests: { method: string; path: string; authorization: string | null; cookie: string | null }[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      requests.push({
+        method: request.method,
+        path: new URL(request.url).pathname,
+        authorization: request.headers.get("authorization"),
+        cookie: request.headers.get("cookie"),
+      })
+      if (new URL(request.url).pathname === "/app") return new Response(null, { status: 302, headers: { location: "/app/" } })
+      return new Response(null, { status })
+    },
+  })
+  try {
+    await mkdir(join(resources, "bin"), { recursive: true })
+    await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+    await stageKnowledgeFixture(resources)
+    if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+    const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+    await store.stage({ generation: 1, revision: 1, url: new URL("app", server.url).href, username: "fixture", apiKey: "fixture", password: "" })
+    await store.activate(1)
+    const host = await launchNodeHost({
+      node: fixture.node, entry: fixture.entry, root, resources, headless: true,
+      environment: { ...process.env, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" },
+    })
+    try {
+      expect(await host.request("connection.status", {})).toMatchObject({ state: "ready" })
+      expect(requests).toEqual([])
+      expect(await host.request("connection.probe", {})).toEqual({ reachable: true })
+      status = 503
+      expect(await host.request("connection.status", {})).toMatchObject({ state: "ready" })
+      expect(requests).toHaveLength(2)
+      expect(await host.request("connection.probe", {})).toEqual({ reachable: false })
+      status = 200
+      expect(await host.request("connection.probe", {})).toEqual({ reachable: true })
+      expect(requests).toEqual(
+        ["/app", "/app/", "/app", "/app/", "/app", "/app/"].map((path) =>
+          ({ method: "GET", path, authorization: null, cookie: null })),
+      )
+    } finally {
+      await host.close()
+    }
+  } finally {
+    server.stop(true)
+  }
 }, 15_000)
 
 test("package recheck finds another conversation and reports incomplete observations", async () => {
