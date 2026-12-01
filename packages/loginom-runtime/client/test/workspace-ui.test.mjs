@@ -2053,6 +2053,19 @@ test('satisfied wizard field issues no keyboard or click and read-only editor de
   c.input.readOnly=true;assert.ok(!(await page.observe()).ui.elements.some(e=>e.wizard_field));
 });
 
+function showWizardMessage(page,wizard) {
+  const oldClass=wizard.attrs.class??'';
+  wizard.attrs.class=oldClass+' bg-mask-message';
+  wizard.attrs['bg-mask-text']='Fixture mask text';
+  const dialog=page.add('div','msgbox','Fixture dialog text',{x:515,y:331,width:250,height:138});
+  dialog.attrs.class='x-window x-message-box';
+  const clearMask=()=>{
+    wizard.attrs.class=oldClass;
+    delete wizard.attrs['bg-mask-text'];
+  };
+  return {dialog,clearMask,close(){dialog.remove();clearMask();}};
+}
+
 function wizardStepFixture(page,direction='next') {
   const base='MF;TF-1;WizrdMCF',form=page.add('div',base);
   const marker=page.add('div',base+';ImportTextFileParamsWizard;edtValueNull','',undefined,form);
@@ -2397,6 +2410,20 @@ test('wizard step never confirms an unchanged stage, a closed form or its replac
   }
 });
 
+test('wizard destination is verified after its post-gesture modal clears',async()=>{
+  const page=new Page(),c=wizardStepFixture(page),snapshot=await page.observe();
+  const button=snapshot.ui.elements.find(e=>e.wizard_step);
+  let popup,elapsed=0;
+  const click=page.mouse.click;
+  page.mouse.click=async(...args)=>{await click(...args);c.advance();popup=showWizardMessage(page,c.form);};
+  page.waitForTimeout=async ms=>{page.clock.advance(ms);elapsed+=ms;if(elapsed>=5000)popup.close();};
+  const result=await page.act({verb:'wizard_step',ref:button.ref,expected_stage:'input_mapping'},snapshot);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result.error));
+  assert.equal(result.output.wizard.stage,'input_mapping');
+  assert.ok(result.trace.some(e=>e.event==='wizard_step_settled'&&e.quiet_samples===3));
+  assert.deepEqual(page.events,['click']);
+});
+
 test('wizard step rejects unsupported destinations and changed original form before input',async()=>{
   const page=new Page(),c=wizardStepFixture(page),snapshot=await page.observe();
   const button=snapshot.ui.elements.find(e=>e.wizard_step);
@@ -2427,7 +2454,7 @@ test('wizard combo option is bound to its field and confirms the displayed selec
 });
 
 test('export header waits for delayed readback after one click and refuses a replacement field',async()=>{
- for(const fault of ['none','wrong_value','replaced_input']){
+ for(const fault of ['none','wrong_value','replaced_input','transient_modal']){
   const page=new Page(),wizard=page.add('div','MF;TF-1;WizrdMCF'),base='MF;TF-1;WizrdMCF;ExportTextFilePreviewWizard;';
   const switches=new Map(),inputs={};let headerOwner;
   for(const [key,value] of [['edtDelimiterChar','Запятая'],['edtCodePage','UTF-8 (65001)'],['edtLineEnding','Unix (LF)'],['edtCaptionType','Метки полей']]){
@@ -2441,13 +2468,19 @@ test('export header waits for delayed readback after one click and refuses a rep
   page.add('div',ownerTid+';boundlist;Имена_полей','Имена полей',{x:205,y:205,width:170,height:20},list);
   const snapshot=await page.observe(),option=snapshot.ui.elements.find(e=>e.wizard_combo?.kind==='option');
   assert.equal(snapshot.wizard.stage,'text_export_format');assert.equal(option.wizard_combo.field.name,'header');
-  const click=page.mouse.click;page.mouse.click=async(...args)=>{await click(...args);list.remove();};
-  let waits=0;page.waitForTimeout=async ms=>{page.clock.advance(ms);if(++waits===1){
+  let popup,elapsed=0;
+  const click=page.mouse.click;page.mouse.click=async(...args)=>{
+   await click(...args);list.remove();
+   if(fault==='transient_modal'){inputs.edtCaptionType.value='Имена полей';popup=showWizardMessage(page,wizard);}
+  };
+  let waits=0;page.waitForTimeout=async ms=>{page.clock.advance(ms);elapsed+=ms;
+   if(popup&&elapsed>=5000)popup.close();
+   if(++waits===1){
    if(fault==='replaced_input'){inputs.edtCaptionType.remove();page.add('input',null,'',undefined,headerOwner).value='Имена полей';}
    else if(fault==='none')inputs.edtCaptionType.value='Имена полей';
   }};
   const result=await page.act({verb:'select_wizard_option',ref:option.ref},snapshot);
-  assert.equal(result.status,fault==='none'?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result.error));
+  assert.equal(result.status,['none','transient_modal'].includes(fault)?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result.error));
   assert.equal(page.events.filter(e=>e==='click').length,1);assert.ok(waits>0);
  }
 });
@@ -2808,7 +2841,7 @@ test('Calculator metadata exception retains secret attributes, editor, grid and 
 });
 
 test('expression apply checks the resulting selected row after its separate dialog closes',async()=>{
-  for(const variation of ['success','delayed_mask','wrong_name','wrong_label','wrong_type','still_open','lost_reply','cancel_success','cancel_changed','cancel_replaced_row']) {
+  for(const variation of ['success','delayed_mask','transient_modal','wrong_name','wrong_label','wrong_type','still_open','lost_reply','cancel_success','cancel_changed','cancel_replaced_row']) {
     const page=new Page(),wizard=page.add('div','MF;TF-1;WizrdMCF'),base='MF;TF-1;WizrdMCF;';
     page.add('button',base+'CalcDataWizard;btnAddExpr','',undefined,wizard);
     const row=page.add('table',null,'',undefined,wizard);row.attrs.class='x-grid-item-selected';
@@ -2838,10 +2871,15 @@ test('expression apply checks the resulting selected row after its separate dial
       label.attrs['data-tid']=base+'CalcDataWizard;colExpressionDisplayName_Amount';label.ownText=variation==='wrong_label'?'Other':'Сумма';
       if(variation==='wrong_type')icon.attrs.class='bg-TBGDataType-dtInteger';
       if(variation==='delayed_mask'){const mask=page.add('div',null,'Загрузка');mask.attrs.class='x-mask-msg';page.waitForTimeout=async ms=>{page.clock.advance(ms);mask.remove();};}
+      if(variation==='transient_modal'){
+        const popup=showWizardMessage(page,wizard);
+        let elapsed=0;
+        page.waitForTimeout=async ms=>{page.clock.advance(ms);elapsed+=ms;if(elapsed>=5000)popup.close();};
+      }
       if(variation==='lost_reply')throw new Error('reply lost');
     };
     const outcome=await page.act({verb,ref:target.ref},read.output);
-    assert.equal(outcome.status,['success','delayed_mask','cancel_success'].includes(variation)?'SUCCEEDED':'AMBIGUOUS',variation+JSON.stringify(outcome.error));
+    assert.equal(outcome.status,['success','delayed_mask','transient_modal','cancel_success'].includes(variation)?'SUCCEEDED':'AMBIGUOUS',variation+JSON.stringify(outcome.error));
     assert.equal(page.clickedPoints.length,1);
     if(variation==='cancel_success')assert.ok(outcome.trace.some(e=>e.event==='expression_parameters_cancel_verified'));
     if(variation==='success')assert.ok(outcome.trace.some(e=>e.event==='expression_parameters_row_verified' && e.node_settings_applied===false));
@@ -4103,24 +4141,26 @@ test('D74 bound Import field waits for its preview in the original deadline with
 });
 
 test('import input completion waits through delayed preview masks and never repeats typing',async()=>{
-  for(const mode of ['refresh','late_refresh','stuck','replacement','reverted','lost_tab_reply']) {
+  for(const mode of ['refresh','late_refresh','transient_modal','stuck','replacement','reverted','lost_tab_reply']) {
     const page=new Page(),c=importFormatField(page),snapshot=await page.observe();
     const field=snapshot.ui.elements.find(e=>e.wizard_field?.name==='null_marker');
-    let mask,waits=0;
+    let mask,popup,waits=0,elapsed=0;
     const block=()=>{mask=page.add('div',null,'Обновление');mask.attrs.class='x-mask-msg';};
     page.onPress=key=>{if(key==='Tab') {
       if(mode==='lost_tab_reply')throw new Error('lost completion reply');
-      if(mode!=='late_refresh')block();
+      if(mode==='transient_modal')popup=showWizardMessage(page,c.form);
+      else if(mode!=='late_refresh')block();
     }};
     page.waitForTimeout=async ms=>{page.clock.advance(ms);
-      waits++;
+      waits++;elapsed+=ms;
+      if(popup&&elapsed>=5000)popup.close();
       if(mode==='late_refresh' && waits===1)block();
       if(mode==='replacement')c.form.attrs['data-tid']='MF;TF-1;OtherWizard';
       if(mode==='reverted')c.input.value='old';
       if(mode!=='stuck' && waits===3)mask?.remove();
     };
     const result=await page.act({verb:'set_wizard_field',ref:field.ref,text:'\\N'},snapshot);
-    assert.equal(result.status,['refresh','late_refresh'].includes(mode)?'SUCCEEDED':'AMBIGUOUS',mode+JSON.stringify(result.error));
+    assert.equal(result.status,['refresh','late_refresh','transient_modal'].includes(mode)?'SUCCEEDED':'AMBIGUOUS',mode+JSON.stringify(result.error));
     assert.equal(page.events.filter(e=>e==='keyboard_type').length,1,mode);
     assert.equal(page.events.filter(e=>e==='Tab').length,1,mode);
     if(result.status==='SUCCEEDED') {
@@ -4263,6 +4303,74 @@ test('import column choice closes editor and settles both type and kind without 
       if(mode==='late_kind')assert.ok(waits>=8);
     }
   }
+});
+
+test('import column readback settles a post-selection modal without repeating the gesture',async t=>{
+  for (const mode of ['transient','transient_busy_mask','persistent','persistent_busy_mask','changed_owner','wrong_value','replacement_dialog'])
+  await t.test(mode,async()=>{
+    const page=new Page(),c=importChoiceFixture(page);
+    if(mode==='persistent_busy_mask'){
+      const node={verified:true,surface:'wizard',document_id:'doc',workflow_id:'wf',node_id:'node',tid:'MF;TF-1;WizrdMCF'};
+      const binding={node,workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
+      const primitive=vm.runInContext('('+workspaceUiCapability.toString()+')',page.context);
+      page.execute=async options=>clone(await primitive(page,{
+        expected_build:build,expected_origin:origin,prepared_node_context:binding,...options,
+        ...(options.mode==='act'?{settlement_timeout_ms:30000}:{}),
+      },async()=>structuredClone(node)));
+    }
+    c.input.value='Строковый';
+    c.option.ownText='Вещественный';
+    c.option.attrs['data-tid']=c.owner.attrs['data-tid']+';boundlist;Вещественный';
+    const snapshot=await page.observe(), option=snapshot.ui.elements.find(e=>e.wizard_combo?.kind==='option');
+    assert.equal(option?.wizard_combo.label,'Вещественный');
+    assert.equal(snapshot.wizard.import_column_editor.canonical_value,'string');
+    let popup, postGesture, waited=0;
+    const click=page.mouse.click;
+    page.mouse.click=async(...args)=>{
+      await click(...args);
+      c.owner.remove();c.list.remove();c.hidden.remove();
+      c.cells[2].ownText=mode==='wrong_value'?'Строковый':'Вещественный';
+      c.cells[3].ownText='Дискретный';
+      popup=showWizardMessage(page,c.form);
+      postGesture=await page.observe();
+    };
+    page.waitForTimeout=async ms=>{
+      page.clock.advance(ms);waited+=ms;
+      if(waited===1250 && mode.endsWith('_busy_mask'))popup.dialog.remove();
+      if(waited===1250 && mode==='changed_owner')page.app.Version='another/build';
+      if(waited===1250 && mode==='replacement_dialog'){
+        popup.dialog.remove();
+        page.add('div','msgbox-1','Replacement',{x:515,y:331,width:250,height:138}).attrs.class='x-window x-message-box';
+      }
+      if(waited>=5000 && mode.startsWith('transient'))popup.close();
+    };
+    const result=await page.act({verb:'select_wizard_option',ref:option.ref},snapshot);
+    assert.deepEqual(postGesture.ui.masks.map(m=>[m.kind,m.ref]),[['modal_background',snapshot.wizard.root_ref]]);
+    assert.equal(postGesture.ui.dialogs.length,1);
+    assert.ok(postGesture.ui.messages.some(m=>m.ref===postGesture.ui.dialogs[0].ref));
+    assert.equal(postGesture.wizard.import_column_editor,undefined);
+    assert.equal(postGesture.wizard.import_columns.fields[0].type,mode==='wrong_value'?'string':'real');
+    const succeeds=mode.startsWith('transient');
+    assert.equal(result.status,succeeds?'SUCCEEDED':'AMBIGUOUS',JSON.stringify(result.error));
+    assert.deepEqual(page.events,['click']);
+    if(succeeds) {
+      assert.equal(result.output.wizard.import_columns.fields[0].type,'real');
+      assert.equal(result.output.wizard.import_columns.fields[0].data_kind,'Дискретный');
+      assert.equal(result.output.ui.dialogs.length,0);
+      assert.equal(result.output.ui.masks.length,0);
+    } else {
+      assert.equal(result.error.code,mode==='changed_owner'?'WIZARD_CONTEXT_CHANGED':'WIZARD_OPTION_NOT_CONFIRMED');
+      const refused=result.trace.find(e=>e.event==='wizard_readback_refused');
+      assert.ok(refused.reads>=1&&refused.elapsed_ms>=0);
+      assert.equal(refused.mask_present,true);
+      assert.equal(refused.dialog_present,mode!=='persistent_busy_mask');
+      assert.deepEqual(Object.keys(refused).sort(),['at_ms','dialog_present','elapsed_ms','event','mask_present','reads']);
+      if(mode==='wrong_value')assert.equal(waited,0);
+      if(mode==='replacement_dialog')assert.equal(waited,1250);
+      if(mode==='persistent')assert.equal(waited,15000);
+      if(mode==='persistent_busy_mask')assert.equal(waited,20000);
+    }
+  });
 });
 
 test('Variant checkbox reappearing after a column editor preserves legacy format guards',async()=>{
