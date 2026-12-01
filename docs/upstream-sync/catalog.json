@@ -344,7 +344,9 @@
         "packages/app/e2e/regression/tabs.spec.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed.",
+        "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed.",
         "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type."
       }
     },
@@ -398,14 +400,18 @@
         "packages/app/e2e/regression/new-session.spec.ts",
         "packages/app/e2e/utils/app-direction.html", "packages/app/e2e/utils/app-direction.fixture.tsx",
         "packages/app/e2e/utils/direction.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff."
+      }
     },
     {
       "id": "CAT-17",
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host."
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
       }
     },
     {
@@ -532,6 +538,44 @@
         "packages/app/e2e/regression/multi-server.spec.ts": "Auto-approval scenarios require the product flag.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag.",
         "packages/app/e2e/regression/tabs.spec.ts": "Attention scenarios that exercise automatic retries require the product flag."
+      }
+    },
+    {
+      "id": "CAT-33",
+      "title": "Structured composer notes and return to the originating message (C3 Г4)",
+      "paths": [
+        "packages/plugin/src/gui/builtin.ts",
+        "packages/app/src/runtime/plugin/host.tsx", "packages/app/src/runtime/plugin/host-apis.tsx",
+        "packages/app/src/runtime/plugin/mounted-session.ts",
+        "packages/app/src/composer/editor/editor.tsx", "packages/app/src/composer/machine.ts",
+        "packages/app/src/composer/adapter.ts",
+        "packages/app/src/composer/model.ts", "packages/app/src/composer/request.ts", "packages/app/src/composer/prompt.ts",
+        "packages/app/src/composer/schema.ts", "packages/app/src/composer/schema.test.ts", "packages/app/src/composer/submit.ts",
+        "packages/app/src/composer/comment-note.ts", "packages/app/src/session/composer/queue-machine.ts",
+        "packages/app/src/session/composer/queue-machine.test.ts", "packages/app/src/session/composer/queue.ts",
+        "packages/app/src/session/composer/queue-recovery.ts", "packages/app/src/session/composer/controller.ts",
+        "packages/app/src/shell/notifications/notification.tsx", "packages/app/src/shell/tabs/tabs.tsx",
+        "packages/app/src/session/route.tsx", "packages/app/src/session/timeline/cursor.ts",
+        "packages/core/src/plugin/product.ts", "packages/core/src/session/inbox.ts",
+        "packages/core/src/session/runner/llm.ts", "packages/core/test/session-runner.test.ts",
+        "packages/server/test/loginom-package-state.test.ts", "packages/server/src/handlers/rpc.ts",
+        "packages/server/src/handlers/persistent-pty.ts", "packages/protocol/src/groups/experimental.ts",
+        "packages/schema/src/session-event.ts", "packages/protocol/openapi.json",
+        "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
+        "packages/client/test/promise.test.ts",
+        "packages/gui-plugins/README.md", "packages/gui-plugins/AGENTS.md",
+        "packages/app/component-tests/plugin-host.spec.ts", "packages/app/component-tests/plugin-host.fixture.tsx",
+        "packages/app/e2e/regression/composer.spec.ts", "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/windows-menu.fixture.tsx"
+      ],
+      "notes": {
+        "packages/app/src/composer/submit.ts": "Saves the captured context and quote coordinates of structured prompts before admission for local recovery.",
+        "packages/app/src/session/composer/queue.ts": "Restores rejected context, including unmentioned files retained by a queue edit, without replacing existing draft comments or structured notes.",
+        "packages/app/src/composer/prompt.ts": "Reuses transcript context extraction for the payload of a queued edit.",
+        "packages/protocol/src/groups/session.ts": "Adds optional delivery on inbox.edit (CAT-25).",
+        "packages/protocol/src/api.ts": "Wires existing session Location middleware into experimental.rpc.session.call.",
+        "packages/core/src/session/session.ts": "Commits edited contents and optional steer together, then wakes on steer (CAT-25).",
+        "packages/core/src/session/projector.ts": "Projects edited contents and delivery together (CAT-25).",
+        "packages/client/src/solid/data.ts": "Applies the edit and its delivery mode together (CAT-25)."
       }
     },
     {
