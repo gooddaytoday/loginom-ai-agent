@@ -1,4 +1,4 @@
-import type { InputFile } from "./inputs"
+import { PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference, ReferenceSnapshot } from "./file-reference"
 export * as LoginomHost from "./adapter"
 
@@ -10,7 +10,7 @@ import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashbo
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { Busy, decodeBusy, decodeManualEditProgress, decodeStepProgress, type DockProgress } from "./step-progress"
+import { Busy, decodeBusy, decodeManualEditProgress, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
 
 const state: { connection?: ReturnType<typeof transport> } = {}
 export function connect(port: Port) {
@@ -130,13 +130,27 @@ export async function acquire(session: string) {
     async tools() {
       return connection.request("tools", { run }, undefined, observe)
     },
+    async packageUploadTarget(admissionID: string, name: string) {
+      return queued(async () =>
+        Schema.decodeUnknownSync(PackageUploadTarget)(
+          await connection.request("packageUploadTarget", { run, admissionID, name }, undefined, observe),
+        ),
+      )
+    },
+    async artifactUploadTarget(artifactId: string, grantId: string) {
+      return queued(async () =>
+        Schema.decodeUnknownSync(Schema.Struct({ name: Schema.NonEmptyString, destination: Schema.NonEmptyString }))(
+          await connection.request("artifactUploadTarget", { run, artifactId, grantId }, undefined, observe),
+        ),
+      )
+    },
     async call(
       name: string,
       args: unknown,
       userMessage: string,
       signal?: AbortSignal,
       admissions?: { userMessage: string; files: InputFile[] }[],
-      packageInput?: { admissionID: string; file: InputFile },
+      packageInput?: { admissionID: string; file: InputFile; target: PackageUploadTarget },
       scanReceipt?: { profile_id: string; records: number; sha256: string; bytes: number; identity: unknown; basis: "backend_exact_scan" },
       progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },
@@ -156,7 +170,13 @@ export async function acquire(session: string) {
             Math.max(180_000, runtimeCallTimeout(name, args) + 30_000),
             observe,
             progress && ((value) => {
-              if (signal?.aborted || queue.released) return
+              if (queue.released) return
+              const upload = decodeVerifiedUpload(value)
+              if (packageInput && Option.isSome(upload)) {
+                progress(upload.value)
+                return
+              }
+              if (signal?.aborted) return
               if (value && typeof value === "object" && "busy" in value) {
                 const busy = decodeBusy(value.busy)
                 if (!busy) return

@@ -172,6 +172,7 @@ const NoteFields = {
   subtitle: Persistence.optional(Schema.String),
   icon: Schema.String,
   subject: Schema.String,
+  data: Persistence.optional(Schema.String),
   href: Persistence.optional(Schema.String),
   live: Persistence.optional(Persistence.struct({ subject: Schema.String, href: Persistence.optional(Schema.String) })),
   comment: Schema.String,
@@ -370,6 +371,20 @@ export const ComposerStore = Persistence.struct({
   retry: Persistence.optional(Schema.Struct({ id: SessionMessage.ID, fingerprint: Schema.NonEmptyString })),
   context: Persistence.struct({ items: Persistence.array(ContextEntry) }),
   quoteSources: Persistence.optional(Persistence.record(Schema.UndefinedOr(TimelineQuoteSource))),
+  queueEdits: Persistence.optional(
+    Persistence.array(
+      Persistence.struct({
+        id: Schema.String,
+        prompt: Prompt,
+        context: Persistence.optional(Persistence.array(Schema.Union([FileContextItem, NoteContextItem, QuoteContextItem]))),
+        sources: Persistence.optional(
+          Persistence.array(Persistence.struct({ key: Schema.String, source: TimelineQuoteSource })),
+        ),
+        // Earlier recovery copies stored only the structured notes.
+        notes: Persistence.optional(Persistence.array(NoteContextItem)),
+      }),
+    ),
+  ),
 })
 
 export type ComposerStore = typeof ComposerStore.Type

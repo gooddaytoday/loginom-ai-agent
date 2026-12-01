@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {journalCopy} from './execution-journal.mjs';
 import { NODE_ADD_ONLY_MODE, NODE_TYPES, validateNodeTargetRequest } from './node-contracts.mjs';
+import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
 import {variablesColumnUnionTargetRequest} from './variables-coluniondatavar-parameters.mjs';
 
@@ -11,7 +12,7 @@ const digest = value => createHash('sha256').update(JSON.stringify(canonical(val
 // The native output boundary follows the diagram's right extent on repaint.
 // Its horizontal layout is not a graph edit; GUID, role, ports and y remain bound.
 const domainNode=({dom_epoch,...value})=>value.type==='control.supernode_output'&&value.boundary_role==='output'&&Number.isFinite(value.position?.x)?{...value,position:{...value.position,x:0}}:value;
-export const sameDomainGraph=(a,b)=>same({...a,nodes:a.nodes.map(domainNode)},{...b,nodes:b.nodes.map(domainNode)});
+export const sameDomainGraph=samePlacementGraph;
 
 export function proveReloadedNode(operation, first, second, {readOnly=false}={}) {
   const state=operation.nodeApply, target=operation.targetPhase;
@@ -298,7 +299,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     for(let refresh=0;refresh<3;refresh++){
       budget();
       const before=refresh===0?original:await observe();
-      if(!same(before,original))throw conflict('Graph target changed before local refresh');
+      if(!sameDomainGraph(original,before,{allowOutputBoundaryRelayout:false}))throw conflict('Graph target changed before local refresh');
       if(addOnly&&kind==='remove_link'&&![...before.links,...before.variable_links??[],...before.rest_connection_links??[]]
         .some(edge=>same(edge,parameters.edge)))throw Error('Owned add-only link identity changed before deletion');
       if(['remove_link','connect'].includes(kind)&&state.replacements?.some(r=>r.created.target===parameters.edge.target&&r.created.input===parameters.edge.input)){

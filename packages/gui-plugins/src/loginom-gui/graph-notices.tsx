@@ -1,36 +1,13 @@
-import { type Context } from "@opencode/plugin/gui"
+import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
+import { createLatest, type Context } from "@opencode/plugin/gui"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
 import { createMemo, For, Show } from "solid-js"
+import { locateNode } from "./package-schema/machine"
+import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
 const noticeClass =
   "mb-1.5 min-w-0 rounded border-s-[3px] border-v2-state-border-info bg-v2-state-bg-info px-2.5 py-2 text-v2-text-text-base wrap-anywhere"
-
-const Node = Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String })
-
-const Position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
-
-const Edit = Schema.Union([
-  Schema.Struct({ kind: Schema.Literals(["node_added", "node_removed"]), node: Node }),
-  Schema.Struct({
-    kind: Schema.Literal("node_renamed"),
-    guid: Node.fields.guid,
-    from: Schema.String,
-    to: Schema.String,
-  }),
-  Schema.Struct({ kind: Schema.Literal("node_moved"), ...Node.fields, from: Position, to: Position }),
-  Schema.Struct({
-    kind: Schema.Literals(["link_added", "link_removed"]),
-    link: Schema.Struct({
-      source: Schema.NonEmptyString,
-      output: Schema.NonEmptyString,
-      target: Schema.NonEmptyString,
-      input: Schema.NonEmptyString,
-    }),
-    sourceLabel: Schema.String,
-    targetLabel: Schema.String,
-  }),
-])
 
 const renameFields = {
   kind: Schema.Literal("node_renamed"),
@@ -52,14 +29,8 @@ const attribution = Schema.Literals(["observed_during_save", "unconfirmed"])
 
 const decodeSavedGraph = Schema.decodeUnknownOption(Schema.Struct({ ...comparedGraph, renameAttribution: attribution }))
 
-const editList = Schema.Array(Edit)
-
-const decodeManualEdits = Schema.decodeUnknownOption(
-  Schema.Struct({
-    edits: editList,
-    omitted: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  }),
-)
+const decodeManualEdits = Schema.decodeUnknownOption(ManualEdits)
+type Edit = typeof ManualEdits.Type.edits[number]
 
 const readGraphFields = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -69,13 +40,32 @@ const readGraphFields = Schema.decodeUnknownOption(
   }),
 )
 
-export function GraphNotices(props: { ctx: Context; metadata: ToolRendererProps["metadata"]; detailed: boolean }) {
+export function GraphNotices(props: {
+  ctx: Context
+  metadata: ToolRendererProps["metadata"]
+  detailed: boolean
+  canInspect: boolean
+  schema: PackageSchemaNavigation
+}) {
   const t = props.ctx.t
   const fields = createMemo(() => Option.getOrUndefined(readGraphFields(props.metadata.loginom)))
 
   const editsReport = createMemo(() => Option.getOrUndefined(decodeManualEdits(fields()?.manualEdits)))
   const edits = () => editsReport()?.edits ?? []
   const omitted = () => editsReport()?.omitted ?? 0
+
+  const inspection = createMemo(() => {
+    if (!props.detailed || !props.canInspect || !edits().some((edit) => edit.kind !== "node_removed")) return
+
+    const session = props.ctx.sessions.current()
+
+    if (session) return { session, key: Symbol() }
+  })
+
+  const preview = createLatest(inspection, async ({ session, key }, signal) => ({
+    key,
+    snapshot: await props.schema.preview(session, signal),
+  }))
 
   const renames = createMemo(() => {
     const graph = Option.getOrUndefined(decodeSavedGraph(fields()?.savedPackageGraph))
@@ -109,18 +99,55 @@ export function GraphNotices(props: { ctx: Context; metadata: ToolRendererProps[
     return t("graph.edits.summary", { edits: list })
   }
 
-  const subject = (edit: typeof Edit.Type) => {
+  const openNode = (guid: string) => {
+    const current = inspection()
+    const result = preview.latest
+
+    if (!current || preview.loading || !result?.snapshot || result.key !== current.key) return
+
+    const { snapshot } = result
+
+    if (!locateNode(snapshot, guid)) return
+
+    return () => {
+      if (inspection() === current) props.schema.openNode(current.session, guid, snapshot)
+    }
+  }
+
+  function NodeName(node: { guid: string; label: string }) {
+    return (
+      <Show when={openNode(node.guid)} fallback={name(node.label)}>
+        {(open) => (
+          <button
+            type="button"
+            class="cursor-pointer text-left text-v2-text-text-accent underline underline-offset-2"
+            onClick={() => open()()}
+          >
+            {name(node.label)}
+          </button>
+        )}
+      </Show>
+    )
+  }
+
+  const subject = (edit: Edit) => {
     switch (edit.kind) {
       case "node_added":
+        return <NodeName guid={edit.node.guid} label={edit.node.label} />
       case "node_removed":
         return name(edit.node.label)
       case "node_moved":
-        return name(edit.label)
+        return <NodeName guid={edit.guid} label={edit.label} />
       case "node_renamed":
-        return name(edit.to)
+        return <NodeName guid={edit.guid} label={edit.to} />
       case "link_added":
       case "link_removed":
-        return name(edit.sourceLabel) + " " + t("graph.detail.endpoints") + " " + name(edit.targetLabel)
+        return (
+          <>
+            <NodeName guid={edit.link.source} label={edit.sourceLabel} /> {t("graph.detail.endpoints")}{" "}
+            <NodeName guid={edit.link.target} label={edit.targetLabel} />
+          </>
+        )
     }
   }
 
@@ -180,7 +207,7 @@ export function GraphNotices(props: { ctx: Context; metadata: ToolRendererProps[
   )
 }
 
-function editPhrase(t: Context["t"], edit: typeof Edit.Type, detailed = false) {
+function editPhrase(t: Context["t"], edit: Edit, detailed = false) {
   const key = detailed ? `graph.detail.${edit.kind}` : `graph.edit.${edit.kind}`
   const name = (label: string) => label.trim() || t("graph.node.unnamed")
 

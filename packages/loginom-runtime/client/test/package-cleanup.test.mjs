@@ -42,7 +42,9 @@ function fixture(overrides = {}) {
       if (state.closeResult) { state.count=0; state.tab=false; }
       return state.closeResult;
     }};
-  const dialog = {getBoundingClientRect:() => ({x:0,y:0,width:10,height:10}),getAttribute:()=>'fixture-mask',closest:()=>dialog};
+  const dialog = {getBoundingClientRect:() => ({x:0,y:0,width:10,height:10}),getAttribute:()=>'fixture-mask',closest:()=>dialog,
+    textContent:'PRIVATE_DIALOG_CANARY',
+    matches:selector=>selector==='.x-message-box' ? state.messageBox===true : selector==='[role="dialog"]'&&state.dialog};
   const tab = {getAttribute:() => state.tabTid ?? options.tabTid};
   const doc = {querySelectorAll:query => {
     if(query.includes('MF;AppMenuForm'))return state.menu ? Array(state.menuCount??1).fill(dialog) : [];
@@ -191,6 +193,33 @@ for(const blocker of ['mask','dialog'])test('cold cleanup waits read-only for a 
  assert.equal(r.unsaved_changes_discarded,false);
 });
 
+test('cold teardown can wait for idle and preserve dirty packages without allowing discard', async t => {
+  const oneShot = fixture({mask:true,clearBlocker:true});
+  const blocked = await oneShot.run();
+  assert.equal(blocked.stage,'close_request');
+  assert.equal(blocked.reason,'DIALOG_OR_OPERATION_OPEN');
+  assert.deepEqual(oneShot.events,[]);
+  for (const [outcome, overrides, status, reason, blocker, closes] of [
+    ['transient mask', {mask:true,clearBlocker:true}, 'SUCCEEDED', null, undefined, 1],
+    ['dirty after the mask', {mask:true,clearBlocker:true,modified:true}, 'BLOCKED', 'UNSAVED_CHANGES', undefined, 0],
+    ['persistent dialog', {dialog:true}, 'BLOCKED', 'DIALOG_OR_OPERATION_OPEN', 'dialog', 0],
+    ['persistent message box', {dialog:true,messageBox:true}, 'BLOCKED', 'DIALOG_OR_OPERATION_OPEN', 'message_box', 0],
+  ]) await t.test(outcome, async () => {
+    const f = fixture({timeoutMs:8000,...overrides});
+    const r = await f.run({diagnosticWaitForIdle:true});
+    assert.equal(r.status,status);
+    assert.equal(r.reason,reason);
+    assert.equal(r.blocker_kind,blocker);
+    assert.doesNotMatch(JSON.stringify(r), /PRIVATE_DIALOG_CANARY|fixture-mask/);
+    assert.equal(r.package_closed,closes===1);
+    assert.equal(r.logged_out,closes===1);
+    assert.equal(r.unsaved_changes_discarded,false);
+    assert.ok(f.events.includes('idle-wait'));
+    assert.equal(f.events.filter(e=>e==='close').length,closes);
+    assert.ok(!f.events.includes('discard'));
+  });
+});
+
 test('cold idle wait also rechecks blockers after the asynchronous dirty-state read',async()=>{
  const f=fixture({maskOnModifiedRead:true,clearBlocker:true,timeoutMs:8000}),r=await f.run({diagnosticDiscard:true,diagnosticWaitForIdle:true});
  assert.equal(r.status,'SUCCEEDED');assert.equal(r.logged_out,true);
@@ -250,6 +279,7 @@ test('cold idle wait refuses a changed preparation document',async()=>{
 for(const blocker of ['mask','dialog'])test('persistent '+blocker+' keeps cold cleanup blocked within its original wait allowance',async()=>{
  const f=fixture({[blocker]:true}),r=await f.run({diagnosticDiscard:true,diagnosticWaitForIdle:true});
  assert.equal(r.reason,'DIALOG_OR_OPERATION_OPEN');assert.equal(r.stage,'idle_wait');
+ assert.equal(r.blocker_kind,blocker);
  assert.equal(r.package_closed,false);assert.equal(r.logged_out,false);assert.deepEqual(f.events,['idle-wait']);
 });
 
@@ -266,8 +296,7 @@ test('idle waiting is opt-in for isolated diagnostics, ordinary cleanup still re
   const f=fixture({mask:true}),r=await f.run(changed);
   assert.equal(r.reason,'DIALOG_OR_OPERATION_OPEN');assert.deepEqual(f.events,[]);
  }
- for(const changed of [{diagnosticWaitForIdle:true},{diagnosticDiscard:true,diagnosticWaitForIdle:'true'}])
-  assert.throws(()=>makePackageCleanupCode({...options,...changed}));
+ assert.throws(()=>makePackageCleanupCode({...options,diagnosticWaitForIdle:'true'}));
 });
 
 test('avatar timeout observes cleared masks and retries once before confirmed logout',async()=>{

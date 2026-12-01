@@ -3,12 +3,14 @@ import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
+import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import {
   assistantMessage,
   messageUpdated,
   partUpdated,
   renderedPartID,
+  sessionID,
   setupTimeline,
   status,
   textPart,
@@ -113,9 +115,9 @@ const wireJson = Schema.decodeUnknownSync(Schema.MutableJson)
 for (const mode of ["detailed", "compact"] as const) {
   test(`shows manual Loginom edits in the ${mode} timeline`, async ({ page }, testInfo) => {
     const position = { x: 10, y: 20 }
-    const added = { guid: "filter-guid", label: "Фильтр", type: "filter", position }
-    const removed = { guid: "sort-guid", label: "Сортировка", type: "sort", position }
-    const imported = { guid: "import-guid", label: "Импорт", type: "import", position }
+    const added = { guid: "{98C84FBE-AD51-491A-BC90-A8BBC87067F8}", label: "Фильтр", type: "filter", position }
+    const removed = { guid: "42f9a4f6-06ee-4327-8fd5-710bc67fb68b", label: "Сортировка", type: "sort", position }
+    const imported = { guid: "4f0e864b-4b38-481f-8cb1-6cdfd0f146f6", label: "Импорт", type: "import", position }
 
     const before = {
       document: "sales-package",
@@ -160,12 +162,35 @@ for (const mode of ["detailed", "compact"] as const) {
     const tool = "loginom_dock_action_execute"
     const save = { action_key: "package.save_checkpoint" }
 
+    const snapshot = windowPackageSchema({
+      ...after,
+      name: "Продажи.lgp",
+      navigation_path: [],
+      nodes: after.nodes.map((node) => ({
+        ...node,
+        label: node.guid === added.guid ? "Фильтр в окне" : node.label,
+        ports: [],
+      })),
+    })
+
+    if (!snapshot) throw Error("The window schema producer returned no snapshot")
+
     let submitted = 0
+    let schemaReads = 0
+    let schemaAvailable = false
 
     const historyRequested = Promise.withResolvers<void>()
     const releaseHistory = Promise.withResolvers<void>()
 
     const opening = setupTimeline(page, {
+      onRpc({ rpcID, method, body }) {
+        if (rpcID !== "loginom.package" || method !== "schema") return
+
+        expect(body).toEqual({ input: { sessionID } })
+        schemaReads += 1
+
+        return { output: { snapshot: schemaAvailable ? snapshot : null } }
+      },
       beforeMessagesResponse: async () => {
         if (mode === "compact") {
           historyRequested.resolve()
@@ -283,6 +308,7 @@ for (const mode of ["detailed", "compact"] as const) {
         await expect(edits.getByRole("listitem").filter({ hasText: detail })).toContainText(subject)
       }
 
+      await expect.poll(() => schemaReads).toBeGreaterThan(0)
       await expect(edits.getByRole("button", { name: "Фильтр", exact: true })).toHaveCount(0)
     } else {
       await expect(notice).toHaveText(
@@ -317,8 +343,24 @@ for (const mode of ["detailed", "compact"] as const) {
     await page.getByRole("button", { name: mode === "detailed" ? "Кратко" : "Подробно", exact: true }).click()
     const details = edits.getByText("Узел добавлен", { exact: true })
 
-    if (mode === "detailed") await expect(details).toBeHidden()
-    else await expect(details).toBeVisible()
+    if (mode === "detailed") {
+      await expect(details).toBeHidden()
+      schemaAvailable = true
+      await page.getByRole("button", { name: "Подробно", exact: true }).click()
+      const filter = edits.getByRole("button", { name: "Фильтр", exact: true })
+      const rename = edits.getByRole("listitem").filter({ hasText: "Было «Импорт»" })
+      await expect(edits.getByRole("button", { name: "Сортировка", exact: true })).toHaveCount(0)
+      const diagram = page.getByRole("region", { name: "Схема пакета" })
+      await rename.getByRole("button", { name: "Продажи", exact: true }).click()
+      await expect(diagram.getByRole("button", { name: "Продажи", exact: true })).toHaveAttribute("aria-pressed", "true")
+      await page.goBack()
+      await filter.click()
+      await expect(diagram.getByRole("button", { name: "Фильтр в окне", exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      )
+      await page.screenshot({ path: testInfo.outputPath("manual-edits-open-node-1280.png"), animations: "disabled" })
+    } else await expect(details).toBeVisible()
   })
 }
 

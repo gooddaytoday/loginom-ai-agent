@@ -1,5 +1,6 @@
+import { TerminalPolicyRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { permissionDefaults, permissionKinds, type Kind } from "@loginom-ai-agent/product/permissions"
-import { createKeyed, usePlugin, type SettingsPage } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, usePlugin, type SettingsPage } from "@opencode/plugin/gui"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
 import { initialPermissions, permissionPatch, permissionView, transitionPermissions } from "./permissions-machine"
@@ -19,8 +20,36 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
     const workspace = props.workspace
     const directory = workspace?.server === server.id ? workspace.directory : undefined
 
-    return { client: server.client, directory }
+    return { client: server.client, data: server.data, directory }
   })
+
+  const [policyAttempt, setPolicyAttempt] = createSignal(0)
+
+  const policySource = createMemo(() => {
+    const target = source()
+
+    return target && { target, attempt: policyAttempt() }
+  })
+
+  const policy = createLatest(policySource, async (request, signal) => {
+    const target = request.target
+    const location = target.directory ? { directory: target.directory } : undefined
+
+    const result = await target.client.rpc(TerminalPolicyRpc).terminalPolicy(
+      {},
+      { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
+    )
+
+    return { disabled: result.disabled, owns: () => policySource() === request }
+  })
+
+  const terminalMode = () => {
+    const result = policy.latest
+
+    if (!result?.owns()) return
+
+    return result.disabled ? "device" : "online"
+  }
 
   const [state, setState] = createSignal(initialPermissions)
   let controller: AbortController | undefined
@@ -66,11 +95,27 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
   }
 
   const reload = () => dispatch({ type: source() ? "load" : "disconnect" })
-  createKeyed(source, reload, { otherwise: reload })
+  createKeyed(
+    source,
+    (target) => {
+      const refresh = () => setPolicyAttempt((attempt) => attempt + 1)
+
+      onCleanup(target.data.on("server.connected", refresh))
+      onCleanup(target.data.on("plugin.updated", (event) => {
+        const directory = target.directory || target.data.location.default().directory
+
+        if ((!directory || event.location?.directory === directory) && terminalMode() === undefined) refresh()
+      }))
+      reload()
+    },
+    { otherwise: reload },
+  )
 
   const current = (kind: Kind) => permissionView(state(), kind).value
   const label = (effect: ReturnType<typeof current>) => ctx.t(`permission_${effect}`)
   const disabled = () => state().type !== "ready"
+
+  const terminalAvailable = () => terminalMode() === "online"
   const descriptionPrefix = createUniqueId()
 
   const description = (kind: Kind) =>
@@ -79,6 +124,17 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
       : ctx.t("permissionsChanged", {
           effect: kind === "terminal" ? ctx.t("permissionTerminalOff") : label(permissionDefaults[kind]),
         })
+
+  const terminalDescription = () => {
+    switch (terminalMode()) {
+      case "device":
+        return ctx.t("permissionTerminalClosedNetwork")
+      case "online":
+        return description("terminal")
+      default:
+        return ctx.t("permissionTerminalPolicyUnavailable")
+    }
+  }
 
   const issue = () => {
     const current = state()
@@ -177,19 +233,24 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
           </For>
         </ui.SettingsSection>
         <ui.SettingsSection title={ctx.t("permission_terminal")}>
-          <ui.SettingsRow title={ctx.t("permissionTerminalToggle")} description={ctx.t("permission_terminal_hint")}>
+          <ui.SettingsRow
+            title={ctx.t("permissionTerminalToggle")}
+            description={terminalAvailable() ? ctx.t("permission_terminal_hint") : undefined}
+          >
             <div class="flex min-w-0 flex-col items-start gap-1 [&>[data-component=switch]]:flex-col-reverse [&>[data-component=switch]]:items-start">
               <ui.Switch
                 label={ctx.t("permissionTerminalToggle")}
-                description={description("terminal")}
+                description={terminalDescription()}
                 hideLabel
-                disabled={disabled()}
-                checked={current("terminal") === "ask"}
+                disabled={disabled() || !terminalAvailable()}
+                checked={terminalAvailable() && current("terminal") === "ask"}
                 onChange={(checked) =>
                   dispatch({ type: "save", selected: [{ kind: "terminal", effect: checked ? "ask" : "deny" }] })
                 }
               />
-              <Override kind="terminal" />
+              <Show when={terminalAvailable()}>
+                <Override kind="terminal" />
+              </Show>
             </div>
           </ui.SettingsRow>
         </ui.SettingsSection>

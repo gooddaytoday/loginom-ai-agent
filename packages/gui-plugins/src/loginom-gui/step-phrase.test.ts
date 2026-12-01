@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Option } from "effect"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
 import { decodeFacts, failureReason, failureTitle, loginomStepPhrase } from "./step-phrase"
 
@@ -53,6 +54,15 @@ test.each([
 test("uses the same phrase inline and preserves the filename's case", () => {
   expect(loginomStepPhrase(russianCopy(), decodeFacts(saved), { lowercase: true })).toBe(
     "сохранил «ABC-анализ.lgp» в /user",
+  )
+})
+
+test("Save receipts use Save-specific titles for confirmed and ambiguous outcomes", () => {
+  const confirmed = decodeFacts(decodeLoginomMetadata(saved))
+  const ambiguous = decodeFacts(decodeLoginomMetadata({ ...settled, kind: "save", status: "AMBIGUOUS" }))
+  expect(loginomStepPhrase(russianCopy(), confirmed)).toBe("Сохранил «ABC-анализ.lgp» в /user")
+  expect(failureTitle(russianCopy(), Option.getOrUndefined(ambiguous))).toBe(
+    "Не удалось сохранить пакет в Loginom",
   )
 })
 

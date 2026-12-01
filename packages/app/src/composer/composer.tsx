@@ -1,9 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack, type JSX } from "solid-js"
-import { useNavigate } from "@solidjs/router"
-import { ComposerAddItem } from "@opencode/plugin/gui/builtin"
-import { Contribution } from "@/runtime/plugin/render"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
+import { ComposerAddItem, type ComposerAddInput } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
@@ -17,6 +15,7 @@ import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useOptionalPluginHost } from "@/runtime/plugin/host"
+import { PluginSlot } from "@/runtime/plugin/render"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
 import {
@@ -33,7 +32,6 @@ export function Composer(props: {
   readOnly?: boolean
   suggestionBoundary?: () => HTMLElement | undefined
   suggestionViewport?: () => HTMLElement | undefined
-  addMenu?: { render: () => JSX.Element }
   placeholder?: { render: () => JSX.Element }
   toolbar?: JSX.Element
 }) {
@@ -41,22 +39,34 @@ export function Composer(props: {
   const command = useCommand()
   const language = useLanguage()
   const host = useOptionalPluginHost()
-  const navigate = host ? useNavigate() : undefined
-  const addItems = createMemo(() => host?.items(ComposerAddItem) ?? [])
 
-  const addInput = (plugin: string, draft: ComposerModel) => ({
-    draft: draft.draft,
-    openPage: (id: string) => navigate?.(`/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`),
+  const addItems = createMemo(() => {
+    const model = props.model
+    const input = model.extension?.input
+
+    if (props.readOnly || model.mode() !== "normal" || !input) return []
+
+    return (host?.items(ComposerAddItem) ?? []).flatMap((entry) => {
+      const actions: ComposerAddInput = {
+        draft: input.draft,
+        isNewSession: input.isNewSession,
+        attach: input.attach,
+        openPage: (id) => input.openPage(entry.plugin, id),
+      }
+
+      return (entry.value.when?.(actions) ?? true) ? [{ entry, actions }] : []
+    })
   })
 
   const renderAddItems = () => (
     <For each={addItems()}>
-      {(entry) => (
+      {({ entry, actions }) => (
         <Menu.Item
-          onSelect={() => entry.value.run(addInput(entry.plugin, props.model))}
+          shortcut={entry.value.keys?.length ? <Keybind keys={[...entry.value.keys]} variant="neutral" /> : undefined}
+          onSelect={() => entry.value.run(actions)}
         >
-          <Show when={entry.value.icon}>{(icon) => <Icon name={icon()} />}</Show>
-          {entry.value.title}
+          <Show when={entry.value.icon}>{(icon) => <Icon name={icon()} class="text-v2-icon-icon-muted" />}</Show>
+          <span class="min-w-0 truncate">{entry.value.title}</span>
         </Menu.Item>
       )}
     </For>
@@ -88,16 +98,8 @@ export function Composer(props: {
 
   return (
     <div class="flex flex-col gap-3">
-      <Show when={!props.readOnly && props.model} keyed>
-        {(draft) => (
-          <For each={addItems()}>
-            {(entry) => (
-              <Show when={entry.value.renderSelection}>
-                {(render) => <Contribution plugin={entry.plugin}>{() => render()(addInput(entry.plugin, draft))}</Contribution>}
-              </Show>
-            )}
-          </For>
-        )}
+      <Show when={!props.readOnly && props.model.mode() === "normal" && props.model.extension} keyed>
+        {(extension) => <PluginSlot at="composer.above" input={extension.input} />}
       </Show>
       <Show when={props.model.modelStatus}>
         {(status) => (
@@ -118,34 +120,43 @@ export function Composer(props: {
       </Show>
       <ComposerEditor
         controller={props.model}
+        customFile={props.readOnly ? undefined : props.model.extension?.customFile}
+        addItems={
+          addItems().length
+            ? { render: renderAddItems, replacesAttachment: addItems().some(({ entry }) => entry.value.replacesAttachment) }
+            : undefined
+        }
         borderUnderlay={props.borderUnderlay}
         readOnly={props.readOnly}
         class={props.class}
         modelControlsVisible={!props.model.model.loading || !!props.model.model.preview}
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
-        addItems={addItems().length ? renderAddItems : undefined}
         alternateKeybind={[formatKeybind("mod", language.t), "↵"]}
         queueFirstKeybind={[formatKeybind("alt", language.t), "↵"]}
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
         suggestionViewport={props.suggestionViewport}
-        addMenu={props.addMenu}
         placeholder={props.placeholder}
         toolbar={props.toolbar}
         modelControl={
-          <ComposerModelControl
-            loading={props.model.model.loading}
-            preview={!!props.model.model.preview}
-            paid={props.model.model.paid}
-            title={language.t("command.model.choose")}
-            keybind={command.keybindParts("model.choose")}
-            model={props.model.model.selection}
-            label={modelLabel()}
-            onClose={props.model.restoreFocus}
-            onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
-          />
+          <>
+            <Show when={host}>
+              <PluginSlot at="composer.model.before" input={{}} />
+            </Show>
+            <ComposerModelControl
+              loading={props.model.model.loading}
+              preview={!!props.model.model.preview}
+              paid={props.model.model.paid}
+              title={language.t("command.model.choose")}
+              keybind={command.keybindParts("model.choose")}
+              model={props.model.model.selection}
+              label={modelLabel()}
+              onClose={props.model.restoreFocus}
+              onUnpaidClick={() => dialog.show(() => <DialogSelectModelUnpaid model={props.model.model.selection} />)}
+            />
+          </>
         }
       />
     </div>

@@ -1,15 +1,78 @@
 import { expect, test } from "bun:test"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { loginomSaveMetadata, withSavedPackageGraph } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { dockToolResult, prepareOperationId } from "../src/dock"
-import type { LoginomMetadataFields } from "../src/loginom-metadata"
+import { decodeLoginomMetadata, type LoginomMetadataFields } from "../src/loginom-metadata"
 
 const receipt = { operation_id: "operation", state: "settled", status: "SUCCEEDED" }
 const node = { guid: "node-guid", label: "Фильтр", type: "transform.filter_data" }
-const feed = { v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", node }
+const feed = { v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", node } as const
 const reply = (value: typeof receipt, loginom?: unknown) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
   structuredContent: value,
   _meta: { loginom },
+})
+
+test("Dock combines runtime Save evidence with Host busy and package access without replacing the receipt", async () => {
+  const path = "/account/saved.lgp"
+  const savedFileRead = { kind: "savedFileRead", nodeCount: 2, scope: "package", workflowGuidMatch: true,
+    file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) } }
+  const busy = { version: 1, operationId: "operation", windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
+  const savedPackageGraph = {
+    status: "compared",
+    save_operation_id: "operation",
+    package_path: path,
+    changes: [{
+      kind: "node_renamed",
+      node_id: "node-guid",
+      before: "Слияние",
+      saved: "Левое",
+      observed_before_save: "Слияние",
+      repair: { label: "Попросить исправить", prompt: "Проверить узел node-guid" },
+    }, { kind: "node_added", node_id: "new-guid" }],
+    saved_labels: [{ node_id: "node-guid", label: "Левое" }],
+    unchecked_sorting: [],
+  }
+  const packageAccess = { kind: "writable", packagePath: path }
+  const options = { knownSecrets: [], savedFile: { fileExists: true, evidence: savedFileRead } }
+  const outcome = {
+    operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
+    output: { package_ref: { path, active_identity: path } },
+  }
+  const withGraph = withSavedPackageGraph(
+    { ...reply(receipt), _meta: { loginomFields: { busy, packageAccess } } },
+    outcome, savedPackageGraph, (text: string) => text,
+  )
+  const input = withLoginomMetadata(withGraph, { receipt: loginomSaveMetadata(outcome, options) })
+  const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "different-call" })
+  expect(result.metadata?.loginom).toMatchObject({
+    v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", kind: "save", busy, packageAccess,
+    evidence: [{ kind: "saved", path }, { kind: "savedFilePresence", fileExists: true }, savedFileRead],
+    savedPackageGraph: {
+      scope: "activeWorkflow", savedLabels: [{ nodeId: "node-guid", label: "Левое" }],
+      changes: expect.arrayContaining([{ kind: "node_added", nodeId: "new-guid" }]),
+    },
+  })
+  expect(result.content).toEqual(input.content[0].text)
+})
+
+test.each([false, null])("Dock retains a saved file presence result of %s alongside the successful Save", async (fileExists) => {
+  const path = "/account/saved.lgp"
+  const host = { agentCopy: { originalPath: "/account/source.lgp", path } }
+  const options = {
+    knownSecrets: [],
+    savedFile: { fileExists },
+  }
+  const save = loginomSaveMetadata({
+    operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
+    output: { package_ref: { path, active_identity: path } },
+  }, options)
+  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: host } }, { receipt: save })
+  const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "inspect-call" })
+  expect(result.metadata?.loginom).toMatchObject({
+    status: "SUCCEEDED", operationId: "operation", agentCopy: host.agentCopy,
+    evidence: [{ kind: "saved", path }, { kind: "savedFilePresence", fileExists }],
+  })
 })
 
 test.each([
@@ -48,12 +111,34 @@ test("Dock keeps the native error and the original model error text", async () =
       message: "Ошибка Loginom",
       source: "loginom",
       attribution: "verified_node",
+      node: { document_id: "pkg", workflow_id: "module", node_id: "fc94c88b-6b37-451b-9d57-a9378122d8a3" },
     },
   }
   await expect(dockToolResult(reply(failure, loginom), 4)).rejects.toMatchObject({
     message: JSON.stringify(failure),
     metadata: { generation: 4, loginom, isError: true },
   })
+})
+
+test("v1 drops invalid or oversized native error fields without discarding the receipt", () => {
+  const failure = { ...feed, status: "FAILED" } as const
+  const error = {
+    code: "NODE_EXECUTION_FAILED",
+    message: "Ошибка Loginom",
+    source: "loginom",
+    attribution: "verified_node",
+    node: { document_id: "pkg", workflow_id: "module", node_id: "fc94c88b-6b37-451b-9d57-a9378122d8a3" },
+  }
+  const expected = { ...failure, dropped: ["error"] } as const
+  expect(decodeLoginomMetadata({ ...failure, error: { ...error, message: "Ж".repeat(2200) } })).toEqual(expected)
+  expect(
+    decodeLoginomMetadata(failure, { toolCallId: "call", host: { error: { ...error, message: "Ж".repeat(2200) } } }),
+  ).toEqual(expected)
+  expect(decodeLoginomMetadata({ ...failure, error: { ...error, attribution: "after_launch" } })).toEqual(expected)
+  expect(
+    decodeLoginomMetadata({ ...failure, error: { ...error, node: { ...error.node, document_id: "x".repeat(129) } } }),
+  ).toEqual(expected)
+  expect(decodeLoginomMetadata(feed, { toolCallId: "call", host: { error } })).toEqual({ ...feed, dropped: ["error"] })
 })
 
 test("Dock retains all scenario 10 fields written by independent feed producers", async () => {
@@ -111,7 +196,9 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     startSequence: 8,
     confirmedSequence: 9,
   }
+  const upload = { operationId: "delivery:upload", name: "sales#2025.csv", folder: "/user", destination: "/user/sales_2025.csv" }
   const host = {
+    upload,
     evidence: [
       {
         kind: "savedFileRead",
@@ -345,4 +432,37 @@ test("local package preparation derives a stable wire ID from arbitrary tool cal
   expect(first).toMatch(/^[a-zA-Z0-9_.:-]{1,128}$/)
   expect(prepareOperationId(raw)).toBe(first)
   expect(prepareOperationId(raw + "1")).not.toBe(first)
+})
+
+test("confirmed upload metadata keeps the transfer identity across tools and composes with other fields", async () => {
+  const upload = { operationId: "delivery:upload", name: "sales.tsv", folder: "/user", destination: "/user/sales.tsv" }
+  const host = { upload }
+  const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
+  for (const toolCallId of ["delivery-call", "status-call-1", "status-call-2"]) {
+    const result = await dockToolResult(reply(receipt), 4, { toolCallId, host, agent })
+    expect(result.metadata?.loginom).toEqual({
+      v: 1, operationId: upload.operationId, state: "settled", status: "SUCCEEDED", kind: "upload", ...host, ...agent,
+    })
+  }
+
+  const read = { ...feed, kind: "read" }
+  const combined = await dockToolResult(reply(receipt, read), 4, { toolCallId: "status-call", host: { ...host, kind: "upload" } })
+  expect(combined.metadata?.loginom).toEqual({ ...read, upload })
+
+  const operation = { operationId: "runtime-operation", state: "settled" } as const
+  const accompanying = await dockToolResult(reply(receipt), 4, { toolCallId: "status-call", operation, host })
+  expect(accompanying.metadata?.loginom).toEqual({ v: 1, ...operation, upload })
+
+  const limited = {
+    content: [{ type: "text", text: "Response budget exceeded" }],
+    isError: true,
+  }
+  await expect(dockToolResult(limited, 4, { toolCallId: "limited", host })).rejects.toMatchObject({
+    metadata: { isError: true, loginom: { operationId: upload.operationId, upload } },
+  })
+
+  const oversized = { ...host, upload: { ...upload, destination: "/user/" + "я".repeat(5000) } }
+  const result = await dockToolResult(reply(receipt), 4, { toolCallId: "status-call", host: oversized })
+  expect(result.metadata?.loginom).toHaveProperty("dropped", ["upload"])
+  expect(result.metadata?.loginom).not.toHaveProperty("upload")
 })

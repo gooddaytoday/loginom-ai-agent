@@ -25,10 +25,12 @@ for (const next of [false, true]) {
       const demo = timeline.locator('[data-timeline-part-id="demo"]')
       const failure = timeline.locator('[data-timeline-part-id="crash"] [data-kind="tool-error-card"]')
       const toolError = timeline.locator('[data-timeline-part-id="failed"] [data-kind="tool-error-card"]')
+      const repeated = timeline.locator('[data-timeline-part-id="repeated"]')
       const group = timeline.locator('[data-component="collapsed-tool-group"]')
       const trigger = group.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
 
       await expect(demo.getByRole("article", { name: "Проверка данных" })).toContainText("128 строк")
+      await expect(repeated).toHaveCount(0)
       await expect(failure).toContainText("Проверка данных")
       await failure.locator('[data-slot="collapsible-trigger"]').click()
       await expect(failure).toContainText("Could not display this tool call")
@@ -46,11 +48,12 @@ for (const next of [false, true]) {
         ])
 
       await host.evaluate((value) => value.disable())
-      await expect(group).toHaveAttribute("data-timeline-part-ids", "read,demo,crash,failed")
+      await expect(group).toHaveAttribute("data-timeline-part-ids", "read,demo,crash,failed,repeated")
       await trigger.click()
       await expect(demo.getByRole("article")).toHaveCount(0)
       await expect(demo).toContainText("loginom_demo")
       await expect(timeline.locator('[data-timeline-part-id="failed"]')).toContainText("loginom_demo")
+      await expect(repeated).toContainText("loginom_demo")
       await expect(timeline.getByText("Проверка завершена.")).toBeVisible()
     },
   )

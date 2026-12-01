@@ -24,6 +24,8 @@ export const Busy = Schema.Struct({
   active: Schema.Boolean,
 })
 export const decodeBusy = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Busy)(value))
+const VerifiedUpload = Schema.Struct({ upload: Schema.Unknown, generation: Schema.Int })
+export const decodeVerifiedUpload = Schema.decodeUnknownOption(VerifiedUpload)
 const ManualEditProgress = Schema.Struct({ manualEdits: ManualEdits, verificationStale: Schema.Literal(true) })
 export const decodeManualEditProgress = Schema.decodeUnknownOption(ManualEditProgress)
 
@@ -31,3 +33,4 @@ export type DockProgress =
   | { loginomStep: StepProgress }
   | { loginom: unknown }
   | { loginomFields: typeof ManualEditProgress.Type }
+  | typeof VerifiedUpload.Type

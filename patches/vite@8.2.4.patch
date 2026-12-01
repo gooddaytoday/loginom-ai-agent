@@ -17,7 +17,7 @@ index 4c4a3f6f884795001ffbae43cd3c3d6bf84169dc..b5e80b68140824e7460439b125eec8ec
  			const ctx = new BundledDevHMRContext(bundledDevHmrClient, moduleId);
  			ctx._internal = {
 diff --git a/dist/node/chunks/node.js b/dist/node/chunks/node.js
-index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d502929fa2 100644
+index 1e4dd039288a2e89a586b0838875acd271d5b01e..d00ce3176f2aa93ec565e34ef5606ad4028caf13 100644
 --- a/dist/node/chunks/node.js
 +++ b/dist/node/chunks/node.js
 @@ -26479,7 +26479,6 @@ function memoryFilesMiddleware(server) {
@@ -36,6 +36,9 @@ index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d5
  		return res.end(result.code);
  	};
  }
+@@ -31903 +31901 @@ function rolldownScanPlugin(environment, depImports, missing, entries, jsxOptions)
+-							moduleType: "js",
++							moduleType: ext === "jsx" || ext === "tsx" ? "jsx" : "js",
 @@ -35325,6 +35323,9 @@ var BundledDev = class {
  			this.clients.setupIfNeeded(client, payload.clientId);
  			this.devEngine.registerClient(payload.clientId);
