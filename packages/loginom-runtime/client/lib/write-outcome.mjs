@@ -10,15 +10,18 @@ export function savedPackagePath(value) {
     && !value.split('/').some(part => part === '.' || part === '..') ? value : null;
 }
 
+export function isReadCall({ name, arguments: args, packageArtifact }) {
+  return reads.has(name) || name === 'dock_node_read' && (args?.execution ?? 'existing') === 'existing'
+    || name === 'dock_browser_recovery' && args?.action === 'status'
+    || name === 'dock_prepare' && !packageArtifact && ['open_package', 'existing_workflow'].includes(args?.intent);
+}
+
 export function writeIntent(input, workspace, { owner, uploadPath, knownOperation }) {
   const { name, arguments: args } = input;
   const prepare = name === 'dock_prepare';
   if (name === 'dock_node_stop' || name === 'dock_node_cancel')
     return { effect: 'control', owner, operationId: args?.operation_id };
-  if (reads.has(name) || name === 'dock_node_read' && (args?.execution ?? 'existing') === 'existing'
-    || name === 'dock_browser_recovery' && args?.action === 'status'
-    || prepare && !input.packageArtifact && ['open_package', 'existing_workflow'].includes(args?.intent))
-    return { effect: 'read' };
+  if (isReadCall(input)) return { effect: 'read' };
   const action = name === 'dock_action_run' && typeof args?.action_key === 'string' ? args.action_key : name;
   const save = name === 'dock_action_run' && stepWriteTool(name, args);
   const operationID = typeof args?.operation_id === 'string' && args.operation_id.length ? args.operation_id : null;

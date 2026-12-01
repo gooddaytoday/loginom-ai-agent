@@ -6,6 +6,7 @@ import { hostException, hostFailure, uncertainCall } from "./errors"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { StepCheckRequest, StepMetadata, StepOperationId } from "./step-state"
 import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
+import { isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { PackageRecheck } from "./package-access"
@@ -757,7 +758,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             typeof callArgs === "object" && callArgs !== null && "intent" in callArgs &&
             (callArgs.intent === "open_package" || callArgs.intent === "existing_workflow")
           // A lost write reply can leave agent changes in the graph.
-          if (input.name !== "dock_workspace_observe" && input.name !== "dock_action_describe" && !reopensWorkflow)
+          if (!isReadCall({ name: input.name, arguments: callArgs, packageArtifact }))
             graph.invalidateComparison()
           const result = await runtime.request(
             "call",
@@ -819,7 +820,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
           // A replacement runtime can read the existing graph only after preparation.
           const graphBefore = "graphBefore" in result ? result.graphBefore : reopensWorkflow ? graphAfter : undefined
-          const pendingEdits = graph.settle(graphBefore, graphAfter)
+          const pendingEdits = graph.settle(graphBefore, graphAfter, reopensWorkflow && callArgs.intent === "open_package")
           const candidate = input.name === prepareTool.name && "packagePath" in result
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined

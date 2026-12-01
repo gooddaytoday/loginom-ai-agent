@@ -87,6 +87,25 @@ test("a lost write reply keeps queued edits but invalidates the comparison graph
 })
 
 test.each([
+  { condition: "a verified reopen", opened: true, guid: "import", carried: true },
+  { condition: "an ordinary call", opened: false, guid: "import", carried: false },
+  { condition: "a reopen without a shared node", opened: true, guid: "different", carried: false },
+])("saved-workflow edit carry for $condition", ({ opened, guid, carried }) => {
+  const step = graphSteps()
+  const saved = { ...graph, savedWorkflow: "a".repeat(64), nodes: [imported], links: [] }
+  const edited = { ...saved, nodes: [{ ...imported, label: "Продажи" }] }
+  step("chat", "one", 1).settle(null, saved)
+  step("chat", "two", 1).settle(edited, edited)
+  const reopened = { ...edited, document: "other", workflow: "other", nodes: [{ ...edited.nodes[0], guid }] }
+  const reopenedStep = step("chat", "three", 1)
+  const expected = carried
+    ? { edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }], omitted: 0 }
+    : undefined
+  expect(reopenedStep.settle(null, reopened, opened)).toEqual(expected)
+  expect(step("chat", "three", 1).settle(null, reopened)).toEqual(expected)
+})
+
+test.each([
   { scope: "workflow", snapshot: { ...graph, workflow: "other" }, generation: 1 },
   { scope: "generation", snapshot: graph, generation: 2 },
 ])("never carries pending edits to a different $scope", ({ snapshot, generation }) => {

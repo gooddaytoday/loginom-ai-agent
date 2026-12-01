@@ -243,7 +243,7 @@ async function managedFixture() {
       exports.Client = class {
         async connect() {} async close() {}
         async listTools() {
-          return { tools: ['fixture', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe']
+          return { tools: ['fixture', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe', 'dock_node_read']
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
@@ -255,9 +255,8 @@ async function managedFixture() {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
           }
-          if (input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph') {
-            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
-            const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
+          const observe = input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph';
+          if (observe || input.name === 'dock_node_read' && input.arguments.kind === 'source') {
             const mode = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).observation;
             if (mode === 'hold') {
               signal.throwIfAborted();
@@ -266,6 +265,9 @@ async function managedFixture() {
                 writeFileSync(${JSON.stringify(join(directory, "observation-entered"))}, '');
               });
             }
+            if (!observe) return { content: [] };
+            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
+            const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
             const reply = actionReply({
               status: mode === 'NOT_APPLIED' || mode === 'FAILED' ? mode : 'SUCCEEDED',
               action_key: 'workspace.observe', operation_id: 'runtime-observe-' + ++nextObservation,
@@ -322,7 +324,7 @@ async function managedFixture() {
   return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src }
 }
 
-async function managedHost(directory: string, node: string, desktopWindow: boolean) {
+async function managedHost(directory: string, node: string, desktopWindow: boolean, desktopWriteOutcomes = false) {
   await stageKnowledgeFixture(directory)
   await mkdir(join(directory, "bin"))
   await symlink(node, join(directory, "bin/node"))
@@ -339,7 +341,7 @@ async function managedHost(directory: string, node: string, desktopWindow: boole
     password: "secret-password",
   })
   await store.activate(1)
-  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, desktopWindow })
+  const host = await createLoginomHost({ root, resources: directory, codec, environment: {}, desktopWindow, desktopWriteOutcomes })
   const channel = new MessageChannel()
   const port = loginomHostPort(
     {
@@ -465,6 +467,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           { name: "dock_node_apply", inputSchema: { type: "object" } },
           { name: "dock_workspace_observe", inputSchema: { type: "object" } },
           { name: "dock_action_describe", inputSchema: { type: "object" } },
+          { name: "dock_node_read", inputSchema: { type: "object" } },
         ],
       })
     }
@@ -1028,11 +1031,16 @@ test.each([
 )
 
 test.each([
-  { checkpoint: "without a queued edit", queued: false },
-  { checkpoint: "with a queued edit", queued: true },
-])("manual edits survive Stop and retry $checkpoint", async ({ queued }) => {
+  { checkpoint: "CLI with the same document IDs", queued: false, desktop: false, reopen: "same IDs" },
+  { checkpoint: "CLI with the same document IDs and a queued edit", queued: true, desktop: false, reopen: "same IDs" },
+  { checkpoint: "CLI with new document IDs", queued: false, desktop: false, reopen: "new IDs" },
+  { checkpoint: "CLI with new document IDs and a queued edit", queued: true, desktop: false, reopen: "new IDs" },
+  { checkpoint: "Desktop with a stopped source read", queued: false, desktop: true, reopen: "same IDs" },
+  { checkpoint: "Desktop with a stopped source read and a queued edit", queued: true, desktop: true, reopen: "same IDs" },
+  { checkpoint: "CLI with another saved package", queued: true, desktop: false, reopen: "another package" },
+])("manual edits after Stop and retry on $checkpoint", async ({ queued, desktop, reopen }) => {
   const { node, directory, work } = await managedFixture()
-  const { host, close } = await managedHost(directory, node, false)
+  const { host, close } = await managedHost(directory, node, desktop, desktop)
   const stop = new AbortController()
   try {
     await waitForKnowledge(host)
@@ -1050,11 +1058,14 @@ test.each([
       await refresh()
       return run
     }
-    const graph = (label: string, observation?: string) =>
+    const graph = (label: string, observation?: string, replacement = false) =>
       Bun.write(work, JSON.stringify({
         activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true, observation,
         graph: {
-          document: "doc", workflow: "wf", links: [],
+          document: replacement && reopen !== "same IDs" ? "doc-new" : "doc",
+          workflow: replacement && reopen !== "same IDs" ? "wf-new" : "wf",
+          savedWorkflow: replacement && reopen === "another package" ? "b".repeat(64) : "a".repeat(64),
+          links: [],
           nodes: [{ guid: "import", label, type: "import", position: { x: 0, y: 0 } }],
         },
       }))
@@ -1066,7 +1077,8 @@ test.each([
     const tools = fixture.tools()
     const observe = tools.get("loginom_dock_workspace_observe")
     const describe = tools.get("loginom_dock_action_describe")
-    if (!observe || !describe) throw Error("Dock tools not registered")
+    const read = tools.get("loginom_dock_node_read")
+    if (!observe || !describe || !read) throw Error("Dock tools not registered")
     const call = (id: string, signal = new AbortController().signal) => ({
       sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
       signal, progress: async () => undefined,
@@ -1081,7 +1093,10 @@ test.each([
     }
     const label = queued ? "Продажи за год" : "Продажи"
     await graph(label, "hold")
-    const stopped = observe.execute({ scope: "graph" }, call("stop", stop.signal)).catch((error: unknown) => error)
+    const stopped = (desktop
+      ? read.execute({ kind: "source", operation_id: "read-source" }, call("stop", stop.signal))
+      : observe.execute({ scope: "graph" }, call("stop", stop.signal))
+    ).catch((error: unknown) => error)
     const entered = Bun.file(join(directory, "observation-entered"))
     const deadline = AbortSignal.timeout(8_000)
     while (!(await entered.exists())) {
@@ -1089,14 +1104,17 @@ test.each([
       await Bun.sleep(10)
     }
     stop.abort()
-    expect(await stopped).toMatchObject({ message: expect.stringContaining("LOGINOM_CALL_UNCERTAIN") })
+    expect(await stopped).toBeInstanceOf(Error)
 
     const retry = await nextTask("msg_retry")
-    expect(host.hasRuntime(1, chatId(sessionID))).toBe(false)
-    await graph(label)
-    await retry.call("dock_prepare", prepare, task)
-    await refresh()
-    expect((await observe.execute({ scope: "graph" }, call("retry"))).metadata).toEqual({
+    expect(host.hasRuntime(1, chatId(sessionID))).toBe(desktop)
+    await graph(label, undefined, !desktop)
+    if (!desktop) {
+      await retry.call("dock_prepare", reopen === "another package" ? { ...prepare, package_path: "/user/Other.lgp" } : prepare, task)
+      await refresh()
+    }
+    const result = await observe.execute({ scope: "graph" }, call("retry"))
+    expect(result.metadata).toEqual(reopen === "another package" ? { generation: 1 } : {
       generation: 1,
       loginom: {
         v: 1, operationId: "runtime-observe-1", state: "settled",

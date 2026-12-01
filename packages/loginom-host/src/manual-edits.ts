@@ -19,6 +19,7 @@ const maxBytes = 4 * 1024
 const Snapshot = Schema.Struct({
   document: Schema.NonEmptyString,
   workflow: Schema.NonEmptyString,
+  savedWorkflow: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   nodes: Schema.Array(Node).check(Schema.isMaxLength(200)),
   links: Schema.Array(Link).check(Schema.isMaxLength(400)),
 })
@@ -64,6 +65,13 @@ const caption = (label: string) =>
   label.length <= 100 ? label : label.slice(0, 99).replace(/[\uD800-\uDBFF]$/u, "") + "…"
 const sameWorkflow = (left: Workflow, right: Workflow) =>
   left.document === right.document && left.workflow === right.workflow
+
+function sameReopenedWorkflow(before: Graph, after: Graph) {
+  if (sameWorkflow(before, after) || !before.savedWorkflow || before.savedWorkflow !== after.savedWorkflow)
+    return false
+  const previousNodes = new Set(before.nodes.map((node) => node.guid))
+  return after.nodes.some((node) => previousNodes.has(node.guid))
+}
 
 function snapshot(value: unknown) {
   const result = decodeSnapshot(value)
@@ -151,16 +159,24 @@ export function graphSteps() {
       invalidateComparison() {
         remember(current.checkpoint)
       },
-      settle(before: unknown, after: unknown): Edits | undefined {
-        const fresh = baseline && snapshot(before)
+      settle(before: unknown, after: unknown, openedSavedPackage = false): Edits | undefined {
         const settled = snapshot(after)
-        const carry = pending
-          && (!fresh || sameWorkflow(pending, fresh))
-          && (!settled || sameWorkflow(pending, settled))
-          ? pending
+        let comparison = baseline
+        let fresh = baseline && snapshot(before)
+        let queued = pending
+        if (openedSavedPackage && previousGraph && settled && sameReopenedWorkflow(previousGraph, settled)) {
+          const workflow = { document: settled.document, workflow: settled.workflow }
+          comparison = { ...previousGraph, ...workflow }
+          fresh = settled
+          if (queued) queued = { ...queued, ...workflow }
+        }
+        const carry = queued
+          && (!fresh || sameWorkflow(queued, fresh))
+          && (!settled || sameWorkflow(queued, settled))
+          ? queued
           : undefined
-        if (baseline && fresh && sameWorkflow(baseline, fresh) && (!settled || sameWorkflow(fresh, settled))) {
-          const edits = compare(baseline, fresh)
+        if (comparison && fresh && sameWorkflow(comparison, fresh) && (!settled || sameWorkflow(fresh, settled))) {
+          const edits = compare(comparison, fresh)
           if (edits) {
             const report = carry
               ? boundedEdits([...carry.report.edits, ...edits.edits], carry.report.omitted + edits.omitted)

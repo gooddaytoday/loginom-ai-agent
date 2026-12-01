@@ -10,7 +10,8 @@ import { makeClipboardCode, runClipboardTransfer, createSerialGate, clipboardToo
 import { createSkillLoader, prepareTool } from './skill.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {savedPackagePath} from './write-outcome.mjs';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
 import { browserDownloadEnvironment } from './browser-launch.mjs';
@@ -1105,13 +1106,22 @@ export async function createBridge(config, session, { browserTransport: managedB
         const graph=state?.graph;
         if(state?.status!=='READY'||graph?.complete!==true||graph.interaction_ready!==true||!graph.native_links)
           return null;
-        return redactor.redact({
+        const path=state.package_ref?.persisted===true&&savedPackagePath(state.package_ref.path);
+        const account=state.loginom_account;
+        const navigation=state.workflow_ref?.navigation_path;
+        // The tab prefix and runtime-generated document/workflow IDs change on reopen.
+        const savedWorkflow=path&&typeof account==='string'&&account&&Array.isArray(navigation)
+          &&navigation.length>=3&&navigation.length<=32&&navigation.every(part=>typeof part?.label==='string'&&part.label)
+          ?createHash('sha256').update(JSON.stringify([account,path,navigation.map(part=>part.label)])).digest('hex')
+          :null;
+        const snapshot=redactor.redact({
           document:graph.document_id,workflow:graph.workflow_ref.workflow_id,
           nodes:graph.nodes.map(({ref,type,label,position,boundary_role})=>({
             guid:ref.node_id,type,label,position:boundary_role==='output'?{x:0,y:0}:position,
           })),
           links:graph.native_links,
         });
+        return savedWorkflow?{...snapshot,savedWorkflow}:snapshot;
       },
       async schemaSnapshot(signal) {
         const prepared=session.metadata.workspacePreparation?.state;
