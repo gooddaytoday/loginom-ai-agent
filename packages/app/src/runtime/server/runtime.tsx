@@ -425,8 +425,8 @@ function createServerController(
   return {
     async prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
       const api = sdk.api
-      const request = { signal: options?.signal }
-      const beginCommit = () => !request.signal?.aborted && sdk.api === api && options?.beginCommit?.() !== false
+      const request = { signal: options?.signal ?? new AbortController().signal }
+      const beginCommit = () => !request.signal.aborted && sdk.api === api && options?.beginCommit?.() !== false
 
       const remove = (confirmedSessionIDs?: readonly string[]) => () =>
         data.session.remove(sessionID, async () => {
@@ -443,25 +443,16 @@ function createServerController(
         })
 
       try {
-        const session = data.session.get(sessionID) ?? (await api.session.get({ sessionID }, request))
-        const location = { location: session.location }
-        let inventory = await api.plugin.list(location, request)
+        const target = { server: connKey, sessionID }
 
-        if (!inventory.data.length) {
-          // A cold Location can report an empty inventory. Provider listing waits for plugin activation.
-          await api.provider.list(location, request)
-          inventory = await api.plugin.list(location, request)
-        }
+        if (!(await beforeSessionClose.requiresTree(target, request.signal))) return beginCommit() ? remove() : false
 
-        // The product plugin is a guarded built-in, registered at every Location on a Loginom server.
-        if (!inventory.data.some((plugin) => plugin.id === "loginom.product")) return beginCommit() ? remove() : false
-
-        if (request.signal?.aborted || sdk.api !== api) return false
+        if (request.signal.aborted || sdk.api !== api) return false
         const { sessionIDs } = await api.session.tree({ sessionID }, request)
 
-        if (request.signal?.aborted || sdk.api !== api) return false
+        if (request.signal.aborted || sdk.api !== api) return false
 
-        const prepared = await beforeSessionClose(
+        const prepared = await beforeSessionClose.prepare(
           sessionIDs.map((id) => ({ server: connKey, sessionID: id })),
           {
             ...options,

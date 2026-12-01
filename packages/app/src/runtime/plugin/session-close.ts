@@ -10,7 +10,7 @@ export type SessionCloseOptions = {
 export function useBeforeSessionClose() {
   const host = usePluginHost()
 
-  return async (targets: readonly SessionCloseTarget[], options?: SessionCloseOptions) => {
+  const prepare = async (targets: readonly SessionCloseTarget[], options?: SessionCloseOptions) => {
     const lifetime = new AbortController()
     const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
     const actions: { plugin: string; run: () => Promise<boolean> }[] = []
@@ -34,7 +34,8 @@ export function useBeforeSessionClose() {
 
       if (signal.aborted) return false
 
-      if (actions.length && options?.validateBeforeActions && !(await options.validateBeforeActions(signal))) return false
+      if (actions.length && options?.validateBeforeActions && !(await options.validateBeforeActions(signal)))
+        return false
 
       if (signal.aborted || options?.beginCommit?.() === false) return false
 
@@ -52,5 +53,18 @@ export function useBeforeSessionClose() {
     } finally {
       lifetime.abort()
     }
+  }
+
+  return {
+    prepare,
+    async requiresTree(target: SessionCloseTarget, signal: AbortSignal) {
+      for (const { value } of host.items(BeforeSessionClose)) {
+        signal.throwIfAborted()
+
+        if (!value.requiresTree || (await value.requiresTree(target, signal))) return true
+      }
+
+      return false
+    },
   }
 }

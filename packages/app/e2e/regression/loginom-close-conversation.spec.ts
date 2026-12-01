@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test"
 import { SERVER, sessionHref } from "../utils/app"
 import { loginomProductPlugin } from "../utils/loginom-settings"
+import { userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
 
@@ -30,16 +31,20 @@ async function openConversation(
     dirtyDescendants?: boolean
     checkedDeletion?: boolean
     plugins?: () => unknown[]
+    timelineText?: string
   } = {},
 ) {
   const records = options.batch
     ? [conversation, other, options.batch === "tree" ? { ...child, parentID: conversation.id } : child]
     : [conversation, other]
 
+  const timelineText = options.timelineText
+
   const { sessions, directory } = await mockWorkspace(page, {
     name: "Loginom",
     sessions: records,
     checkedDeletion: options.checkedDeletion,
+    pageMessages: () => ({ items: timelineText ? [userMessage([userText(timelineText)])] : [] }),
     plugins:
       options.plugins ??
       (state === "unregistered"
@@ -69,7 +74,8 @@ async function openConversation(
   page.on("request", (request) => {
     const { pathname } = new URL(request.url())
 
-    if (request.method() === "POST" && pathname.startsWith(packageRPC)) packageRequests.push(pathname)
+    if (request.method() === "POST" && pathname.startsWith(packageRPC) && !request.headers()["x-opencode-session"])
+      packageRequests.push(pathname)
 
     if (request.method() === "DELETE" && pathname.startsWith("/api/session/")) removeRequests.push(pathname)
   })
@@ -77,11 +83,25 @@ async function openConversation(
   await page.route(
     (url) => url.origin === SERVER && url.pathname.startsWith(packageRPC),
     async (route) => {
-      if (state === "unregistered" || state === "unavailable") return route.fallback()
-
       const request = route.request()
 
-      if (request.method() !== "POST") return route.fallback()
+      // The window panel independently polls the active conversation using this header.
+      if (request.headers()["x-opencode-session"]) {
+        return route.fulfill({
+          json: {
+            output: {
+              open: false,
+              path: null,
+              modified: null,
+              modifiedDetectedAt: null,
+              lastSave: null,
+              staleForSeconds: null,
+            },
+          },
+        })
+      }
+
+      if (request.method() !== "POST" || state === "unregistered" || state === "unavailable") return route.fallback()
 
       const method = new URL(request.url()).pathname.split("/").pop()
       const location = new URL(request.url()).searchParams.get("location[directory]")
@@ -139,14 +159,16 @@ async function openConversation(
 
         if (saveResult === "no-receipt") return route.fulfill({ headers, json: { output: { status: "closed" } } })
         const lastSave = { path, confirmedAt: 101 }
-        Object.assign(record, { metadata: { loginom: { lastSave, lastClose: { decision, path } } } })
+        Object.assign(record, {
+          metadata: { loginom: { lastSave, lastClose: { decision, path, sessionID: record.id } } },
+        })
 
         return route.fulfill({ headers, json: { output: { status: "closed", lastSave } } })
       }
 
       if (decision === "discard") {
         await releaseClose.promise
-        Object.assign(record, { metadata: { loginom: { lastClose: { decision } } } })
+        Object.assign(record, { metadata: { loginom: { lastClose: { decision, sessionID: record.id } } } })
       }
 
       return route.fulfill({ headers, json: { output: { status: "closed" } } })
@@ -210,6 +232,50 @@ for (const width of [1280, 390]) {
     expect(fixture.decisions).toEqual([])
   })
 }
+
+test("a cold Loginom registration still intercepts closing a tab", async ({ page }) => {
+  let cold = false
+  let coldReads = 0
+
+  const fixture = await openConversation(page, "dirty", "saved", false, {
+    plugins: () => {
+      if (!cold) return [loginomProductPlugin]
+      cold = false
+      coldReads += 1
+
+      return []
+    },
+  })
+
+  cold = true
+  await closeByShortcut(page)
+
+  await expect(dialog(page)).toBeVisible()
+  expect(coldReads).toBe(1)
+  expect(fixture.snapshots).toEqual([conversation.id])
+  expect(fixture.decisions).toEqual([])
+  await cancel(page).click()
+  await expect(tab(page)).toBeVisible()
+})
+
+test("a close note belongs to its original conversation even if metadata was inherited", async ({ page }) => {
+  const timelineText = "Проверка ленты разговора"
+  const fixture = await openConversation(page, "absent", "saved", false, { batch: "tree", timelineText })
+  const note = page.getByText("Вы сохранили «sales.lgp» перед закрытием")
+  const metadata = { loginom: { lastClose: { sessionID: conversation.id, decision: "save", path } } }
+
+  for (const record of fixture.sessions) Object.assign(record, { metadata })
+
+  await page.goto(sessionHref(conversation.id))
+  await expect(note).toBeVisible()
+
+  for (const derived of [child, other]) {
+    await page.goto(sessionHref(derived.id))
+    await expectSessionTitle(page, derived.title)
+    await expect(page.getByText(timelineText)).toBeVisible()
+    await expect(note).toHaveCount(0)
+  }
+})
 
 test("waits for the Save receipt, closes the tab, and shows the decision when reopened", async ({ page }) => {
   const fixture = await openConversation(page, "dirty")

@@ -40,26 +40,47 @@ type PackageClose = {
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const activeRequests = new Set<string>()
 
+  const product = async (target: SessionCloseTarget, signal: AbortSignal) => {
+    const server = ctx.servers.get(target.server)
+
+    if (!server) throw new Error("Missing conversation server")
+
+    const client = server.client
+
+    const session = await (server.data.session.get(target.sessionID) ??
+      client.session.get({ sessionID: target.sessionID }, { signal }))
+
+    const location = { location: session.location }
+
+    const installed = async () =>
+      (await client.plugin.list(location, { signal })).data.some((plugin) => plugin.id === "loginom.product")
+
+    let supported = await installed()
+
+    // Location registrations can appear one at a time. Provider listing waits for activation.
+    if (!supported) {
+      await client.provider.list(location, { signal })
+      supported = await installed()
+    }
+
+    signal.throwIfAborted()
+
+    if (server.client !== client) throw new Error("Conversation server changed")
+
+    if (supported) return { server, client, session }
+  }
+
   const snapshot = async (
     target: SessionCloseTarget,
     signal: AbortSignal,
   ): Promise<PackageClose | false | undefined> => {
-    const server = ctx.servers.get(target.server)
-
-    if (!server) return
-    const client = server.client
-
     try {
-      const session = await (server.data.session.get(target.sessionID) ??
-        client.session.get({ sessionID: target.sessionID }, { signal }))
+      const connection = await product(target, signal)
 
-      if (signal.aborted || server.client !== client) return false
+      if (!connection) return
+
+      const { server, client, session } = connection
       const options = { location: session.location, signal }
-      const inventory = await client.plugin.list({ location: session.location }, { signal })
-
-      if (signal.aborted || server.client !== client) return false
-
-      if (!inventory.data.some((plugin) => plugin.id === "loginom.product")) return
       const rpc = client.rpc(packageStateRpc)
       const input = { sessionID: target.sessionID }
       const state = await rpc.snapshot(input, options).then(readSnapshot)
@@ -92,6 +113,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   }
 
   ctx.add(BeforeSessionClose, {
+    async requiresTree(target, signal) {
+      return !!(await product(target, AbortSignal.any([ctx.signal, signal])))
+    },
     async prepare(input) {
       const signal = AbortSignal.any([ctx.signal, input.signal])
       const targets = new Map(input.targets.map((target) => [`${target.server}\n${target.sessionID}`, target]))
@@ -159,7 +183,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         const current = input.session
         const loginom = current.server.data.session.get(current.id)?.metadata?.loginom
 
-        return Option.getOrUndefined(readRecord(loginom))?.lastClose
+        const close = Option.getOrUndefined(readRecord(loginom))?.lastClose
+
+        if (close?.sessionID === current.id) return close
       }
 
       return (

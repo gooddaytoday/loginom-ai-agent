@@ -819,7 +819,7 @@ export default (readSession: (sessionID: string) => Promise<PackageConversation 
           loginom: {
             ...(loginom && typeof loginom === "object" && !Array.isArray(loginom) ? loginom : {}),
             ...(result.lastSave ? { lastSave: result.lastSave } : {}),
-            ...(lastClose ? { lastClose } : {}),
+            ...(lastClose ? { lastClose: { ...lastClose, sessionID: session.id } } : {}),
           },
         } })
       }

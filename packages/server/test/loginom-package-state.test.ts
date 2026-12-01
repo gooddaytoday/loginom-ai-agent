@@ -57,11 +57,11 @@ it.live("serves package state only for a conversation in the requested Location"
               }
               if (method === "package.action") {
                 if (!input || typeof input !== "object") return { status: "blocked" }
-                if ("close" in input && input.close) return { status: "closed" }
+                if ("decision" in input && input.decision === "discard") return { status: "closed" }
                 if ("sessionID" in input && input.sessionID === activeSession) {
                   const receipt = { operationId: "save-operation", state: "settled" as const, status: "SUCCEEDED" }
                   return withLoginomMetadata(
-                    { status: "saved", lastSave: snapshot.lastSave },
+                    { status: "close" in input && input.close ? "closed" : "saved", lastSave: snapshot.lastSave },
                     {
                       receipt,
                       kind: "save",
@@ -134,7 +134,9 @@ it.live("serves package state only for a conversation in the requested Location"
       status: 200,
       body: { output: { status: "closed" } },
     })
-    expect((yield* sessions.get(own.id)).metadata).toMatchObject({ loginom: { lastClose: { decision: "discard" } } })
+    expect((yield* sessions.get(own.id)).metadata).toMatchObject({
+      loginom: { lastClose: { decision: "discard", sessionID: own.id } },
+    })
 
     const locations = Context.get(routes.context, LocationServiceMap.Service)
     yield* Effect.gen(function* () {
@@ -197,6 +199,13 @@ it.live("serves package state only for a conversation in the requested Location"
       status: 200,
       body: { output: { status: "closed" } },
     })
+    expect(yield* request("close", { ...target, decision: "save", workspaceID })).toMatchObject({
+      status: 200,
+      body: { output: { status: "closed", lastSave: snapshot.lastSave } },
+    })
+    expect((yield* sessions.get(workspaceSession.id)).metadata).toMatchObject({
+      loginom: { lastClose: { decision: "save", path: snapshot.path, sessionID: workspaceSession.id } },
+    })
     const server = yield* Effect.acquireRelease(
       Effect.sync(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => routes.handler(request) })),
       (server) => Effect.promise(() => server.stop(true)),
@@ -248,6 +257,7 @@ it.live("serves package state only for a conversation in the requested Location"
       { method: "package.inventory", input: [workspaceSession.id] },
       { method: "package.action", input: { ...target, decision: "save", close: false } },
       { method: "package.action", input: { ...discard, close: true } },
+      { method: "package.action", input: { ...target, decision: "save", close: true } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.recheck", input: { sessionID: workspaceSession.id, packagePath: snapshot.path } },

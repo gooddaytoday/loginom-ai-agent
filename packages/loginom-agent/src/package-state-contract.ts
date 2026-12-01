@@ -62,8 +62,8 @@ const action = {
 } as const
 
 export const PackageCloseRecord = Schema.Union([
-  Schema.Struct({ decision: Schema.Literal("save"), path: Schema.String }),
-  Schema.Struct({ decision: Schema.Literal("discard") }),
+  Schema.Struct({ sessionID: Schema.NonEmptyString, decision: Schema.Literal("save"), path: Schema.String }),
+  Schema.Struct({ sessionID: Schema.NonEmptyString, decision: Schema.Literal("discard") }),
 ])
 
 export const PackageActionReply = Schema.Struct({

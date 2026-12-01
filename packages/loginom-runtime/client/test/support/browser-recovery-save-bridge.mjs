@@ -36,6 +36,13 @@ class ExternalClient {
     } else if(code.includes("action_key:'workspace.reload_graph'"))
       value={status:'SUCCEEDED',action_key:'workspace.reload_graph',action_revision:'1',operation_id:'reload',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
+    else if(code.includes('"bindOpenOnly":true')){
+      const {operationId}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
+        document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,
+        workflow_ref:{tab_tid:f.boundTab??'saved-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
+        package_ref:{path,persisted:true,read_only:false}};
+    }
     else if(code.includes('async function prepareWorkspace'))value={status:'READY',authenticated:true,target_verified:true,
       target,loginom_account:'test-2',document_id:'own-doc',created_draft:true,effect_possible:true,workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},package_ref:{path:null}};
     else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
@@ -44,6 +51,7 @@ class ExternalClient {
     else if(code.includes('function readSavedPackageState')){
       // The first read after Save is lost; the recovery reread succeeds.
       if(f.stateReads++===0)throw Error('Read response lost');
+      f.onSavedState?.();
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
         modified:f.modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     } else if (f.cleanups && code.includes('async function closeOwnedPackage')) {
@@ -75,6 +83,9 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         output:{package_ref:{path:parameters.path,active_identity:parameters.path},...(f.reopened&&{reopened:true})},
         trace:f.reopened?[{event:'reopened_package_observed',actual_path:parameters.path,path_matches:true,
           graph_matches:true,graph:{nodes:[{},{}]}}]:[]};
+      if(f.verifiedReopen)f.saved.trace.push({event:'save_continuations_observed',reopened:true,native_identity_verified:true,
+        continuations:[{document_id:'own-doc',previous_workflow_ref:{tab_tid:'own-tab',workflow_id:'own-workflow'},
+          workflow_ref:{tab_tid:'saved-tab',workflow_id:'own-workflow'}}]});
       if(!f.lost) f.afterSave?.();
       return f.lost?{...f.saved,status:'AMBIGUOUS',effect_possible:true,output:{}}:f.saved;
     },
@@ -262,6 +273,42 @@ test('closing Save dispatches only for the pinned package and publishes only a v
     await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
   }
 });
+
+for (const reopen of ['verified','unverified','different tab','replaced again','dirty']) {
+  test('closing Save with a '+reopen+' same-path reopen',async t=>{
+    Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:true,verifiedReopen:reopen!=='unverified',
+      boundTab:reopen==='different tab'?'foreign-tab':undefined,cleanups:[]});
+    const directory=await mkdtemp(join(tmpdir(),'conversation-reopen-'));
+    const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+    const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+      metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+      artifactStore:{list:()=>[],async releaseUploads(){}}};
+    const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+      mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+      loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+    const client=new AgentClient({name:'conversation-reopen',version:'1'});
+    const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+    const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,evaluate:async()=>({...observed})};
+    f.afterSave=()=>Object.assign(observed,{packageId:2,modified:reopen==='dirty'});
+    if(reopen==='replaced again')f.onSavedState=()=>{observed.packageId=3;};
+    try{
+      const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+      await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+      await client.callTool({name:'dock_prepare',arguments:{}});
+      const {targetId}=await bridge.packageState(page,false,true);
+      assert.ok(targetId);
+      const result=await bridge.packageAction(page,{decision:'save',path,close:true,targetId});
+      assert.equal(result.lastSave?.path,path);
+      const verified=reopen==='verified';
+      assert.equal(result.status,verified?'closed':'blocked',JSON.stringify(result));
+      assert.deepEqual(f.cleanups.map(({packageIdentity,tabTid})=>({packageIdentity,tabTid})),
+        verified?[{packageIdentity:2,tabTid:'saved-tab'}]:[]);
+    }finally{
+      delete f.afterSave;delete f.cleanups;delete f.verifiedReopen;delete f.boundTab;delete f.onSavedState;f.reopened=false;
+      await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
+    }
+  });
+}
 
 test('discard from a snapshot cannot close a replacement package at the same path',async t=>{
   f.cleanups=[];

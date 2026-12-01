@@ -108,7 +108,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
   init: () => {
     const servers = useServers()
     const pluginServers = usePluginServers()
-    const beforeSessionClose = useBeforeSessionClose()
+    const { prepare: beforeSessionClose } = useBeforeSessionClose()
     const platform = usePlatform()
     const [store, setStore, _, ready] = persisted(Persist.window("tabs"), TabStorage.Tabs, [])
 

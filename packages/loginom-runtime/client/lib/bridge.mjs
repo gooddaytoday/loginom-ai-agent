@@ -891,9 +891,11 @@ export async function createBridge(config, session, { browserTransport: managedB
             let workspaceBindingAdvice = null;
             const saveContinuations = savedOutcome.output?.workflow_continuations
               ?? savedOutcome.trace?.find(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true)?.continuations ?? [];
+            const verifiedReopen = savedOutcome.trace?.find(e => e.event === 'save_continuations_observed'
+              && e.native_identity_verified === true
+              && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true));
             if (savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key)
-                && savedOutcome.trace?.some(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true
-                  && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true))) {
+                && verifiedReopen) {
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
@@ -913,6 +915,18 @@ export async function createBridge(config, session, { browserTransport: managedB
                     return state;
                   },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
                 if(userProfile)userWorkflows.remember({...normalizedWorkspace,previous_workflow_ref:previous.workflow_ref});
+                if (quitSave?.close && lastConfirmedSave?.operation_id === operationId
+                    && verifiedReopen.continuations?.some(({document_id, workflow_ref}) =>
+                      document_id === normalizedWorkspace.document_id
+                      && workflow_ref.workflow_id === normalizedWorkspace.workflow_ref.workflow_id
+                      && workflow_ref.tab_tid === normalizedWorkspace.workflow_ref.tab_tid)) {
+                  const preparation = session.metadata.workspacePreparation;
+                  const target = ownedPackage(quitSave.page);
+                  const observed = await target?.page.evaluate(readOwnedPackage, target.owner).catch(() => null);
+                  const id = target && packageQuitTarget(receiptSequence.id, target.owner.documentId, observed);
+                  if (id && observed.path === admission.path)
+                    quitSave.reopenedTarget = { preparation, id };
+                }
               } catch {
                 // The bind is read-only. Keep the prior preparation so an
                 // explicit existing_workflow request can replace it normally.
@@ -1112,12 +1126,15 @@ export async function createBridge(config, session, { browserTransport: managedB
       async packageAction(page, { decision, path, close, targetId }) {
         if (decision === 'discard' && !targetId) return { status: 'blocked' };
         let result = { status: 'clean' };
+        let reopenedTarget;
         if (decision === 'save') {
           result = { status: 'not_attempted' };
           const operationId = randomUUID();
           const deadline = Date.now() + 40000;
           const quitSave = {
             deadline,
+            close,
+            page,
             async admit() {
               if (packageBusy()) return false;
               const target = ownedPackage(page);
@@ -1146,6 +1163,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const save = lastConfirmedSave;
           if (save?.operation_id === operationId) {
             result = {status:'saved',lastSave:{path:save.path,confirmedAt:save.confirmedAt}};
+            reopenedTarget = quitSave.reopenedTarget;
           } else if (quitSave.dispatched && !(quitSave.outcome?.effect_possible === false || quitSave.outcome?.operation_id
               && quitSave.outcome.operation_id !== operationId)) {
             result = {status:'unknown'};
@@ -1163,10 +1181,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (packageBusy() || !(await savedFileReleased())) return blocked;
           const metadata = session.metadata;
           const target = ownedPackage(page);
-          if (!target || !targetId) return blocked;
+          if (!target || !targetId || reopenedTarget && reopenedTarget.preparation !== metadata.workspacePreparation) return blocked;
           const observed = await target.page.evaluate(readOwnedPackage, target.owner);
-          if (observed?.open !== true || observed.path !== path || typeof observed.modified !== 'boolean'
-              || targetId !== packageQuitTarget(receiptSequence.id, target.owner.documentId, observed)) return blocked;
+          const currentId = packageQuitTarget(receiptSequence.id, target.owner.documentId, observed);
+          // The verified reopen bound a fresh native node to this exact preparation receipt.
+          if (!currentId || currentId !== (reopenedTarget?.id ?? targetId)
+              || observed.path !== path || typeof observed.modified !== 'boolean') return blocked;
           if (decision !== 'discard' && observed.modified) return blocked;
           const prepared = metadata.workspacePreparation.state;
           const packagePath = result.lastSave?.path ?? path;

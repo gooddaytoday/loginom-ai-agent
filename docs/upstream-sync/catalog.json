@@ -262,7 +262,7 @@
     {
       "id": "CAT-32",
       "title": "Confirm package closure before closing or deleting a conversation (S10-11)",
-      "note": "The guard also touches the plugin SDK and host (CAT-28 / CAT-14), dialog host (CAT-21), built-in plugin registration (CAT-10), and shared runtime, timeline and test fixtures (CAT-22 / CAT-25).",
+      "note": "Guards can require a checked server tree before cascade deletion. The Loginom GUI owns the activation and capability check. Cross-references: plugin SDK and host (CAT-28 / CAT-14), dialog host (CAT-21), built-in plugin registration (CAT-10), and shared runtime, timeline and test fixtures (CAT-22 / CAT-25).",
       "paths": [
         "packages/app/e2e/regression/home.spec.ts",
         "packages/app/e2e/regression/loginom-close-conversation.spec.ts",

@@ -443,6 +443,14 @@ export interface SessionCloseTarget {
 /** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
 export interface BeforeSessionClose {
   /**
+   * Returns false when this guard does not apply to a cascade on the target's server.
+   * If omitted, App obtains a checked tree so the guard can inspect every descendant.
+   * @param target - The root of the conversation subtree to delete.
+   * @param signal - Aborts when the user cancels or the server check stops.
+   */
+  requiresTree?(target: SessionCloseTarget, signal: AbortSignal): Promise<boolean>
+
+  /**
    * Collects decisions without changing the conversations. False vetoes the whole action. A returned function runs
    * only after every guard approves, and can report failure with false.
    * @param input - The conversations and the lifetime of the close attempt.
