@@ -335,6 +335,7 @@ for (const [label, message, expected] of [
   ['quote-heavy field', 'token=«qz7left ' + '«x» '.repeat(17_070) + 'qz7right» — отказ', 'token= [redacted] — отказ'],
   ['unfinished key blocks', '-----BEGIN PRIVATE KEY-----\n'.repeat(3_658), '-----BEGIN PRIVATE KEY-----'],
   ['near-miss JWT segments', 'eyJa-'.repeat(20_480), 'eyJa-'],
+  ['near-miss user info', 'user:!'.repeat(17_067), 'user:!'],
 ]) test(`native diagnostics scan 100 KiB of ${label} within one second`, () => {
   const redact = createRedactor().nativeText;
   assert.ok(Buffer.byteLength(message) >= 100 * 1024);

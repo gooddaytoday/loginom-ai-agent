@@ -27,19 +27,24 @@ const knownMark = '';
 const pathRoot = String.raw`(?<![\p{L}\p{N}_.~$%@\\/-])(?:file:(?:\\?\/)+|[a-z]:[\\/]|(?<!:)[\\/]{2}[^\s\\/]|\\(?:users|documents and settings)[\\/]|\/[^\s\\/]+\/|~[\p{L}\p{N}_.-]*\/)`;
 const authHeader = '(?:(?:proxy-)?authorization|(?:set-)?cookie)';
 const authHeaderKey = new RegExp(`^${authHeader}$`, 'i');
+const authorityName = String.raw`(?<![\p{L}\p{N}_.%+/-])[\p{L}\p{N}_.%+-]+`;
+const authorityHost = String.raw`(?:[a-z0-9]|\[[0-9a-f:])`;
 const nativeSpan = new RegExp([
   String.raw`(?<scheme>(?<![a-z0-9+.-])[a-z0-9+.-]+)(?::(?:\\?\/){2}|%3a%2f%2f)`,
   `(?<path>${pathRoot})`,
-  String.raw`(?<authority>(?<![\p{L}\p{N}_.%+/-])(?!${authHeader}:)[\p{L}\p{N}_.%+-]+(?::[^\s:/@\\]+|/(?:"[^"\r\n]*"|(?<oracleBare>[^\s:/@\\]+)))@(?<oracleEasy>/{2})?(?:[a-z0-9]|\[[0-9a-f:]))`,
+  String.raw`(?<oracle>${authorityName}/(?:"[^"\r\n]*"|(?<oracleBare>[^\s:/@\\]+))@(?<oracleEasy>/{2})?${authorityHost})`,
   String.raw`(?<![?&#\p{L}\p{N}_-])(?<key>[a-z][a-z0-9_-]*|пароль|токен|секретный ключ)(?:(?<keyQuote>\\?"|')(?:\s|\\[nrt])*|[^\S\r\n]*)(?<separator>=>|:=|[:=])`,
+  // Consume just one character when a speculative name is not an authority;
+  // a sensitive field can still start inside it, for example cfg.masterKey.
+  String.raw`(?=(?<colonUser>${authorityName}):)[\s\S]`,
   String.raw`(?<query>[?&#][^\s?&#=]+=)`,
 ].join('|'), 'giu');
 const nextPathRoot = new RegExp(pathRoot, 'giu');
-const fileContext = /(?<![\p{L}\p{N}_])(?:file|файл[ае]?)[^\S\r\n]+["'`«‘“]?$/iu;
+const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?)[^\S\r\n]+["'`«‘“]?$/iu;
 const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”]|\.(?:\s|$))/iyu;
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
 const nativeCredentialKey = key => secretField(key) || driverKey.test(key) ||
-  /(?:token|secret)$|(?:api|access|account|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
+  /(?:token|secret)$|(?:api|access|account|master|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
 const horizontalSpace = /[^\S\r\n]*/y;
 const whitespace = /\s*/y;
 const escapedJsonSpace = /(?:\s|\\[nrt])*/y;
@@ -119,7 +124,21 @@ function maskNative(raw) {
   const quotedPaths = paths.filter(path => closers[raw[path.index - 1]]);
   let pathIndex = 0, quotedPathIndex = 0, lineBreak = -1;
   const newlines = /[\r\n]/g;
+  const userInfoStop = /[\s/@\\]/g;
+  const userInfoHost = new RegExp(`(?:/{2})?${authorityHost}`, 'iy');
+  let userInfoLimit = -1;
   const quoteCache = new Map();
+
+  function userInfoHostEnd(start, name, field) {
+    if (!name || raw[start + name.length] !== ':' || authHeaderKey.test(name)) return undefined;
+    const value = start + name.length + 1;
+    if (field && textQuotes.includes(raw[value] ?? ' ')) return undefined;
+    // Retry a later name in the same run without scanning the suffix again.
+    if (userInfoLimit < value) userInfoLimit = firstMatch(raw, value, raw.length, userInfoStop);
+    if (userInfoLimit === value || raw[userInfoLimit] !== '@') return undefined;
+    userInfoHost.lastIndex = userInfoLimit + 1;
+    return userInfoHost.test(raw) ? userInfoHost.lastIndex : undefined;
+  }
 
   function endOfLine(start) {
     if (lineBreak < start) {
@@ -196,7 +215,9 @@ function maskNative(raw) {
   while ((match = nativeSpan.exec(raw))) {
     let start = match.index;
     const matchEnd = nativeSpan.lastIndex;
-    const {path, scheme, authority, oracleBare, oracleEasy, query, key, keyQuote, separator} = match.groups;
+    const {path, scheme, oracle, oracleBare, oracleEasy, query, key, keyQuote, separator, colonUser} = match.groups;
+    const field = key && nativeCredentialKey(key);
+    const hostEnd = userInfoHostEnd(start, colonUser ?? key, field);
     let replacement, end;
     if (scheme) {
       const offset = scheme.search(/\b[a-z]/iu);
@@ -206,7 +227,7 @@ function maskNative(raw) {
     if (path || scheme && /^file:/i.test(raw.slice(start, start + 5))) {
       replacement = '[путь скрыт]';
       end = pathEnd(start, matchEnd);
-    } else if (scheme || authority) {
+    } else if (scheme || oracle || hostEnd !== undefined) {
       // The unquoted Oracle short form is ambiguous in a file diagnostic.
       if (oracleBare && !oracleEasy && fileContext.test(raw.slice(Math.max(0, start - 24), start)) &&
           /^[\p{L}\p{N}_.-]+$/u.test(oracleBare)) {
@@ -214,14 +235,15 @@ function maskNative(raw) {
         if (fileNameTail.test(raw)) continue;
       }
       replacement = '[URL скрыт]';
-      end = withInnerPath(authority ? matchEnd : start + 1, urlEnd(start, matchEnd));
+      const authorityEnd = hostEnd ?? matchEnd;
+      end = withInnerPath(scheme ? start + 1 : authorityEnd, urlEnd(start, authorityEnd));
     } else if (query) {
       const param = new URLSearchParams(query.slice(1)).keys().next().value;
       if (!param || !(secretParam(param) || nativeCredentialKey(param) || /^code$/i.test(param))) continue;
       replacement = query + marker;
       end = withInnerPath(matchEnd, valueEnd(matchEnd, /[\s&#]/g));
     } else {
-      if (!nativeCredentialKey(key)) continue;
+      if (!field) continue;
       const escapedJson = keyQuote === '\\"';
       let beforeQuote = start - 2;
       if (keyQuote === '"' && raw[start - 1] === '"') {
