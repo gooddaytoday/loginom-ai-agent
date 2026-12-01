@@ -27016,3 +27016,190 @@ Windows и стенд не запускались, модель не вызыв�
 - Квитанции `metadata.loginom` различают прочитанную выборку N из M, выполненный узел и подтверждённый путь сохранения. `loginom.appVerified.summary` принимает `sessionID` и `promptID`, возвращает факты с источниками и причины «не проверено». Выполнение узла и Save не доказывают запуск сохранённой версии.
 - Шов OpenCode — `session.turnMessages` в серверном SDK Effect/Promise и хосте плагинов (CAT-29, общие файлы хоста и адаптера под CAT-28). Он читает сохранённый ход от выбранного сообщения пользователя до следующего, независимо от сжатия контекста модели.
 - После ревью отказ защиты записи, который ссылается на ранее неопределённый Save, и повтор того же `operation_id` относятся к исходной попытке. Они не добавляют отдельное неподтверждённое сохранение. В PR проверены Runtime, приватный IPC и расчёт итогов. Отрисовка итогов в ленте относится к следующему срезу.
+
+## C4.4 Срок открытия дашборда по ссылке
+
+29.11.2026. Слияние `0e320500c3`, доводка [PR #1483](https://github.com/gooddaytoday/loginom-ai-agent/pull/1483). [PR #1541](https://github.com/gooddaytoday/loginom-ai-agent/pull/1541) · [LAB-2192](mention://issue/01a21eed-4321-7b7a-b12a-50c728a68a33).
+
+- Вызов IPC для открытия предпросмотра отменяется через 15 с ожидания. «Изменить в чате» остаётся доступным. Для канала встроенного плагина без подписчика хранится последнее доставленное сообщение. После подписки сообщения обрабатываются по мере поступления.
+- Общие точки доставки — `packages/desktop/src/renderer/startup/deep-links.ts` (CAT-09) и `packages/plugin/src/gui/builtin.ts` с тестом хоста (CAT-28). Разбор данных дашборда и открытие его страницы остаются в Loginom GUI. Решения по паритету и разрешениям дашборда зафиксированы у владельца. [В-85](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L611) · [В-102](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L703).
+- PR проверил упаковку `DashboardLinks.delivery`, разделение URL и данных в renderer и доставку в хост плагинов.
+
+## C3.15б Очередь «После хода» над полем ввода
+
+29.11.2026. Слияние `4f5483fdf8`. [PR #1523](https://github.com/gooddaytoday/loginom-ai-agent/pull/1523) · [LAB-2225](mention://issue/01a21f2f-0c1d-7a9c-999b-20faefa7dd05).
+
+- В принятом владельцем сценарии сообщения ждут над полем и уходят по одному после успешного хода. «Сохранить», Enter и Ctrl/⌘+Enter обновляют строку на прежнем месте в FIFO. «Поправка сейчас» доступна при новой отправке. После ошибки или остановки оставшиеся сообщения видны в очереди. [В-127](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L816).
+- Общий композер использует PUT, DELETE и SSE из [PR #1494](https://github.com/gooddaytoday/loginom-ai-agent/pull/1494). `session.prompt.operation` различает `edit` и `submit`, чтобы правка очереди сохраняла допуск активного хода. Основные пути — `packages/app/src/session/composer/queue*.{ts,tsx}` и `packages/core/src/session/{inbox,prompt,context,model-request}.ts` (CAT-25), хост и Promise-адаптер плагина (CAT-28), контракты `packages/plugin/src/{effect,promise}/session.ts` (CAT-29) и `packages/core/src/session{,/projector}.ts` (CAT-19).
+- Подсказку об актуальном вложении добавляет Loginom после доставки строки. PR проверил FIFO, узкую панель и обновление открытой очереди из второго клиента. Блокировка отправки по лимиту модели описана в доводке #1561.
+
+## Сверка графа перед перепривязкой после Save
+
+29.11.2026. Слияние `9ddb3016a4`, доводка [PR #1544](https://github.com/gooddaytoday/loginom-ai-agent/pull/1544). [PR #1559](https://github.com/gooddaytoday/loginom-ai-agent/pull/1559) · [LAB-2289](mention://issue/01a22048-2fa5-711f-8d5c-433ccaa93a08).
+
+- При Save As и восстановлении после потерянного ответа Save полное сравнение графа выполняется в том же браузерном вызове до обновления привязки и контрольных следов. Поздняя связь делает результат неопределённым, новая привязка в этом случае не публикуется.
+- Исправление и регрессии в `packages/loginom-runtime/client/{lib,test}/executor.*`. Общие файлы OpenCode не менялись. PR проверил три регрессии, результаты живой приёмки на `bh-w401` вынесены в LAB-2289.
+
+## C3.15 Лимит модели и ID доставленного промпта
+
+30.11.2026. Слияние `fceedc34b0`, уточнение каталога `d2136e6d6f`. [PR #1561](https://github.com/gooddaytoday/loginom-ai-agent/pull/1561) · [LAB-2383](mention://issue/01a2274a-c482-7492-b759-022900b5f552).
+
+- «Отправить» и «Поправка сейчас» в очереди используют блокировку и предупреждение композера о лимите модели. Отложенная отправка повторно сверяет лимит перед запросом. Швы в `packages/app/src/session/composer/{queue,queue-machine,queue-panel,controller}.*` (CAT-25) и `region.tsx` (CAT-22).
+- Допуск вложений переиспользует ID доставленного промпта, полученный при подготовке шага. События inbox сбрасывают кеш. Следующий прочитанный доставленный промпт, включая steer, даёт новый ID. Профиль вычисляется из `session.experimental.activePrompt`, как уточняет CAT-25. Принятый владельцем контракт `activePrompt` сохранился.
+- В серверном сценарии PR 12 допусков перестали добавлять 12 чтений `activePrompt`. В Chromium заблокированная очередь не послала запрос и отправила сообщение после снятия лимита. Падение поиска по `@` и 189 диагностик отдельного `typecheck:e2e` воспроизведены на базе PR.
+
+## C3.18 Остановленный шаг Loginom в новой ленте
+
+30.11.2026. Слияние `1728025b95`, доводка [PR #1512](https://github.com/gooddaytoday/loginom-ai-agent/pull/1512). [PR #1565](https://github.com/gooddaytoday/loginom-ai-agent/pull/1565) · [LAB-2394](mention://issue/01a22d9f-d1f4-7e5b-a506-715b850f198c).
+
+- После прерывания Loginom показывает «Шаг остановлен», если есть квитанция или последняя фаза шага. Новая лента передаёт необязательный `stopped` при выборе отрисовщика и отрисовке, через `packages/session-ui/src/context/data.tsx` и `timeline-next/rules.ts` (CAT-14), `timeline-next/tools/tool-display.tsx`, `tools/tool-renderer.tsx` и `packages/plugin/src/gui/builtin.ts` (CAT-28).
+- Охранный тест закрепил CAT-10 за `packages/gui-plugins/src/{main.ts,renderer.ts}` и `packages/app/test-browser/builtin-plugins.test.ts`. Регрессия с прерванным вызовом прошла на двух ширинах. 189 диагностик отдельного `typecheck:e2e` совпали с базой PR.
+
+## S10 Занятость, право управлять окном и доступ к пакету
+
+30.11.2026. Слияние `05e1f56629`. [PR #1566](https://github.com/gooddaytoday/loginom-ai-agent/pull/1566) · [LAB-2389](mention://issue/01a22d9f-c64e-7b43-8e19-38eca772b7d7).
+
+- По итогам ревью #1487 и #1485 прогресс защищённого шага публикует `busy` в `metadata.loginom` v1. Управление окном доступно для headed-запуска с `desktopWindow`. Если разговор-владелец недоступен, проверка доступа отвечает с `ownWindowsChecked: false`.
+- `node.target` и `node.apply` получают защиту до регистрации ожидающей операции. После отказа можно повторить с тем же ID, когда защита освободилась. Правки в Agent, Host и Runtime, через уже существующие прогресс, IPC и допуск инструментов. Общие файлы OpenCode не менялись. PR проверил регрессии каждого случая.
+
+## Метаданные v1 и принадлежность снимка переменных
+
+30.11.2026. Слияние `2dabb80f63`, доводка [PR #1471](https://github.com/gooddaytoday/loginom-ai-agent/pull/1471) и [PR #1491](https://github.com/gooddaytoday/loginom-ai-agent/pull/1491). [PR #1568](https://github.com/gooddaytoday/loginom-ai-agent/pull/1568) · [LAB-2390](mention://issue/01a22d9f-c8ac-744f-a2c6-454de5424089).
+
+- После ревью сборщик сохраняет допустимые счётчики пропусков рядом с некорректной записью диагностики. Резервный ID Dock нормализуется через `prepareOperationId`, `manualEdits.omitted` сохраняет смысл счётчика ручных правок. `packageVariables.truncated` сохраняется, лишние поля снимка попадают в диагностику.
+- RPC `loginom.package-variables` проверяет весь Location, включая `workspaceID`. Проверка использует существующий продуктовый контракт, новых общих правок OpenCode нет. Регрессии охватывают опубликованные метаданные Dock, байтовый бюджет Runtime и вызов зарегистрированного RPC.
+
+## C3.6 Схема сохранённого пакета и окна агента
+
+30.11.2026. Слияние `7a0b7a8fcb`. [PR #1488](https://github.com/gooddaytoday/loginom-ai-agent/pull/1488) · [LAB-2194](mention://issue/01a21efc-5c48-7c4a-8dd6-5b4a3a458bb6).
+
+- RPC `loginom.package.schema` отдаёт снимок своего разговора с источником, временем и охватом. `saved` читает локальный `.lgp` и отдаёт модули, подмодели, позиции, порты, связи и поддерживаемые параметры фильтра и группировки. `window` читает активную ветку подготовленного окна с проверкой владельца, без Save. Квитанция `metadata.loginom.package_schema` передаёт подтверждённые идентификаторы после подготовки.
+- Снимок окна использует `graphSnapshot` из #1480. Сверка Save из #1477, документация и RPC используют общий разбор архива и GUID. Продуктовые точки — `packages/loginom-{agent,host}/src/package-schema.ts` и `packages/loginom-host/src/package-docs/saved-package-reader.mjs`. Серверное покрытие в `packages/server/test/loginom-package-schema.test.ts`, общие реализации OpenCode не менялись.
+- PR проверил оба источника на сервере из двух рабочих папок и отказ при изменённом вложении. Экран схемы относится к C3, живой стенд с Terra 6.1 в PR не использовался.
+
+## C1.2 Группы и доступность страниц настроек
+
+30.11.2026. Слияние `2cea500900`, доводка `7693bc0d2b`. [PR #1439](https://github.com/gooddaytoday/loginom-ai-agent/pull/1439) · [LAB-2132](mention://issue/01a21e70-fe66-7d26-a937-203de1deb22f).
+
+- В настройках появились группы «Работа» и «Приложение». «Внешний вид» и «Уведомления» сохранили свои страницы. По В-74 «Проекты», «Рабочие пространства», «Экспериментальное» и «Расширения» скрыты из меню, поиска и прямых маршрутов. Продуктовый флаг отключает автоодобрение в интерфейсе, команде и обработке запроса, включая ранее сохранённое значение. После сведения «Разрешения» из #1455 перенесены в «Работу» сразу после «Инструкций». [В-74](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L545).
+- Шов `SettingsPage.group` и `order` описан в CAT-18. В `catalog.json` `packages/app/src/settings/{navigation.tsx,pages.ts,route.ts,search-index.ts,surface.tsx}` и реестр страниц приложения относятся к CAT-18, `packages/plugin/src/gui/registries.ts` и `packages/app/src/settings/shell.tsx` к CAT-20. Общий фильтр вкладок применяется при навигации, поиске и разборе маршрута.
+- PR проверил поиск, прямые маршруты, порядок страниц плагина и узкое меню. Вопрос о размещении штатной страницы «Сервер» оставался открытым по аудиту PR. Возврат WSL добавил в неё список серверов в #1470.
+
+## C5.10 SEC-01 Хранение учётных данных Linux Desktop
+
+30.11.2026. Слияние `499d6ef2d7`, ревью `01c727307a`. [PR #1518](https://github.com/gooddaytoday/loginom-ai-agent/pull/1518) · [LAB-2213](mention://issue/01a21f16-32e8-7c4c-88cf-0d8989335770).
+
+- Linux Desktop хранит пароль и ключ API Loginom в конверте AES-GCM с правами `0600`, ключ профиля лежит в Secret Service. Запись старого формата заменяется атомарно, прежние поколения сохраняют метаданные без секретов. Если Secret Service или `secret-tool` недоступен, форма объясняет ошибку и сохранение отклоняется. Правила хранения автономного CLI остаются прежними.
+- По итогам ревью Desktop стирает секреты профиля 0.4 только после успешного чтения защищённой записи службы. Исчезновение `connection.json` перед контрольным чтением останавливает стирание. Общие файлы — сборка DEB/RPM и её тест в `packages/desktop/electron-builder.config*.ts` (CAT-02) и граница экспорта журнала в `packages/desktop/src/main/native/logging.ts` (CAT-13).
+- SEC-01 на собранном Linux Desktop дал ноль совпадений секрета в файлах, API и ZIP. PR оставил повтор на интегрированном кандидате с #1452, проверку установщиков и живого стенда.
+
+## Г2 Подтверждённое число строк на связях схемы
+
+30.11.2026. Слияние `c97dbc4a4c`. [PR #1526](https://github.com/gooddaytoday/loginom-ai-agent/pull/1526) · [LAB-2236](mention://issue/01a21f42-54ec-781a-9220-1ae7e5ef7251).
+
+- Живой и сохранённый снимки используют одинаковые GUID узлов и портов. В живой схеме `last_execution_row_count` появляется на каждой подтверждённой исходящей табличной связи, если её нативная привязка сохранилась и журнал процессов подтверждает тот же запуск. Счётчик берётся из квитанции чтения порта. [В-127](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L816).
+- Подготовка данных в `packages/loginom-runtime/client/lib/{node-port-output,node-target-browser}.mjs` и `packages/loginom-host/src/package-schema.ts`, регрессия в серверном продуктовом тесте схемы. Общие файлы OpenCode не менялись. PR проверил веер связей, нулевой счётчик, порт переменных, отказ чтения, новый запуск и подмену узла или связи. Подпись в интерфейсе относится к [C3.21, PR #1515](https://github.com/gooddaytoday/loginom-ai-agent/pull/1515).
+
+## S10-8 Сверка сохранённого графа по GUID
+
+30.11.2026. Слияние `2a01380c4b`. [PR #1477](https://github.com/gooddaytoday/loginom-ai-agent/pull/1477) · [LAB-2187](mention://issue/01a21ee2-15f3-772f-ae93-386a2746c329).
+
+- После подтверждённых `package.save_as` и `package.save_checkpoint` Runtime читает байты сохранённого `.lgp` и сравнивает активную схему по GUID. Проверяет подписи, связи и подтверждённый порядок полей «Сортировки». Модель получает короткую сводку и фактические подписи, лента — `metadata.loginom.savedPackageGraph` с отличиями. Результат сверки отмечается отдельно от статуса Save, причина переименования остаётся неподтверждённой.
+- Решение владельца Б3 предусматривает строку об отличии и «Попросить исправить». Runtime подготавливает для этого действия текст запроса, который не запускает правку сам. Разбор архива и выдача квитанции принадлежат Loginom Runtime и Host. Из общих файлов затронуты `packages/app/e2e/regression/timeline-stream.spec.ts` (CAT-14) для доставки квитанции в ленту и `bun.lock` (CAT-01).
+- PR проверил архивы и оба вызова Save на фикстурах. Живой прогон на `app.loginom.ai` не проводился. Тест ленты проверяет доставку квитанции и строку Save, а отображение самого отличия остаётся за GUI. Факт чтения файла описан в S10-7.
+
+## C5.7 WSL с CLI Loginom AI Agent
+
+30.11.2026. Слияние `ee66f15a86`, сверка каталога `130f8b436a` и тест настроек `2496f5651d`. [PR #1470](https://github.com/gooddaytoday/loginom-ai-agent/pull/1470) · [LAB-2172](mention://issue/01a21ec9-1920-7987-b872-2a4ee2d0a031).
+
+- По В-101 в Desktop на Windows возвращается WSL в меню «Серверы». Записи 0.4 доступны в остановленном состоянии. SSH и сопряжение скрыты. В дистрибутив устанавливается Linux x64 CLI Loginom той же версии, что Desktop. Подпись контрольной суммы сверяется ключами обновлений, SHA-256 архива проверяется на Windows и повторно в WSL перед распаковкой. [В-101](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L702).
+- Шов установки и запуска находится в `packages/gui-plugins/src/wsl/` (CAT-30), источник и подпись выпуска связаны с обновлятором (CAT-04). После сведения `packages/gui-plugins/src/{main.ts,renderer.ts}` и `packages/app/test-browser/builtin-plugins.test.ts` оставлены в CAT-10. Браузерная фикстура сверяет WSL в сгруппированных настройках.
+- Linux-проверки охватывали подпись, настройки и меню на двух ширинах. Windows с WSL, реальным подписанным архивом и Loginom оставалась за стендовой приёмкой из LAB-2172.
+
+## S10-10 Список управляемых окон Loginom в Host
+
+30.11.2026. Слияние `21d10e0f82`, доводка теста `460aec5499`. [PR #1525](https://github.com/gooddaytoday/loginom-ai-agent/pull/1525) · [LAB-2209](mention://issue/01a21f13-e0f6-71d8-8f5f-0855b7d88436).
+
+- Host держит снимки в индексе Runtime по разговорам и поколению подключения. `loginom.windows/list` возвращает окна текущего поколения, их состояние и время открытия. Имя и путь пакета берутся из наблюдения C3.5. По `rpc.loginom.windows.changed` клиент запрашивает список заново. Для показа предусмотрен `loginom.window/show` из [PR #1479](https://github.com/gooddaytoday/loginom-ai-agent/pull/1479).
+- RPC и события принадлежат Agent и Host, общие реализации OpenCode не менялись. После #1566 IPC-тест запускает Runtime с `desktopWindow`, как Desktop, чтобы показать окно.
+- Список, уведомления и смена поколения проверены через локальные HTTP/SSE и IPC. Закреплённый Chromium в Xvfb проверил открытие, сворачивание и закрытие. Интерфейс меню добавлен отдельно в #1533.
+
+## S10-6/S10-10 Строка пакета и меню окон в разговоре
+
+30.11.2026. Слияние `a59d788001`, сверка каталога `7a00af6df4`. [PR #1533](https://github.com/gooddaytoday/loginom-ai-agent/pull/1533) · [LAB-2229](mention://issue/01a21f39-0446-763d-8103-53e4a5fc9e76).
+
+- В широкой и узкой шапках разговора видны рабочий пакет, сохранённость, доступ и занятость. Меню окон обновляется по событиям, а после неподтверждённого фокуса предлагает проверить панель задач. Если RPC списка недоступен, меню скрыто, строка пакета работает отдельно. [В-127](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L816).
+- Общие точки — `session.header.mobile` и `session.header.below`, закреплённая шапка и учёт её высоты в `packages/app/src/session/timeline/{message-timeline.tsx,virtualizer.tsx}` (CAT-14), SDK и хост встроенных плагинов (`packages/plugin/src/gui/builtin.ts`, `packages/app/src/runtime/plugin/host.tsx`, CAT-28). Регистрационные файлы и тест состава встроенных плагинов закреплены за CAT-10.
+- `packages/server/src/handlers/rpc.ts` (CAT-14) допускает `x-opencode-session` только при чтении снимка пакета, доступа или занятости. Сервер сопоставляет сессию из тела с заголовком и проверяет её Location.
+- PR проверил заглушки RPC на 1280 и 390 px, прокрутку длинного разговора и отказ фокуса. Живой Windows/Host не запускался. Для связки с #1525 каталог фиксирует требование использовать одну метку открытия при списке и показе, вместе с проверкой поколения.
+
+## Г1 Выход узла в трёх уровнях ленты
+
+30.11.2026. Слияние `b7a55b1c08`. [PR #1521](https://github.com/gooddaytoday/loginom-ai-agent/pull/1521) · [LAB-2230](mention://issue/01a21f3b-7ac2-7831-beae-599afd3211d9).
+
+- «Кратко» показывает число строк, «Подробно» — строки, доставленные агенту. На один ход открывается один выход. «Развернуть» показывает образец до 100 строк, столбцы и подтверждённые параметры узла с выходным портом. При отказе `loginom.node-output.sample` остаются исторические строки с пояснением об ограничении. Таблицу можно скопировать и прокрутить внутри строки на узком экране. [В-127](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L816).
+- `packages/session-ui/src/message/current-message.tsx` и `timeline-next/tools/assistant-content.tsx` (CAT-14) передают ID хода, сообщения и вызова отрисовщику. Контракт в `packages/plugin/src/gui/builtin.ts` и `packages/session-ui/src/tools/tool-renderer.tsx` принадлежит CAT-28. Строки обеих лент сохраняют доступность элементов управления для скринридеров (`timeline-next/row.tsx` и `timeline/session-timeline-row.tsx`, CAT-22).
+- PR проверил Chromium на 1280 и 390 px с подставной историей и RPC по контрактам #1504 и #1484. Живое подключение к Loginom оставалось непроверенным.
+
+## C4.5 Меню «+» и карточка пакета над полем
+
+30.11.2026. Слияние `ca0391fdca`. [PR #1478](https://github.com/gooddaytoday/loginom-ai-agent/pull/1478) · [LAB-2180](mention://issue/01a21ede-7cac-78f6-80aa-75104ac96196).
+
+- Встроенный Loginom GUI показывает над полем выбранный пакет C4.1б или вложенный `.lgp` и предлагает действия. Выбранный пакет проверяется по текущему подключению и снимается при его смене. «Пакеты» и «Каталог» доступны через «+», пункт «Примеры задач» принадлежит #1459. [В-12 и В-13](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L85-L96) · [В-15](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L153).
+- CAT-23 описывает `composer.above`, `ComposerFileType` и общий выбор файла в `packages/app/src/composer/{composer.tsx,attachments/attachments.ts}`. Хост и `packages/plugin/src/gui/builtin.ts` учитываются в CAT-28, модель и редактор композера в CAT-25, экран нового разговора в CAT-16. Вложение остаётся частью черновика и получает одну карточку.
+- На слиянии карточка уже использовала выбор и реестр действий C4.1б. «Схема» ведёт на страницу пакетов, «Улучшить» и «Сравнить» — в каталог. Мастер документации подключён следующим срезом #1490. PR проверил мышь и сенсорное управление с подставной моделью `test/composer`.
+
+## C4.3 Мастер «Документировать пакет»
+
+30.11.2026. Слияние `2e0ba82f5e`, доводка `0d90c4f78c`. [PR #1490](https://github.com/gooddaytoday/loginom-ai-agent/pull/1490) · [LAB-2179](mention://issue/01a21ede-69a3-733a-abfe-cba0caf02981).
+
+- Мастер ведёт через параметры, подтверждение доступа, выполнение с возможностью остановки и результат. В-20 задаёт независимый выбор PDF, Word и Markdown и поле описания для варианта «Своё». Генератор читает доступную локальную копию `.lgp`. Для пакета без доступного локального пути мастер просит указать файл. Готовые отчёты можно открыть или приложить к черновику. [В-20](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L142).
+- GUI использует существующие `PackagePicker` и страницу встроенного плагина (CAT-23, CAT-21), сервер — существующий `session.experimental.activePrompt` (CAT-25). Доводка после #1561 читает доставленный промпт напрямую через API сессии, в `packages/loginom-agent/src/index.ts`. Общие файлы OpenCode не менялись.
+- PR проверил три формата генератора, частичный результат и остановку, два размера окна и серверный сценарий с подставной моделью. Автоматическое скачивание пакета из Loginom осталось за пределами этого запуска мастера.
+
+## S10-7 Явное сохранение и факт чтения файла
+
+30.11.2026. Слияние `0eb179c820`. [PR #1489](https://github.com/gooddaytoday/loginom-ai-agent/pull/1489) · [LAB-2190](mention://issue/01a21eed-3dd7-797a-a035-a7f8a904cf12).
+
+- По решениям владельца Б1 и Б5 сохранение выполняется по просьбе, а проверенные факты публикуются отдельно. После подтверждённых `Save As` и `Save Checkpoint` чтение `.lgp` даёт квитанцию `savedFileRead` в `metadata.loginom.evidence` через `loginomSaveMetadata` и общий сборщик v1. Факт `saved` остаётся отдельным, сравнение имён, связей и полей «Сортировки» остаётся за S10-8.
+- Квитанция чтения фиксирует время изменения, размер, SHA-256, число узлов пакета и сверку GUID активного сценария. Данные описывают файл в момент чтения. Связь с конкретной версией Save, запуск и число строк требуют самостоятельного подтверждения. Успешный листинг может подтвердить отсутствие файла, отказ чтения сохраняет подтверждение Save. Повтор и `inspect` не перезапускают Save или чтение. Монотонная последовательность сравнима внутри одного Runtime.
+- Доработаны Loginom Runtime и `packages/loginom-agent/src/{app-verified,loginom-metadata}.ts` через существующий контур метаданных v1 (#1471, #1484 и #1477). Общие реализации OpenCode не менялись. PR проверил отсутствие файла и браузерное чтение с имитацией FileStorage. Отрисовка квитанции осталась за следующими срезами.
+
+## C5.2 Запись пачек в журнал службы Desktop
+
+30.11.2026. Слияние `427937c758`, доводка [PR #1452](https://github.com/gooddaytoday/loginom-ai-agent/pull/1452). [PR #1570](https://github.com/gooddaytoday/loginom-ai-agent/pull/1570) · [LAB-2455](mention://issue/01a22e68-f968-7cef-a1da-ddf11cf94f17).
+
+- После ревью очистка и запись используют асинхронный ввод-вывод, чтобы heartbeat успевал обновляться при медленном диске. За одно удержание замка выполняется до одной записи на файл. Пачка ограничена 1 МиБ с учётом сводок о пропусках.
+- Правки в `packages/loginom-host/src/{service-logs,local-logs,diagnostics-export}.ts`. Общий шов файлового журнала Desktop/CLI остался в CAT-13, его файлы не менялись. Комментарий экспорта уточняет режимы SQLite Node и Bun.
+- Тест PR с задержкой записи 3,3 с зафиксировал обновление heartbeat и отказ повторного захвата по таймауту. Целевые наборы Host 18/18 и Desktop 10/10 прошли. В полном Host остался тот же список 31 падения, что на базе `3eec408f3f`.
+
+## C2.3 Терминал в закрытом контуре
+
+30.11.2026. Слияние `5702a08cad`, доводка [PR #1455](https://github.com/gooddaytoday/loginom-ai-agent/pull/1455). [PR #1571](https://github.com/gooddaytoday/loginom-ai-agent/pull/1571) · [LAB-2456](mention://issue/01a22e68-fbcd-762f-86d8-863d57b4bafe).
+
+- По решению из LAB-2456 приложение следует В-31. При `network: "device"` переключатель «Терминал» в разрешениях выключен, недоступен и показывает причину. Сервер исключает shell из инструментов модели и отклоняет вызов даже при сохранённом разрешении. [В-31](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L273).
+- `packages/cli/src/server-process.ts` (CAT-26) передаёт режим старта через Host. `PluginProduct.Policy` даёт всем Location один снимок, а встроенный сервер без Host читает профиль при создании глобального слоя. Подключены `packages/core/src/plugin/{internal,supervisor}.ts` (CAT-07) и продуктовый `product.ts`. UI читает состояние через существующий RPC разрешений, браузерный тест находится в CAT-20.
+- PR проверил запрет с подставной моделью и сохранённым `ask`, а также интерфейс на 1280 и 390 px. Два посторонних падения `settings.spec.ts` воспроизведены на базе `3eec408f3f`.
+
+## S10-7 Серверная регрессия для причины «файл не прочитан»
+
+30.11.2026. Доводка `005ae2971b` после [PR #1489](https://github.com/gooddaytoday/loginom-ai-agent/pull/1489).
+
+- `packages/server/test/loginom-app-verified.test.ts` проверяет HTTP-ответ `loginom.appVerified.summary`. Список причин теперь ожидает `noSavedFileReadReceipt` между `noReopenedGraphReadReceipt` и `noSavedVersionExecutionReceipt`. До #1489 тест из `3721b14559` ожидал четыре причины. Тот коммит сделал сам HTTP-вызов рабочим через Standard Schema и исключил необязательные поля со значением `undefined` из ответа.
+- `005ae2971b` меняет только ожидание продуктового теста. Шов чтения сохранённого хода остаётся в CAT-29.
+
+## C3.18 Регрессии шапки разговора после переключателя подробности
+
+30.11.2026. Слияние `12c6f82046`. [PR #1575](https://github.com/gooddaytoday/loginom-ai-agent/pull/1575) · [LAB-2559](mention://issue/01a22fd8-f65e-749b-a41d-dd7a5d6d47ea).
+
+- Общий браузерный тест `packages/app/e2e/regression/session-header.spec.ts` (CAT-14) учитывает ширину переключателя «Кратко / Подробно» из #1512. Подтверждён порядок сворачивания «рабочее дерево → проект → контекст → заголовок». LTR/RTL-сценарий открывает разговор через `openSession` и ждёт кнопку контекста перед измерением. Изменения относятся к тесту шапки.
+- Полный файл в собранном Chromium прошёл 33/33. Сворачивание, LTR и RTL прошли по 10 повторов без ретраев. Таймаут прежней LTR-проверки наблюдался при холодном старте Vite, конкретный коммит для него не подтверждён. Шесть падений расширенного набора шапки и вкладок и 181 диагностика `typecheck:e2e` совпали с базой `88f68d6ef7`.
+
+## C2.8/C5 Настройки сети, прокси и порт службы
+
+30.11.2026. Слияние `c14014275e`, доводка каталога `e2be6589a0`. [PR #1500](https://github.com/gooddaytoday/loginom-ai-agent/pull/1500) · [LAB-2207](mention://issue/01a21f13-dc3c-74e1-841d-a14a1a841eba).
+
+- В «Работа → Сеть» видны источник и адрес прокси, текущий порт службы и поле сохранения нового. `loginom.network` использует Location службы и отдаёт вебу, Desktop и CLI адреса без учётных данных. Режимы сети из В-103 остаются за этапом F. Системный прокси опирается на C5.4 и В-97 п. 6. [В-97](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L676) · [В-103](https://github.com/gooddaytoday/loginom-ai-agent/blob/prototype-source/docs/product/loginom-agent/decisions.md#L704).
+- Служба проверяет порт через TCP bind перед записью. Windows принимает порты 1–32767. Приложение берёт новый порт после перезапуска. При занятом сохранённом порте служба пробует штатный и сообщает об этом, сохранённый остаётся доступен для исправления. При потерянном ответе форма перечитывает статус.
+- CAT-26 описывает `packages/cli/src/server-process.ts`. Регистрация, конфигурация и поиск экземпляра в `packages/cli/src/services/service-{config,registration}.ts` и `packages/client/src/{service-probe,service}.ts` принадлежат CAT-13. В записи службы `processStart` необязателен для старых регистраций, доводка закрепила за CAT-13 и сам `service.ts`. Вход браузерной фикстуры в `packages/app/vite.config.ts` принадлежит CAT-21.
+- PR проверил страницу в Chromium на двух ширинах, CLI с занятым портом и применение нового порта после рестарта. Политику Windows проверяли на Linux через границу bind, проверка в нативном Windows в PR не указана.
