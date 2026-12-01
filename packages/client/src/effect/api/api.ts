@@ -243,6 +243,7 @@ export type SessionSyntheticInput = {
   readonly metadata?: { readonly [x: string]: unknown } | undefined
   readonly delivery?: SessionInbox.Delivery | undefined
   readonly resume?: boolean | undefined
+  readonly ifLastInput?: SessionMessage.ID | undefined
 }
 export type SessionSyntheticOutput = SessionInbox.Synthetic
 export type SessionSyntheticOperation<E = never> = (

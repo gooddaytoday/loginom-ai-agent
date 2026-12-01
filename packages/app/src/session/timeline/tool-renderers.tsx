@@ -1,3 +1,4 @@
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import { ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type { ToolRenderContribution, ToolRenderers, ToolSeparation } from "@opencode/session-ui/context"
 import { createMemo, For, mergeProps } from "solid-js"
@@ -10,7 +11,10 @@ type RendererEntry = {
   matches?: ToolRenderer["matches"]
 }
 
-export function createToolRenderers(sessionKey?: () => string | undefined): ToolRenderers {
+export function createToolRenderers(
+  messages?: () => readonly SessionMessageInfo[],
+  sessionKey?: () => string | undefined,
+): ToolRenderers {
   const host = usePluginHost()
   const wrapped = new WeakMap<Item<ToolRenderer>, ToolRenderContribution>()
 
@@ -43,6 +47,12 @@ export function createToolRenderers(sessionKey?: () => string | undefined): Tool
                         },
                         get title() {
                           return item.value.title
+                        },
+                        get latest() {
+                          const turn = latest()
+                          const call = props.call
+
+                          return !!call && call.turnID === turn.turnID && turn.calls.get(props.tool) === call.toolCallID
                         },
                       }),
                     )
@@ -83,7 +93,30 @@ export function createToolRenderers(sessionKey?: () => string | undefined): Tool
       ? { has: (name, status, metadata, stopped) => find(name, status, metadata, stopped)?.separate === true }
       : undefined
 
-    return { find, separate }
+    return { find, separate, hasRenderers: byTool.size > 0 || prefixes.length > 0 }
+  })
+
+  const latest = createMemo(() => {
+    const calls = new Map<string, string>()
+
+    if (!items().hasRenderers) return { calls, turnID: undefined }
+    const history = messages?.() ?? []
+
+    for (let index = history.length - 1; index >= 0; index--) {
+      const message = history[index]
+
+      if (message?.type === "user" || message?.type === "synthetic") return { calls, turnID: message.id }
+
+      if (message?.type !== "assistant") continue
+
+      for (let index = message.content.length - 1; index >= 0; index--) {
+        const part = message.content[index]
+
+        if (part?.type === "tool" && !calls.has(part.name)) calls.set(part.name, part.id)
+      }
+    }
+
+    return { calls, turnID: undefined }
   })
 
   return {
