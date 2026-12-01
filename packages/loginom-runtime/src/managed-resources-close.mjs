@@ -55,7 +55,8 @@ export async function closeManagedResources(state, requests, { deadline } = {}) 
   let closeFailure
   if (state.bridge) {
     record("bridge", "started")
-    const bridge = await Promise.allSettled([Promise.resolve().then(() => state.bridge.close({ deadline, closeOuterBrowser }))])
+    const bridge = await Promise.allSettled([Promise.resolve().then(() =>
+      state.bridge.close({ deadline, closeOuterBrowser, inputLocked: state.packageQuit?.inputLocked }))])
     record("bridge", bridge[0].status)
     const auditError = bridge[0].value?.package_cleanup?.audit_error
     if (auditError) closeFailure = { code: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: auditError }

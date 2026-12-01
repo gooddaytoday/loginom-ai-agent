@@ -219,7 +219,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
     } : undefined,
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
-    describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
+    describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasActiveWork:()=>false,hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
       f.failureMessages??=[];f.failureMessages.push(error.message);
       return {status:'NOT_APPLIED',operation_id:'refused-save',effect_possible:false,cleanup_complete:true,output:{}};
@@ -875,6 +875,39 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
       const [x,y]=InMemoryTransport.createLinkedPair();await fresh.server.connect(y);await other.connect(x);
       assert.deepEqual((await refusal(other)).arguments,{intent:'open_package'});
     }finally{await other.close();await fresh.close();}
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+// The Desktop quit Save goes through the same executor and projection as a
+// model Save, so its receipt carries the same saved-file facts.
+test('quit Save from the package state RPC reads file evidence like a model Save',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'quit-save-evidence-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
+  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+   metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+   artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+   mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session,{
+   presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})}),
+  });
+  const client=new AgentClient({name:'quit-save-evidence',version:'1'});
+  const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),evaluate:async()=>observed,bringToFront:async()=>{}};
+  try{
+   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+   await client.callTool({name:'dock_prepare',arguments:{}});
+   const targetId=(await bridge.packageState(page,false,true)).targetId;
+   const saved=await bridge.packageAction(page,{decision:'save',path,close:false,targetId});
+   assert.equal(saved.status,'saved',JSON.stringify(saved));
+   assert.deepEqual(saved._meta.loginom.evidence,[{kind:'saved',path},{kind:'savedFilePresence',fileExists:true},
+     {kind:'savedFileRead',scope:'package',nodeCount:4,workflowGuidMatch:false,
+       file:{mtime:'2026-11-27T15:00:00.000Z',size:10157,hash:'ad9e8e3b8e63597d724a26fc88f1fa17dc0c9b396ada0624a2756d13238b3790'}}]);
+   assert.equal(saved._meta.loginom.verificationRequest.original,true);
+   assert.equal(f.events.filter(event=>event==='saved-file').length,1);
+   assert.equal(bridge.hasReadCleanupPending(),false);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
@@ -1540,8 +1573,9 @@ test('verified reopened Save keeps its successful receipt when workspace binding
   const savedPackage = {PackageFileName:path,Package:{}};
   const nativeSession = {IsPackageModified:async proxy=>proxy===originalPackage.Package};
   const connection = {Connected:true,UserName:'test-2',Session:nativeSession};
-  const snapshot = busy => bridge.packageState({pages:()=>[{
+  const snapshot = busy => bridge.packageState({
     url:()=> 'http://loginom.invalid/app',
+    isClosed:()=>false,
     evaluate:(read,input)=>{
       // The old receipt can still find the original package in the inventory.
       const packageNode = input.operationId===originalOperation ? originalPackage : savedPackage;
@@ -1554,7 +1588,7 @@ test('verified reopened Save keeps its successful receipt when workspace binding
         __loginomDockPreparationV1:{document,id:'own-doc',receipts:new Map([[input.operationId,receipt]])},
       });
     },
-  }]},busy);
+  },busy);
   if(action==='package.save_as'){
     const before = await snapshot(false);
     assert.equal(before.path,secondPath);
