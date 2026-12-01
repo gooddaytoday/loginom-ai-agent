@@ -34,6 +34,7 @@ import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { packageDocs } from "./package-docs"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
@@ -781,11 +782,24 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
 
+    const windows = await ctx.rpc.register(windowsRpc, {
+      async list() {
+        const rows = await ServiceHost.windows.list()
+        const visible = await Promise.all(rows.map(async (row) =>
+          (await ownsSession(row.sessionID).catch(() => false)) ? row : undefined,
+        ))
+        return visible.filter((row) => row !== undefined)
+      },
+    })
+    const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
+      void windows.events.emit("changed", {}).catch(() => undefined)
+    })
     const unsubscribeApplication = ServiceHost.connectionSettings.onApplication((outcome, event) => {
       void settingsRpc.events.emit(outcome, event).catch(() => undefined)
     })
     return async () => {
       unsubscribeApplication()
+      unsubscribeWindows()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()
