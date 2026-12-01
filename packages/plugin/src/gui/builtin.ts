@@ -385,6 +385,8 @@ export interface BuiltinSlotMap extends SlotMap {
     /** Whether the conversation currently has work in progress. */
     readonly busy: boolean
   }
+  /** Content immediately below the conversation title bar. */
+  readonly "session.header.below": Omit<SlotMap["session.header"], "compact">
   /** Actions beside the session location on narrow screens, while the conversation is visible. */
   readonly "session.header.mobile": Pick<SlotMap["session.header"], "session" | "screen">
   /** Items after Copy branch name in the branch submenu. Only rendered for a named branch with an owning screen. */

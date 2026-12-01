@@ -864,8 +864,12 @@ function createHost(input: HostInput) {
           if (disallowedSlot(value))
             throw new Error("Only built-in plugins can add timeline and conversation status slots")
 
-          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
-            throw new Error("Only built-in plugins can add narrow session header slots")
+          if (
+            restrictSlot &&
+            Predicate.hasProperty(value, "at") &&
+            (value.at === "session.header.mobile" || value.at === "session.header.below")
+          )
+            throw new Error("Only built-in plugins can add this session header slot")
 
           if (!active) return value
 

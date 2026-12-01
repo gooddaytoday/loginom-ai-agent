@@ -27,6 +27,7 @@ it.live("shows and places only conversations in the requested Location", () =>
     const otherWorkspace = Location.Ref.make({ directory, workspaceID: WorkspaceID.make("wrk_other") })
     const foreign = Location.Ref.make({ directory: foreignDirectory })
     const bounds = { x: 1280, y: -100, width: 720, height: 900 }
+    const identity = { generation: 7, openedAt: 123 }
     const calls: unknown[] = []
     const host = scriptedHost()
     yield* Effect.acquireRelease(
@@ -101,14 +102,21 @@ it.live("shows and places only conversations in the requested Location", () =>
       expect(await requestWindow(endpoint, "place", { ...target, bounds }, Placement, signal)).toBe(
         "workspace-unavailable",
       )
-      const focus = await requestWindow(endpoint, "show", target, Focus, signal)
+      const focus = await requestWindow(endpoint, "show", { ...target, identity }, Focus, signal)
       expect(windowFeedback(focus ?? "manual", "layout-unavailable")).toEqual({ focus: "workspace-unavailable" })
+      expect(await requestWindow(endpoint, "place", { sessionID: own.id, location, identity, bounds }, Placement, signal)).toBe("moved")
+      expect(await requestWindow(endpoint, "show", { sessionID: own.id, location, identity }, Focus, signal)).toBe("starting")
     })
 
-    expect(calls).toEqual([])
+    expect(calls).toEqual([
+      { method: "window.place", input: { sessionID: own.id, identity, bounds } },
+      { method: "window.show", input: { sessionID: own.id, identity } },
+    ])
     expect(yield* call("place", own.id, location)).toEqual({ status: 200, body: { output: "moved" } })
     expect(yield* call("show", own.id, location)).toEqual({ status: 200, body: { output: "starting" } })
     expect(calls).toEqual([
+      { method: "window.place", input: { sessionID: own.id, identity, bounds } },
+      { method: "window.show", input: { sessionID: own.id, identity } },
       { method: "window.place", input: { sessionID: own.id, bounds } },
       { method: "window.show", input: { sessionID: own.id } },
     ])
