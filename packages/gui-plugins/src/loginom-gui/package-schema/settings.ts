@@ -61,11 +61,17 @@ export function settings(node: Node, translate: Translate) {
 
       const symbol = relations.find(([code]) => code === condition.relation)?.[1]
 
+      // An interval condition has two bounds and no single value.
+      const operand =
+        condition.lower_bound !== undefined || condition.upper_bound !== undefined
+          ? translate("relation.range", { lower: condition.lower_bound ?? "…", upper: condition.upper_bound ?? "…" })
+          : condition.value
+
       return [
         index ? translate(condition.join === "ctOr" ? "or" : "and") : undefined,
         condition.field,
         operation ? translate(operation) : (symbol ?? translate("relation.unknown")),
-        condition.value,
+        operand,
       ]
         .filter((part) => part != null && part !== "")
         .join(" ")

@@ -193,6 +193,7 @@ export default {
   "relation.endsWith": "ends with",
   "relation.notEndsWith": "does not end with",
   "relation.unknown": "Loginom condition",
+  "relation.range": "{{lower}} and {{upper}}",
   sum: "Sum",
   average: "Average",
   count: "Count",

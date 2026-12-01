@@ -199,6 +199,7 @@ export default {
   "relation.endsWith": "заканчивается на",
   "relation.notEndsWith": "не заканчивается на",
   "relation.unknown": "условие Loginom",
+  "relation.range": "от {{lower}} до {{upper}}",
   sum: "Сумма",
   average: "Среднее",
   count: "Количество",

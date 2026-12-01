@@ -101,7 +101,7 @@ test("a filter shows the cohort package's interval and prefix conditions in word
     ports: [],
     filter_conditions: [
       { field: "invoice_id", relation: "frtNotStartingWith", join: "ctAnd", value: "C" },
-      { field: "age_month", relation: "frtBetween", join: "ctAnd", value: null },
+      { field: "age_month", relation: "frtBetween", join: "ctAnd", value: null, lower_bound: "0", upper_bound: "2" },
       { field: "qty", relation: "frtGreater", join: "ctAnd", value: "0" },
       { field: "note", relation: "frtSomethingNew", join: "ctOr", value: "x" },
     ],
@@ -109,10 +109,13 @@ test("a filter shows the cohort package's interval and prefix conditions in word
 
   const dictionary = new Map(Object.entries(ru))
 
-  expect(settings(node, (key) => dictionary.get(key) ?? key)).toEqual([
+  const translate = (key: string, params?: Record<string, string | number | boolean>) =>
+    (dictionary.get(key) ?? key).replace(/{{(\w+)}}/g, (_, name: string) => String(params?.[name]))
+
+  expect(settings(node, translate)).toEqual([
     {
       label: "Условие",
-      value: "invoice_id не начинается с C И age_month в интервале И qty > 0 ИЛИ note условие Loginom x",
+      value: "invoice_id не начинается с C И age_month в интервале от 0 до 2 И qty > 0 ИЛИ note условие Loginom x",
     },
   ])
 })

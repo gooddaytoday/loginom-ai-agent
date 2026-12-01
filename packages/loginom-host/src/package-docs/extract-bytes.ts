@@ -233,12 +233,20 @@ function nodeEntry(identity: SavedNode, path: string, depth: number, includeText
     ? { x: Number(left), y: Number(top) }
     : undefined
   const filter = engine_type === "TBGFilterDataEngine" && child(engine, "Filter")
-  const filter_conditions = filter ? items(filter).map((item) => ({
-    field: item.getAttribute("Name") ?? "",
-    relation: item.getAttribute("RelationType") ?? "",
-    join: item.getAttribute("ConcatenationType") || null,
-    value: child(item, "CompareValue")?.textContent ?? (item.hasAttribute("CompareValue") ? item.getAttribute("CompareValue") : null),
-  })) : undefined
+  // An interval condition keeps both of its bounds in elements of their own instead of `CompareValue`.
+  const operand = (item: XmlElement, name: string) =>
+    child(item, name)?.textContent ?? (item.hasAttribute(name) ? item.getAttribute(name) : null)
+  const filter_conditions = filter ? items(filter).map((item) => {
+    const lower_bound = operand(item, "CompareValueLowerBound")
+    const upper_bound = operand(item, "CompareValueUpperBound")
+    return {
+      field: item.getAttribute("Name") ?? "",
+      relation: item.getAttribute("RelationType") ?? "",
+      join: item.getAttribute("ConcatenationType") || null,
+      value: operand(item, "CompareValue"),
+      ...(lower_bound !== null || upper_bound !== null ? { lower_bound, upper_bound } : {}),
+    }
+  }) : undefined
   const grouping = engine_type === "TBGGroupDataEngine" ? items(child(component, "InputSockets")).flatMap((input) =>
     items(child(child(child(input, "Socket"), "DataSource"), "ColumnDefs")).flatMap((column) => {
       const usage = column.getAttribute("UsageType")

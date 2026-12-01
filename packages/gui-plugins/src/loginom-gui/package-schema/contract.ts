@@ -24,6 +24,8 @@ const node = Schema.Struct({
         relation: Schema.String,
         join: Schema.NullOr(Schema.String),
         value: Schema.NullOr(Schema.String),
+        lower_bound: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        upper_bound: Schema.optionalKey(Schema.NullOr(Schema.String)),
       }),
     ),
   ),
