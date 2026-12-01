@@ -3,6 +3,7 @@ import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
 import stepReceipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
+import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
 // Captured from the projection functions in #1471 (c67339391b) and #1504 (e887158b27).
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
 import {
@@ -224,6 +225,7 @@ for (const [width, newTimeline] of [
               todos: [{ content: initialTask, status: "in_progress" }],
             }),
             loginomRead(),
+            loginomExport(),
           ],
           { created: 1700000012000 },
         ),
@@ -286,22 +288,25 @@ for (const [width, newTimeline] of [
 
     await timeline.send(at(status("idle"), 1700000037000))
 
+    const exported = page.locator('[data-timeline-part-id="prt_loginom_export"]')
     const save = page.locator('[data-timeline-part-id="prt_loginom_save"]')
 
     await expect(summary).toHaveText([
-      "Работал 37 с · прочитал результат узла «Продажи», сохранил «ABC-анализ.lgp» в /user",
+      "Работал 37 с · прочитал результат узла «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
     ])
     await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(plan).toHaveCount(0)
-    await expect(read).toHaveCount(0)
+    await expect(read.getByText("0 строк", { exact: true })).toBeVisible()
+    await expect(exported).toHaveCount(0)
     await expect(save).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-steer-completed-${width}.png`), animations: "disabled" })
 
     await summary.click()
-    await expect(read).toBeVisible()
+    await expect(exported).toBeVisible()
     await expect(save).toBeVisible()
     await summary.click()
-    await expect(read).toHaveCount(0)
+    await expect(read.getByText("0 строк", { exact: true })).toBeVisible()
+    await expect(exported).toHaveCount(0)
     await expect(save).toHaveCount(0)
   })
 
@@ -509,7 +514,13 @@ for (const [width, newTimeline] of [
         assistantMessage(
           [
             reasoningPart("prt_loginom_thought", "Проверю входные поля и пороги."),
-            loginomRead(),
+            toolPart(
+              "prt_loginom_output",
+              "loginom_dock_node_wait",
+              "completed",
+              {},
+              { metadata: { loginom: nodeOutput.sales } },
+            ),
             loginomExport(),
             loginomSave(),
             toolPart("prt_loginom_running", "loginom_dock_node_wait", "completed", {}, {
@@ -535,7 +546,9 @@ for (const [width, newTimeline] of [
     const answer = page.getByText("Готово. Сценарий проверен.")
     const result = page.getByRole("link", { name: "ABC-анализ.csv" })
 
-    const step = page.locator('[data-timeline-part-id="prt_loginom_read"]')
+    const output = page.locator('[data-timeline-part-id="prt_loginom_output"]')
+    const step = page.locator('[data-timeline-part-id="prt_loginom_save"]')
+    const count = output.getByText("132 строки", { exact: true })
 
     const running = page.locator('[data-timeline-part-id="prt_loginom_running"]')
     const pending = page.locator('[data-timeline-part-id="prt_loginom_pending"]')
@@ -543,9 +556,10 @@ for (const [width, newTimeline] of [
     const helpToggle = help.getByRole("button", { name: /^Использовано/ })
 
     await expect(summary).toHaveText(
-      "Работал 37 с · прочитал результат узла «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
+      "Работал 37 с · выполнил узел «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
     )
     await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
     await expect(step).toHaveCount(0)
     await expect(running).toBeVisible()
     await expect(pending).toBeVisible()
@@ -553,6 +567,7 @@ for (const [width, newTimeline] of [
     await helpToggle.click()
     await expect(help.locator('[data-timeline-part-id="prt_loginom_help"]')).toBeVisible()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
     await expect(step).toHaveCount(0)
     await helpToggle.click()
     await expect(helpToggle).toHaveAttribute("aria-expanded", "false")
@@ -569,7 +584,7 @@ for (const [width, newTimeline] of [
     await detailed.click()
     await expect(detailed).toHaveAttribute("aria-pressed", "true")
     await expect(summary).toHaveAttribute("aria-expanded", "true")
-    await expect(step).toContainText("Прочитал результат узла «Продажи»")
+    await expect(step).toContainText("Сохранил «ABC-анализ.lgp» в /user")
     await expect(result).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`loginom-detailed-${width}.png`), animations: "disabled" })
 
@@ -577,6 +592,7 @@ for (const [width, newTimeline] of [
     await expect(brief).toHaveAttribute("aria-pressed", "true")
     await page.reload()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
     await expect(step).toHaveCount(0)
     await summary.focus()
     await summary.press("Enter")
@@ -590,6 +606,7 @@ for (const [width, newTimeline] of [
     await expect(summary).toHaveAttribute("aria-expanded", "true")
     await summary.click()
     await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
     await expect(step).toHaveCount(0)
     await expect(running).toBeVisible()
     await expect(pending).toBeVisible()

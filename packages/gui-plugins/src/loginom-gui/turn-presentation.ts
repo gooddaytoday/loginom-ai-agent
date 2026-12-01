@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
+import { decodeNodeOutput } from "./node-output"
 import { decodeFacts, loginomSummaryPhrase } from "./step-phrase"
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
@@ -28,7 +29,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         }
       }
 
-      const actions = new Map<string, string>()
+      const actions = new Map<string, string | undefined>()
 
       for (const message of input.messages) {
         for (const part of message.content) {
@@ -41,7 +42,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
           const phrase = loginomSummaryPhrase(ctx, decodeFacts(metadata?.loginom))
 
-          if (phrase && !actions.has(phrase)) actions.set(phrase, part.id)
+          if (!phrase || actions.has(phrase)) continue
+
+          const output = decodeNodeOutput(metadata?.loginom)
+
+          // The node output and its confirmed counts are rendered by the step row.
+          actions.set(phrase, output?.ports.length || output?.reads.length ? undefined : part.id)
         }
       }
 
@@ -66,7 +72,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return {
         kind: "summary",
         label: ctx.t("turn.worked", { duration, actions: phrases.join(", ") }),
-        summarizedPartIDs: new Set(displayed.map(([, id]) => id)),
+        summarizedPartIDs: new Set(displayed.flatMap(([, id]) => (id === undefined ? [] : [id]))),
       }
     },
   })
