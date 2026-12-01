@@ -115,6 +115,9 @@ export async function createBridge(config, session, { browserTransport: managedB
     throw Error('Invalid private browser recovery policy');
   const admitHostArtifacts = createHostArtifactAdmission(config, session);
   const userProfile = config.resultProfile === 'user-v1';
+  const deliverAction = (outcome, observe = false) => actionReply(userProfile ? compactActionResult(outcome, {
+    wireSize: value => Buffer.byteLength(JSON.stringify(actionReply(value, { userProfile })), 'utf8'),
+  }) : outcome, { observe, userProfile });
   const userWorkflows = createUserWorkflowBindings();
   let nativeStepDocument=null;
   let userBundleDelivered = false;
@@ -1061,9 +1064,9 @@ export async function createBridge(config, session, { browserTransport: managedB
             }
             if (userProfile && savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key))
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
-            const reply = actionReply(userProfile&&!copyAction?compactActionResult(outcome,{
-              wireSize:value=>Buffer.byteLength(JSON.stringify(actionReply(value,{userProfile})),'utf8'),
-            }):outcome, { observe: request.params.name === 'dock_workspace_observe', userProfile });
+            // A package-copy Save reads the complete receipt; the model receives the compact reply.
+            const reply = copyAction ? actionReply(outcome, { userProfile })
+              : deliverAction(outcome, request.params.name === 'dock_workspace_observe');
             if(normalizedWorkspace)reply.content.push({type:'text',text:JSON.stringify({kind:'dock_saved_package_workspace',
               document_id:normalizedWorkspace.document_id,workflow_ref:normalizedWorkspace.workflow_ref,package_ref:normalizedWorkspace.package_ref,
               instruction:'Save rebound the saved package. Issued document/workflow/node identities remain valid; this is their current tab and navigation.'})});
@@ -1288,7 +1291,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectWithoutRecovery(args, options) {
         requirePreparedWorkspace(session.metadata);
-        return actionReply(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }), { userProfile });
+        return deliverAction(await actionRuntime.inspect({ operationId: args?.operation_id, signal: options.signal, observeOnly: true }));
       },
       async trackedStep(name,args,dispatch,signal){
         if(!stepRetry)return dispatch();
