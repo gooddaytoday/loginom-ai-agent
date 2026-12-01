@@ -1645,12 +1645,15 @@
 
   [data-slot="permission-footer-actions"] {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
 
     [data-component="button-v2"] {
       padding-left: 12px;
       padding-right: 12px;
+      white-space: nowrap;
     }
   }
 }
