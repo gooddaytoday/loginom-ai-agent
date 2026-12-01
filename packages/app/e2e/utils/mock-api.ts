@@ -243,6 +243,7 @@ const Group = HttpApiGroup.make("mock")
     }),
   )
   .add(HttpApiEndpoint.get("projectList", "/api/project", { success: Json }))
+  .add(HttpApiEndpoint.get("experimentalProjectList", "/api/experimental/project", { success: Json }))
   .add(
     HttpApiEndpoint.patch("projectUpdate", "/api/project/:projectID", {
       params: { projectID: Schema.String },
@@ -474,6 +475,14 @@ const Group = HttpApiGroup.make("mock")
       params: SessionParams,
       payload: JsonPayload,
       success: Json,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("sessionSynthetic", "/api/session/:sessionID/synthetic", {
+      params: SessionParams,
+      payload: JsonPayload,
+      success: Json,
+      error: Unsupported,
     }),
   )
   .add(

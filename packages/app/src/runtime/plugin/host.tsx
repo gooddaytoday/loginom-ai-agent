@@ -32,6 +32,7 @@ import {
   ComposerFileType,
   Page,
   QuestionRenderer,
+  ShellNavigation,
   ToolRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
@@ -856,6 +857,9 @@ function createHost(input: HostInput) {
 
         if (registry.id === BuiltinProviderSetup.id && !input.builtins?.has(plugin))
           throw new Error("Only built-in plugins can add provider setup forms")
+
+        if (registry.id === ShellNavigation.id && !input.builtins?.has(plugin))
+          throw new Error("Only built-in plugins can add shell navigation")
 
         let active = toolRenderer
         let claimed: string | undefined

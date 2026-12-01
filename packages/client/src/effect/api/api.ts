@@ -133,6 +133,7 @@ export interface PluginApi<E = never> {
 export type SessionListInput = {
   readonly limit?: number | undefined
   readonly order?: "asc" | "desc" | undefined
+  readonly "experimental.sortBy"?: "created" | undefined
   readonly search?: string | undefined
   readonly searchField?: "title" | "project" | "prompt" | undefined
   readonly parentID?: Session.ID | null | undefined
@@ -243,6 +244,7 @@ export type SessionSyntheticInput = {
   readonly metadata?: { readonly [x: string]: unknown } | undefined
   readonly delivery?: SessionInbox.Delivery | undefined
   readonly resume?: boolean | undefined
+  readonly ifLastInput?: SessionMessage.ID | undefined
 }
 export type SessionSyntheticOutput = SessionInbox.Synthetic
 export type SessionSyntheticOperation<E = never> = (
@@ -2566,6 +2568,30 @@ export type ExperimentalJobListOperation<E = never> = (
   input?: ExperimentalJobListInput,
 ) => Effect.Effect<ExperimentalJobListOutput, E>
 
+export type ExperimentalProjectListOutput = ReadonlyArray<Project.Info>
+export type ExperimentalProjectListOperation<E = never> = () => Effect.Effect<ExperimentalProjectListOutput, E>
+
+export type ExperimentalProjectRegisterInput = {
+  readonly directory: AbsolutePath
+  readonly name?: string | undefined
+  readonly experimental?: { readonly hidden?: boolean | undefined } | undefined
+}
+export type ExperimentalProjectRegisterOutput = Project.Info
+export type ExperimentalProjectRegisterOperation<E = never> = (
+  input: ExperimentalProjectRegisterInput,
+) => Effect.Effect<ExperimentalProjectRegisterOutput, E>
+
+export type ExperimentalProjectForgetInput = {
+  readonly projectID: Project.ID
+  readonly includeVisible?: boolean | undefined
+  readonly emptyDirectory?: AbsolutePath | undefined
+  readonly expectedCreatedAt?: number | undefined
+}
+export type ExperimentalProjectForgetOutput = void
+export type ExperimentalProjectForgetOperation<E = never> = (
+  input: ExperimentalProjectForgetInput,
+) => Effect.Effect<ExperimentalProjectForgetOutput, E>
+
 export type ExperimentalRpcSessionCallInput = {
   readonly sessionID: Session.ID
   readonly rpcID: string
@@ -2607,6 +2633,11 @@ export interface ExperimentalApi<E = never> {
     readonly delete: ExperimentalArtifactsDeleteOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E> }
+  readonly project: {
+    readonly list: ExperimentalProjectListOperation<E>
+    readonly register: ExperimentalProjectRegisterOperation<E>
+    readonly forget: ExperimentalProjectForgetOperation<E>
+  }
   readonly rpc: { readonly session: { readonly call: ExperimentalRpcSessionCallOperation<E> } }
 }
 

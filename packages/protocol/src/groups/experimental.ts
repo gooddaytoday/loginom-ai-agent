@@ -6,6 +6,7 @@ import { ArtifactEndpoints } from "./artifact.js"
 import { JobEndpoints } from "./job.js"
 import { MediaGetEndpoint } from "./media.js"
 import { PersistentPtyGroup } from "./persistent-pty.js"
+import { ExperimentalProjectEndpoints } from "./project.js"
 import { RpcInput, RpcOutput } from "./rpc.js"
 import { ScheduleEndpoints } from "./schedule.js"
 
@@ -18,6 +19,7 @@ export const makeExperimentalGroup = <I extends HttpApiMiddleware.AnyId, S>(
     ...ScheduleEndpoints,
     ...ArtifactEndpoints,
     ...JobEndpoints,
+    ...ExperimentalProjectEndpoints,
     HttpApiEndpoint.post("rpc.session.call", "/api/experimental/rpc/session/:sessionID/:rpcID/:method", {
       params: { sessionID: Session.ID, rpcID: Schema.String, method: Schema.String },
       payload: RpcInput,

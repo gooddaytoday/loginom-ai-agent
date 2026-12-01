@@ -317,6 +317,7 @@ export const make = Effect.fn("Session.make")(function* () {
         metadata?: Record<string, unknown>
         delivery?: SessionInbox.Delivery
         resume?: boolean
+        ifLastInput?: SessionMessage.ID
       },
     ) =>
       Effect.uninterruptible(
@@ -337,11 +338,15 @@ export const make = Effect.fn("Session.make")(function* () {
               id: inputID,
               sessionID,
               item: admittedInput,
+              ifLastInput: input.ifLastInput,
             })
             .pipe(
-              Effect.catchTag(
-                "SessionInbox.LifecycleConflict",
-                () => new SyntheticConflictError({ sessionID, inputID }),
+              Effect.catchTag("SessionInbox.LifecycleConflict", (error) =>
+                new SyntheticConflictError({
+                  sessionID,
+                  inputID,
+                  ...(error.staleInput === undefined ? {} : { staleInput: error.staleInput }),
+                }),
               ),
             )
           if (input.resume !== false && !(yield* get(sessionID)).revert)

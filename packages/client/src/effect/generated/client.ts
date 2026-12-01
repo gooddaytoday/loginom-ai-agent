@@ -271,6 +271,11 @@ import type {
   ExperimentalArtifactsDeleteOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
+  ExperimentalProjectListOutput,
+  ExperimentalProjectRegisterInput,
+  ExperimentalProjectRegisterOutput,
+  ExperimentalProjectForgetInput,
+  ExperimentalProjectForgetOutput,
   ExperimentalRpcSessionCallInput,
   ExperimentalRpcSessionCallOutput,
   ShellListInput,
@@ -437,6 +442,7 @@ const EndpointSessionList = (raw: RawClient["server.session"]) => (input?: Sessi
       query: {
         limit: input?.["limit"],
         order: input?.["order"],
+        "experimental.sortBy": input?.["experimental.sortBy"],
         search: input?.["search"],
         searchField: input?.["searchField"],
         parentID: input?.["parentID"],
@@ -578,6 +584,7 @@ const EndpointSessionSynthetic = (raw: RawClient["server.session"]) => (input: S
         metadata: input["metadata"],
         delivery: input["delivery"],
         resume: input["resume"],
+        ifLastInput: input["ifLastInput"],
       },
     }).pipe(
       Effect.mapError(mapClientError),
@@ -1736,6 +1743,32 @@ const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (
     ),
   )
 
+const EndpointExperimentalProjectList = (raw: RawClient["server.experimental"]) => () =>
+  preserveEffect<ExperimentalProjectListOutput>()(
+    raw["project.experimental.list"]({}).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalProjectRegister =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalProjectRegisterInput) =>
+    preserveEffect<ExperimentalProjectRegisterOutput>()(
+      raw["project.experimental.register"]({
+        payload: { directory: input["directory"], name: input["name"], experimental: input["experimental"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalProjectForget =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalProjectForgetInput) =>
+    preserveEffect<ExperimentalProjectForgetOutput>()(
+      raw["project.experimental.forget"]({
+        params: { projectID: input["projectID"] },
+        query: {
+          includeVisible: input["includeVisible"],
+          emptyDirectory: input["emptyDirectory"],
+          expectedCreatedAt: input["expectedCreatedAt"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalRpcSessionCall =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalRpcSessionCallInput) =>
     preserveEffect<ExperimentalRpcSessionCallOutput>()(
@@ -1775,6 +1808,11 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     delete: EndpointExperimentalArtifactsDelete(raw),
   },
   job: { list: EndpointExperimentalJobList(raw) },
+  project: {
+    list: EndpointExperimentalProjectList(raw),
+    register: EndpointExperimentalProjectRegister(raw),
+    forget: EndpointExperimentalProjectForget(raw),
+  },
   rpc: { session: { call: EndpointExperimentalRpcSessionCall(raw) } },
 })
 
