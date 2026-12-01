@@ -112,12 +112,16 @@ function questionInput() {
 
 const wireJson = Schema.decodeUnknownSync(Schema.MutableJson)
 
-function editReceipt(manualEdits: NonNullable<LoginomMetadata["manualEdits"]>, state: LoginomMetadata["state"]) {
+function editReceipt(
+  manualEdits: NonNullable<LoginomMetadata["manualEdits"]>,
+  state: LoginomMetadata["state"],
+  toolCallId = "edit-step",
+) {
   return wireJson(
     decodeLoginomMetadata(undefined, {
-      toolCallId: "edit-step",
+      toolCallId,
       host: { manualEdits, verificationStale: true },
-      operation: { operationId: "edit-step", state },
+      operation: { operationId: toolCallId, state },
     }),
   )
 }
@@ -361,6 +365,118 @@ for (const mode of ["detailed", "compact"] as const) {
     } else await expect(details).toBeVisible()
   })
 }
+
+test("shares one window schema check across manual edit notices", async ({ page }, testInfo) => {
+  const filter = {
+    guid: "98c84fbe-ad51-491a-bc90-a8bbc87067f8",
+    label: "Фильтр",
+    type: "filter",
+    position: { x: 10, y: 20 },
+  }
+
+  const sort = {
+    guid: "42f9a4f6-06ee-4327-8fd5-710bc67fb68b",
+    label: "Сортировка",
+    type: "sort",
+    position: { x: 250, y: 20 },
+  }
+
+  const before = { document: "unsaved-package", workflow: "sales", nodes: [], links: [] }
+  const withFilter = { ...before, nodes: [filter] }
+  const withBoth = { ...before, nodes: [filter, sort] }
+
+  const step = graphSteps()
+  step("chat", "baseline", 1).settle(before)
+  const first = step("chat", "filter-turn", 1)
+  const firstEdits = first.edits(withFilter)
+  first.settle(withFilter)
+  const secondEdits = step("chat", "sort-turn", 1).edits(withBoth)
+
+  if (!firstEdits || !secondEdits) throw Error("The manual edits producer returned no report")
+
+  const firstID = "prt_added_filter"
+  const secondID = "prt_added_sort"
+  const tool = "loginom_dock_action_execute"
+  const input = { action_key: "workflow.run" }
+  const release = Promise.withResolvers<void>()
+  let reads = 0
+  let reading = false
+  let sortLabel = sort.label
+
+  const timeline = await setupTimeline(page, {
+    locale: "ru",
+    viewport: { width: 1280, height: 900 },
+    settings: { newTimeline: true, timelineDetail: timelinePresets[2].value },
+    async onRpc({ rpcID, method, body }) {
+      if (rpcID !== "loginom.package" || method !== "schema") return
+
+      expect(body).toEqual({ input: { sessionID } })
+      reads += 1
+
+      // The managed window rejects a second schema read while it is serving the first.
+      if (reading) return { output: { snapshot: null } }
+
+      reading = true
+
+      try {
+        await release.promise
+
+        return {
+          output: {
+            snapshot: windowPackageSchema({
+              ...withBoth,
+              name: "Продажи",
+              navigation_path: [],
+              nodes: [{ ...filter, ports: [] }, { ...sort, label: sortLabel, ports: [] }],
+            }),
+          },
+        }
+      } finally {
+        reading = false
+      }
+    },
+    messages: [
+      userMessage([userText("Запусти схему с фильтром.")], { id: "msg_filter_user", created: 1700000000000 }),
+      assistantMessage(
+        [toolPart(firstID, tool, "completed", input, { metadata: { loginom: editReceipt(firstEdits, "settled", firstID) } })],
+        { id: "msg_filter_assistant", parentID: "msg_filter_user", created: 1700000001000 },
+      ),
+      userMessage([userText("Запусти схему после сортировки.")], { id: "msg_sort_user", created: 1700000003000 }),
+      assistantMessage(
+        [toolPart(secondID, tool, "completed", input, { metadata: { loginom: editReceipt(secondEdits, "settled", secondID) } })],
+        { id: "msg_sort_assistant", parentID: "msg_sort_user", created: 1700000004000 },
+      ),
+    ],
+  })
+
+  await timeline.waitForPart(firstID)
+  await timeline.waitForPart(secondID)
+  expect(reads).toBe(0)
+
+  const firstRow = page.locator(`[data-timeline-part-id="${renderedPartID(firstID)}"]`)
+  const secondRow = page.locator(`[data-timeline-part-id="${renderedPartID(secondID)}"]`)
+
+  try {
+    await page.getByRole("button", { name: "Подробно", exact: true }).click()
+    await expect(firstRow.getByText("Узел добавлен", { exact: true })).toBeVisible()
+    await expect(secondRow.getByText("Узел добавлен", { exact: true })).toBeVisible()
+    await expect.poll(() => reads).toBeGreaterThan(0)
+  } finally {
+    release.resolve()
+  }
+
+  await expect(firstRow.getByRole("button", { name: filter.label, exact: true })).toBeVisible()
+  const sortLink = secondRow.getByRole("button", { name: sort.label, exact: true })
+  await expect(sortLink).toBeVisible()
+  expect(reads).toBe(1)
+  await page.screenshot({ path: testInfo.outputPath("manual-edits-shared-schema-1280.png"), animations: "disabled" })
+
+  sortLabel = "Сортировка в окне"
+  await sortLink.click()
+  const diagram = page.getByRole("region", { name: "Схема пакета" })
+  await expect(diagram.getByRole("button", { name: sortLabel, exact: true })).toHaveAttribute("aria-pressed", "true")
+  expect(reads).toBe(2)
+})
 
 for (const newTimeline of [false, true]) {
   const view = newTimeline ? "new" : "classic"

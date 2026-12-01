@@ -58,15 +58,10 @@ export function GraphNotices(props: {
   const inspection = createMemo(() => {
     if (!props.detailed || !props.canInspect || !edits().some((edit) => edit.kind !== "node_removed")) return
 
-    const session = props.ctx.sessions.current()
-
-    if (session) return { session, key: Symbol() }
+    return props.schema.preview()
   })
 
-  const preview = createLatest(inspection, async ({ session, key }, signal) => ({
-    key,
-    snapshot: await props.schema.preview(session, signal),
-  }))
+  const preview = createLatest(inspection, async ({ key, load }) => ({ key, snapshot: await load() }))
 
   const renames = createMemo(() => {
     const graph = Option.getOrUndefined(decodeSavedGraph(fields()?.savedPackageGraph))
@@ -109,7 +104,9 @@ export function GraphNotices(props: {
     if (!locateNode(result.snapshot, guid)) return
 
     return () => {
-      if (inspection() === current) props.schema.openNode(current.session, guid)
+      const session = props.ctx.sessions.current()
+
+      if (session && inspection() === current) props.schema.openNode(session, guid)
     }
   }
 

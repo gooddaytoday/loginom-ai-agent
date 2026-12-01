@@ -2,7 +2,7 @@ import { CodeBlock, Slot, Style, createKeyed, type MountedSession, type Plugin }
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { uuid } from "@opencode/util/uuid"
-import { lazy, Suspense, untrack } from "solid-js"
+import { createMemo, lazy, Suspense, untrack } from "solid-js"
 import { PackageSchema, readFinding } from "./contract"
 import type { SessionRequest } from "./machine"
 import { createSchemaModel } from "./model"
@@ -15,7 +15,7 @@ const SchemaPage = lazy(() => import("./page"))
 
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   ctx.add(Style, styles)
-  const router = builtinContext(ctx).router
+  const { router, timeline } = builtinContext(ctx)
   const visits = new Map<string, SessionRequest>()
 
   const open = (session: MountedSession, selection?: Pick<SessionRequest, "finding" | "targetGuid">) => {
@@ -48,6 +48,74 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
     return snapshot
   }
+
+  const previewScope = createMemo(
+    () => {
+      const session = ctx.sessions.current()
+
+      if (!session || timeline.detail() !== "detailed") return
+
+      return {
+        sessionID: session.id,
+        serverID: session.server.id,
+        directory: session.directory,
+        visit: session.visit,
+        client: session.server.client,
+        key: session.key,
+      }
+    },
+    undefined,
+    {
+      equals: (a, b) => a?.visit === b?.visit && a?.directory === b?.directory && a?.client === b?.client,
+    },
+  )
+
+  type PreviewRead = ReturnType<typeof read>
+
+  type Preview = { scope: NonNullable<ReturnType<typeof previewScope>>; key: symbol; load(): PreviewRead }
+
+  const pending = new Map<string, PreviewRead>()
+
+  const preview = createMemo<Preview | undefined>((previous) => {
+    const scope = previewScope()
+
+    if (!scope) return
+
+    const active = ctx.servers.get(scope.serverID)?.data.session.status(scope.sessionID)
+
+    // Keep an existing preview during the turn. Settling the turn starts a new revision.
+    if (active === "running") return previous?.scope === scope ? previous : undefined
+
+    const key = Symbol()
+    let snapshot: PreviewRead | undefined
+
+    return {
+      scope,
+      key,
+      load() {
+        if (snapshot) return snapshot
+
+        const start = () => {
+          if (ctx.signal.aborted || preview()?.key !== key) return null
+
+          return read(scope, ctx.signal)
+        }
+
+        // Even across revisions, the managed window has room for only one schema read at a time.
+        const request = Promise.resolve(pending.get(scope.key)).then(start, start)
+
+        const done = () => {
+          if (pending.get(scope.key) === request) pending.delete(scope.key)
+        }
+
+        pending.set(scope.key, request)
+        snapshot = request
+        void request.then(done, done)
+
+        return request
+      },
+    }
+  })
 
   ctx.add(Page, {
     id: pageID,
@@ -117,8 +185,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   })
 
   return {
-    preview: (session: MountedSession, signal: AbortSignal) =>
-      read({ sessionID: session.id, serverID: session.server.id, directory: session.directory }, signal),
+    preview,
     openNode: (session: MountedSession, guid: string) => open(session, { targetGuid: guid }),
   }
 }
