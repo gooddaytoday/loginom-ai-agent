@@ -278,10 +278,13 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     if (typeof value === 'string') {
       // Check the whole string first, including passwords that are themselves valid JSON.
       if (shortKnown.includes(value)) return marker;
-      if (/^[\s]*[\[{]/.test(value)) {
+      if (/^[\s]*[\[{"]/.test(value)) {
         try {
           const parsed=JSON.parse(value, (key, item, context) =>
             typeof item === 'number' ? JSON.rawJSON(context.source) : item);
+          if (typeof parsed === 'string') {
+            return shortKnown.includes(parsed) || known.has(parsed) ? marker : text(value, preserveUnredacted);
+          }
           const cleaned=JSON.stringify(clean(parsed, seen, depth + 1, preserveJsonText, preserveUnredacted, true));
           // Keep lossless JSON text when only insignificant whitespace differs.
           // Duplicate keys, noncanonical escapes or any redaction still use the

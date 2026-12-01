@@ -373,3 +373,19 @@ test('delivered numeric rows stay available when their values match the password
  const [projected]=loginomFeedMetadata(reply,{tool:options.tool,knownSecrets:['0']}).ports;
  assert.deepEqual(projected.details.delivered,{kind:'rows',rows:delivered});
 });
+
+for(const [name,value] of [['quoted','"0"'],['Unicode-escaped','"\\u0030"']]) {
+ test(`fresh sample and stored preview mask a short password in a ${name} JSON string`,()=>{
+  const knownSecrets=['0'];
+  const ordinary='"\\u0031"';
+  const port=readPort(makeReceipt({values:Array(10).fill(ordinary),rowCount:11}));
+  const output={...port,sample:[...port.sample,[makeCell(value)]],sample_rows:11,sample_complete:true};
+  const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output},createRedactor(knownSecrets));
+  const [stored]=project(makeReceipt({values:[value,ordinary]}),{knownSecrets}).ports;
+  assert.equal(sample.rows.length,11);
+  assert.deepEqual([sample.rows[10],stored.preview.sample[0]],[[makeCell('[redacted]')],[makeCell('[redacted]')]]);
+  assert.deepEqual(sample.rows.slice(0,10),port.sample);
+  assert.deepEqual(stored.preview.sample[1],[makeCell(ordinary)]);
+  assert.deepEqual(stored.details.delivered,{kind:'unavailable',reason:'rows_redacted'});
+ });
+}
