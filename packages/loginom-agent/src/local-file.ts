@@ -222,6 +222,28 @@ export async function localFiles(
     }
   }
 
+  const directory = plugin.location.directory
+  const worktree = plugin.location.project.directory
+  const inside = (target: string) =>
+    FSUtil.contains(directory, target) || (worktree !== parse(worktree).root && FSUtil.contains(worktree, target))
+  const resource = (target: string) =>
+    (inside(target) ? relative(directory, target) || "." : target).replaceAll("\\", "/")
+
+  // Match the resources named by OpenCode's own file tools.
+  const fileReadChecks = (target: string) => [
+    { action: "read", resources: [resource(target)] },
+    ...(!inside(target)
+      ? [{ action: "external_directory", resources: [join(dirname(target), "*").replaceAll("\\", "/")] }]
+      : []),
+  ]
+  const checkPackagePath = async (sessionID: string, target: string, signal: AbortSignal) => {
+    for (const request of fileReadChecks(target)) {
+      signal.throwIfAborted()
+      await plugin.permission.assert({ sessionID, ...request, metadata: { [check]: token } })
+    }
+    signal.throwIfAborted()
+  }
+
   const attachedPackage = async (sessionID: string, signal: AbortSignal) => {
     const history = await plugin.session.context({ sessionID })
     const local = (await attachments(sessionID, history)).flatMap((file) => {
@@ -248,7 +270,10 @@ export async function localFiles(
     const identity = decodePackageReceipt(await plugin.storage.get(receiptKey(sessionID, file.message, file.uri)))
     if (Option.isNone(identity)) return null
     if (identity.value.size > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
-    if ((await realpath(file.path)) !== identity.value.canonical_path) return null
+    await checkPackagePath(sessionID, file.path, signal)
+    const canonicalPath = await realpath(file.path)
+    if (canonicalPath !== identity.value.canonical_path) return null
+    if (canonicalPath !== file.path) await checkPackagePath(sessionID, canonicalPath, signal)
     const handle = await openReferenceFile({ ...identity.value, sha256: null }, { signal })
     try {
       return { name: basename(file.path), bytes: await handle.readBytes(maxPackageBytes) }
@@ -259,30 +284,20 @@ export async function localFiles(
 
   const authorize = async (path: string, call: ToolContext) => {
     call.signal.throwIfAborted()
-    const directory = plugin.location.directory
-    const worktree = plugin.location.project.directory
     const sourcePath = resolve(directory, path)
-    // Permission resources as OpenCode's own file tools name them: relative inside the Location or its project,
-    // absolute outside.
-    const inside = (target: string) =>
-      FSUtil.contains(directory, target) || (worktree !== parse(worktree).root && FSUtil.contains(worktree, target))
-    const resource = (target: string) =>
-      (inside(target) ? relative(directory, target) || "." : target).replaceAll("\\", "/")
-    const checkDeny = (target: string) => {
-      const rules = (action: string, resources: string[]) =>
-        ask(call, { action, resources, metadata: { [check]: token } })
-      return rules("read", [resource(target)])
-        .then(() =>
-          inside(target) ? undefined : rules("external_directory", [join(dirname(target), "*").replaceAll("\\", "/")]),
-        )
-        .catch((error) => {
-          if (!(error instanceof Tool.Error) || reason(error) !== "Permission.BlockedError") throw error
-          throw new Tool.Error({
-            message: deniedText(error, sourcePath),
-            error: error.error,
-            metadata: { permissionDenied: true },
-          })
+    const checkDeny = async (target: string) => {
+      try {
+        for (const request of fileReadChecks(target)) {
+          await ask(call, { ...request, metadata: { [check]: token } })
+        }
+      } catch (error) {
+        if (!(error instanceof Tool.Error) || reason(error) !== "Permission.BlockedError") throw error
+        throw new Tool.Error({
+          message: deniedText(error, sourcePath),
+          error: error.error,
+          metadata: { permissionDenied: true },
         })
+      }
     }
     await checkDeny(sourcePath)
     const canonicalPath = await realpath(sourcePath).catch((error) => {
@@ -421,7 +436,7 @@ export async function localFiles(
     },
   })
 
-  return { ask, authorize, admit, admitReference, snapshot, attachedPackage, admitTool }
+  return { ask, authorize, admit, admitReference, snapshot, attachedPackage, checkPackagePath, admitTool }
 }
 
 /**

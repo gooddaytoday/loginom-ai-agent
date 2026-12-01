@@ -153,6 +153,17 @@ process.on("message", (message) => {
       process.exitCode = 1
     })
 })
+function reserveBrowserCall() {
+  const schemaRead = state.schemaRead
+  if (schemaRead) {
+    state.controller.abort()
+    state.schemaRead = undefined
+  }
+  const controller = new AbortController()
+  state.controller = controller
+  return { controller, schemaRead }
+}
+
 async function handle(message) {
   if (!message || typeof message !== "object" || typeof message.id !== "string" || typeof message.operation !== "string") return
   try {
@@ -431,19 +442,27 @@ async function handle(message) {
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
     if (message.operation === "write-outcome.prepare") {
-      if (state.controller) throw Error("LOGINOM_CALL_BUSY")
-      const { writeIntent } = await import("../client/lib/write-outcome.mjs")
-      const pair = message.input.packageArtifact
-      const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
-      const workspace = state.session.metadata.workspacePreparation?.state
-      const intent = writeIntent(message.input, workspace, {
-        owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
-      })
-      if (intent.effect === "save") {
-        const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-        intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+      if (state.controller && !state.schemaRead) throw Error("LOGINOM_CALL_BUSY")
+      const { controller, schemaRead } = reserveBrowserCall()
+      try {
+        if (schemaRead) await schemaRead
+        controller.signal.throwIfAborted()
+        const { writeIntent } = await import("../client/lib/write-outcome.mjs")
+        const pair = message.input.packageArtifact
+        const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
+        const workspace = state.session.metadata.workspacePreparation?.state
+        const intent = writeIntent(message.input, workspace, {
+          owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
+        })
+        if (intent.effect === "save") {
+          const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
+          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+        }
+        controller.signal.throwIfAborted()
+        send({ id: message.id, result: intent })
+      } finally {
+        state.controller = undefined
       }
-      send({ id: message.id, result: intent })
       return
     }
     if (message.operation === "write-outcome.readback") {
@@ -581,13 +600,7 @@ async function handle(message) {
     if (message.operation !== "call" || (state.controller && !state.schemaRead)) throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
-    const schemaRead = state.schemaRead
-    if (schemaRead) {
-      state.controller?.abort()
-      state.schemaRead = undefined
-    }
-    const controller = new AbortController()
-    state.controller = controller
+    const { controller, schemaRead } = reserveBrowserCall()
     const unsubscribeBusy = message.input.stepProgress === true
       ? state.protectedOperation.subscribe(busy => send({ id: message.id, progress: { busy } }))
       : undefined
@@ -600,11 +613,11 @@ async function handle(message) {
         signal: controller.signal,
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
-      const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       controller.signal.throwIfAborted()
       const before = state.session.metadata.workspacePreparation
+      const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const result = await withStepProgress({
         name,
         signal: controller.signal,
@@ -621,8 +634,9 @@ async function handle(message) {
       }, controller.signal))
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
-      const schemaRef = message.input.name === "dock_prepare" && !result.isError && preparation !== before
+      const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before
         && prepared?.status === "READY" && state.session.metadata.workspaceReady === true ? {
+          source: "window", generation: state.owner.generation,
           document_id: prepared.document_id, workflow_id: prepared.workflow_ref.workflow_id,
         } : null
       const outputFiles = result._meta?.loginom && Array.isArray(result._meta.outputFiles)
@@ -638,7 +652,8 @@ async function handle(message) {
         id: message.id,
         result: {
           result: outputFiles.length || schemaRef ? { ...result, _meta: { ...result._meta,
-            ...(outputFiles.length ? { outputFiles } : {}), ...(schemaRef ? { packageSchema: schemaRef } : {}),
+            ...(outputFiles.length ? { outputFiles } : {}),
+            ...(schemaRef ? { loginomFields: { ...result._meta?.loginomFields, package_schema: schemaRef } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending,

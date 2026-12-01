@@ -27,10 +27,7 @@ import { decodeFolderListings, Package, packageConnectionError, ReadFolder } fro
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
 import { windowPackageSchema } from "./package-schema"
-
-export function chatId(sessionID: string) {
-  return createHash("sha256").update(sessionID).digest("hex")
-}
+import { chatId } from "./host-port"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
 export async function verifyInstallationResources(options: {
@@ -767,7 +764,7 @@ export async function createLoginomHost(options: {
     if (options.headless) return "no-window"
     const { generation } = await service.api.status()
     const current = generations.get(generation)
-    const chat = chatId(sessionID)
+    const chat = createHash("sha256").update(sessionID).digest("hex")
     const child = current?.children.get(chat)
     if (!child || stale.has(chat) || lost.has(chat)) return "no-window"
     const runtime = await Promise.race([child.catch(() => undefined), setTimeout(250, "starting" as const, { ref: false })])

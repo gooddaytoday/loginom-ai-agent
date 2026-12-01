@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
+import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { extractPackage } from "../src/package-docs/extract"
 import { savedPackageSchema, windowPackageSchema } from "../src/package-schema"
-import { savedPackageWithNodes } from "./fixture/text-import-package"
 
 const evals = join(import.meta.dir, "../../../evals")
 async function saved(path: string) {
@@ -41,7 +41,18 @@ test("saved schema reports text-import settings without attributing them to othe
 })
 
 async function savedWithTextImports(nodes: string) {
-  return savedPackageSchema("import.lgp", await savedPackageWithNodes(nodes))
+  const zip = new ZipWriter(new Uint8ArrayWriter())
+  await zip.add("PackageInfo.xml", new TextReader('<PackageInfo Name="Fixture"/>'), { useWebWorkers: false })
+  await zip.add(
+    "Unit_0/Unit.xml",
+    new TextReader(`
+    <Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <WorkFlow><Nodes>${nodes}</Nodes></WorkFlow>
+    </Unit>
+  `),
+    { useWebWorkers: false },
+  )
+  return savedPackageSchema("import.lgp", await zip.close())
 }
 
 test("saved schema keeps the file URL and explicit separator without inferring missing settings", async () => {

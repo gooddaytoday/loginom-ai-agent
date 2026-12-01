@@ -169,7 +169,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
-      export async function createBridge(_config, _session, {presentNodeReply, protectOperation}) {
+      export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
        protect = protectOperation;
        return {
         server: { connect: async () => {} }, close: async () => ({
@@ -177,7 +177,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
         graphSnapshot: async () => work().graph ?? null,
-        schemaSnapshot: async (signal) => {
+        schemaSnapshot: async signal => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
           return work().schema;
@@ -205,6 +205,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         },
         prepareLocalPackage: async (args, pair, { signal }) => {
           signal.throwIfAborted();
+          session.metadata.workspacePreparation = { state: {
+            status: 'READY', document_id: 'new-document', workflow_ref: { workflow_id: 'new-workflow' }
+          } };
           return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }] };
         },
       } }`,
@@ -322,12 +325,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     }
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
     expect(await runtime.request("packageSchema")).toEqual(snapshot)
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
     expect(await runtime.request("call", {
       name: "dock_prepare", arguments: args, packageArtifact, writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
     })).toEqual({
-      result: { content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }] },
+      result: {
+        content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }],
+        _meta: { loginomFields: { package_schema: {
+          source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
+        } } },
+      },
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",
@@ -420,8 +429,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       .catch((error: unknown) => error)
     const platform = process.platform === "win32" ? "manual" : "focused"
     try {
-      expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true, busy: lastBusy })
       expect(await runtime.request("packageSchema")).toBeNull()
+      expect(await runtime.request("work")).toEqual({ activeWork: false, unsettledWork: false, dispatching: true, busy: lastBusy })
       expect(await runtime.request("packageState", undefined, 1000)).toEqual({ staleForSeconds: 2 })
       expect(await runtime.request("placeWindow", windowBounds)).toBe("unchanged")
       expect(await runtime.request("showWindow")).toBe(platform)
@@ -440,6 +449,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await runtime.request("work")).toMatchObject({ dispatching: true })
     expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
     expect(await reading).toBeNull()
+    const readingBeforePrepare = runtime.request("packageSchema")
+    expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    const stepArgs = { operation_id: "schema-preemption" }
+    const write = await runtime.request("write-outcome.prepare", { name: "dock_node_apply", arguments: stepArgs })
+    expect(write).toMatchObject({
+      effect: "node", operation: "dock_node_apply",
+      receipt: { operationID: stepArgs.operation_id, fresh: true },
+    })
+    expect(await readingBeforePrepare).toBeNull()
+    expect(await runtime.request("call", { name: "dock_node_apply", arguments: stepArgs })).toMatchObject({
+      result: { content: [] },
+    })
     const stalled = runtime.request("placeWindow", windowBounds, 2500)
     const tool = runtime.request("call", { name: "fixture", arguments: {} }, 2500)
     expect(await Promise.all([stalled, tool])).toEqual([
@@ -518,8 +539,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   try {
     await waitForKnowledge(host)
     const sessionID = Session.ID.make("ses_file_errors")
-    const run = await LoginomHost.acquire(sessionID)
     expect(await host.packageSchema(sessionID)).toBeNull()
+    const run = await LoginomHost.acquire(sessionID)
     if (!run) throw Error("Adapter unavailable")
     await run.scope(
       "bind",
