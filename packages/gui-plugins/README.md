@@ -210,7 +210,8 @@ error card if rendering throws and retries rendering at the next call status. An
 namespace prefixes ending in `*`. Use `matches(status, metadata, stopped)` to restrict rendering, labels and separation to
 the calls the contribution can present. When the timeline reports stops, it passes `stopped` to both `matches` and
 the rendering props. A renderer can provide `handlesFailure(metadata)` to render failures with the
-facts it understands. The host keeps the standard error card for other failures.
+facts it understands. The host keeps the standard error card for other failures. In a turn, `props.call` carries the user
+message, assistant message and original tool call IDs for a disclosure or a read tied to the recorded call.
 
 `builtinContext(ctx).timeline` reads and sets the app's saved Compact and Detailed presets. A built-in can use
 `BuiltinSlot` at `session.header.mobile` to put a control beside the session location on narrow screens.

@@ -38,7 +38,10 @@ test("package RPCs confine window, path and saved snapshots to the full Location
     await copyFile(fixture, path)
     const host = scriptedHost()
     const requests: unknown[] = []
-    const state = { open: true, path: "/user/result.lgp", modified: false, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+    const state = {
+      open: true, path: "/user/result.lgp", modified: false, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+      copy: { document_id: "doc", workflow_id: "workflow", workflow_ids: ["workflow"], path: "/user/result.lgp", lastSave: false },
+    }
     let schemaReply: unknown
     const seen = {
       source: "window",

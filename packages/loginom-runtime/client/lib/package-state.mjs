@@ -1,6 +1,6 @@
 // Runs in the Loginom page. A verified preparation receipt identifies the
 // conversation's package even when another package is active.
-export async function readPackageState({ origin, build, documentId, operationId, account, sessionId }) {
+export async function readPackageState({ origin, build, documentId, operationId, account, sessionId, observedAt }) {
   const snapshot = () => {
     const app = globalThis.bg?.app;
     const form = app?.Application?.FInstance?.FMainForm;
@@ -41,15 +41,19 @@ export async function readPackageState({ origin, build, documentId, operationId,
       session: connection.Session, proxy: node?.Package, path, workflowIds };
   };
 
-  const before = snapshot();
-  if (!before) return null;
-  if (!before.node) {
-    if (before.previous?.unresolved || before.inventory.some(node => !before.previous?.inventory.includes(node))) {
-      before.bindings.set(before.boundNode, { ...before.previous, unresolved: true });
+  const remember = state => ({ proxy: state.proxy, inventory: state.inventory, path: state.path, observedAt });
+  const closed = (state, previous) => {
+    if (previous?.unresolved || state.inventory.some(node => !previous?.inventory.includes(node))) {
+      state.bindings.set(state.boundNode, { ...previous, unresolved: true });
       return null;
     }
-    return { open: false, path: null, modified: null, workflowIds: before.workflowIds };
-  }
+    if (previous) state.bindings.set(state.boundNode, previous);
+    return { open: false, path: null, modified: null, workflowIds: state.workflowIds,
+      savedPath: previous?.path, pathObservedAt: previous?.observedAt };
+  };
+  const before = snapshot();
+  if (!before) return null;
+  if (!before.node) return closed(before, before.previous);
   const { preparation } = before;
   let modified = null;
   // The RPC deadline only bounds the wait. Keep the native read registered
@@ -72,15 +76,20 @@ export async function readPackageState({ origin, build, documentId, operationId,
     }
   }
   const after = snapshot();
-  if (!after || Object.keys(before).some(key => key !== 'workflowIds' && key !== 'inventory' && before[key] !== after[key])
-    || before.inventory.length !== after.inventory.length || before.inventory.some((node, i) => node !== after.inventory[i])
+  if (!after || ['preparation', 'receipt', 'boundNode', 'connection', 'session', 'previous'].some(key => before[key] !== after[key])
     || before.workflowIds.join() !== after.workflowIds.join()) return null;
-  before.bindings.set(before.boundNode, { proxy: before.proxy, inventory: before.inventory });
+  if (!after.node) return closed(after, remember(before));
+
+  // The dirty reply describes the pre-await native package. Keep the fresh
+  // path even when a rename or reopen makes that reply unusable.
+  if (before.node !== after.node || before.proxy !== after.proxy || before.path !== after.path) modified = null;
+  after.bindings.set(after.boundNode, remember(after));
   // A pathless draft and a replacement node can have identical paths.
-  if (preparation.packageStateIdentity?.node !== before.node) {
-    preparation.packageStateIdentity = { node: before.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
+  if (preparation.packageStateIdentity?.node !== after.node) {
+    preparation.packageStateIdentity = { node: after.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
   }
-  return { open: true, path: before.path, modified, packageId: preparation.packageStateIdentity.id, workflowIds: before.workflowIds };
+  return { open: true, path: after.path, modified, packageId: preparation.packageStateIdentity.id,
+    workflowIds: after.workflowIds, pathObservedAt: observedAt };
 }
 
 export function createPackageStateReader(metadata, loginomUrl, { now = Date.now, isPreparationBound = () => true } = {}) {
@@ -115,6 +124,7 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
             operationId: preparation.operation_id,
             account: prepared.loginom_account,
             sessionId: metadata.sessionId,
+            observedAt: now(),
           }).finally(() => { evaluation = undefined; });
           observation = await Promise.race([
             evaluation,
@@ -172,10 +182,13 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
     const opened = openedPackage && ownsPath(openedPackage.documentID, openedPackage.workflowID) ? openedPackage.path : undefined;
     const knownPath = ownedSave?.path ?? opened;
     const isPackagePath = (path) => typeof path === 'string' && /^\/[^\r\n]+\.lgp$/i.test(path);
-    const observedPath = isPackagePath(observation.path)
+    const nativePath = observation.open ? observation.path : observation.savedPath;
+    const observedPath = isPackagePath(nativePath)
       && (isPackagePath(knownPath) || prepared.package_ref?.path === null || prepared.package_ref?.persisted === true)
-      ? observation.path : undefined;
-    if (observedPath) confirmedPaths.set(packageKey, { path: observedPath, at });
+      ? nativePath : undefined;
+    const pathObservedAt = observation.pathObservedAt ?? at;
+    if (observedPath && pathObservedAt >= (confirmedPaths.get(packageKey)?.at ?? 0))
+      confirmedPaths.set(packageKey, { path: observedPath, at: pathObservedAt });
     const confirmed = confirmedPaths.get(packageKey);
     const path = observation.open ? observedPath
       : confirmed && confirmed.at >= (ownedSave?.confirmedAt ?? 0) ? confirmed.path : knownPath;

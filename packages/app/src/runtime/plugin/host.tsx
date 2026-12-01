@@ -845,7 +845,7 @@ function createHost(input: HostInput) {
         if (registry.id === BuiltinProviderSetup.id && !builtin)
           throw new Error("Only built-in plugins can add provider setup forms")
 
-        const checkMobileSlot = registry.id === BuiltinSlot.id && !builtin
+        const restrictSlot = registry.id === BuiltinSlot.id && !builtin
         let active = toolRenderer
         let claimed: string | undefined
 
@@ -856,8 +856,12 @@ function createHost(input: HostInput) {
         }
 
         const validate = (value: T | undefined) => {
-          if (checkMobileSlot && Predicate.hasProperty(value, "at") && value.at === "session.header.mobile")
-            throw new Error("Only built-in plugins can add mobile header slots")
+          if (
+            restrictSlot &&
+            Predicate.hasProperty(value, "at") &&
+            (value.at === "session.header.mobile" || value.at === "session.header.below")
+          )
+            throw new Error("Only built-in plugins can add this session header slot")
 
           if (!active) return value
 
@@ -910,7 +914,7 @@ function createHost(input: HostInput) {
         const initial = validate(reactive ? untrack(() => read?.()) : item)
 
         const value =
-          (toolRenderer || checkMobileSlot) && read ? runWithOwner(owner, () => createMemo(() => validate(read()))) : read
+          (toolRenderer || restrictSlot) && read ? runWithOwner(owner, () => createMemo(() => validate(read()))) : read
 
         const key = `${plugin}/${++sequence.value}`
 

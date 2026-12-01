@@ -179,6 +179,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
   const node = root.submodels[0].nodes[0]
   const target = { document_id: "doc", workflow_id: "submodel", node_id: node.guid }
   let packageState = options.packageState
+  let packageOpen = true
   let copyFromOtherPackage = options.copyFromOtherPackage
   let staleForSeconds: number | null = null
   const packageName = () => (packageState === "resaved" ? "Продажи — версия 2.lgp" : "Продажи.lgp")
@@ -274,10 +275,10 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
 
         return {
           output: {
-            open: true,
-            path,
-            modified: dirty || draft,
-            modifiedDetectedAt: dirty || draft ? T0 : null,
+            open: packageOpen,
+            path: packageOpen ? path : null,
+            modified: packageOpen ? dirty || draft : null,
+            modifiedDetectedAt: packageOpen && (dirty || draft) ? T0 : null,
             staleForSeconds,
             lastSave: path ? { path: "/analyst/Пакеты/Продажи.lgp", confirmedAt: T0 - 10_000 } : null,
             copy: path
@@ -286,7 +287,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
                   workflow_id: workflowID,
                   workflow_ids: parent && !copyFromOtherPackage ? [target.workflow_id, workflowID] : [workflowID],
                   path,
-                  lastSave: dirty,
+                  lastSave: dirty || !packageOpen,
                 }
               : null,
           },
@@ -303,6 +304,9 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
     },
     settleRuntime() {
       staleForSeconds = null
+    },
+    closePackage() {
+      packageOpen = false
     },
     switchCopyPackage() {
       copyFromOtherPackage = true

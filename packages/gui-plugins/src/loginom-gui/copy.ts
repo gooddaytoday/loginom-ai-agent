@@ -1,19 +1,11 @@
+import { packageStateRpc, type PackageCopyPath } from "@loginom-ai-agent/loginom-agent/package-state-contract"
 import type { Plugin } from "@opencode/plugin/gui"
-import { Rpc } from "@opencode/schema/rpc"
 import { Schema } from "effect"
 import type definition from "./index"
 
 type Context = Parameters<Plugin.Setup<typeof definition>>[0]
 
-const CopyPath = Schema.Struct({
-  document_id: Schema.NonEmptyString,
-  workflow_id: Schema.NonEmptyString,
-  workflow_ids: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
-  path: Schema.String.check(Schema.isPattern(/^\/[^\r\n]+\.lgp$/i)),
-  lastSave: Schema.Boolean,
-})
-
-export type CopyPath = typeof CopyPath.Type
+export type CopyPath = typeof PackageCopyPath.Type
 
 export type PackageCopy = CopyPath | "workspaceUnavailable" | null
 
@@ -23,21 +15,6 @@ export function samePackage(path: CopyPath, workflow: Pick<CopyPath, "document_i
   return path.document_id === workflow.document_id
     && (path.workflow_id === workflow.workflow_id || path.workflow_ids?.includes(workflow.workflow_id) === true)
 }
-
-const PackageState = Rpc.define({
-  id: "loginom.package-state",
-  methods: {
-    snapshot: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.NonEmptyString })),
-      errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
-      output: Schema.toStandardSchemaV1(Schema.Struct({
-        copy: Schema.optionalKey(Schema.NullOr(CopyPath)),
-        staleForSeconds: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-      })),
-    },
-  },
-  events: {},
-})
 
 export async function readPackageCopy(
   ctx: Context,
@@ -50,7 +27,7 @@ export async function readPackageCopy(
 
   try {
     const state = await server.client
-      .rpc(PackageState)
+      .rpc(packageStateRpc)
       .snapshot({ sessionID: request.sessionID }, { location: { directory: request.directory }, signal })
 
     return signal.aborted || state.staleForSeconds != null ? null : (state.copy ?? null)

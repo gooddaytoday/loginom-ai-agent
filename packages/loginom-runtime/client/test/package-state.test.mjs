@@ -346,6 +346,44 @@ test('busy polling keeps the aged state but cannot copy a path that may have cha
   assert.equal(closed.copy.lastSave, true);
 });
 
+for (const transition of ['close', 'rename', 'reopen', 'unverified replacement', 'close during read of the new path'])
+test('copy after a package transition during native state read: '+transition, async () => {
+  const { snapshot, data, owned, packages, metadata } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  data.modified = true;
+  assert.equal((await snapshot(undefined, false, options)).copy.path, '/user/Sales.lgp');
+
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  data.onRead = () => { entered.resolve(); return release.promise; };
+  if (transition === 'close during read of the new path')
+    packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: owned.Package };
+  const reading = snapshot(undefined, false, options);
+  await entered.promise;
+  if (transition.startsWith('close')) packages.shift();
+  else if (transition === 'rename') owned.PackageFileName = 'user/Sales-v2.lgp';
+  else packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: transition === 'reopen' ? owned.Package : {} };
+  release.resolve();
+  const changed = await reading;
+  assert.equal(changed.modified, null);
+  if (!transition.startsWith('close')) packages.shift();
+
+  const closed = await snapshot(undefined, false, options);
+  if (transition === 'unverified replacement') {
+    assert.equal(changed.copy, undefined);
+    assert.equal(closed.open, null);
+    assert.equal(closed.copy, undefined);
+  } else {
+    const path = transition === 'close' ? '/user/Sales.lgp' : '/user/Sales-v2.lgp';
+    assert.equal(changed.copy.path, path);
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy.path, path);
+    assert.equal(closed.copy.lastSave, true);
+  }
+});
+
 for (const proof of ['native package proxy', 'verified preparation', 'unverified replacement'])
 test('Save As with a new native package node uses '+proof, async () => {
   const { snapshot, data, owned, packages, metadata, stepRefresh } = fixture();
