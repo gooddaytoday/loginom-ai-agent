@@ -622,6 +622,57 @@ function baseNativePlan(raw) {
   return {raw, fields, tokens};
 }
 
+function omitWorkspaceUiText(ui) {
+  const blockerLists=['dialogs','messages','masks'];
+  if(!Array.isArray(ui?.elements)||!blockerLists.every(key=>Array.isArray(ui[key])))return ui;
+  const clean={...ui},blockerRefs=new Set();
+  for(const key of blockerLists) {
+    clean[key]=ui[key].map(item=>{
+      if(!item||typeof item!=='object'||Array.isArray(item)||JSON.isRawJSON(item))return item;
+      if(typeof item.ref==='string')blockerRefs.add(item.ref);
+      const {title,text,error_toast,...facts}=item;
+      if(error_toast&&typeof error_toast==='object') {
+        const {caption,message,...toastFacts}=error_toast;
+        facts.error_toast=toastFacts;
+      }
+      return facts;
+    });
+  }
+  // The workspace also lists dialog controls and blocker elements as labelled
+  // controls. Retain their structure and field values, but omit those labels.
+  clean.elements=ui.elements.map(element=>{
+    if(!element || (element.scope!=='dialog'&&!blockerRefs.has(element.ref)))return element;
+    const {label,...facts}=element;
+    if(element.signature) {
+      const {label,...signature}=element.signature;
+      facts.signature=signature;
+    }
+    return facts;
+  });
+  return clean;
+}
+
+const calculatorValidationCode='WIZARD_CALCULATOR_VALIDATION_FAILED';
+const calculatorDialogDismissed='wizard_calculator_preview_error_dismissed';
+const calculatorDialogSource='loginom_calculator_preview_error_dialog';
+const omitMessage=value=>typeof value?.message==='string'?{...value,message:marker}:value;
+function omitWorkspaceUiField(record,key,value) {
+  if(key==='ui')return omitWorkspaceUiText(value);
+  if(key==='message' && typeof value==='string'
+    && (record.source===calculatorDialogSource || record.event===calculatorDialogDismissed
+      || record.cause?.code===calculatorValidationCode))return marker;
+  if(key==='cause' && value?.code===calculatorValidationCode)return omitMessage(value);
+  if(key!=='error' && key!=='trace')return value;
+  // The compact calculator rollback proof retains event names and refs but
+  // omits the validation event's source. The dismissal still binds its text.
+  const nativeDialog=record.output?.wizard?.calculator_validation?.source===calculatorDialogSource
+    || Array.isArray(record.trace) && record.trace.some(entry=>entry?.event===calculatorDialogDismissed);
+  if(nativeDialog && key==='error' && value?.code===calculatorValidationCode)return omitMessage(value);
+  if(nativeDialog && key==='trace' && Array.isArray(value))
+    return value.map(entry=>entry?.event==='wizard_calculator_validation_failed'?omitMessage(entry):entry);
+  return value;
+}
+
 export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false} = {}) {
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= 4));
   const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
@@ -682,17 +733,17 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       else if (!forbiddenKey.test(key)) collect(item, depth + 1);
     }
   }
-  function clean(value, seen = new Set(), depth = 0, preserveJsonText = false) {
+  function clean(value, seen, depth, options) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string') {
       if (/^[\s]*[\[{]/.test(value)) {
         try {
           const cleaned=JSON.stringify(clean(JSON.parse(value, (key, item, context) =>
-            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, preserveJsonText));
+            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, options));
           // Keep lossless JSON text when only insignificant whitespace differs.
           // Duplicate keys, noncanonical escapes or any redaction still use the
           // cleaned serialization, so discarded input cannot escape redaction.
-          return preserveJsonText&&value.replace(/"(?:\\.|[^"\\])*"|[ \t\r\n]+/g,part=>part[0]==='"'?part:'')===cleaned?value:cleaned;
+          return options.preserveJsonText&&value.replace(/"(?:\\.|[^"\\])*"|[ \t\r\n]+/g,part=>part[0]==='"'?part:'')===cleaned?value:cleaned;
         }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       }
@@ -705,13 +756,14 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     try {
       if (Buffer.isBuffer(value) || value instanceof Uint8Array) return '[binary omitted]';
       if (['system', 'developer'].includes(value.role) || ['analysis', 'summary'].includes(value.channel)) return { omitted: 'non-visible instructions or reasoning' };
-      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, preserveJsonText));
+      if (Array.isArray(value)) return value.map(item => clean(item, seen, depth + 1, options));
       if (['image', 'audio', 'video', 'image_url', 'input_image', 'resource'].includes(value.type)) return { type: 'text', text: '[binary artifact omitted]' };
       if ((/password|secret|token|api.key|пароль/i.test(String(scalar(value.element) || scalar(value.name) || '')))
           && ('text' in value || 'value' in value)) return { redacted: 'credential input' };
       const result = Object.create(null);
-      for (const [key, item] of Object.entries(value)) {
+      for (const [key, raw] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
+        const item=options.omitWorkspaceUiText?omitWorkspaceUiField(value,key,raw):raw;
         if (usageCounters.has(key)) {
           const count = scalar(item);
           result[key] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
@@ -724,13 +776,13 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
           result[key] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
-        else result[key] = clean(item, seen, depth + 1, preserveJsonText);
+        else result[key] = clean(item, seen, depth + 1, options);
       }
       return result;
     } finally { seen.delete(value); }
   }
-  return { redact(value, {preserveJsonText = false} = {}) {
-    try { collect(value); return clean(value, new Set(), 0, preserveJsonText); }
+  return { redact(value, options = {}) {
+    try { collect(value); return clean(value, new Set(), 0, options); }
     catch { return { type: 'redaction_failure', omitted: true, reason: 'Content omitted because redaction could not complete' }; }
   }, prime(value) { collect(value); }, text, nativeText };
 }
