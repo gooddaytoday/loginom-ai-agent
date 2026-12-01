@@ -7,6 +7,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { connectionService, type ConnectionRuntime } from "../src/connection/connection-service"
 import { credentials, type CredentialCodec } from "../src/connection/credentials"
 import { cliCredentials } from "../src/connection/cli-credentials"
+import { secretTool } from "./fixtures/secret-tool"
 
 const original = {
   generation: 1,
@@ -677,3 +678,59 @@ for (const [name, codec] of [
     }
   })
 }
+
+// LAB-2380 п. 3: on an upgraded Linux Desktop profile, protecting its secrets (SEC-01) must not stop the recovery the
+// control gets. A damaged pending record or older generation is left to the startup path as it is without the
+// protection: the active connection starts and the failure is reported. The Desktop codec reaches Secret Service through
+// a stand-in `secret-tool`, never the user's keyring; Secret Service exists only on Linux.
+test.skipIf(process.platform !== "linux")("Desktop: an upgraded profile with a damaged pending change and generation restores the active connection as the control does", async () => {
+  const keyring = await mkdtemp(join(tmpdir(), "loginom-keyring-"))
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  Object.assign(process.env, (await secretTool(keyring)).environment)
+  const legacy = cliCredentials("linux")
+  const active = { ...original, generation: 2, revision: 2 }
+  try {
+    for (const codec of [legacy, cliCredentials("linux", { root: keyring, resources: keyring, desktop: true })]) {
+      const f = await fixture(codec)
+      try {
+        // A profile of an earlier Desktop: plaintext records, a generation and a pending change damaged since.
+        const profile = connectionStore(f.directory, legacy)
+        await profile.stage(original)
+        await profile.activate(1)
+        await profile.stage(active)
+        await profile.activate(2)
+        await writeFile(join(f.directory, "generations", "1.json"), "{not a record", { mode: 0o600 })
+        await writeFile(join(f.directory, "pending.json"), '{"generation":3', { mode: 0o600 })
+
+        const service = await f.start()
+        expect(await service.api.status()).toMatchObject({
+          generation: 2, state: "ready", url: original.url, failure: "LOGINOM_PENDING_RESUME_FAILED",
+        })
+        expect(f.prepared).toEqual([original.url])
+        expect(await f.store.read()).toEqual(active)
+        if (!codec.retireDesktopSecrets) continue
+
+        // SEC-01 still holds for every record it can read: none keeps the password readable.
+        for (const file of ["connection.json", "generations/2.json"]) {
+          const text = await readFile(join(f.directory, file), "utf8")
+          expect(text).toContain('"protection":"secret-service"')
+          expect(text).not.toContain(original.password)
+        }
+        // A later change commits although the damaged generation cannot be read to erase.
+        await f.store.stage({ ...active, generation: 3, revision: 3 })
+        await f.store.activate(3)
+        expect(JSON.parse(await readFile(join(f.directory, "generations", "2.json"), "utf8")).secrets).toMatchObject({
+          retired: true,
+        })
+      } finally {
+        await f.close()
+      }
+    }
+  } finally {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      if (value !== undefined) process.env[key] = value
+    }
+    await rm(keyring, { recursive: true, force: true })
+  }
+})

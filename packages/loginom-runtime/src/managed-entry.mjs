@@ -11,6 +11,7 @@ import { createHook } from "node:async_hooks"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput } from "./start-input.mjs"
 import { closeManagedResources } from "./managed-resources-close.mjs"
+import { observeLoginomWindow } from "./window-observer.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "./short-login-timeouts.mjs"
 import { runtimeCallTimeout } from "./call-timeout.mjs"
@@ -40,6 +41,7 @@ const state = {
   client: undefined,
   controller: undefined,
   schemaRead: undefined,
+  updateWindow: undefined,
   session: undefined,
   browser: undefined,
   windowPage: undefined,
@@ -273,6 +275,7 @@ async function handle(message) {
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
       state.windowControl = Boolean(input.desktopWindow && !login.headless)
+      let openedAt
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onWindowPage: async (page) => {
           state.windowPage = page
@@ -280,6 +283,7 @@ async function handle(message) {
             state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
         },
         onContextCreated: context => {
+          openedAt = Date.now()
           state.browser = context
           observeLoginomReplies(context, new URL(input.connection.url).origin, () => {
             state.lastLoginomReplyAt = Date.now()
@@ -341,6 +345,7 @@ async function handle(message) {
           root: state.uploadDirectory,
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
         },
+        browserSecrets: knownSecrets,
         protectOperation: state.protectedOperation.begin,
         presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
@@ -384,6 +389,27 @@ async function handle(message) {
           clientRevision: session.metadata.clientRevision,
         },
       })
+      if (input.observeWindow === true && !login.headless && state.windowPage) {
+        state.updateWindow = observeLoginomWindow({
+          page: state.windowPage,
+          openedAt,
+          busy: () => !!state.controller || state.bridge.hasActiveWork(),
+          async readPackage() {
+            // C3.5 owns the live package-open observation.
+            const read = state.packageStateRead ??= state.bridge.packageState(state.browser, false)
+              .finally(() => { state.packageStateRead = undefined })
+            const observation = await read
+            if (observation?.open === false) return null
+            if (observation?.open !== true) return
+            const path = observation.path
+            const prepared = session.metadata.workspacePreparation?.state?.package_ref
+            const name = (prepared?.path === path ? prepared?.name : undefined) ?? path?.split("/").at(-1) ?? null
+            return { name, path }
+          },
+          publish: windowSnapshot => send({ windowSnapshot }),
+          signal: state.startupController.signal,
+        })
+      }
       return
     }
     if (message.operation === "close") {
@@ -570,6 +596,7 @@ async function handle(message) {
         result: {
           activeWork: state.bridge.hasActiveWork(),
           unsettledWork: state.bridge.hasUnsettledWork(),
+          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
           busy: state.protectedOperation.snapshot() ?? null,
         },
@@ -636,6 +663,7 @@ async function handle(message) {
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
     const { controller, schemaRead } = reserveBrowserCall()
+    state.updateWindow?.()
     const unsubscribeBusy = message.input.stepProgress === true
       ? state.protectedOperation.subscribe(busy => send({ id: message.id, progress: { busy } }))
       : undefined
@@ -693,6 +721,7 @@ async function handle(message) {
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           ...(state.packageCopyReview && result.isError !== true ? { packageCopyReview: state.packageCopyReview } : {}),
           recoveryPending,
+          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
           ...(graphBefore ? { graphBefore } : {}),
           ...(graphAfter ? { graphAfter } : {}),
@@ -704,6 +733,7 @@ async function handle(message) {
       unsubscribeBusy?.()
       state.packageCopyReview = undefined
       state.controller = undefined
+      state.updateWindow?.()
     }
   } catch (error) {
     if (message.operation === "start" && state.startupStateDir) {
