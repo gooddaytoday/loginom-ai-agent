@@ -8,7 +8,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } fr
 import { catalogStartup, readCatalog, combineCatalogs, connectRemote, selectToolGroups } from './catalog.mjs';
 import { makeClipboardCode, runClipboardTransfer, createSerialGate, clipboardTool } from './clipboard.mjs';
 import { createSkillLoader, prepareTool } from './skill.mjs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {randomUUID} from 'node:crypto';
 import { openArchive } from './archive.mjs';
@@ -1288,23 +1288,49 @@ export async function createBridge(config, session, { browserTransport: managedB
           delete cleanup.audit_error;
           if(auditError)cleanup.audit_error=auditError;
           persistCleanup=async()=>{
+            const receiptPath=join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json');
+            const discardDraft=path=>{if(path)void rm(path,{force:true}).catch(()=>{});};
+            const stageReceipt=async expiresAt=>{
+              await writeBeforeDeadline(async()=>{
+                const destination=await lstat(receiptPath).catch(error=>{if(error.code!=='ENOENT')throw error;});
+                if(destination&&!destination.isFile())throw Error('Cleanup receipt destination is not a regular file');
+              },expiresAt);
+              const draft=receiptPath+'.'+randomUUID()+'.tmp';
+              let writing;
+              try {
+                await writeBeforeDeadline(()=>writing=writeFile(draft,JSON.stringify(cleanup,null,2)+'\n',{mode:0o600,flag:'wx'}),expiresAt);
+                return draft;
+              } catch(error) {
+                // A write that times out can finish later, but it only owns the draft.
+                if(writing)void writing.catch(()=>{}).then(()=>discardDraft(draft));
+                throw error;
+              }
+            };
             const failAudit=error=>{
               if (config.acceptanceCleanupPackage) throw error;
               auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
               cleanup={...cleanup,status:'BLOCKED',reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
             };
+            let draft;
             try {
               await writeTimelineAudit();
               // Expired verification or terminal audit can still occupy the queue.
               if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
                 if(bindingAudit)await writeCloseAudit(bindingAudit);
+                draft=await stageReceipt(auditDeadline);
                 await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
               }
-            } catch (error) { failAudit(error); }
+            } catch (error) {
+              discardDraft(draft);
+              draft=undefined;
+              failAudit(error);
+            }
             try {
-              const receiptPath=join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json');
-              await writeBeforeDeadline(()=>writeFile(receiptPath,JSON.stringify(cleanup,null,2)+'\n',{mode:0o600}),closeDeadline);
+              draft??=await stageReceipt(closeDeadline);
+              await writeBeforeDeadline(()=>rename(draft,receiptPath),closeDeadline);
+              draft=undefined;
             } catch (error) { failAudit(error); }
+            finally { discardDraft(draft); }
           };
           if (!normalCleanup) await persistCleanup();
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {

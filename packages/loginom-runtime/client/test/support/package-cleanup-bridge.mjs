@@ -28,6 +28,7 @@ let current;
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
 const secondPath='/test-2/packages/other.lgp';
+const isCleanupReceipt=(file,path)=>typeof file==='string'&&(file===path||file.startsWith(path+'.'));
 class ExternalClient {
   constructor(identity){this.browser=identity.name==='loginom-dock-browser';this.f=current;}
   async connect(t){this.transport=t;}
@@ -490,7 +491,7 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   let attemptedBlockedReceipt=false;
   const receiptPath=join(directory,'saved-package-cleanup.json');
   if(stalledReceipt)f.writeCleanupReceipt=(file,data)=>{
-    if(file!==receiptPath||JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
+    if(!isCleanupReceipt(file,receiptPath)||JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
     attemptedBlockedReceipt=true;
     return receiptRelease.promise;
   };
@@ -806,7 +807,7 @@ const cases=['success','unprepared','no-save','native-blocked','busy','dirty-aft
 const productCases=['product-success','product-unsettled','product-gate-unsettled','product-native-blocked','product-evidence-directory','product-journal-directory','product-no-save','product-multiple-paths','product-busy','product-native-error','product-native-malformed'];
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
-  'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -857,7 +858,44 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
     if(scenario.endsWith('journal-directory')){
       await rm(join(directory,'execution-events.jsonl'));await mkdir(join(directory,'execution-events.jsonl'));
     }
+    const receiptPath=join(directory,mode==='normal'?'saved-package-cleanup.json':'package-cleanup.json');
+    if(scenario==='normal-slow-receipt'){
+      const release=Promise.withResolvers(), written=Promise.withResolvers();
+      let writeStarted=false;
+      f.writeCleanupReceipt=(file,data)=>{
+        if(!isCleanupReceipt(file,receiptPath)||JSON.parse(data).status!=='SUCCEEDED')return;
+        writeStarted=true;
+        const lateWrite=release.promise.then(()=>writeFile(file,data,{mode:0o600}));
+        lateWrite.then(written.resolve,written.reject);
+        return lateWrite;
+      };
+      const closing=bridge.close({deadline:Date.now()+1000});
+      let timer;
+      try{
+        const result=await Promise.race([closing,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('Close waits for a slow receipt after its deadline')),2000);
+        })]);
+        assert.equal(writeStarted,true);
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(result.package_cleanup.status,'BLOCKED');
+        assert.equal(result.package_cleanup.audit_error?.code,'CLEANUP_AUDIT_DEADLINE');
+      }finally{
+        clearTimeout(timer);
+        release.resolve();
+        if(writeStarted)await written.promise;
+        await closing;
+      }
+      const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});
+      assert.notEqual(receipt?.status,'SUCCEEDED');
+      const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+      return;
+    }
     const first=bridge.close();assert.equal(bridge.close(),first);const result=await first;
+    if(scenario==='normal-evidence-directory'){
+      const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+    }
     if(scenario.endsWith('evidence-directory')||scenario.endsWith('journal-directory')){
       assert.equal(result.package_cleanup.status,'BLOCKED');assert.equal(result.package_cleanup.reason,'CLEANUP_EVIDENCE_UNCONFIRMED');
       assert.equal(result.browser_transport_closed,true);assert.equal(f.events.includes('browser-close'),true);return;
