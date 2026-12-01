@@ -34,9 +34,9 @@ function packageInput(selection: PackageSelection): PackageInput {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  setupSteps(ctx)
+  const Step = setupSteps(ctx)
   registerStartScreen(ctx)
-  registerSchema(ctx)
+  registerSchema(ctx, Step)
   windowSetup(ctx)
   registerPackageWindows(ctx)
 

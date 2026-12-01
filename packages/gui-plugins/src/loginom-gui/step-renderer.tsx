@@ -6,12 +6,38 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
+import { decodeNodeOutput } from "./node-output"
+import { NodeOutputPort } from "./node-output-view"
 import { decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
 
 const modes = ["compact", "detailed"] as const
 
-const setup: Plugin.Setup<typeof definition> = (ctx) => {
+type OutputSelection = {
+  current(turn: string): string | undefined
+  toggle(turn: string, port: string): void
+}
+
+const setup = (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
   const timeline = builtinContext(ctx).timeline
+
+  const [openPorts, setOpenPorts] = createSignal(new Map<string, string>())
+  createKeyed(
+    () => ctx.sessions.current()?.visit,
+    () => setOpenPorts(new Map()),
+  )
+
+  const selection: OutputSelection = {
+    current: (turn) => openPorts().get(turn),
+    toggle: (turn, port) => {
+      const next = new Map(openPorts())
+
+      if (next.get(turn) === port) next.delete(turn)
+      else next.set(turn, port)
+      setOpenPorts(next)
+    },
+  }
+
+  const RenderStep = (props: ToolRendererProps) => <Step {...props} selection={selection} />
 
   const renderDetail = () => (
     <div
@@ -49,15 +75,34 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       ((stopped || status === "running" || status === "streaming") &&
         Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => Boolean(failureReason(ctx, Option.getOrUndefined(decodeFacts(metadata.loginom)))),
-    render: (props) => <Step {...props} />,
+    render: RenderStep,
   })
+
+  return RenderStep
 }
 
-export function Step(props: ToolRendererProps) {
+function Step(props: ToolRendererProps & { selection: OutputSelection }) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
+
+  const output = createMemo(() => decodeNodeOutput(props.metadata.loginom))
+  const ports = createMemo(() => output()?.ports.filter((port) => port.details) ?? [])
+
+  const counters = createMemo(() => {
+    const receipt = output()
+
+    if (!receipt) return []
+
+    return [
+      ...receipt.ports.filter((port) => !port.details),
+      ...receipt.reads.filter((read) => !receipt.ports.some((port) => port.guid === read.portGuid)),
+    ]
+  })
+
+  const rowID = createUniqueId()
+  const turnID = () => props.call?.turnID ?? rowID
 
   const failed = () =>
     !props.stopped &&
@@ -111,8 +156,10 @@ export function Step(props: ToolRendererProps) {
     return ctx.t(`phase.${step.phase}`)
   }
 
+  const shownPorts = createMemo(() => new Set(ports().map((port) => port.guid)))
+
   const details = createMemo(() => {
-    const values = stepDetails(ctx, facts())
+    const values = stepDetails(ctx, facts(), shownPorts())
     const substep = progress()?.substep
 
     return substep ? [...values, ctx.t("phase.fields", substep)] : values
@@ -167,6 +214,31 @@ export function Step(props: ToolRendererProps) {
       <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
         <For each={details()}>{(detail) => <li>{detail}</li>}</For>
       </ul>
+      <Show when={output()}>
+        {(receipt) => (
+          <For each={ports()}>
+            {(port) => {
+              const id = () => JSON.stringify([props.call?.messageID, props.call?.toolCallID ?? rowID, port.guid])
+
+              return (
+                <NodeOutputPort
+                  output={receipt()}
+                  port={port}
+                  call={props.call}
+                  detailed={detailed()}
+                  open={props.selection.current(turnID()) === id()}
+                  onToggle={() => props.selection.toggle(turnID(), id())}
+                />
+              )
+            }}
+          </For>
+        )}
+      </Show>
+      <Show when={!open()}>
+        <For each={counters()}>
+          {(counter) => <div class="min-w-0 ps-7 leading-5">{ctx.plural("output.rows", counter.rowCount)}</div>}
+        </For>
+      </Show>
     </div>
   )
 }

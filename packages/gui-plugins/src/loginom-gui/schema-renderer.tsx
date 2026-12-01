@@ -6,7 +6,7 @@ import { decodePackageChanges, packageChangesTool, type ChangesWithSchema } from
 import { PackageSchema, readFinding, type Finding } from "./schema-contract"
 import { transition, type Event, type Request, type State } from "./schema-machine"
 import type definition from "./index"
-import { Step } from "./step-renderer"
+import type setupSteps from "./step-renderer"
 import { decodeFacts } from "./step-phrase"
 import { Option } from "effect"
 import styles from "./schema.css?inline"
@@ -21,7 +21,10 @@ const Card = lazy(async () => {
   return { default: PackageChangesCard }
 })
 
-export const registerSchema: Plugin.Setup<typeof definition> = (ctx) => {
+export const registerSchema = (
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  Step: ReturnType<typeof setupSteps>,
+) => {
   ctx.add(Style, styles)
   const router = builtinContext(ctx).router
   const [state, setState] = createSignal<State>({ status: "closed" })
