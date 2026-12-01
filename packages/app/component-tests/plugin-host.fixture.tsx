@@ -69,7 +69,7 @@ import { LanguageProvider } from "../src/runtime/i18n/language"
 import { ExtensionPlugins } from "../src/runtime/plugin/extension-plugins"
 import { SessionPluginPills } from "../src/session/composer/plugin-pills"
 
-export { ComposerAddItem } from "@opencode/plugin/gui/builtin"
+export { BuiltinContract, ComposerAddItem } from "@opencode/plugin/gui/builtin"
 
 import { ui } from "../src/runtime/plugin/ui"
 import { PluginPageNav, PluginPageRoute } from "../src/runtime/plugin/pages"
@@ -152,7 +152,7 @@ function fakeApis(storage: (plugin: string) => Storage): HostApiFactories {
     workspaces: () => workspaces,
     desktop: () => undefined,
     sessions: () => ({ list: () => [], current: () => undefined }),
-    screen: () => ({ current: () => undefined }),
+    screen: () => ({ current: () => undefined, attachNote() {} }),
     layout: () => layout,
     timeline: () => ({ detail: () => "compact", setDetail() {} }),
     storage,
@@ -664,6 +664,7 @@ function standIn(overrides: Partial<Interface>): Interface {
     current: () => undefined,
     tabs: { list: () => [], open() {}, focus() {}, move() {}, close() {} },
     screen: () => undefined,
+    attachNote() {},
     scope: () => ServerScope.local,
     scoped: () => undefined,
     layout: {

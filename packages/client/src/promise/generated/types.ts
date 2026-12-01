@@ -1319,7 +1319,7 @@ export type SessionInboxCancelled = {
   type: "session.inbox.cancelled"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; inboxID: SessionMessageID }
+  data: { sessionID: SessionID; inboxID: SessionMessageID; reason?: string }
 }
 
 export type SessionInboxDeliveryChanged = {
@@ -2667,7 +2667,12 @@ export type SessionInboxEdited = {
   type: "session.inbox.edited"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; inboxID: SessionMessageID; payload: SessionInboxUserPayload1 }
+  data: {
+    sessionID: SessionID
+    inboxID: SessionMessageID
+    payload: SessionInboxUserPayload1
+    delivery?: SessionInboxDelivery
+  }
 }
 
 export type SessionMessageAssistantTool = {
@@ -3627,6 +3632,7 @@ export type SessionInboxEditInput = {
       }>
     | undefined
   readonly metadata?: { readonly [x: string]: JsonValue } | undefined
+  readonly delivery?: ("steer" | "queue") | null | undefined
 }
 
 export type SessionInboxEditOutput = void
@@ -4851,6 +4857,15 @@ export type ExperimentalProjectForgetInput = {
 }
 
 export type ExperimentalProjectForgetOutput = void
+
+export type ExperimentalRpcSessionCallInput = {
+  readonly sessionID: string
+  readonly rpcID: string
+  readonly method: string
+  readonly input?: JsonValue | undefined
+}
+
+export type ExperimentalRpcSessionCallOutput = RpcOutput
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

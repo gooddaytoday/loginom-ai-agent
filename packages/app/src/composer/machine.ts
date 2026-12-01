@@ -57,6 +57,8 @@ export type ComposerSubmitState =
   | { type: "held"; attempt: number; snapshot: SubmitSnapshot; shown: ShownHold | undefined; done: SubmitDone }
   // A client command or a quote runs; neither takes the draft, but the composer submits nothing else meanwhile.
   | { type: "running"; attempt: number; done: SubmitDone }
+  // A queued edit waits in the composer until its structured notes are accepted.
+  | { type: "checking-edit"; attempt: number; done: SubmitDone }
   // Image attachments resolve and, for a new Session, the Session starts. Nothing is sent yet. `cleared` is the
   // composer a shown hold already cleared.
   | {
@@ -116,6 +118,7 @@ export type QuoteSnapshot = {
 export type ComposerSubmitEvent =
   | { type: "submit"; snapshot: SubmitSnapshot; done: SubmitDone }
   | { type: "quote"; snapshot: QuoteSnapshot; done: SubmitDone }
+  | { type: "edit.check"; check: () => Promise<boolean>; done: SubmitDone }
   | { type: "stop" }
   | { type: "unmounted" }
   | { type: "hold.changed"; attempt: number }
@@ -143,6 +146,7 @@ export type ComposerSubmitEvent =
 
 export type ComposerSubmitEffect =
   | { type: "done"; done: SubmitDone; sent: boolean }
+  | { type: "edit.check"; attempt: number; check: () => Promise<boolean> }
   | { type: "notify.missing-selection" }
   | { type: "notify.unqueueable" }
   | { type: "interrupt" }
@@ -174,6 +178,7 @@ export type ComposerSubmitEffect =
       attempt: number
       session: ComposerSession
       value: ComposerSubmission
+      sources: CapturedDraft["sources"]
       /** A prompt shows in the Session as soon as it starts, before the composer clears. */
       sendFirst: boolean
       ready: Promise<void>
@@ -204,6 +209,16 @@ export function transitionComposerSubmit(
   if (event.type === "submit") return submit(state, event.snapshot, event.done)
 
   if (event.type === "quote") return quote(state, event.snapshot, event.done)
+
+  if (event.type === "edit.check") {
+    if (state.type !== "idle") return unchanged(state)
+    const attempt = state.attempt + 1
+
+    return {
+      state: { type: "checking-edit", attempt, done: event.done },
+      effects: [{ type: "edit.check", attempt, check: event.check }],
+    }
+  }
 
   // Stopping a held send cancels it and leaves the prompt in the composer.
   if (event.type === "stop")
@@ -253,7 +268,8 @@ export function transitionComposerSubmit(
   }
 
   if (event.type === "run.settled") {
-    if (!current(state, "running", event.attempt)) return unchanged(state)
+    if (!current(state, "running", event.attempt) && !current(state, "checking-edit", event.attempt))
+      return unchanged(state)
 
     return settle(state, event.sent, [])
   }
@@ -272,6 +288,7 @@ export function transitionComposerSubmit(
           attempt: state.attempt,
           session: event.session,
           value,
+          sources: state.draft.sources,
           sendFirst: state.kind.type === "prompt",
           ready: event.ready,
           complete: event.complete,
@@ -318,7 +335,8 @@ export function transitionComposerSubmit(
 export function composerSubmitView(state: ComposerSubmitState) {
   return {
     held: state.type === "held",
-    busy: state.type === "held" || state.type === "preparing" || state.type === "handing-off",
+    busy:
+      state.type === "held" || state.type === "preparing" || state.type === "handing-off" || state.type === "checking-edit",
     canSubmit: state.type === "idle",
   }
 }
@@ -411,7 +429,12 @@ function prepare(
 }
 
 function showsWhileHeld(snapshot: SubmitSnapshot) {
-  return snapshot.mode === "normal" && snapshot.delivery === "steer" && !parseSlashCommand(snapshot.text)
+  return (
+    snapshot.mode === "normal" &&
+    snapshot.delivery === "steer" &&
+    !parseSlashCommand(snapshot.text) &&
+    !snapshot.draft.context.some((item) => item.type === "note" && item.data !== undefined)
+  )
 }
 
 // A shown hold returns its prompt to the composer it left and removes it from the timeline.

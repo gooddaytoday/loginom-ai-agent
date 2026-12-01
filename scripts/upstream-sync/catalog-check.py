@@ -9,7 +9,7 @@ before its commit, staged or not, new files included; the repository's own index
   * an entry matches no divergent file          (stale entry: remove or narrow it), unless it is pending;
   * a pending entry matches a divergent file    (the change has arrived: describe it and drop `pending`);
   * `pending` is not a non-empty string;
-  * an entry id is missing from catalog.md, or catalog.md describes an id that catalog.json does not have.
+  * an entry id is repeated in catalog.json or catalog.md, or is present in only one of them.
 An entry with `pending` names the task or stage that brings a fork change back after the move to OpenCode 2 (for example
 "B2.4" or "stage C"); until then it has no divergent files, and the summary prints the task next to it.
 
