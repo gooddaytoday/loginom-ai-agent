@@ -55,7 +55,6 @@ export default {
   projectCreateTimedOut: "Creating the project took too long. Try again.",
   cancelProject: "Cancel",
   openProject: "Open project page",
-  newInProject: "New conversation in project",
   conversations: "Conversations",
   showMoreConversations: "Show more",
   conversationWaiting: "Waiting for a reply",

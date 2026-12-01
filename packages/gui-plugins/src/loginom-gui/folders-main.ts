@@ -18,7 +18,19 @@ async function createFolder(parent: string, name: string) {
   const canonical = await realpath(parent)
 
   for (let index = 1; ; index++) {
-    const directory = path.join(canonical, index === 1 ? name : `${name} (${index})`)
+    const suffix = index === 1 ? "" : ` (${index})`
+    let remaining = 255 - Buffer.byteLength(suffix)
+    let base = ""
+
+    for (const point of name) {
+      remaining -= Buffer.byteLength(point)
+
+      if (remaining < 0) break
+
+      base += point
+    }
+
+    const directory = path.join(canonical, base.replace(/[. ]+$/, "") + suffix)
 
     try {
       await mkdir(directory)

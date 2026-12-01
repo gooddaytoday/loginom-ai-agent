@@ -57,7 +57,6 @@ export default {
   projectCreateTimedOut: "Сервер слишком долго создаёт проект. Попробуйте ещё раз.",
   cancelProject: "Отмена",
   openProject: "Открыть страницу проекта",
-  newInProject: "Новый разговор в проекте",
   conversations: "Разговоры",
   showMoreConversations: "Показать ещё",
   conversationWaiting: "Ждёт ответа",

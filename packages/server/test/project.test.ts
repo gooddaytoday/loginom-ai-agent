@@ -339,6 +339,62 @@ it.live("a session racing the cancellation either keeps its workspace or is not 
   }),
 )
 
+it.live("session creation and import persist the physical directory checked against rollback", () =>
+  Effect.gen(function* () {
+    if (process.platform === "win32") return
+
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-physical-location-")))
+    const physical = path.join(tmp.path, "actual", "reports")
+    const lexical = path.join(tmp.path, "reports")
+    const nested = path.join(tmp.path, "actual", "nested")
+    const alias = `${tmp.path}/hop/../reports`
+    const server = yield* serveRoutes({
+      database: { path: ":memory:" },
+      config: { directory: path.join(tmp.path, "config") },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+
+    yield* Effect.promise(async () => {
+      await Promise.all([mkdir(physical, { recursive: true }), mkdir(nested, { recursive: true }), mkdir(lexical)])
+      await symlink(nested, path.join(tmp.path, "hop"), "dir")
+      expect(await realpath(alias)).toBe(physical)
+      expect(path.normalize(alias)).toBe(lexical)
+
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign((input: string | URL | Request, init?: RequestInit) => server.handler(new Request(input, init)), {
+          preconnect: fetch.preconnect,
+        }),
+      })
+      const project = await client.experimental.project.register({ directory: physical, name: "Physical" })
+      const removed = await client.experimental.project.register({ directory: lexical, name: "Lexical" })
+      expect(await forgetWorkspace(client.experimental.project, lexical, false)).toBe(true)
+      await expect(stat(lexical)).rejects.toMatchObject({ code: "ENOENT" })
+
+      const template = await client.session.create({ location: { directory: physical } })
+      const exported = await client.experimental.session.export({ sessionID: template.id })
+      const location = { directory: alias }
+      const created = await client.session.create({ location })
+      const imported = await client.experimental.session.import({
+        ...exported,
+        info: { ...exported.info, id: Session.ID.create() },
+        location,
+      })
+
+      for (const result of [created, imported]) {
+        expect(await client.session.get({ sessionID: result.id })).toMatchObject({
+          location: { directory: physical },
+          projectID: project.id,
+        })
+      }
+      const projects = await client.experimental.project.list()
+      expect(projects).not.toContainEqual(expect.objectContaining({ id: removed.id }))
+      await expect(stat(lexical)).rejects.toMatchObject({ code: "ENOENT" })
+    })
+  }),
+)
+
 it.live("project history pages by creation, unaffected by renames of older conversations", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("project-history-")))

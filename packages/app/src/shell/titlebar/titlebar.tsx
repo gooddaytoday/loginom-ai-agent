@@ -745,7 +745,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                       <MobileDrawerContent>
                         <MobileDrawerLabel class="sr-only">{language.t("titlebar.tabs")}</MobileDrawerLabel>
                         <div data-slot="mobile-tabs-drawer" data-corvu-no-drag>
-                          <Show when={managedConnection()}>{mobileNewTab(newConversation())}</Show>
+                          <Show when={managedConnection()}>
+                            {mobileNewTab(newConversation())}
+                            <PluginPageNav onNavigate={closeMobileTabs} />
+                          </Show>
                           <div data-slot="mobile-tabs-drawer-list">
                             <Show
                               when={managedConnection()}
@@ -775,7 +778,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
                           </div>
                           <Show when={!managedConnection()}>{mobileNewTab(language.t("command.session.new"))}</Show>
                           <div class="flex shrink-0 flex-col gap-1 border-t border-v2-border-border-muted pt-2">
-                            <PluginPageNav onNavigate={closeMobileTabs} />
+                            <Show when={!managedConnection()}>
+                              <PluginPageNav onNavigate={closeMobileTabs} />
+                            </Show>
                             <button
                               type="button"
                               data-action="mobile-tabs-home"

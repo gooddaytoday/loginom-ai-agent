@@ -50,15 +50,15 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const kv = yield* KV.Service
     const withLocalDirectory = <A, E, R>(
       location: Location.Ref,
-      effect: Effect.Effect<A, E, R>,
+      run: (location: Location.Ref) => Effect.Effect<A, E, R>,
     ): Effect.Effect<A, E | LocationNotFoundError, R> =>
       location.workspaceID
-        ? effect
+        ? run(location)
         : Project.withDirectory(location.directory, (canonical) =>
             Effect.gen(function* () {
               if (!(yield* fs.isDir(canonical)) && (yield* Project.wasRolledBack(canonical)))
                 return yield* new LocationNotFoundError({ location, message: `Location not found: ${location.directory}` })
-              return yield* effect
+              return yield* run({ directory: canonical })
             }),
           ).pipe(Effect.provideService(FSUtil.Service, fs), Effect.provideService(KV.Service, kv))
     const requireSession = (sessionID: Session.ID) =>
@@ -124,17 +124,18 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const location = ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) }
           const parentID = ctx.payload.parentID
           const id = ctx.payload.id
-          const create = session
-            .create({
-              id,
-              title: ctx.payload.title,
-              agent: ctx.payload.agent,
-              model: ctx.payload.model,
-              metadata: ctx.payload.metadata,
-              permissions: ctx.payload.permissions,
-              ...(parentID === undefined ? { location } : { parentID }),
-            })
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          const create = (resolved: Location.Ref) =>
+            session
+              .create({
+                id,
+                title: ctx.payload.title,
+                agent: ctx.payload.agent,
+                model: ctx.payload.model,
+                metadata: ctx.payload.metadata,
+                permissions: ctx.payload.permissions,
+                ...(parentID === undefined ? { location: resolved } : { parentID }),
+              })
+              .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
           return {
             data: yield* (parentID === undefined
               ? withLocalDirectory(location, create).pipe(
@@ -144,7 +145,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                       : Effect.fail(error),
                   ),
                 )
-              : create),
+              : create(location)),
           }
         }),
       )
@@ -153,12 +154,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         Effect.fn(function* (ctx) {
           const location = ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) }
           return {
-            data: yield* withLocalDirectory(
-              location,
+            data: yield* withLocalDirectory(location, (resolved) =>
               transfer
                 .import({
                   data: { info: ctx.payload.info, messages: ctx.payload.messages },
-                  location,
+                  location: resolved,
                 })
                 .pipe(
                   Effect.catchTag("Session.NotFoundError", missingSession),

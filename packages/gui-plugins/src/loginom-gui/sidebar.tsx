@@ -1,5 +1,7 @@
 import { Button } from "@opencode/ui/button"
 import { createKeyed } from "@opencode/plugin/gui"
+import { useDialog } from "@opencode/ui/context/dialog"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Predicate } from "effect"
@@ -64,31 +66,16 @@ function Activity(props: { value: SidebarActivity; text: SidebarText }) {
   )
 }
 
-export function ConversationSidebar(props: {
-  projects: readonly SidebarProject[]
-  conversations: readonly SidebarConversation[]
+function NewProjectDialog(props: {
   text: SidebarText
   onCreate(name: string, signal: AbortSignal): Promise<void>
-  onLoadProjectSessions(id: string, limit: number, signal: AbortSignal): Promise<boolean>
-  onOpenProject(directory: string): void
-  onNewInProject(directory: string): void
-  onOpenConversation(id: string): void
 }) {
-  const [expanded, setExpanded] = createSignal<ReadonlyMap<string, ProjectHistory>>(new Map())
-  const [form, setForm] = createSignal<ProjectForm>({ type: "closed" })
-
+  const dialog = useDialog()
+  const [form, setForm] = createSignal<ProjectForm>({ type: "editing" })
   let attempt: AbortController | undefined
-
-  const expand = (input: Parameters<typeof transitionProjectConversations>[1]) =>
-    setExpanded((current) => transitionProjectConversations(current, input))
-
-  const open = (id: string) => expand({ type: "open", id })
 
   const send = (event: Parameters<typeof transitionProjectForm>[1]) =>
     setForm((state) => transitionProjectForm(state, event))
-
-  const loose = createMemo(() => newest(props.conversations))
-  const projects = createMemo(() => new Map(props.projects.map((project) => [project.id, project])))
 
   const issue = () => {
     const state = form()
@@ -103,6 +90,7 @@ export function ConversationSidebar(props: {
   }
 
   onCleanup(cancel)
+  createKeyed(() => (dialog.closing ? true : undefined), cancel)
 
   const submit: JSX.EventHandler<HTMLFormElement, SubmitEvent> = async (event) => {
     event.preventDefault()
@@ -128,7 +116,7 @@ export function ConversationSidebar(props: {
     try {
       await props.onCreate(next.name, controller.signal)
 
-      if (!controller.signal.aborted) send({ type: "created" })
+      if (!controller.signal.aborted) dialog.close()
     } catch {
       if (!controller.signal.aborted) send({ type: "failed" })
     } finally {
@@ -137,6 +125,63 @@ export function ConversationSidebar(props: {
       if (attempt === controller) attempt = undefined
     }
   }
+
+  return (
+    <Dialog>
+      <DialogHeader>
+        <DialogTitle>{props.text("newProject")}</DialogTitle>
+      </DialogHeader>
+      <form class="flex flex-col" onSubmit={submit}>
+        <DialogBody class="flex flex-col gap-2">
+          <input
+            name="name"
+            autofocus
+            required
+            maxLength={120}
+            disabled={form().type === "saving"}
+            aria-label={props.text("projectName")}
+            placeholder={props.text("projectName")}
+            class="min-w-0 rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
+          />
+          <Show when={issue()}>
+            {(reason) => (
+              <p role="alert">
+                {props.text(reason() === "timedOut" ? "projectCreateTimedOut" : "projectCreateFailed")}
+              </p>
+            )}
+          </Show>
+        </DialogBody>
+        <DialogFooter>
+          <Button type="button" variant="ghost" size="small" onClick={() => dialog.close()}>
+            {props.text("cancelProject")}
+          </Button>
+          <Button type="submit" size="small" disabled={form().type === "saving"}>
+            {props.text("createProject")}
+          </Button>
+        </DialogFooter>
+      </form>
+    </Dialog>
+  )
+}
+
+export function ConversationSidebar(props: {
+  projects: readonly SidebarProject[]
+  conversations: readonly SidebarConversation[]
+  text: SidebarText
+  onCreate(name: string, signal: AbortSignal): Promise<void>
+  onLoadProjectSessions(id: string, limit: number, signal: AbortSignal): Promise<boolean>
+  onOpenProject(directory: string): void
+  onOpenConversation(id: string): void
+}) {
+  const dialog = useDialog()
+  const [expanded, setExpanded] = createSignal<ReadonlyMap<string, ProjectHistory>>(new Map())
+
+  const expand = (input: Parameters<typeof transitionProjectConversations>[1]) =>
+    setExpanded((current) => transitionProjectConversations(current, input))
+
+  const open = (id: string) => expand({ type: "open", id })
+  const loose = createMemo(() => newest(props.conversations))
+  const projects = createMemo(() => new Map(props.projects.map((project) => [project.id, project])))
 
   const conversation = (item: Accessor<SidebarConversation>, project?: string) => (
     <button
@@ -178,50 +223,12 @@ export function ConversationSidebar(props: {
         <button
           type="button"
           class={row}
-          aria-expanded={form().type !== "closed"}
-          disabled={form().type === "saving"}
-          onClick={() => send({ type: "open" })}
+          aria-haspopup="dialog"
+          onClick={() => dialog.show(() => <NewProjectDialog text={props.text} onCreate={props.onCreate} />)}
         >
           <Icon name="folder-add-left" size="small" />
           {props.text("newProject")}
         </button>
-        <Show when={form().type !== "closed"}>
-          <form class="flex flex-col gap-2 p-2" onSubmit={submit}>
-            <input
-              name="name"
-              autofocus
-              required
-              maxLength={120}
-              disabled={form().type === "saving"}
-              aria-label={props.text("projectName")}
-              placeholder={props.text("projectName")}
-              class="min-w-0 rounded border border-v2-border-border-muted bg-transparent px-2 py-1"
-            />
-            <div class="flex gap-2">
-              <Button type="submit" size="small" disabled={form().type === "saving"}>
-                {props.text("createProject")}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="small"
-                onClick={() => {
-                  cancel()
-                  send({ type: "close" })
-                }}
-              >
-                {props.text("cancelProject")}
-              </Button>
-            </div>
-            <Show when={issue()}>
-              {(reason) => (
-                <p role="alert">
-                  {props.text(reason() === "timedOut" ? "projectCreateTimedOut" : "projectCreateFailed")}
-                </p>
-              )}
-            </Show>
-          </form>
-        </Show>
         <For each={[...projects().keys()]}>
           {(id) => (
             <Show when={projects().get(id)}>
@@ -264,18 +271,6 @@ export function ConversationSidebar(props: {
                           <Activity value={folderActivity(project().conversations)} text={props.text} />
                         </Show>
                       </button>
-                      <IconButton
-                        icon={<Icon name="plus" size="small" />}
-                        size="small"
-                        variant="ghost"
-                        class={projectActions}
-                        aria-label={props.text("newInProject")}
-                        title={props.text("newInProject")}
-                        onClick={() => {
-                          open(id)
-                          props.onNewInProject(project().directory)
-                        }}
-                      />
                       <IconButton
                         icon={<Icon name="edit" size="small" />}
                         size="small"

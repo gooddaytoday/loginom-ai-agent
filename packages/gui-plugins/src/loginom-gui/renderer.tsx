@@ -81,7 +81,6 @@ function Navigation(props: {
       onCreate={props.create}
       onLoadProjectSessions={props.input.loadProjectSessions}
       onOpenProject={props.input.openProject}
-      onNewInProject={props.input.openNewSession}
       onOpenConversation={props.input.openSession}
     />
   )

@@ -73,27 +73,20 @@ export function transitionProjectConversations(
 }
 
 export type ProjectForm =
-  | { type: "closed" }
   | { type: "editing"; issue?: "failed" | "timedOut" }
   | { type: "saving"; name: string }
 
 type ProjectFormEvent =
-  | { type: "open" | "close" | "created" | "failed" | "timedOut" }
+  | { type: "failed" | "timedOut" }
   | { type: "submit"; name: string }
 
 export function transitionProjectForm(state: ProjectForm, event: ProjectFormEvent): ProjectForm {
   switch (state.type) {
-    case "closed":
-      return event.type === "open" ? { type: "editing" } : state
     case "editing":
-      if (event.type === "close") return { type: "closed" }
-
       if (event.type === "submit" && event.name.trim()) return { type: "saving", name: event.name.trim() }
 
       return state
     case "saving":
-      if (event.type === "created" || event.type === "close") return { type: "closed" }
-
       if (event.type === "failed" || event.type === "timedOut") return { type: "editing", issue: event.type }
 
       return state

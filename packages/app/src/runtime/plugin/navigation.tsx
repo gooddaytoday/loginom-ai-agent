@@ -246,10 +246,6 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
                 return current ? forgetNavigationWorkspace(current, directory, false) : false
               },
               openProject,
-              openNewSession(directory) {
-                actions.openProjectNewSession(props.connection, directory)
-                props.onNavigate?.()
-              },
               openSession(id) {
                 const session = sessions().find((item) => item.id === id)
 

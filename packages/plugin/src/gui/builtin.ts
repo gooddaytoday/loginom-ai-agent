@@ -378,12 +378,6 @@ export interface ShellNavigationInput {
    */
   openProject(directory: string): void
   /**
-   * Open a draft in an explicit project.
-   *
-   * @param directory - The project's canonical directory.
-   */
-  openNewSession(directory: string): void
-  /**
    * Open a session tab.
    *
    * @param id - Session ID from the inventory.

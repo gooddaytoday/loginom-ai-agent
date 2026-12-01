@@ -1,3 +1,4 @@
+import { DialogProvider } from "@opencode/ui/context/dialog"
 import { Predicate } from "effect"
 import { render } from "solid-js/web"
 import { createSignal, onCleanup } from "solid-js"
@@ -20,7 +21,7 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retr
     }),
   )
 
-  render(() => {
+  function SidebarFixture() {
     const [refresh, setRefresh] = createSignal(false)
     const [loaded, setLoaded] = createSignal(items.slice(-1))
     const [active, setActive] = createSignal<string>()
@@ -71,8 +72,18 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retr
 
           return page.length < items.length
         }}
-        onCreate={async (name) => {
-          if (mode === "timeout") return new Promise<void>(() => {})
+        onCreate={async (name, signal) => {
+          if (mode === "timeout")
+            return new Promise<void>((_, reject) => {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  host.dataset.cancelled = name
+                  reject(signal.reason)
+                },
+                { once: true },
+              )
+            })
 
           if (!host.dataset.attempted) {
             host.dataset.attempted = "true"
@@ -81,12 +92,22 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retr
 
           host.dataset.created = name
         }}
-        onOpenProject={() => {}}
-        onNewInProject={() => {}}
+        onOpenProject={(directory) => {
+          host.dataset.openedProject = directory
+        }}
         onOpenConversation={(id) => {
           host.dataset.opened = id
         }}
       />
     )
-  }, host)
+  }
+
+  render(
+    () => (
+      <DialogProvider>
+        <SidebarFixture />
+      </DialogProvider>
+    ),
+    host,
+  )
 }

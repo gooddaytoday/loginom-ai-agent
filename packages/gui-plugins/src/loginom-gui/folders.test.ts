@@ -37,6 +37,23 @@ test("each draft is private and conversations have separate dated folders", asyn
   expect((await stat(project)).isDirectory()).toBe(true)
 })
 
+test("repeated long conversation titles fit the date and a multi-digit suffix", async () => {
+  const documents = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
+  roots.push(documents)
+  const api = managedFolders(documents, path.join(documents, "profile"), () => new Date(2026, 10, 27))
+  const title = "😀".repeat(60)
+  const directories = await Promise.all(Array.from({ length: 12 }, () => api.conversation(title)))
+  const names = await readdir(path.join(documents, "Loginom AI Agent", "Без проекта"))
+  expect(new Set(directories).size).toBe(12)
+  expect(names).toHaveLength(12)
+  expect(names).toContain(`2026-11-27 ${"😀".repeat(59)} (10)`)
+
+  for (const name of names) {
+    expect(name).toMatch(/^2026-11-27 😀+( \(\d+\))?$/u)
+    expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255)
+  }
+})
+
 test("path characters in titles cannot escape the managed directories", async () => {
   const documents = await realpath(await mkdtemp(path.join(tmpdir(), "loginom-folders-")))
   roots.push(documents)
