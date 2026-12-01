@@ -243,7 +243,7 @@ story("a restored plugin page shows a loader while waiting for settings and whil
   await host.evaluate((host) => host.unmount())
 })
 
-for (const registry of ["page", "question.renderer"]) {
+for (const registry of ["page", "question.renderer", "shell-navigation"]) {
   story(`a third-party plugin cannot register ${registry} with a public registry token`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
@@ -265,6 +265,44 @@ for (const registry of ["page", "question.renderer"]) {
     expect(result).toEqual({ status: "failed", entries: 0 })
   })
 }
+
+story("uses the checked registry ID for registration and cleanup when a third-party token changes", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, until } = await import(fixture)
+    const host = mountPluginHost()
+    const publicID = "fixture-public"
+    const protectedID = "permission-dock"
+    let evaluated = false
+    let remove = () => {}
+
+    try {
+      host.load((ctx: Context) => {
+        remove = ctx.add(
+          {
+            kind: "registry",
+            get id() {
+              return evaluated ? protectedID : publicID
+            },
+          },
+          () => {
+            evaluated = true
+
+            return { id: "fixture", waiting: "", matches: () => true, render: () => null }
+          },
+        )
+      })
+      await until(() => host.status() === "active")
+      const registered = [host.entries(publicID), host.entries(protectedID)]
+      remove()
+
+      return { registered, afterRemoval: [host.entries(publicID), host.entries(protectedID)] }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ registered: [1, 0], afterRemoval: [0, 0] })
+})
 
 for (const at of ["session.header.mobile", "session.header.below"]) {
   story(`${at} and timeline preferences are restricted to built-in plugins`, async ({ page }) => {
@@ -2560,3 +2598,78 @@ story("code block content follows plugins that join and leave after the message 
   await expect(root.getByTestId("chart")).toHaveCount(0)
   await expect(root.locator("pre code")).toHaveText("A,B")
 })
+
+story("a third-party plugin cannot register a permission dock", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const host = mountPluginHost()
+
+    try {
+      host.load((ctx: Context) =>
+        ctx.add(Registry.define("permission-dock"), {
+          id: "third-party",
+          waiting: "",
+          matches: () => true,
+          render: () => null,
+        }),
+      )
+      await until(() => host.status() === "failed" || host.status() === "active")
+
+      return { status: host.status(), entries: host.entries("permission-dock") }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ status: "failed", entries: 0 })
+})
+
+story("falls back to the native permission dock when the Loginom plugin is disabled", async ({ page }) => {
+  const host = await page.evaluateHandle(async (fixture) => {
+    const { mountPermissionComposer } = await import(fixture)
+    const host = mountPermissionComposer()
+    host.release()
+
+    return host
+  }, fixture)
+
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toBeVisible()
+  await host.evaluate((fixture) => fixture.disable(["loginom-gui"]))
+  await expect(dock.getByText("Permission required")).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+  await expect(dock.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
+})
+
+for (const terminal of [false, true]) {
+  const action = terminal ? "shell" : "edit"
+
+  story(`the native ${action} dock allows a one-time answer when a built-in renderer throws`, async ({ page }) => {
+    const host = await page.evaluateHandle(
+      async ({ fixture, terminal }) => {
+        const { mountPermissionComposer } = await import(fixture)
+        const host = mountPermissionComposer({ broken: true, terminal })
+        host.release()
+
+        return host
+      },
+      { fixture, terminal },
+    )
+
+    const allow = page.getByRole("button", { name: "Allow once", exact: true })
+    await expect(allow).toBeVisible()
+    await expect(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+    await expect
+      .poll(() => host.evaluate((fixture) => fixture.failure("broken-permission")))
+      .toMatchObject({
+        phase: "render",
+        error: expect.stringContaining("Fixture permission renderer failed"),
+      })
+    await allow.click()
+    expect(await host.evaluate((fixture) => fixture.decisions)).toEqual(["once"])
+    expect(await host.evaluate((fixture) => fixture.escaped())).toEqual([])
+  })
+}

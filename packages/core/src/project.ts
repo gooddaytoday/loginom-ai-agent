@@ -2,7 +2,7 @@ export * as Project from "./project.js"
 
 import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from "drizzle-orm"
 import path from "path"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
@@ -14,9 +14,13 @@ import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
-import { ProjectTable, upsertProject } from "./project/sql.js"
+import type { Project as ProjectContract } from "@opencode/schema/project"
+import { forgottenProjectGenerationKey, ProjectTable, upsertProject } from "./project/sql.js"
 import { ProjectIcon } from "./project/icon.js"
+import { SessionTable } from "./session/sql.js"
 import { WorktreeTable } from "./worktree/sql.js"
+import { KeyedMutex } from "./effect/keyed-mutex.js"
+import { KV } from "./kv.js"
 
 export const ID = ProjectSchema.ID
 export type ID = ProjectSchema.ID
@@ -35,6 +39,10 @@ export type UpdateInput = ProjectSchema.UpdateInput
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Project.NotFoundError", {
   projectID: ID,
+}) {}
+
+export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Project.RegistrationError", {
+  message: Schema.String,
 }) {}
 
 export interface Resolved {
@@ -75,6 +83,7 @@ const Now = Context.Reference<() => number>("@opencode/Project/Now", { defaultVa
 export interface ListInput {
   /** Includes archived Projects when true. */
   readonly archived?: boolean
+  readonly includeHidden?: boolean
 }
 
 export interface ResolveOptions {
@@ -87,8 +96,75 @@ export interface ActivateOptions {
   readonly forkIn?: Scope.Scope
 }
 
+type ForgetOptions = { includeVisible?: boolean; emptyDirectory?: AbsolutePath; expectedCreatedAt?: number }
+
+const directoryLocks = KeyedMutex.makeUnsafe<string>()
+const directoryKey = (directory: AbsolutePath) => process.platform === "win32" ? directory.toLowerCase() : directory
+const rollbackKey = (directory: AbsolutePath) => `project:rollback:${Hash.fast(directoryKey(directory))}`
+
+export function wasRolledBack(directory: AbsolutePath) {
+  return KV.Service.use((kv) => kv.get(rollbackKey(directory)).pipe(Effect.map((value) => value === true)))
+}
+
+const canonicalDirectory = Effect.fnUntraced(function* (fs: FSUtil.Interface, directory: string) {
+  const separators = process.platform === "win32" ? /[/\\]/ : "/"
+  let resolved = path.parse(directory).root
+  const pending = directory.slice(resolved.length).split(separators)
+
+  if (!pending.includes("..") && (process.versions.bun || process.platform === "win32")) {
+    const existing = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+    if (existing) return existing
+  }
+
+  let links = 0
+
+  while (pending.length) {
+    const segment = pending.shift()
+    if (!segment || segment === ".") continue
+    if (segment === "..") {
+      resolved = path.dirname(resolved)
+      continue
+    }
+
+    const entry = path.join(resolved, segment)
+    const link = yield* fs.readLink(entry).pipe(Effect.orElseSucceed(() => undefined))
+    if (!link) {
+      resolved = entry
+      continue
+    }
+
+    if (++links > 40) return path.normalize(directory)
+    const target = FSUtil.windowsPath(link)
+    const root = path.parse(target).root
+    if (path.isAbsolute(target)) resolved = root
+    pending.unshift(...target.slice(root.length).split(separators))
+  }
+
+  return resolved
+})
+
+export function withDirectory<A, E, R>(
+  directory: AbsolutePath,
+  use: (canonical: AbsolutePath) => Effect.Effect<A, E, R>,
+) {
+  return FSUtil.Service.use((fs) =>
+    Effect.gen(function* () {
+      const input = FSUtil.windowsPath(directory)
+      const absolute = path.isAbsolute(input) ? input : path.resolve(input)
+      const canonical = AbsolutePath.make(yield* canonicalDirectory(fs, absolute))
+      return yield* directoryLocks.withLock(directoryKey(canonical))(Effect.suspend(() => use(canonical)))
+    }),
+  )
+}
+
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
+  readonly register: (input: ProjectContract.RegisterInput) => Effect.Effect<Info, RegistrationError>
+  readonly forget: (
+    id: ID,
+    options?: ForgetOptions,
+    removeEmpty?: (directory: AbsolutePath) => Effect.Effect<void, "not removed">,
+  ) => Effect.Effect<void>
   readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
@@ -114,6 +190,7 @@ function fromRow(row: typeof ProjectTable.$inferSelect): Info {
     canonical: row.worktree,
     vcs: row.vcs ?? undefined,
     name: row.name ?? undefined,
+    ...(row.hidden ? { experimental: { hidden: true } } : {}),
     icon,
     commands: row.commands ?? undefined,
     time: {
@@ -135,17 +212,21 @@ const layer = Layer.effect(
     const proc = yield* AppProcess.Service
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
+    const kv = yield* KV.Service
     const scope = yield* Scope.Scope
 
     const announcing = new Set<string>()
-    const persist = Effect.fnUntraced(function* (project: Resolved) {
+    const persist = Effect.fnUntraced(function* (
+      project: Resolved,
+      metadata?: { readonly name?: string; readonly hidden?: boolean },
+    ) {
       const previous = yield* db
         .select({ canonical: ProjectTable.worktree })
         .from(ProjectTable)
         .where(eq(ProjectTable.id, project.id))
         .get()
         .pipe(Effect.orDie)
-      yield* upsertProject(db, project).pipe(Effect.orDie)
+      yield* upsertProject(db, project, metadata).pipe(Effect.orDie)
       const unarchived = yield* db
         .update(ProjectTable)
         .set({ time_archived: null, time_updated: sql`${ProjectTable.time_updated}` })
@@ -251,7 +332,12 @@ const layer = Layer.effect(
       const rows = yield* db
         .select()
         .from(ProjectTable)
-        .where(input?.archived ? undefined : isNull(ProjectTable.time_archived))
+        .where(
+          and(
+            input?.archived ? undefined : isNull(ProjectTable.time_archived),
+            input?.includeHidden ? undefined : eq(ProjectTable.hidden, false),
+          ),
+        )
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
@@ -504,7 +590,102 @@ const layer = Layer.effect(
       )
     })
 
-    return Service.of({ list, update, activate, resolve, sweep })
+    const register = Effect.fn("Project.register")(function* (
+      input: ProjectContract.RegisterInput,
+      directory: AbsolutePath,
+    ) {
+      if (!(yield* fs.isDir(directory))) return yield* new RegistrationError({ message: "Project directory not found" })
+      const resolved = yield* resolve(directory, { persist: false })
+      if (resolved.canonical !== directory)
+        return yield* new RegistrationError({ message: "Directory belongs to another project" })
+      yield* persist(resolved, { name: input.name, hidden: input.experimental?.hidden })
+      const row = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, resolved.id)).get().pipe(Effect.orDie)
+      if (!row) return yield* Effect.die(new Error("Registered project not found"))
+      const project = fromRow(row)
+      yield* kv.remove(rollbackKey(directory))
+      yield* bus.publish(ProjectSchema.Event.Updated, project)
+      return project
+    })
+
+    const forget = Effect.fn("Project.forget")(function* (
+      id: ID,
+      options?: ForgetOptions,
+      removeEmpty?: (directory: AbsolutePath) => Effect.Effect<void, "not removed">,
+    ) {
+      const expectedCreatedAt = options?.expectedCreatedAt
+      const filter = and(
+        eq(ProjectTable.id, id),
+        ne(ProjectTable.id, ID.global),
+        or(eq(ProjectTable.hidden, true), options?.includeVisible ? isNull(ProjectTable.vcs) : undefined),
+        expectedCreatedAt === undefined ? undefined : eq(ProjectTable.time_created, expectedCreatedAt),
+      )
+      const unused = notExists(db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.project_id, id)))
+      const emptyDirectory = options?.emptyDirectory
+      if (emptyDirectory) {
+        if (!removeEmpty || expectedCreatedAt === undefined) return
+        yield* directoryLocks.withLock(directoryKey(emptyDirectory))(
+          db.transaction(
+            (tx) =>
+              Effect.gen(function* () {
+                const row = yield* tx
+                  .delete(ProjectTable)
+                  .where(and(
+                    filter,
+                    unused,
+                    eq(ProjectTable.worktree, emptyDirectory),
+                    isNull(ProjectTable.vcs),
+                  ))
+                  .returning({ directory: ProjectTable.worktree, generation: ProjectTable.time_created })
+                  .get()
+                if (!row) return
+                yield* kv.set(forgottenProjectGenerationKey(id), row.generation)
+                yield* kv.set(rollbackKey(row.directory), true)
+                if (!(yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true)))) return
+                if ((yield* fs.resolve(row.directory)) !== row.directory) return yield* Effect.fail("not removed" as const)
+                yield* removeEmpty(row.directory)
+              }),
+            { behavior: "immediate" },
+          ).pipe(
+            Effect.catchIf((error) => error === "not removed", () => Effect.void),
+            Effect.orDie,
+            Effect.uninterruptible,
+          ),
+        )
+        return
+      }
+
+      const row = yield* db
+        .select({ directory: ProjectTable.worktree, generation: ProjectTable.time_created })
+        .from(ProjectTable)
+        .where(filter)
+        .get()
+        .pipe(Effect.orDie)
+      if (!row || (yield* fs.exists(row.directory).pipe(Effect.orElseSucceed(() => true)))) return
+      yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const deleted = yield* tx
+              .delete(ProjectTable)
+              .where(and(filter, eq(ProjectTable.worktree, row.directory), eq(ProjectTable.time_created, row.generation), unused))
+              .returning({ generation: ProjectTable.time_created })
+              .get()
+            if (deleted) yield* kv.set(forgottenProjectGenerationKey(id), deleted.generation)
+          }),
+        )
+        .pipe(Effect.orDie)
+    })
+
+    return Service.of({
+      list,
+      register: (input) => withDirectory(input.directory, (directory) => register(input, directory)).pipe(
+        Effect.provideService(FSUtil.Service, fs),
+      ),
+      forget,
+      update,
+      activate,
+      resolve,
+      sweep,
+    })
   }),
 )
 
@@ -512,7 +693,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, Database.node, FSUtil.node, Git.node, AppProcess.node],
+    deps: [Bus.node, Database.node, FSUtil.node, Git.node, AppProcess.node, KV.node],
   })
 }
 
