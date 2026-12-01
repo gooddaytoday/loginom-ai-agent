@@ -261,8 +261,8 @@ export async function createLoginomHost(options: {
   function windowsChanged() {
     for (const listener of windowListeners) listener()
   }
-  type Conversation = { sessionId?: SessionID; ready: boolean; snapshot?: WindowSnapshot | null }
-  const conversations = new WeakMap<Promise<Runtime>, Conversation>()
+  const conversations = new WeakMap<Promise<Runtime>, SessionID | undefined>()
+  const windowSnapshots = new WeakMap<Promise<Runtime>, WindowSnapshot>()
   const startupCleanup = { failed: false }
   const shutdown = { failed: false }
   const validationCache = {
@@ -351,17 +351,13 @@ export async function createLoginomHost(options: {
   function retain(generation: { connection: ActiveConnection; children: Map<string, Promise<Runtime>> }, chat: string, child: Promise<Runtime>) {
     const tracked = child.then((runtime) => {
       const closing: { requested: boolean; promise?: Promise<void> } = { requested: false }
-      const window = conversations.get(tracked)
-      if (window) {
-        window.ready = true
-        if (window.sessionId && window.snapshot) void activeWindowsChanged(generation.connection.generation)
-      }
       void runtime.exited.then(() => {
         if (options.closeSavedPackageOnShutdown === true && !closing.requested) shutdown.failed = true
         if (generation.children.get(chat) !== tracked) return
         lost.add(chat)
         generation.children.delete(chat)
-        if (window?.sessionId && window.snapshot && !stale.has(chat)) void activeWindowsChanged(generation.connection.generation)
+        if (conversations.get(tracked) && windowSnapshots.has(tracked) && !stale.has(chat))
+          void activeWindowsChanged(generation.connection.generation)
       })
       const ready = {
         ...runtime,
@@ -375,6 +371,8 @@ export async function createLoginomHost(options: {
         },
       }
       readyRuntimes.set(tracked, ready)
+      if (conversations.get(tracked) && windowSnapshots.has(tracked))
+        void activeWindowsChanged(generation.connection.generation)
       return ready
     })
     generation.children.set(chat, tracked)
@@ -574,10 +572,8 @@ export async function createLoginomHost(options: {
       },
       async close() {
         generations.delete(connection.generation)
-        if ([...generation.children.values()].some((child) => {
-          const window = conversations.get(child)
-          return window?.sessionId && window.snapshot
-        })) windowsChanged()
+        if ([...generation.children.values()].some((child) => conversations.get(child) && windowSnapshots.has(child)))
+          windowsChanged()
         const results = await Promise.allSettled([
           knowledge.close(),
           ...[...generation.children.values()].map(async (child) => (await child).close()),
@@ -927,9 +923,10 @@ export async function createLoginomHost(options: {
       const current = generations.get(generation)
       if (!current || windows.closing) return []
       return [...current.children.entries()].flatMap(([chat, child]) => {
-        const window = conversations.get(child)
-        if (!window?.ready || !window.sessionId || !window.snapshot || stale.has(chat)) return []
-        return [{ sessionID: window.sessionId, generation, ...window.snapshot }]
+        const sessionID = conversations.get(child)
+        const snapshot = windowSnapshots.get(child)
+        if (!readyRuntimes.has(child) || !sessionID || !snapshot || stale.has(chat)) return []
+        return [{ sessionID, generation, ...snapshot }]
       })
     },
     async verifyInstallationResources(settings: { reusePrewarm?: boolean } = {}) {
@@ -1034,8 +1031,7 @@ export async function createLoginomHost(options: {
       stale.add(chat)
       for (const [generation, current] of generations) {
         const child = current.children.get(chat)
-        const window = child && conversations.get(child)
-        if (window?.sessionId && window.snapshot) void activeWindowsChanged(generation)
+        if (child && conversations.get(child) && windowSnapshots.has(child)) void activeWindowsChanged(generation)
       }
     },
     async retireRuntime(chat: string) {
@@ -1131,8 +1127,8 @@ export async function createLoginomHost(options: {
       const current = children.get(chat)
       const live = (key: string, child: Promise<Runtime>) =>
         children.get(key) === child && !lost.has(key) && !stale.has(key)
-      const window = current && conversations.get(current)
-      if (!current || !live(chat, current) || !window?.ready || window.sessionId !== sessionID) return unavailable
+      if (!current || !live(chat, current) || !readyRuntimes.has(current) || conversations.get(current) !== sessionID)
+        return unavailable
       const observe = async (child: Promise<Runtime>, path?: string) => {
         try {
           const runtime = await child
@@ -1150,10 +1146,9 @@ export async function createLoginomHost(options: {
       if (!target.readOnly) return { packagePath, kind: "writable" }
       const peers = new Map([...children].filter(([key, child]) => key !== chat && conversations.has(child)))
       const observations = await Promise.all([...peers].map(async ([key, child]) => {
-        const peer = conversations.get(child)
-        const seen = peer?.ready && live(key, child) ? await observe(child) : null
+        const seen = readyRuntimes.has(child) && live(key, child) ? await observe(child) : null
         const writes = seen?.packages.some((pkg) => pkg.path === packagePath && !pkg.readOnly)
-        return { key, child, sessionId: peer?.sessionId, writes }
+        return { key, child, sessionId: conversations.get(child), writes }
       }))
       if ((await service.api.status()).generation !== generation || !live(chat, current)) return unavailable
       const holders = observations.filter((peer) => peer.writes && live(peer.key, peer.child))
@@ -1203,10 +1198,10 @@ export async function createLoginomHost(options: {
       if (!current) throw new Error("LOGINOM_GENERATION_UNAVAILABLE")
       const previous = current.children.get(chat)
       if (previous) {
-        const window = conversations.get(previous)
-        if (window && !window.sessionId && Schema.is(SessionID)(sessionID)) {
-          window.sessionId = sessionID
-          if (window.ready && window.snapshot && !stale.has(chat)) void activeWindowsChanged(generation)
+        if (conversations.has(previous) && !conversations.get(previous) && Schema.is(SessionID)(sessionID)) {
+          conversations.set(previous, sessionID)
+          if (readyRuntimes.has(previous) && windowSnapshots.has(previous) && !stale.has(chat))
+            void activeWindowsChanged(generation)
         }
         return previous
       }
@@ -1216,14 +1211,13 @@ export async function createLoginomHost(options: {
         restarts.set(chat, count + 1)
         lost.delete(chat)
       }
-      const window: Conversation = { sessionId: Schema.is(SessionID)(sessionID) ? sessionID : undefined, ready: false }
       const onWindow = options.headless ? undefined : (value: unknown) => {
-        const child = current.children.get(chat)
-        if (!child || conversations.get(child) !== window || stale.has(chat)) return
+        if (current.children.get(chat) !== child || stale.has(chat)) return
         const next = decodeWindow(value)
-        if (Option.isNone(next) || (!next.value && !window.snapshot)) return
-        window.snapshot = next.value
-        if (window.ready && window.sessionId) void activeWindowsChanged(generation)
+        if (Option.isNone(next)) return
+        if (next.value) windowSnapshots.set(child, next.value)
+        else if (!windowSnapshots.delete(child)) return
+        if (readyRuntimes.has(child) && conversations.get(child)) void activeWindowsChanged(generation)
       }
       const child = retain(
         current,
@@ -1240,7 +1234,7 @@ export async function createLoginomHost(options: {
           },
         ),
       )
-      conversations.set(child, window)
+      conversations.set(child, Schema.is(SessionID)(sessionID) ? sessionID : undefined)
       return child
     },
   }
