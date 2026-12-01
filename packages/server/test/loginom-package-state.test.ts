@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { OpenCode } from "@opencode/client/promise"
 import { Agent } from "@opencode/core/agent"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Plugin } from "@opencode/core/plugin"
@@ -12,6 +13,8 @@ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { packageAccessRpc } from "../../loginom-agent/src/package-access"
+import { PackageSnapshot, packageStateRpc } from "../../loginom-agent/src/package-state-contract"
 import { scriptedHost } from "./fixture/loginom-dock-host"
 import { serveRoutes } from "./fixture/routes"
 
@@ -29,39 +32,54 @@ it.live("serves package state only for a conversation in the requested Location"
       staleForSeconds: 3,
       targetId: "original",
     }
+    let response: typeof PackageSnapshot.Type | null = snapshot
     const calls: unknown[] = []
     const admission = { runtimeId: "6aa3b87c-de7d-44d0-b71d-ad7e980ef09e", documentId: "document", startSequence: 11 }
-    const evidence = [{ kind: "saved", path: snapshot.path }, { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" }]
+    const evidence = [
+      { kind: "saved", path: snapshot.path },
+      { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" },
+    ]
     const verificationRequest = { kind: "save", original: true, ...admission }
     const receiptWindow = { ...admission, confirmedSequence: 12 }
     let activeSession: string | undefined
     const host = scriptedHost()
     yield* Effect.acquireRelease(
-      Effect.promise(() => ServiceHost.start({
-        data,
-        connect: async () => ({
-          ...await host.connect(),
-          request: async (method, input) => {
-            calls.push({ method, input })
-            if (method === "package.inventory") {
-              const { open, path, modified } = snapshot
-              return [{ sessionID: activeSession, state: { open, path, modified, targetId: "original" } }]
-            }
-            if (method === "package.action") {
-              if (!input || typeof input !== "object") return { status: "blocked" }
-              if ("close" in input && input.close) return { status: "closed" }
-              if ("sessionID" in input && input.sessionID === activeSession) {
-                const receipt = { operationId: "save-operation", state: "settled" as const, status: "SUCCEEDED" }
-                return withLoginomMetadata({ status: "saved", lastSave: snapshot.lastSave }, {
-                  receipt, kind: "save", evidence, verificationRequest, receiptWindow,
-                })
+      Effect.promise(() =>
+        ServiceHost.start({
+          data,
+          connect: async () => ({
+            ...(await host.connect()),
+            request: async (method, input) => {
+              calls.push({ method, input })
+              if (method === "package.inventory") {
+                const { open, path, modified } = snapshot
+                return [{ sessionID: activeSession, state: { open, path, modified, targetId: "original" } }]
               }
-              return { status: "not_attempted" }
-            }
-            return snapshot
-          },
+              if (method === "package.action") {
+                if (!input || typeof input !== "object") return { status: "blocked" }
+                if ("close" in input && input.close) return { status: "closed" }
+                if ("sessionID" in input && input.sessionID === activeSession) {
+                  const receipt = { operationId: "save-operation", state: "settled" as const, status: "SUCCEEDED" }
+                  return withLoginomMetadata(
+                    { status: "saved", lastSave: snapshot.lastSave },
+                    {
+                      receipt,
+                      kind: "save",
+                      evidence,
+                      verificationRequest,
+                      receiptWindow,
+                    },
+                  )
+                }
+                return { status: "not_attempted" }
+              }
+              if (method === "package.recheck")
+                return { packagePath: snapshot.path, kind: "read_only", lockMarker: "unknown" }
+              return response
+            },
+          }),
         }),
-      })),
+      ),
       () => Effect.promise(() => ServiceHost.close()),
     )
     const routes = yield* serveRoutes({
@@ -79,20 +97,25 @@ it.live("serves package state only for a conversation in the requested Location"
     const create = (location: Location.Ref) => sessions.create({ agent: Agent.ID.make("build"), location })
     const own = yield* create({ directory })
     const foreign = yield* create({ directory: AbsolutePath.make(otherProject) })
-    const workspaceSession = yield* sessions.create({ agent: Agent.ID.make("build"), location: workspace, title: "Workspace conversation" })
-    const foreignWorkspaceSession = yield* create(otherWorkspace)
-    const request = (method: "active" | "snapshot" | "save" | "close", input: unknown) => Effect.promise(async () => {
-      const location = new URLSearchParams({ "location[directory]": project })
-      const response = await routes.fetch(
-        `http://opencode.local/api/rpc/loginom.package-state/${method}?${location}`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ input }),
-        },
-      )
-      return { status: response.status, body: await response.json() }
+    const workspaceSession = yield* sessions.create({
+      agent: Agent.ID.make("build"),
+      location: workspace,
+      title: "Workspace conversation",
     })
+    const foreignWorkspaceSession = yield* create(otherWorkspace)
+    const request = (method: "active" | "snapshot" | "save" | "close", input: unknown) =>
+      Effect.promise(async () => {
+        const location = new URLSearchParams({ "location[directory]": project })
+        const response = await routes.fetch(
+          `http://opencode.local/api/rpc/loginom.package-state/${method}?${location}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ input }),
+          },
+        )
+        return { status: response.status, body: await response.json() }
+      })
     const call = (sessionID: string) => request("snapshot", { sessionID })
     expect(yield* call(own.id)).toEqual({ status: 200, body: { output: snapshot } })
     expect((yield* call(foreign.id)).body).toMatchObject({ type: "invalid_session" })
@@ -100,13 +123,17 @@ it.live("serves package state only for a conversation in the requested Location"
     expect((yield* call("ses_missing")).body).toMatchObject({ type: "invalid_session" })
     const save = { sessionID: own.id, path: snapshot.path }
     expect((yield* request("save", save)).status).not.toBe(200)
-    expect(yield* request("save", { ...save, targetId: "original" }))
-      .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
+    expect(yield* request("save", { ...save, targetId: "original" })).toEqual({
+      status: 200,
+      body: { output: { status: "not_attempted" } },
+    })
 
     const ownDiscard = { ...save, decision: "discard" }
     expect((yield* request("close", ownDiscard)).status).not.toBe(200)
-    expect(yield* request("close", { ...ownDiscard, targetId: snapshot.targetId }))
-      .toEqual({ status: 200, body: { output: { status: "closed" } } })
+    expect(yield* request("close", { ...ownDiscard, targetId: snapshot.targetId })).toEqual({
+      status: 200,
+      body: { output: { status: "closed" } },
+    })
     expect((yield* sessions.get(own.id)).metadata).toMatchObject({ loginom: { lastClose: { decision: "discard" } } })
 
     const locations = Context.get(routes.context, LocationServiceMap.Service)
@@ -122,29 +149,96 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(lease).toBeDefined()
     activeSession = workspaceSession.id
     const active = yield* request("active", {})
-    expect(active).toEqual({ status: 200, body: { output: [{
-      sessionID: workspaceSession.id,
-      directory: project,
-      workspaceID: workspace.workspaceID,
-      title: workspaceSession.title,
-      state: { open: true, path: snapshot.path, modified: true, targetId: "original" },
-    }] } })
+    expect(active).toEqual({
+      status: 200,
+      body: {
+        output: [
+          {
+            sessionID: workspaceSession.id,
+            directory: project,
+            workspaceID: workspace.workspaceID,
+            title: workspaceSession.title,
+            state: { open: true, path: snapshot.path, modified: true, targetId: "original" },
+          },
+        ],
+      },
+    })
     const target = { sessionID: workspaceSession.id, path: snapshot.path, targetId: "original" }
     const discard = { ...target, decision: "discard" }
     expect((yield* request("save", target)).body).toMatchObject({ type: "invalid_session" })
     expect((yield* request("close", discard)).body).toMatchObject({ type: "invalid_session" })
     const workspaceID = workspace.workspaceID
     expect((yield* request("close", { ...discard, workspaceID, targetId: undefined })).status).not.toBe(200)
-    expect((yield* request("close", { ...discard, workspaceID: otherWorkspace.workspaceID })).body).toMatchObject({ type: "invalid_session" })
-    expect(yield* request("save", { ...target, workspaceID })).toEqual({ status: 200, body: { output: {
-      status: "saved",
-      lastSave: snapshot.lastSave,
-      metadata: { loginom: {
-        v: 1, operationId: "save-operation", state: "settled", status: "SUCCEEDED", kind: "save",
-        verificationRequest, receiptWindow, evidence,
-      } },
-    } } })
-    expect(yield* request("close", { ...discard, workspaceID })).toEqual({ status: 200, body: { output: { status: "closed" } } })
+    expect((yield* request("close", { ...discard, workspaceID: otherWorkspace.workspaceID })).body).toMatchObject({
+      type: "invalid_session",
+    })
+    expect(yield* request("save", { ...target, workspaceID })).toEqual({
+      status: 200,
+      body: {
+        output: {
+          status: "saved",
+          lastSave: snapshot.lastSave,
+          metadata: {
+            loginom: {
+              v: 1,
+              operationId: "save-operation",
+              state: "settled",
+              status: "SUCCEEDED",
+              kind: "save",
+              verificationRequest,
+              receiptWindow,
+              evidence,
+            },
+          },
+        },
+      },
+    })
+    expect(yield* request("close", { ...discard, workspaceID })).toEqual({
+      status: 200,
+      body: { output: { status: "closed" } },
+    })
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => routes.handler(request) })),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+    yield* Effect.promise(async () => {
+      const client = OpenCode.make({ baseUrl: server.url.href })
+      const requests = { location: { directory }, headers: { "x-opencode-session": workspaceSession.id } }
+      const target = { sessionID: workspaceSession.id }
+      const read = () => client.rpc(packageStateRpc).snapshot(target, requests)
+      expect(await read()).toEqual(snapshot)
+      await expect(
+        client.rpc(packageStateRpc).snapshot({ sessionID: foreignWorkspaceSession.id }, requests),
+      ).rejects.toMatchObject({ type: "rpc.invalid_input" })
+      const wrongWorkspace = { ...requests, location: { directory, workspaceID: otherWorkspace.workspaceID } }
+      await expect(client.rpc(packageStateRpc).snapshot(target, wrongWorkspace)).rejects.toMatchObject({
+        type: "rpc.invalid_input",
+      })
+
+      response = {
+        ...snapshot,
+        modified: false,
+        modifiedDetectedAt: null,
+        lastSave: { path: snapshot.path, confirmedAt: 300 },
+        staleForSeconds: null,
+      }
+      expect(await read()).toEqual(response)
+      expect(await client.rpc(packageAccessRpc).recheck({ ...target, packagePath: snapshot.path }, requests)).toEqual({
+        packagePath: snapshot.path,
+        kind: "read_only",
+        lockMarker: "unknown",
+      })
+
+      response = null
+      expect(await read()).toEqual({
+        open: null,
+        path: null,
+        modified: null,
+        modifiedDetectedAt: null,
+        lastSave: null,
+        staleForSeconds: null,
+      })
+    })
 
     expect(calls).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
@@ -154,6 +248,10 @@ it.live("serves package state only for a conversation in the requested Location"
       { method: "package.inventory", input: [workspaceSession.id] },
       { method: "package.action", input: { ...target, decision: "save", close: false } },
       { method: "package.action", input: { ...discard, close: true } },
+      { method: "package.state", input: { sessionID: workspaceSession.id } },
+      { method: "package.state", input: { sessionID: workspaceSession.id } },
+      { method: "package.recheck", input: { sessionID: workspaceSession.id, packagePath: snapshot.path } },
+      { method: "package.state", input: { sessionID: workspaceSession.id } },
     ])
   }),
 )

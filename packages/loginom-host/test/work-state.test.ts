@@ -49,7 +49,7 @@ async function fixture(desktopWindow = false) {
   await Bun.write(
     join(resources, "runtime/src/managed-entry.mjs"),
     `
-    import { appendFileSync } from 'node:fs';
+    import { appendFileSync, readFileSync } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
     let chat;
     let quit = { allowed: true, acknowledge: true, locked: false };
@@ -61,7 +61,8 @@ async function fixture(desktopWindow = false) {
       if (message.operation === 'start') {
         chat = message.input.chat;
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ chat, bounds: message.input.windowBounds }) + '\\n');
-        const ready = () => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true });
+        const windowOpenedAt = readFileSync(${JSON.stringify(launches)}, 'utf8').trim().split('\\n').length;
+        const ready = () => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true, windowOpenedAt });
         if (message.input.windowBounds) setTimeout(ready, 600);
         else ready();
       }
@@ -301,7 +302,7 @@ test("malformed work status is rejected instead of authorizing an idle transitio
   }
 })
 
-test("window placement and show apply only to the named chat and show never starts Chromium", async () => {
+test("window placement and show reject a replaced window in the same generation", async () => {
   const f = await fixture(true)
   const sessionID = "ses_desktop"
   const desktop = createHash("sha256").update(sessionID).digest("hex")
@@ -325,14 +326,23 @@ test("window placement and show apply only to the named chat and show never star
     const starting = f.host.runtime(1, desktop)
     expect(await f.host.showWindow(sessionID)).toBe("starting")
     const runtime = await starting
-    expect(await f.host.placeWindow({ sessionID, bounds })).toBe("placed")
-    expect(await f.host.showWindow(sessionID)).toBe("focused")
+    const identity = { generation: 1, openedAt: 2 }
+    expect(await f.host.placeWindow({ sessionID, bounds, identity: { ...identity, generation: 2 } })).toBe("no-window")
+    expect(await f.host.showWindow(sessionID, { ...identity, generation: 2 })).toBe("no-window")
+    expect(await f.host.placeWindow({ sessionID, bounds, identity })).toBe("placed")
     await runtime.request("fixture.exit")
     await runtime.exited
     expect(await f.host.showWindow(sessionID)).toBe("no-window")
+    await f.host.runtime(1, desktop)
+    expect(await f.host.placeWindow({ sessionID, bounds, identity })).toBe("no-window")
+    expect(await f.host.showWindow(sessionID, identity)).toBe("no-window")
+    const replacement = { generation: 1, openedAt: 4 }
+    expect(await f.host.placeWindow({ sessionID, bounds, identity: replacement })).toBe("placed")
+    expect(await f.host.showWindow(sessionID, replacement)).toBe("focused")
     const log = await readFile(f.launches, "utf8")
     expect(log.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
-      { chat: cli }, { chat: desktop, bounds }, { placed: desktop, bounds }, { shown: desktop },
+      { chat: cli }, { chat: desktop, bounds }, { placed: desktop, bounds },
+      { chat: desktop, bounds }, { placed: desktop, bounds }, { shown: desktop },
     ])
   } finally {
     await endpoint.stop(true)
