@@ -16,6 +16,7 @@
 //   config (`/etc/loginom-ai-agent`, `%ProgramData%\loginom-ai-agent`, MDM), which OpenCode's guarded policy plugin
 //   applies in its `permission.evaluate` hook after every rule and before the product's. The product never lifts it
 //   (`settle`), refuses the conversation grant for a kind it touches, and tells the model who denied (`refusal`).
+import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import { permissionEffect, permissionTable, settingRules, type Kind } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -123,6 +124,20 @@ export function settle(
   return { effect }
 }
 
+// В-75: the question before an agent copy names the package and the folder the copy goes to. `permission.assert` takes
+// no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
+const question = "loginomQuestion"
+
+export const copyQuestion = (packagePath: string) => ({
+  [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
+  input: { Пакет: packagePath, Папка: "Копии агента" },
+})
+
+export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
+  const text = metadata?.[question]
+  return typeof text === "string" ? text : undefined
+}
+
 /**
  * What the model reads instead of a refused call's error (B2.6b, В-75), so that it explains and the turn goes on: the
  * user's «Отклонить» (`Permission.DeclinedError`, which would end the step) and a rule that denies a kind
@@ -138,6 +153,7 @@ export function refusal(cause: unknown) {
   if (!entry) return
   if (blocked.reason === undefined) return deniedText(entry)
   if (policy(blocked.reason)) return policyDeniedText(entry)
+  if (blocked.reason === terminalClosedText) return blocked.reason
 }
 
 /** Whether a check failed on the administrator's policy (B2.6c): a `Permission.BlockedError` with its reason. */
@@ -159,6 +175,8 @@ export const declinedText =
   "LOGINOM_PERMISSION_DECLINED: пользователь отклонил это действие, оно не выполнено. Не повторяйте его и не обходите " +
   "другим инструментом. Скажите пользователю, что не сделали, и продолжайте задачу без этого действия или спросите, " +
   "как поступить."
+
+export const terminalClosedText = "Терминал недоступен в закрытом контуре."
 
 export const deniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_PERMISSION_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено правилами разрешений, действие не ` +

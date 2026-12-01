@@ -778,3 +778,28 @@ test('a published card keeps its original and version after a new draft starts',
   assert.equal(await restarted.guard(active.path), active.path);
   assert.deepEqual(await runtime().execute('replace-original', selection), replaced);
 });
+
+test('a card retry with its path and fingerprint completes a replacement interrupted before the backup', async t => {
+  const {copy, files, native, runtime, server, storage} = await fixture(t);
+  const fingerprint = replacementFingerprint({originalPath:original, copyPath:copy,
+    originalHash:await storage.digest(original), copyHash:await storage.digest(copy)});
+  const selection = {confirmed:true, sourcePath:copy, fingerprint};
+  const move = native.MoveFile.bind(native);
+  native.MoveFile = (part, to, overwrite) => {
+    if (to === backupPath) throw Error('disconnected before publishing backup');
+    return move(part, to, overwrite);
+  };
+  await assert.rejects(server.execute('replace-original', selection), {code:'state_check_required'});
+  native.MoveFile = move;
+  const restarted = runtime();
+  const replaced = {path:original, backupPath};
+  assert.deepEqual(await restarted.execute('replace-original', selection), replaced);
+  assert.deepEqual(await runtime().execute('replace-original', selection), replaced);
+  assert.deepEqual([...files.keys()].filter(path => path.includes('до правки')), [backupPath]);
+  assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
+  assert.equal(files.get(backupPath), 'original package');
+  assert.equal(files.get(original), edited);
+  const next = await restarted.execute('begin', {originalPath:original});
+  assert.notEqual(next.path, copy);
+  assert.equal(files.get(next.path), edited);
+});
