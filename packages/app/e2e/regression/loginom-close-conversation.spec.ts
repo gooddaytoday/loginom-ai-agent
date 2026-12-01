@@ -29,6 +29,7 @@ async function openConversation(
     legacy?: boolean
     dirtyDescendants?: boolean
     checkedDeletion?: boolean
+    plugins?: () => unknown[]
   } = {},
 ) {
   const records = options.batch
@@ -40,13 +41,14 @@ async function openConversation(
     sessions: records,
     checkedDeletion: options.checkedDeletion,
     plugins:
-      state === "unregistered"
+      options.plugins ??
+      (state === "unregistered"
         ? []
         : [
             state === "unavailable"
               ? { ...loginomProductPlugin, state: { status: "failed", error: "Startup failed" } }
               : loginomProductPlugin,
-          ],
+          ]),
     seed: { locale: "ru" },
   })
 
@@ -516,6 +518,23 @@ for (const phase of ["snapshot", "discard"] as const) {
   })
 }
 
+test("a V2 server without Loginom deletes a conversation with the original API", async ({ page }) => {
+  const fixture = await openConversation(page, "unregistered", "saved", false, { checkedDeletion: false })
+  const checkedRequests: string[] = []
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url())
+
+    if (pathname === `/api/session/${conversation.id}/tree`) checkedRequests.push(pathname)
+  })
+
+  await confirmDelete(page)
+  await expect(page).toHaveURL(sessionHref(other.id), { timeout: 5000 })
+  await expect(deleteDialog(page)).toBeHidden()
+  expect(fixture.packageRequests).toEqual([])
+  expect(checkedRequests).toEqual([])
+  expect(fixture.removeRequests).toEqual([`/api/session/${conversation.id}`])
+})
+
 test("a server without checked deletion keeps the package and conversation open", async ({ page }) => {
   const fixture = await openConversation(page, "dirty", "saved", false, { checkedDeletion: false })
 
@@ -529,6 +548,39 @@ test("a server without checked deletion keeps the package and conversation open"
   await expect(page.getByText("Не удалось удалить разговор")).toBeVisible()
   await expect(deleteDialog(page)).toBeVisible()
   await expect(tab(page)).toBeVisible()
+  expect(fixture.packageRequests).toEqual([])
+  expect(fixture.removeRequests).toEqual([])
+})
+
+test("a cold Loginom registration cannot use the original delete API", async ({ page }) => {
+  let cold = false
+  let coldReads = 0
+
+  const fixture = await openConversation(page, "dirty", "saved", false, {
+    checkedDeletion: false,
+    plugins: () => {
+      if (!cold) return [loginomProductPlugin]
+
+      cold = false
+      coldReads += 1
+
+      return []
+    },
+  })
+
+  const result = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/session/${conversation.id}/tree`,
+  )
+
+  await page.getByRole("button", { name: "Дополнительные опции", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
+  cold = true
+  await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
+
+  expect((await result).status()).toBe(404)
+  expect(coldReads).toBe(1)
+  await expect(page.getByText("Не удалось удалить разговор")).toBeVisible()
+  await expect(deleteDialog(page)).toBeVisible()
   expect(fixture.packageRequests).toEqual([])
   expect(fixture.removeRequests).toEqual([])
 })

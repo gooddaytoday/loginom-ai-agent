@@ -138,6 +138,10 @@ export interface Interface {
     InvalidListCursorError
   >
   readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly withExistingParent: <A, E, R>(
+    parentID: SessionSchema.ID | undefined,
+    write: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | NotFoundError, R>
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
@@ -307,6 +311,19 @@ const layer = Layer.effect(
     const topology = Semaphore.makeUnsafe(1)
     const removing = new Set<SessionSchema.ID>()
 
+    function withExistingParent<A, E, R>(parentID: SessionSchema.ID | undefined, write: Effect.Effect<A, E, R>) {
+      if (!parentID) return write
+
+      // Admission and publication must share the reservation lock. Removal releases it before cleanup.
+      return topology.withPermit(
+        Effect.gen(function* () {
+          if (removing.has(parentID) || !(yield* store.get(parentID)))
+            return yield* new NotFoundError({ sessionID: parentID })
+          return yield* write
+        }),
+      )
+    }
+
     const treeIDs = Effect.fn("Session.treeIDs")(function* (root: SessionSchema.ID) {
       const ids = yield* store.treeIDs(root)
       if (!ids.length) return yield* new NotFoundError({ sessionID: root })
@@ -411,21 +428,12 @@ const layer = Layer.effect(
                 )
             }),
           )
-        const parentID = input.parentID
-        // Admit child creation and claim delete targets under the same lock. Cleanup runs outside it.
-        const projected = yield* parentID
-          ? topology.withPermit(
-              Effect.gen(function* () {
-                if (removing.has(parentID) || !(yield* store.get(parentID)))
-                  return yield* new NotFoundError({ sessionID: parentID })
-                return yield* publish
-              }),
-            )
-          : publish
+        const projected = yield* withExistingParent(input.parentID, publish)
         if (projected.type === "existing") return projected.session
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
+      withExistingParent,
       fork: Effect.fn("Session.fork")(function* (input) {
         const parent = yield* result.get(input.sessionID)
         const boundary = yield* db

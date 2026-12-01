@@ -425,11 +425,41 @@ function createServerController(
   return {
     async prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
       const api = sdk.api
+      const request = { signal: options?.signal }
+      const beginCommit = () => !request.signal?.aborted && sdk.api === api && options?.beginCommit?.() !== false
+
+      const remove = (confirmedSessionIDs?: readonly string[]) => () =>
+        data.session.remove(sessionID, async () => {
+          if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
+
+          if (!confirmedSessionIDs) return api.session.remove({ sessionID })
+
+          try {
+            await api.session.removeTree({ sessionID, confirmedSessionIDs })
+          } catch (error) {
+            if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
+            throw error
+          }
+        })
 
       try {
-        const { sessionIDs } = await api.session.tree({ sessionID }, { signal: options?.signal })
+        const session = data.session.get(sessionID) ?? (await api.session.get({ sessionID }, request))
+        const location = { location: session.location }
+        let inventory = await api.plugin.list(location, request)
 
-        if (options?.signal?.aborted || sdk.api !== api) return false
+        if (!inventory.data.length) {
+          // A cold Location can report an empty inventory. Provider listing waits for plugin activation.
+          await api.provider.list(location, request)
+          inventory = await api.plugin.list(location, request)
+        }
+
+        // The product plugin is a guarded built-in, registered at every Location on a Loginom server.
+        if (!inventory.data.some((plugin) => plugin.id === "loginom.product")) return beginCommit() ? remove() : false
+
+        if (request.signal?.aborted || sdk.api !== api) return false
+        const { sessionIDs } = await api.session.tree({ sessionID }, request)
+
+        if (request.signal?.aborted || sdk.api !== api) return false
 
         const prepared = await beforeSessionClose(
           sessionIDs.map((id) => ({ server: connKey, sessionID: id })),
@@ -451,23 +481,11 @@ function createServerController(
 
               return false
             },
-            beginCommit: () => sdk.api === api && options?.beginCommit?.() !== false,
+            beginCommit,
           },
         )
 
-        if (!prepared) return false
-
-        return () =>
-          data.session.remove(sessionID, async () => {
-            if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
-
-            try {
-              await api.session.removeTree({ sessionID, confirmedSessionIDs: sessionIDs })
-            } catch (error) {
-              if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
-              throw error
-            }
-          })
+        return prepared ? remove(sessionIDs) : false
       } catch (error) {
         if (!options?.signal?.aborted && sdk.api === api)
           showToast({
