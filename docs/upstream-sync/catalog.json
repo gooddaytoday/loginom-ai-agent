@@ -183,12 +183,12 @@
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
         "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. LAB-2694: pass paginated stored assistant history to the built-in plugin for its fork journal, including steps before compaction, and expose its profile journal cleanup to Session.",
-        "packages/core/src/session.ts": "LAB-2694: purge export receipts on Session.remove even when the destination Location plugin is still cold after a move.",
+        "packages/core/src/session.ts": "LAB-2694: purge profile export receipts before publishing Session.Deleted so cleanup failures leave the session available for retry, even after a move to a cold Location.",
         "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
-        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures. LAB-2694 verifies that forked turn export receipts survive source deletion even when the journal is unavailable at fork creation, that a session move preserves receipts and Location access checks, and that HTTP DELETE clears the journal before the destination plugin activates.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: the session API exposes terminal native Loginom errors with a verified node or after-launch attribution, separately from Host failures. LAB-2694 verifies receipt retention across forks and moves, an HTTP DELETE refusal while the journal is locked, and cleanup on retry before the destination plugin activates.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },

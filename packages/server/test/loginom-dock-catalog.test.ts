@@ -1003,7 +1003,22 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                    (SELECT count(*) FROM inherited_artifacts WHERE session = ?1) AS inherited
           `).get(id)
         }
-        expect(stored()).toMatchObject({ receipts: 4 })
+        const beforeDelete = stored()
+        expect(beforeDelete).toMatchObject({ receipts: 4 })
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          try {
+            const refused = yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")
+            expect(stored()).toEqual(beforeDelete)
+            expect(refused.status).toBe(500)
+            expect(yield* test.call(`/api/session/${id}`, undefined, project)).toMatchObject({
+              status: 200, body: { data: { id, location: { directory: closedProject } } },
+            })
+          } finally {
+            database.exec("ROLLBACK")
+          }
+        }
         expect(yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")).toEqual({
           status: 204, body: undefined,
         })

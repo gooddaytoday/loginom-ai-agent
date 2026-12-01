@@ -85,7 +85,7 @@ test("the first confirmation keeps its turn when the journal refuses it, recover
   expect(store.record(sessionID, next, file("same-turn"))).toBe("recorded")
 })
 
-test("journal start, record, lookup and removal are best effort on storage failure", async () => {
+test("journal removal reports unavailable storage so deletion can be retried", async () => {
   await using temp = await temporaryData()
   await mkdir(join(temp.directory, "exports.sqlite"))
   const sessionID = Session.ID.create()
@@ -94,7 +94,7 @@ test("journal start, record, lookup and removal are best effort on storage failu
   expect(() => store.start(sessionID, messageID)).not.toThrow()
   expect(store.record(sessionID, messageID, receipt)).toBeUndefined()
   expect(store.turn({ sessionID, messageID })).toBeUndefined()
-  expect(() => store.remove(sessionID)).not.toThrow()
+  expect(() => store.remove(sessionID)).toThrow("Loginom export journal unavailable")
 })
 
 test("the shared journal preserves earlier Location receipts and removes only the deleted session", async () => {

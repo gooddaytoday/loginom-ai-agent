@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { existsSync, mkdirSync, readdirSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { NonNegativeInt } from "@opencode/schema/schema"
@@ -127,24 +127,30 @@ export function removeExportReceipts(sessionID: string) {
   profileExportReceipts().remove(sessionID)
 }
 
+function journalErrorCode(error: unknown) {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined
+  return typeof code === "string" && /^(?:E[A-Z0-9_]{1,15}|SQLITE_[A-Z0-9_]{1,48})$/.test(code) ? code : "UNKNOWN"
+}
+
 export function exportReceipts(directory: string) {
   const path = join(directory, "exports.sqlite")
   let legacyPaths: readonly string[] | undefined
-  function* journals() {
-    if (!existsSync(directory)) return
-    // Older versions partitioned the same session-keyed schema by a hash of the Location.
-    legacyPaths ??= bestEffort("legacy", () =>
-      readdirSync(directory, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && /^[0-9a-f]{64}$/u.test(entry.name))
-        .map((entry) => join(directory, entry.name, "exports.sqlite")),
-    )
-    for (const file of [...(legacyPaths ?? []), path]) {
-      if (existsSync(file)) yield file
+  // Older versions partitioned the same session-keyed schema by a hash of the Location.
+  const listLegacyPaths = () =>
+    readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^[0-9a-f]{64}$/u.test(entry.name))
+      .map((entry) => join(directory, entry.name, "exports.sqlite"))
+  function* journals(strict = false) {
+    const exists = strict ? (file: string) => statSync(file, { throwIfNoEntry: false }) !== undefined : existsSync
+    if (!exists(directory)) return
+    const legacy = strict ? listLegacyPaths() : (legacyPaths ??= bestEffort("legacy", listLegacyPaths))
+    for (const file of [...(legacy ?? []), path]) {
+      if (exists(file)) yield file
     }
   }
-  function open(file = path) {
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    const database = new Database(file)
+  function open(file = path, create = true) {
+    if (create) mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const database = new Database(file, { create })
     try {
       database.exec(`
         PRAGMA foreign_keys = ON;
@@ -172,12 +178,7 @@ export function exportReceipts(directory: string) {
     try {
       return run()
     } catch (error) {
-      const code =
-        error && typeof error === "object" && "code" in error && typeof error.code === "string" &&
-        /^(?:E[A-Z0-9_]{1,15}|SQLITE_[A-Z0-9_]{1,48})$/.test(error.code)
-          ? error.code
-          : "UNKNOWN"
-      Effect.runSync(Effect.logWarning("Loginom export journal unavailable", { operation, code }))
+      Effect.runSync(Effect.logWarning("Loginom export journal unavailable", { operation, code: journalErrorCode(error) }))
     }
   }
   return {
@@ -261,16 +262,18 @@ export function exportReceipts(directory: string) {
       })
     },
     remove(sessionID: string) {
-      confirmed.delete(JSON.stringify([path, sessionID]))
-      for (const file of journals()) {
-        bestEffort("remove", () => {
-          using database = open(file)
+      try {
+        for (const file of journals(true)) {
+          using database = open(file, false)
           database.transaction(() => {
             database.run("DELETE FROM turns WHERE session = ?", [sessionID])
             database.run("DELETE FROM inherited_artifacts WHERE session = ?", [sessionID])
           })()
-        })
+        }
+      } catch (error) {
+        throw new Error(`Loginom export journal unavailable (${journalErrorCode(error)})`)
       }
+      confirmed.delete(JSON.stringify([path, sessionID]))
     },
   }
 }
