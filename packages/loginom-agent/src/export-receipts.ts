@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { Global } from "@opencode/util/global"
 import { Effect, Schema } from "effect"
 import { decodeLoginomMetadata, type ExportMetadata } from "./loginom-metadata"
 
@@ -116,6 +117,14 @@ export const exportReceiptsRpc = {
     },
   },
   events: {},
+}
+
+export function profileExportReceipts() {
+  return exportReceipts(join(Global.Path.data, "loginom", "export-receipts"))
+}
+
+export function removeExportReceipts(sessionID: string) {
+  profileExportReceipts().remove(sessionID)
 }
 
 export function exportReceipts(directory: string) {

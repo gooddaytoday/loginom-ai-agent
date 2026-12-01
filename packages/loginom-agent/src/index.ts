@@ -41,7 +41,7 @@ import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
 import { discardDocumentation, prepareDocumentation } from "./documentation-run"
-import { copiedExports, copiedExportTurn, exportReceipts, exportReceiptsRpc, exportSummary } from "./export-receipts"
+import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
@@ -75,6 +75,7 @@ import { apply, bundled, hub } from "./skills"
 
 export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
+export { removeExportReceipts } from "./export-receipts"
 export { registerWindowRpc } from "./browser-window"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
@@ -322,7 +323,7 @@ export default (
       await current?.endTurn()
     }
 
-    const receipts = exportReceipts(join(Global.Path.data, "loginom", "export-receipts"))
+    const receipts = profileExportReceipts()
     const ancestorReceipt = async (parent: string, file: Parameters<typeof receipts.original>[1]) => {
       let ancestor: string | undefined = parent
       while (ancestor && await ownsSession(ancestor).catch(() => false)) {
@@ -569,7 +570,6 @@ export default (
           continue
         }
         if (event.type === "session.deleted") {
-          receipts.remove(event.data.sessionID)
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)

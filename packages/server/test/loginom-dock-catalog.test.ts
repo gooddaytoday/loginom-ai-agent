@@ -215,12 +215,12 @@ const boot = (
         ).pipe(Effect.map((response) => (response.status === 200 ? true : undefined))),
       ).pipe(Effect.andThen(wait ? sessions.wait(sessionID) : Effect.void))
     // The server's HTTP API of the Location: permission questions and replies, a reload.
-    const call = (route: string, body?: unknown, directory = dir) =>
+    const call = (route: string, body?: unknown, directory = dir, method = body === undefined ? "GET" : "POST") =>
       Effect.promise(async () => {
         const at = `location[directory]=${encodeURIComponent(directory)}`
         const response = await handler(
           new Request(`http://opencode.local${route}${route.includes("?") ? "&" : "?"}${at}`, {
-            method: body === undefined ? "GET" : "POST",
+            method,
             headers: { "content-type": "application/json" },
             body: body === undefined ? undefined : JSON.stringify(body),
           }),
@@ -797,7 +797,13 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               Global.Path.data = previous
             }),
         )
-        const test = yield* boot(host)
+        const closedProject = (yield* tmpdirScoped("loginom-export-closed-project-")).path
+        const releaseActivation = yield* Deferred.make<void>()
+        // Keep the destination's built-in plugin pending until after the DELETE, regardless of runner warm-up.
+        const test = yield* boot(host, (ctx) =>
+          ctx.location.directory === closedProject ? Deferred.await(releaseActivation) : Effect.void,
+        )
+        yield* Effect.addFinalizer(() => Deferred.succeed(releaseActivation, undefined))
         const id = yield* test.create("exports")
         const call = (action: string, id: string) => ({ tool: `loginom_dock_node_${action}`, input: { path: id } })
         const turn = (messageID: string, sessionID = id) =>
@@ -983,12 +989,31 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         })
         expect((yield* turn(messages[2].id)).body).toMatchObject({ type: "not_found" })
 
-        yield* test.sessions.remove(id)
-        expect((yield* projectTurn(messages[2].id)).body).toMatchObject({ type: "not_found" })
-        yield* until(() => Effect.sync(() => {
+        expect(yield* test.call(`/api/session/${id}/move`, { directory: closedProject }, project)).toEqual({
+          status: 204, body: undefined,
+        })
+        yield* until(() => test.sessions.get(id).pipe(
+          Effect.map((session) => session.location.directory === closedProject ? true : undefined),
+        ))
+        const stored = () => {
           using database = new Database(journalPath, { readonly: true })
-          return database.query("SELECT 1 FROM turns WHERE session = ?").get(id) ? undefined : true
-        }))
+          return database.query<{ turns: number; receipts: number; inherited: number }, [string]>(`
+            SELECT (SELECT count(*) FROM turns WHERE session = ?1) AS turns,
+                   (SELECT count(*) FROM export_artifacts WHERE session = ?1) AS receipts,
+                   (SELECT count(*) FROM inherited_artifacts WHERE session = ?1) AS inherited
+          `).get(id)
+        }
+        expect(stored()).toMatchObject({ receipts: 4 })
+        expect(yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")).toEqual({
+          status: 204, body: undefined,
+        })
+        expect(stored()).toEqual({ turns: 0, receipts: 0, inherited: 0 })
+        yield* Deferred.succeed(releaseActivation, undefined)
+        const deleted = yield* until(() =>
+          test.call("/api/rpc/loginom.exports/turn", { input: { sessionID: id, messageID: messages[2].id } }, closedProject)
+            .pipe(Effect.map((response) => response.body?.type === "rpc.unavailable" ? undefined : response)),
+        )
+        expect(deleted).toMatchObject({ status: 400, body: { type: "not_found" } })
         const journalFailures = [["SQLITE_BUSY", lockedFork], ["ENOTDIR", unjournaled]] as const
         const inherited = []
         for (const [failure, session] of journalFailures) {

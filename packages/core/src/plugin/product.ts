@@ -13,6 +13,7 @@ import createLoginomAgent, {
   ModelServerRpc,
   profileInstructions,
   registerWindowRpc,
+  removeExportReceipts,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
@@ -39,6 +40,8 @@ import { storageNamespace } from "./storage.js"
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
 }
+
+export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 

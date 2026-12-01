@@ -426,7 +426,11 @@ const layer = Layer.effect(
         // path, and a report admitted just before the parent's deletion wakes an execution whose
         // lifecycle write then fails on the deleted row.
         yield* environments.clear(sessionID)
-        yield* bus.publish(SessionEvent.Deleted, { sessionID })
+        // The destination plugin may still be cold when a moved session is deleted.
+        yield* bus.publish(SessionEvent.Deleted, { sessionID }).pipe(
+          Effect.andThen(PluginProduct.removeSessionExportReceipts(sessionID)),
+          Effect.uninterruptible,
+        )
         yield* bus.remove(sessionID)
         yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
       }),
