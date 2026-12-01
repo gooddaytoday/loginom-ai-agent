@@ -33,7 +33,7 @@ const CopyState = Schema.Struct({
 
 export async function readReferenceTarget(
   root: string,
-  sessionID: ReadReferences["sessionID"],
+  { sessionID, sourcePath }: Pick<ReadReferences, "sessionID" | "sourcePath">,
   connection: Parameters<typeof packageCopyJournal>[1],
   signal?: AbortSignal,
 ) {
@@ -46,11 +46,14 @@ export async function readReferenceTarget(
   if (content === undefined) return undefined
   const state = Schema.decodeUnknownSync(CopyState)(JSON.parse(content))
   if (state.pending !== undefined) throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
-  if (state.copy?.replacement !== undefined) return undefined
-  const card = replacementCard(state)
-  if (card && card.version?.replacement === undefined)
-    return { originalPath: card.originalPath, copyPath: card.sourcePath,
-      ...(card.version && { versionHash: card.version.hash }) }
+  const { copy } = state
+  if (!copy) return undefined
+  const card = replacementCard(state, sourcePath)
+  if (!card || card.version?.replacement !== undefined) return undefined
+  const active = sourcePath === (card.version ? copy.version : copy.path)
+  if (active && copy.replacement !== undefined) return undefined
+  return { originalPath: card.originalPath, copyPath: card.sourcePath,
+    ...(card.version && { versionHash: card.version.hash }) }
 }
 
 type Storage = {
@@ -93,7 +96,7 @@ export async function scanPackageReferences(
         originalHash: createHash("sha256").update(originalBytes).digest("hex"),
         copyHash,
       })
-      const folders = new Set([target.homeFolder, "/common"])
+      const folders = new Set(["/"])
       for (const folder of folders) {
         stop.throwIfAborted()
         let listing: FolderListing
@@ -104,6 +107,10 @@ export async function scanPackageReferences(
           stop.throwIfAborted()
           complete = false
           if (error instanceof Error && error.message === "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED") foldersWithoutAccess++
+          if (folder === "/") {
+            folders.add(target.homeFolder)
+            folders.add("/common")
+          }
           continue
         }
         for (const entry of listing.entries) {

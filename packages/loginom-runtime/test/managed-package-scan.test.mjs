@@ -20,16 +20,20 @@ async function loginomFixture(evidence, logoutFails) {
     FileInfoList: {
       GetDirectoryItems(path) {
         if (path === "/common/denied/") throw new PrivilegeError()
+        if (path === "/") return [{ FileName: "common" }, { FileName: "granted" }]
         return []
       },
-      GetFileInfoItemsEx: () => [{ FileName: "Example.lgp", Time: "2026-01-02T03:04:05Z", Size: archive.length }],
+      GetFileInfoItemsEx(path) {
+        assert.ok(["/", "/common/", "/granted/"].includes(path))
+        return path === "/" ? [] : [{ FileName: "Example.lgp", Time: "2026-01-02T03:04:05Z", Size: archive.length }]
+      },
     },
     GetFileInfo(path) {
-      assert.equal(path, "/common/Example.lgp")
+      assert.equal(path, "/granted/Example.lgp")
       return { Size: archive.length }
     },
     OpenFile(path, mode) {
-      assert.equal(path, "/common/Example.lgp")
+      assert.equal(path, "/granted/Example.lgp")
       assert.equal(mode, 0)
       return { ReadBuffer: (output) => output.set(archive) }
     },
@@ -128,16 +132,20 @@ for (const logoutFails of [false, true]) test(
     packageScan: true, headless: true,
     connection: { url: "http://127.0.0.1", username: "fixture", password: "", apiKey: "" },
   })).result, { packageScan: true, protocol: 1, generation: 2 })
-  const listing = await request("packageList", "/common")
-  const archive = await request("packageRead", "/common/Example.lgp")
-  assert.deepEqual(listing, { id: "packageList", result: { folder: "/common", slow: false, entries: [
-    { kind: "package", name: "Example.lgp", path: "/common/Example.lgp", sizeBytes: 5, modifiedAt: "2026-01-02T03:04:05.000Z" },
+  assert.deepEqual(await request("packageList", "/"), { id: "packageList", result: { folder: "/", slow: false, entries: [
+    { kind: "folder", name: "common", path: "/common" },
+    { kind: "folder", name: "granted", path: "/granted" },
+  ] } })
+  const listing = await request("packageList", "/granted")
+  const archive = await request("packageRead", "/granted/Example.lgp")
+  assert.deepEqual(listing, { id: "packageList", result: { folder: "/granted", slow: false, entries: [
+    { kind: "package", name: "Example.lgp", path: "/granted/Example.lgp", sizeBytes: 5, modifiedAt: "2026-01-02T03:04:05.000Z" },
   ] } })
   assert.deepEqual(archive, { id: "packageRead", result: "UEsDBP8=" })
   assert.deepEqual(await request("packageList", "/common/denied"), {
     id: "packageList", error: "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED",
   })
-  assert.deepEqual(await request("packageRead", "/other/Example.lgp"), {
+  assert.deepEqual(await request("packageRead", "/granted/../Example.lgp"), {
     id: "packageRead", error: "LOGINOM_PACKAGE_FOLDER_INVALID",
   })
   assert.deepEqual(await request("list"), { id: "list", error: "LOGINOM_REQUEST_INVALID" })

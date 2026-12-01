@@ -890,7 +890,7 @@ export async function createLoginomHost(options: {
       if (!Schema.is(ReadReferences)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const current = generations.get(input.generation)
       if (!current) return referencesNotChecked("unavailable")
-      const target = await readReferenceTarget(root, input.sessionID, current.connection, signal)
+      const target = await readReferenceTarget(root, input, current.connection, signal)
       if (!target) return referencesNotChecked("no_copy")
       return enqueuePackageStorage(true, (reading) => scanPackageReferences(
         { ...target, homeFolder: `/${current.connection.username}` },

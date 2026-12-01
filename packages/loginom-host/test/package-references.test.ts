@@ -37,6 +37,7 @@ async function archive(id: number, nodes: string, hint?: string, binary?: "Packa
 
 const pkg = (path: string) => ({ kind: "package" as const, name: path.split("/").at(-1) ?? "", path,
   modifiedAt: "2026-11-27T10:00:00.000Z", sizeBytes: 100 })
+const folderEntry = (path: string) => ({ kind: "folder" as const, name: path.split("/").at(-1) ?? "", path })
 
 async function fixture(hint = originalPath) {
   const unrelated = "/common/Другой.lgp"
@@ -48,6 +49,7 @@ async function fixture(hint = originalPath) {
     [unrelated, await archive(4, node(45, "Ссылка не сюда", 10), "/analyst/Исходный — v2.lgp")],
   ])
   const folders = new Map<string, FolderListing["entries"]>([
+    ["/", [folderEntry(target.homeFolder), folderEntry("/common")]],
     [target.homeFolder, [pkg(originalPath), { kind: "folder", name: "Копии агента", path: "/analyst/Копии агента" }]],
     ["/analyst/Копии агента", [pkg(copyPath)]],
     ["/common", [pkg(dependentPath), pkg(unrelated)]],
@@ -101,6 +103,31 @@ test("resolves server hints with backslashes from the storage root", async () =>
   const sample = await fixture(originalPath.slice(1).replaceAll("/", "\\"))
   expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
     status: "scanned", complete: true, packages: [{ path: dependentPath }],
+  })
+})
+
+test("follows a granted root reported by Loginom beyond the personal and common folders", async () => {
+  const sample = await fixture()
+  const granted = "/granted/Consumer.lgp"
+  sample.files.set(granted, await sample.storage.read(dependentPath, new AbortController().signal))
+  sample.folders.set("/common", [])
+  sample.folders.set("/granted", [pkg(granted)])
+  sample.folders.set("/", [folderEntry(target.homeFolder), folderEntry("/common"), folderEntry("/granted")])
+  expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
+    status: "scanned", complete: true, packagesScanned: 1, packages: [{ path: granted }],
+  })
+})
+
+test("retains known folder results but reports incomplete coverage when root enumeration fails", async () => {
+  const sample = await fixture()
+  const list = sample.storage.list
+  sample.storage.list = async (path, signal) => {
+    if (path === "/") throw Error("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
+    return list(path, signal)
+  }
+  expect(await scanPackageReferences(target, sample.using, new AbortController().signal)).toMatchObject({
+    status: "scanned", complete: false, timedOut: false, packagesScanned: 2, foldersWithoutAccess: 0,
+    packages: [{ path: dependentPath }],
   })
 })
 
@@ -178,25 +205,39 @@ test("reads the selected replacement source only from the bound account and sess
   const scope = createHash("sha256").update(JSON.stringify(["https://app.loginom.ai", "/app/", "analyst"])).digest("hex")
   const file = join(root, "runtime", "package-copies", scope, chat, "package-copy.json")
   const signal = new AbortController().signal
+  const select = (sourcePath: string, account = connection, session = sessionID) =>
+    readReferenceTarget(root, { sessionID: session, sourcePath }, account, signal)
   await mkdir(dirname(file), { recursive: true })
   const version = "/analyst/Version2.lgp"
   const versionHash = "a".repeat(64)
   const copy = { original: originalPath, path: copyPath }
   await writeFile(file, JSON.stringify({ copy }))
-  expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath })
+  expect(await select(copyPath)).toEqual({ originalPath, copyPath })
   await writeFile(file, JSON.stringify({ copy: { ...copy, version } }))
-  expect(await readReferenceTarget(root, sessionID, connection, signal)).toBeUndefined()
+  expect(await select(version)).toBeUndefined()
   const versions = { [version]: { original: originalPath, hash: versionHash } }
+  await writeFile(file, JSON.stringify({
+    copy: { original: "/analyst/Other.lgp", path: "/analyst/NewDraft.lgp" },
+    versions,
+  }))
+  expect(await select(version)).toEqual({ originalPath, copyPath: version, versionHash })
+  expect(await select("/analyst/Unknown.lgp")).toBeUndefined()
+  await writeFile(file, JSON.stringify({
+    copy: { original: "/analyst/Other.lgp", path: "/analyst/NewDraft.lgp" },
+    versions: { [version]: { ...versions[version], undone: true } },
+  }))
+  expect(await select(version)).toBeUndefined()
   await writeFile(file, JSON.stringify({ copy: { ...copy, version }, versions }))
-  expect(await readReferenceTarget(root, sessionID, connection, signal)).toEqual({ originalPath, copyPath: version, versionHash })
+  expect(await select(version)).toEqual({ originalPath, copyPath: version, versionHash })
+  expect(await select(copyPath)).toBeUndefined()
   await writeFile(file, JSON.stringify({ copy: { ...copy, version, discarded: true }, versions }))
-  expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://app.loginom.ai/app/?testable=true" }, signal))
+  expect(await select(version, { ...connection, url: "https://app.loginom.ai/app/?testable=true" }))
     .toEqual({ originalPath, copyPath: version, versionHash })
-  expect(await readReferenceTarget(root, sessionID, { ...connection, username: "other" }, signal)).toBeUndefined()
-  expect(await readReferenceTarget(root, sessionID, { ...connection, url: "https://other.example/app/" }, signal)).toBeUndefined()
-  expect(await readReferenceTarget(root, SessionID.create(), connection, signal)).toBeUndefined()
+  expect(await select(version, { ...connection, username: "other" })).toBeUndefined()
+  expect(await select(version, { ...connection, url: "https://other.example/app/" })).toBeUndefined()
+  expect(await select(version, connection, SessionID.create())).toBeUndefined()
   await writeFile(file, JSON.stringify({ copy: { ...copy, discarded: true } }))
-  expect(await readReferenceTarget(root, sessionID, connection, signal)).toBeUndefined()
+  expect(await select(copyPath)).toBeUndefined()
   await writeFile(file, JSON.stringify({ pending: { action: "replace-original" }, copy: { original: originalPath, path: copyPath } }))
-  await expect(readReferenceTarget(root, sessionID, connection, signal)).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
+  await expect(select(copyPath)).rejects.toThrow("LOGINOM_PACKAGE_FOLDER_UNAVAILABLE")
 })

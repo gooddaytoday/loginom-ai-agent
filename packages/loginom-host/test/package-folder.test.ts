@@ -119,7 +119,7 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
         await Bun.write(join(root, "runtime", "package-copies", scope, chat, "package-copy.json"),
           JSON.stringify({ copy: { original: "/fixture/original.lgp", path: "/fixture/copy.lgp" } }))
       }
-      const first = scan ? host.readPackageReferences({ sessionID, generation: 1 })
+      const first = scan ? host.readPackageReferences({ sessionID, generation: 1, sourcePath: "/fixture/copy.lgp" })
         : host.readPackageFolders({ folder: "/user", generation: 1 })
       const cancelled = first.catch((error: unknown) => error)
       const admitted = scan ? "start scan\nread /fixture/original.lgp\n" : "start /user\n"

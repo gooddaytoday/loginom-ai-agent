@@ -2,8 +2,12 @@ import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
 import { StoragePackagePath } from "./package-folder"
 
-export const ReadReferences = Schema.Struct({
+export const ReferenceRequest = Schema.Struct({
   sessionID: SessionID,
+  sourcePath: StoragePackagePath,
+})
+export const ReadReferences = Schema.Struct({
+  ...ReferenceRequest.fields,
   generation: Schema.Int.check(Schema.isGreaterThan(0)),
 })
 export type ReadReferences = typeof ReadReferences.Type

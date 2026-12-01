@@ -54,8 +54,9 @@ async function nativeRows(page, input) {
       }
     }
     try {
-      const directories = await read(await list.GetDirectoryItems(folder + "/"), "folder", item => [item.FileName])
-      const files = await read(await list.GetFileInfoItemsEx(folder + "/", ["*.lgp"]), "package",
+      const directory = folder === "/" ? "/" : folder + "/"
+      const directories = await read(await list.GetDirectoryItems(directory), "folder", item => [item.FileName])
+      const files = await read(await list.GetFileInfoItemsEx(directory, ["*.lgp"]), "package",
         item => [item.FileName, item.Time, item.Size])
       return ownsSession() ? [...directories, ...files] : null
     } catch (error) {
@@ -122,9 +123,10 @@ async function filesRows(page, input) {
 function listing(folder, rows, slow, validPath) {
   if (!Array.isArray(rows)) throw Error(unavailable)
   const paths = new Set(), directories = [], packages = []
+  const prefix = folder === "/" ? "/" : folder + "/"
   for (const row of rows) {
     if (typeof row?.name !== "string" || !row.name || row.name.includes("/")) throw Error(unavailable)
-    const path = folder + "/" + row.name
+    const path = prefix + row.name
     if (!validPath(path) || paths.has(path)) throw Error(unavailable)
     paths.add(path)
     const { kind, name, sizeBytes, modifiedAt } = row
@@ -152,6 +154,7 @@ async function readPackageFolder(page, input, signal, scanPath) {
   } catch (error) {
     signal?.throwIfAborted()
     if (error?.message === denied) throw error
+    if (input.folder === "/") throw Error(unavailable)
   }
   try {
     return listing(input.folder, await bounded(() => filesRows(page, input), 30_000, signal), true, validPath)
@@ -192,7 +195,7 @@ async function readPackageFile(page, { path, origin, username }, signal) {
 
 export function packageScanStorage(page, { origin, username, signal }) {
   const validPath = (path) => typeof path === "string" && path.length <= 1024 && path.isWellFormed()
-    && packageStoragePath.test(path) && [username, "common"].includes(path.split("/")[1])
+    && (path === "/" || packageStoragePath.test(path))
   return {
     list: (folder) => readPackageFolder(page, { folder, origin, username }, signal, validPath),
     read: (path) => {

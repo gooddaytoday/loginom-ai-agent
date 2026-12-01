@@ -75,7 +75,10 @@ it.live("only reads package references for a conversation in the caller's Locati
     yield* Effect.gen(function* () {
       yield* Plugin.awaitActivation
       const rpc = yield* Rpc.Service
-      const read = (sessionID: string) => rpc.call(Definition.id, "references", { sessionID })
+      const sourcePath = result.replacementSelection.sourcePath
+      const read = (sessionID: string) => rpc.call(Definition.id, "references", { sessionID, sourcePath })
+      expect(yield* rpc.call(Definition.id, "references", { sessionID: own.id }).pipe(Effect.flip))
+        .toMatchObject({ type: "rpc.invalid_input" })
       expect(yield* read(own.id)).toEqual(result)
       for (const session of [local, foreign, otherWorkspace]) {
         expect(yield* read(session.id)).toMatchObject({ status: "not_checked", reason: "no_copy", packages: [] })
@@ -86,7 +89,7 @@ it.live("only reads package references for a conversation in the caller's Locati
 
     expect(calls).toEqual([
       { method: "connection.status", input: {} },
-      { method: "packages.references", input: { sessionID: own.id, generation: 17 } },
+      { method: "packages.references", input: { sessionID: own.id, sourcePath: result.replacementSelection.sourcePath, generation: 17 } },
       { method: "connection.status", input: {} },
     ])
     expect(Definition.id).toBe("loginom.package-references")

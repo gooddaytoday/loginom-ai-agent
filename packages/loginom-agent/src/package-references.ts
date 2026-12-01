@@ -6,7 +6,7 @@ import { Definition } from "./package-references-contract"
 
 export function registerPackageReferencesRpc(ctx: Pick<Plugin.Context, "location" | "rpc" | "session">) {
   return ctx.rpc.register(Definition, {
-    references: ({ sessionID }) =>
+    references: ({ sessionID, sourcePath }) =>
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID }).pipe(Effect.orElseSucceed(() => undefined))
         if (
@@ -22,7 +22,7 @@ export function registerPackageReferencesRpc(ctx: Pick<Plugin.Context, "location
             const generation = await ServiceHost.packageFolders.generation()
             signal.throwIfAborted()
             if (!generation) return referencesNotChecked("not_connected")
-            return await ServiceHost.readPackageReferences({ sessionID, generation }, signal)
+            return await ServiceHost.readPackageReferences({ sessionID, sourcePath, generation }, signal)
           } catch (error) {
             signal.throwIfAborted()
             const disconnected =

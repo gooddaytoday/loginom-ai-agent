@@ -22,7 +22,7 @@ export const FolderListing = Schema.Struct({
 })
 export type FolderListing = typeof FolderListing.Type
 const decodeStorageListing = Schema.decodeUnknownOption(Schema.Struct({
-  folder: StoragePath,
+  folder: Schema.Union([Schema.Literal("/"), StoragePath]),
   entries: Schema.Array(Schema.Union([
     Schema.Struct({ ...directory, path: StoragePath }),
     Schema.Struct({ ...pkg, path: StoragePackagePath }),
@@ -32,8 +32,9 @@ const decodeStorageListing = Schema.decodeUnknownOption(Schema.Struct({
 
 export function decodePackageStorageListing(value: unknown, folder: string): FolderListing {
   const result = decodeStorageListing(value)
+  const prefix = folder === "/" ? "/" : folder + "/"
   if (Option.isNone(result) || result.value.folder !== folder ||
-    result.value.entries.some(({ name, path }) => name.includes("/") || path !== folder + "/" + name))
+    result.value.entries.some(({ name, path }) => name.includes("/") || path !== prefix + name))
     throw Error("LOGINOM_REPLY_INVALID")
   return result.value
 }
