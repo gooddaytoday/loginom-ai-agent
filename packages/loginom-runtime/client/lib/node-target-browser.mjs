@@ -743,7 +743,11 @@ export async function mutateGraph(page, task, read, scrollExport, readViewport, 
         }
       },
     }):await wait('graph_effect_visible_and_drag_idle',async()=>{
-      try{const g=await read(page,task);return g.interaction_ready&&JSON.stringify(g)!==JSON.stringify(before)?g:null;}
+      try{
+        // The idle canvas can repaint before Loginom publishes the graph effect.
+        const graph=await read(page,task);
+        return graph.interaction_ready&&!sameGraph(before,graph)?graph:null;
+      }
       catch(error){
         if(!settleJavascript)return null;
         if(String(error.message).includes('Graph is blocked') && Date.now()<maskDeadline)return null;

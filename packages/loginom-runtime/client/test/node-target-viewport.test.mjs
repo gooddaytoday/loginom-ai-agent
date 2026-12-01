@@ -13,6 +13,7 @@ const createConflicts={
  type:graph=>{graph.nodes[0].type='transform.calculator';},
  added_node:graph=>{graph.nodes.push({...graph.nodes[0],ref:{...graph.nodes[0].ref,node_id:'other'}});},
  removed_node:graph=>{graph.nodes.pop();},
+ order:graph=>{graph.nodes.reverse();},
  link:graph=>{graph.links.push({source:'node',output:0,target:'node',input:0});},
  root:graph=>{graph.dom_epoch++;},
  busy:graph=>{graph.interaction_ready=false;},
@@ -24,6 +25,7 @@ function fixture(kind,fault,createdType='programming.javascript') {
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref,dom_epoch:1,
   nodes:[{ref,type:'transform.sorting',label:'Sort',dom_epoch:2,position:{x:936,y:80},locked:false,inputs:[0],outputs:[0]}],links:[],foreign_links:[]};
  if(fault?.startsWith('deselect_')){graph.nodes[0].position={x:152,y:1528};graph.nodes[0].type='transform.calculator';graph.nodes[0].label='Поля справочника стран';}
+ if(fault?.endsWith('_order'))graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'second'}});
  if(fault?.startsWith('before_create_'))graph.nodes[0].dom_epoch=11;
  const before=structuredClone(graph),order=[];let revealed=false,held=false,edited='',deselected=false;
  if(fault?.startsWith('before_create_')){
@@ -57,7 +59,13 @@ function fixture(kind,fault,createdType='programming.javascript') {
     if(key==='Enter'){graph.nodes[0].label=edited;graph.nodes[0].dom_epoch++;}
    }};
  };
- const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{},keyboard:{type:async text=>{edited=text;},press:async()=>{}},mouse:{
+ let createPending=false;
+ const publishCreate=()=>{
+  createPending=false;
+  nativeNodes.push({FGuid:'created',FIconCls:fault==='foreign_icon'?'foreign':NODE_TYPES[createdType].icon_class});
+  graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'created'},type:createdType,position:{x:400,y:80}});
+ };
+ const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{if(createPending)publishCreate();},keyboard:{type:async text=>{edited=text;},press:async()=>{}},mouse:{
   click:async()=>{
    deselected=true;
    if(fault?.startsWith('deselect_')){
@@ -69,7 +77,17 @@ function fixture(kind,fault,createdType='programming.javascript') {
     if(fault==='deselect_document')graph.document_id='foreign';
     if(fault==='deselect_links')graph.foreign_links.push('foreign');
    }
-  },move:async()=>{},down:async()=>{assert.ok(revealed);order.push('move');held=true;},up:async()=>{if(held){if(kind==='create'){nativeNodes.push({FGuid:'created',FIconCls:fault==='foreign_icon'?'foreign':NODE_TYPES[createdType].icon_class});graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'created'},type:createdType,position:{x:400,y:80}});}else{graph.nodes[0].position=fault?.startsWith('deselect_')?{x:184,y:400}:{x:648,y:400};graph.nodes[0].dom_epoch++;}held=false;}}
+  },move:async()=>{},down:async()=>{assert.ok(revealed);order.push('move');held=true;},up:async()=>{
+   if(!held)return;
+   held=false;
+   if(kind==='create'){
+    if(fault==='before_drag_delayed_create')createPending=true;
+    else publishCreate();
+    return;
+   }
+   graph.nodes[0].position=fault?.startsWith('deselect_')?{x:184,y:400}:{x:648,y:400};
+   graph.nodes[0].dom_epoch++;
+  }
  }};
  const reveal=async args=>{
   order.push('reveal');
@@ -135,6 +153,13 @@ for(const phase of ['before_create','before_drag']){
   assert.deepEqual(f.order,phase==='before_create'?[]:['reveal']);
  });
 }
+
+test('Review LAB-2670: redraw before drag waits for graph creation readback',async()=>{
+ const f=fixture('create','before_drag_delayed_create','imports.text'),r=await f.run();
+ assert.deepEqual(f.order.filter(event=>event==='move'),['move']);
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.deepEqual(r.after.nodes.map(n=>n.type),['transform.sorting','imports.text']);
+});
 
 // D49/J2 move-country-params: selection can repaint SVG before any node drag.
 test('D49 deselection rebinds drawing epochs before exactly one move',async()=>{
