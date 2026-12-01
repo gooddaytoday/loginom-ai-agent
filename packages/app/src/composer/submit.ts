@@ -8,6 +8,7 @@ import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt 
 import type {
   ComposerAdapter,
   ComposerDelivery,
+  ComposerQueue,
   ComposerQueueEdit,
   ComposerSelection,
   ComposerSession,
@@ -17,6 +18,7 @@ import { buildPromptRequest, commentMentions, noteComment, quoteComment } from "
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { setCursorPosition } from "./editor/dom"
 import { blobDataUrl, resolveBlobUrl } from "@/runtime/persistence/drafts"
+import { pinPromptMedia } from "./media"
 import type { ModelSelection } from "@/providers/models/selection"
 import {
   composerSubmitTarget,
@@ -59,6 +61,7 @@ type ComposerSubmitInput = {
   closePopover: () => void
   delivery?: (alternate: boolean) => ComposerDelivery
   queueFirst?: (inboxID: string) => void
+  recovery?: ComposerQueue["recovery"]
   clientCommand?: (text: string) => (() => void | Promise<void>) | undefined
   checkNote?: (
     note: Extract<ContextItem, { type: "note" }>,
@@ -654,7 +657,9 @@ function dispatchPrompt(input: ComposerSubmitInput, session: ComposerSession, va
 
   updateStatus(session, { type: "dispatched", id: value.id, working })
 
-  const sending = sendPrompt(session, value, input.adapter.controls().model.selection.trackSessionCommit).then(
+  const track = input.adapter.controls().model.selection.trackSessionCommit
+
+  const sending = sendPrompt(session, value, track, input.recovery).then(
     () => ({ ok: true as const }),
     (error) => ({ ok: false as const, error }),
   )
@@ -674,7 +679,15 @@ function dispatchPrompt(input: ComposerSubmitInput, session: ComposerSession, va
     // The composer settles after clearing its captured draft; a quote settles before removing only its context.
     settled: (restore) =>
       sending.then((result) => {
-        const admitted = result.ok || failSubmission(input, session, "prompt", result.error, restore, value.id)
+        const restoreFailedSend = () => {
+          const restored = restore()
+
+          if (restored) input.recovery?.discard(value.id)
+
+          return restored
+        }
+
+        const admitted = result.ok || failSubmission(input, session, "prompt", result.error, restoreFailedSend, value.id)
 
         if (!admitted) return false
 
@@ -883,8 +896,11 @@ async function sendPrompt(
   session: ComposerSession,
   value: ComposerSubmission,
   track: ModelSelection["trackSessionCommit"] | undefined,
+  recovery: ComposerQueue["recovery"] | undefined,
 ) {
   const request = await buildSubmissionRequest(session, value)
+  const notes = recovery && value.context.filter((item) => item.type === "note" && item.data !== undefined)
+  const saved = notes?.length ? { id: value.id, prompt: await pinPromptMedia(value.prompt), notes } : undefined
 
   // Switching agent or model reconfigures the session immediately, and with it
   // the remainder of a running turn. A steer targets that turn, so its
@@ -930,6 +946,9 @@ async function sendPrompt(
     },
     prepare: staged ? undefined : () => (committed ??= commit()),
   }
+
+  // Delivery can reject a prompt as soon as the server admits it.
+  if (saved) recovery?.save(saved)
 
   await session.data.session.prompt(admission).catch(() => session.data.session.prompt(admission))
   session.data.session.acceptSend(session.id)

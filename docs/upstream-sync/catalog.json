@@ -470,6 +470,7 @@
         "packages/app/e2e/regression/composer.spec.ts", "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/windows-menu.fixture.tsx"
       ],
       "notes": {
+        "packages/app/src/composer/submit.ts": "Saves structured prompts before admission for local recovery from a later delivery rejection.",
         "packages/protocol/src/groups/session.ts": "Adds optional delivery on inbox.edit (CAT-25).",
         "packages/protocol/src/api.ts": "Wires existing session Location middleware into experimental.rpc.session.call.",
         "packages/core/src/session/session.ts": "Commits edited contents and optional steer together, then wakes on steer (CAT-25).",

@@ -4,7 +4,7 @@ import type { Accessor } from "solid-js"
 import type { ModelSelection } from "@/providers/models/selection"
 import type { ServerSDK } from "@/runtime/server/client"
 import type { SessionMessageHandoff } from "@/session/handoff"
-import type { NoteContextItem } from "./schema"
+import type { ComposerStore, NoteContextItem } from "./schema"
 import type { ComposerStateTarget } from "./submission-state"
 import type { ComposerModelLabel } from "./model-label"
 
@@ -62,6 +62,10 @@ export type ComposerQueue = {
   first: (inboxID: string) => void
   // Steers the next prompt only while the queue is idle; never skips a busy first row.
   steerFirst: () => void
+  recovery: {
+    save: (prompt: NonNullable<ComposerStore["queueEdits"]>[number]) => void
+    discard: (inboxID: string) => void
+  }
 }
 
 export type ComposerSession = {

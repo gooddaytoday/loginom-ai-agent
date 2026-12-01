@@ -354,6 +354,7 @@ export function createComposerModel(
       return (alternate ? queue.alternate() : queue.delivery()) ?? "steer"
     },
     queueFirst: (inboxID) => options?.queue?.first(inboxID),
+    recovery: options?.queue?.recovery,
     notify: {
       missingSelection: () =>
         showToast({

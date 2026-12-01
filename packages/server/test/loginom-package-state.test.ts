@@ -186,6 +186,13 @@ it.live("serves package state only for a conversation in the requested Location"
       ],
     }
 
+    const promote = (delivery: "input" | "steer") =>
+      Effect.flatMap(Rpc.Service, (rpc) =>
+        SessionInbox.promote(database, bus, own.id, delivery, (value) =>
+          PluginProduct.checkPromptDelivery(rpc, own.id, value),
+        ),
+      )
+
     // Use real HTTP editing, the registered Location RPC from LAB-2182, and the same promotion as the runner.
     // The test drives promotion directly so it never starts a model or opens a real Loginom session.
     const saveAndDeliver = Effect.fnUntraced(function* (delivery?: "steer") {
@@ -208,10 +215,7 @@ it.live("serves package state only for a conversation in the requested Location"
         { id: queued.id, delivery: delivery ?? "queue", payload: { text: "Edited node question", metadata } },
       ])
 
-      const rpc = yield* Rpc.Service
-      const count = yield* SessionInbox.promote(database, bus, own.id, delivery ?? "input", (value) =>
-        PluginProduct.checkPromptDelivery(rpc, own.id, value),
-      )
+      const count = yield* promote(delivery ?? "input")
       const messages = yield* sessions.messages({ sessionID: own.id })
       const delivered = messages.find((message) => message.id === queued.id)
 
@@ -235,9 +239,28 @@ it.live("serves package state only for a conversation in the requested Location"
         delivered: { id: accepted.id, type: "user", text: "Edited node question", metadata },
       })
       expect(wakes).toEqual([own.id])
+
+      const text = "First node question"
+      const submitted = yield* Effect.promise(() =>
+        routes.fetch(`http://opencode.local/api/session/${own.id}/prompt`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text, metadata, delivery: "queue", resume: false }),
+        }),
+      )
+      expect(submitted.status).toBe(200)
+      const pending = yield* sessions.inbox(own.id)
+      expect(pending).toMatchObject([{ delivery: "queue", payload: { text, metadata } }])
+
+      response = { ...snapshot, path: "/user/other.lgp", staleForSeconds: null }
+      expect(yield* promote("input")).toBe(0)
+      expect(yield* sessions.inbox(own.id)).toEqual([])
+      const messages = yield* sessions.messages({ sessionID: own.id })
+      expect(messages.some((message) => message.id === pending[0].id)).toBe(false)
     }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory }))))
 
     expect(calls).toEqual([
+      { method: "package.state", input: { sessionID: own.id } },
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.state", input: { sessionID: own.id } },
     ])

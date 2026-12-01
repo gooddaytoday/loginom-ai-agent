@@ -12,7 +12,7 @@ import { chooseUserMessageAction, openUserMessageMenu } from "../utils/timeline"
 import { openSession, type WorkspaceInput } from "../utils/workspace"
 import { nodeFixture } from "../utils/loginom-node-fixture"
 
-const sessionID = "ses_session_queue_regression"
+const sessionID = nodeFixture.source.sessionID
 
 // The session.prompt payload, as the server's endpoint validates it.
 const PromptBody = Schema.Struct({
@@ -1145,12 +1145,22 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
   })
 }
 
-for (const recovery of ["the warning", "the command palette after reload"] as const) {
-  test(`a late package rejection restores the saved edit from ${recovery}`, async ({ page }, testInfo) => {
-    const { mock, node } = nodeQueue()
+for (const { submission, recovery } of [
+  { submission: "saved edit", recovery: "the warning" },
+  { submission: "saved edit", recovery: "the command palette after reload" },
+  { submission: "first submission", recovery: "the warning" },
+  { submission: "first submission", recovery: "the command palette after reload" },
+] as const) {
+  test(`a late package rejection restores the ${submission} from ${recovery}`, async ({ page }, testInfo) => {
+    const { node, source } = nodeFixture
+    const editing = submission === "saved edit"
+
+    const mock = editing
+      ? nodeQueue().mock
+      : createQueueMock([], [{ id: source.messageID, type: "user", text: "Check sales", time: { created: 1 } }])
 
     const view = await openQueue(page, mock, "queue", undefined, "running", undefined, {
-      seed: { locale: "en" },
+      seed: { locale: "en", storage: { "opencode.e2e.loginom-node": "1" } },
       onRpc(request) {
         if (request.rpcID !== "loginom.package-state" || request.method !== "snapshot" || request.sessionID !== sessionID)
           return
@@ -1161,28 +1171,59 @@ for (const recovery of ["the warning", "the command palette after reload"] as co
 
     const chip = page.getByRole("group", { name: `${node.name} · ${node.package}`, exact: true })
     const independent = "My independent draft"
-    const edited = "Explain the changed calculation"
+    const question = "Explain the calculation"
+    const next = "Next queued prompt"
     const warning = page.getByText("The Loginom package changed, closed, or could not be verified before delivery.")
+    const rows = view.rows.locator('[data-action="session-queue-edit"]')
 
-    await expect(view.rows).toHaveCount(2)
-    await view.input.fill(independent)
-    await view.input.press("ControlOrMeta+ArrowUp")
+    if (editing) {
+      await expect(view.rows).toHaveCount(2)
+      await view.input.fill(independent)
+      await view.input.press("ControlOrMeta+ArrowUp")
+    } else {
+      await page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "Тестовый пакет", exact: true }).click()
+      await page.getByRole("button", { name: "Спросить агента", exact: true }).click()
+    }
+
     await expect(chip).toBeVisible()
-    await view.input.fill(edited)
+    await view.input.fill(question)
     await view.input.press("Enter")
-    await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText([edited, "Next queued prompt"])
+
+    if (!editing) {
+      await expect(rows).toHaveText([question])
+      await expect(view.input).toHaveText("")
+      await expect(chip).toHaveCount(0)
+      await view.input.fill(next)
+      await view.input.press("Enter")
+      await expect(view.input).toHaveText("")
+      await view.input.fill(independent)
+    }
+
+    await expect(rows).toHaveText([question, next])
     await expect(view.input).toHaveText(independent)
+    await expect.poll(() => mock.rows).toHaveLength(2)
+    const operations = editing ? mock.edits : mock.prompts
+    expect(operations[0]).toMatchObject({
+      delivery: "queue",
+      metadata: {
+        displayText: question,
+        comments: [{ origin: "loginom-gui", data: expect.stringContaining('"intent":"ask"') }],
+      },
+    })
 
     const [rejected] = mock.rows.splice(0, 1)
 
     mock.emit("session.inbox.cancelled", { sessionID, inboxID: rejected.id, reason: "loginom.package-changed" })
     await expect(warning).toBeVisible()
-    await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(["Next queued prompt"])
+    await expect(rows).toHaveText([next])
+    await expect(userRow(page, rejected.id)).toHaveCount(0)
     await expect(view.input).toHaveText(independent)
     await expect(chip).toHaveCount(0)
 
     if (recovery === "the warning") {
-      await page.getByRole("button", { name: "Restore rejected prompt", exact: true }).click()
+      const restore = page.getByRole("button", { name: "Restore rejected prompt", exact: true })
+      await expect(restore).toBeVisible()
+      await restore.click()
     } else {
       await page.reload()
       await expect(view.input).toBeEditable()
@@ -1190,15 +1231,26 @@ for (const recovery of ["the warning", "the command palette after reload"] as co
       await page.keyboard.press("ControlOrMeta+Shift+P")
       const palette = page.getByRole("dialog")
       await palette.getByRole("combobox").fill("Restore rejected prompt")
-      await palette.getByRole("option", { name: /Restore rejected prompt/ }).click()
+      const restore = palette.getByRole("option", { name: /Restore rejected prompt/ })
+      await expect(restore).toBeVisible()
+      await restore.click()
     }
 
-    await expect(view.input).toHaveText(`${independent} ${edited}`)
+    await expect(view.input).toHaveText(`${independent} ${question}`)
     await expect(chip).toBeVisible()
-    await expect(view.rows.locator('[data-action="session-queue-edit"]')).toHaveText(["Next queued prompt"])
-    expect(mock.prompts).toEqual([])
+    await expect(rows).toHaveText([next])
+    expect(mock.prompts).toHaveLength(editing ? 0 : 2)
     expect(mock.changes).toEqual([])
     await page.screenshot({ path: testInfo.outputPath("late-package-rejection-restored.png") })
+
+    if (!editing) {
+      const comments = operations[0].metadata?.comments
+
+      await view.input.press("Enter")
+      await expect.poll(() => mock.prompts.slice(2)).toMatchObject([
+        { delivery: "queue", metadata: { displayText: `${independent} ${question}`, comments } },
+      ])
+    }
   })
 }
 

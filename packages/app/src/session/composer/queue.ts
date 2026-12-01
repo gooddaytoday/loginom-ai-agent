@@ -524,6 +524,8 @@ export function createSessionQueue(input: {
       } catch (error) {
         if (!(error instanceof Error && error.name === "MessageNotFoundError")) throw error
 
+        if (data.session.input.has(sessionID, edit.id)) continue
+
         return savedEdits().find((item) => item.id === edit.id)
       }
     }
@@ -626,6 +628,7 @@ export function createSessionQueue(input: {
 
   return {
     hasSavedEdits: () => savedEdits().length > 0,
+    recovery: { save: putSavedEdit, discard: discardSavedEdit },
     recovering,
     recover,
     count: () => view().rows.length,
