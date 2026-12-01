@@ -27,6 +27,10 @@ const saveMismatch=receipt=>receipt?.error?.code==='SAVE_RESULT_MISMATCH';
 const failedWithCleanup=receipt=>receipt?.status==='FAILED'&&receipt.cleanup_complete===true&&!saveMismatch(receipt);
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
+// Declining the exact overwrite prompt proves that Save did not write the file.
+// The receipt can still retain a possible effect from an earlier UI gesture.
+const saveConflict=receipt=>!saveMismatch(receipt)&&receipt?.status==='NOT_APPLIED'&&receipt.cleanup_complete===true
+  &&['package.save_checkpoint','package.save_as'].includes(receipt.action_key)&&receipt.output?.conflict===true;
 
 function recoveredFailure(reply,args) {
   const result=replyReceipt(reply,args.operation_id);
@@ -35,6 +39,13 @@ function recoveredFailure(reply,args) {
     ?result.status==='SUCCEEDED'&&result.phase==='resolved'&&result.output?.original_outcome
     :result;
   return original?.operation_id===args.operation_id&&failedWithCleanup(original);
+}
+
+function inspectedOutcome(reply,id) {
+  const result=replyReceipt(reply,id);
+  const original=result?.output?.outcome;
+  if(result?.action_key==='operation.inspect'&&result.status==='SUCCEEDED'
+    &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
 export function createStepRetry({workspace,observe,receipt,checkContinuation,settleUnapplied,busy,unsettled,confirmedSave,label,now=Date.now}) {
@@ -123,7 +134,9 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
       }
     }
     if(blocked===step&&reply&&!reply.isError){
-      const released=name==='dock_operation_recover'&&failedWithCleanup(current)&&recoveredFailure(reply,args);
+      const inspected=name==='dock_operation_inspect'?inspectedOutcome(reply,id):undefined;
+      const released=name==='dock_operation_recover'&&failedWithCleanup(current)&&recoveredFailure(reply,args)
+        ||inspected&&(noEffect(current)&&noEffect(inspected)||step.save&&saveConflict(current)&&saveConflict(inspected));
       if(released)step.releasedReceipt=current;
       // Inspection can recheck a window that was changing after a confirmed release.
       if(released||name==='dock_operation_inspect'&&step.releasedReceipt===current&&current)

@@ -15,6 +15,7 @@ import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
+import {createStepRetry} from '../lib/step-retry.mjs';
 
 test('a lost Save response still reconciles within the inspect wire budget at 200 nodes', async()=>{
  const page=linkPage(), path='/user/data/packages/large.lgp', marker='private snapshot';
@@ -994,6 +995,61 @@ test('intermediate save handles an explicit conflict without closing the package
     assert.equal(page.storage.get(path).nodes.length,policy==='fail'?0:page.nodes.length);
     assert.equal(page.active,true);assert.equal(page.events.includes('package_closed'),false);
   }
+});
+
+for(const status of ['FAILED','NOT_APPLIED'])test('CLI Save can continue after inspect confirms '+status+' before writing the file',async()=>{
+  const page=linkPage(),path='/user/data/packages/refused.lgp',nextPath='/user/data/packages/confirmed.lgp';
+  if(status==='NOT_APPLIED')page.storage.set(path,{nodes:[],edges:[]});
+  const before=structuredClone(page.storage.get(path));
+  const click=page.click.bind(page);
+  let loseReply=true,responses=0;
+  if(status==='FAILED')page.click=async item=>{
+    if(loseReply&&item.symbol==='packages.save_as')throw Error('Save refused before writing');
+    return click(item);
+  };
+  const engine=runtime(page,{execute:async code=>{
+    const outcome=await page.execute(code);
+    if(++responses===2){
+      loseReply=false;
+      assert.equal(outcome.status,status);
+      throw Error('Lost original Save reply');
+    }
+    return outcome;
+  }});
+  const scope={document_id:'doc',workflow_ref:{workflow_id:'workflow'}};
+  const signal=new AbortController().signal;
+  const guard=createStepRetry({
+    workspace:()=>scope,
+    observe:async()=>({status:'READY',...scope,modified:true,package_ref:{path:page.packagePath},
+      graph:{...scope,complete:true,interaction_ready:true,nodes:page.nodes.map(node=>({...node,locked:false})),
+        links:page.edges,foreign_links:[]}}),
+    receipt:id=>engine.stepReceipt(id),busy:engine.stepCheckBusy,unsettled:engine.hasUnsettledWork,
+    settleUnapplied:async()=>false,checkContinuation:async()=>null,confirmedSave:()=>null,label:()=> 'Save',
+  });
+  const tool='dock_action_run',action_key='package.save_checkpoint';
+  const args={operation_id:'lost-save',action_key,parameters:{path,conflict_policy:'fail'}};
+  const reply=outcome=>({content:[{type:'text',text:JSON.stringify(compactActionResult(outcome))}]});
+  const admitted=guard.admit(tool,args);
+  const first=await engine.run(action_key,args.parameters,{operationId:args.operation_id});
+  assert.equal(first.status,'AMBIGUOUS');
+  await guard.finish(tool,args,reply(first),admitted.step,signal);
+  const next={operation_id:'next-save',action_key,parameters:{...args.parameters,path:nextPath}};
+  assert.equal(guard.admit(tool,next).blocked.operationId,args.operation_id);
+  const inspected=await engine.inspect({operationId:args.operation_id});
+  assert.equal(inspected.output.state,'resolved');
+  assert.equal(inspected.output.cleanup_confirmed,true);
+  assert.equal(inspected.output.outcome.status,status);
+  assert.equal(inspected.output.outcome.effect_possible,status==='NOT_APPLIED');
+  assert.equal(inspected.output.outcome.cleanup_complete,true);
+  assert.equal(engine.hasUnsettledWork(),false);
+  await assert.rejects(engine.recover(args.operation_id,{strategy:'restore_control',recoveryOperationId:'already-settled'}),/pending operation/);
+  const checked=await guard.finish('dock_operation_inspect',{operation_id:args.operation_id},reply(inspected),undefined,signal);
+  assert.ok(guard.admit(tool,next)?.step);
+  assert.equal(checked._meta.loginomFields.step.retryAvailable,status==='FAILED');
+  const saved=await engine.run(action_key,next.parameters,{operationId:next.operation_id});
+  assert.equal(saved.status,'SUCCEEDED',JSON.stringify(saved.error));
+  assert.deepEqual(page.storage.get(path),before);
+  assert.ok(page.storage.has(nextPath));
 });
 
 test('save never confirms replacement for a different path or another question',async()=>{

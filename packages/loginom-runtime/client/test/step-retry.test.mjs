@@ -168,6 +168,20 @@ test('CLI recovery waits for a stable window and can recheck it through inspecti
   assert.ok(f.retry.admit(save,checkpoint)?.step);
 });
 
+test('inspection alone cannot release a failed operation with a possible effect',async()=>{
+  const f=fixture();
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true};
+  f.receipts.set('write',original);
+  const inspected={content:[{type:'text',text:JSON.stringify({
+    status:'SUCCEEDED',action_key:'operation.inspect',operation_id:'write',
+    output:{state:'resolved',cleanup_confirmed:true,outcome:original},
+  })}]};
+  const result=await f.retry.finish('dock_operation_inspect',{operation_id:'write'},inspected,undefined,signal);
+  assert.equal(result._meta.loginomFields.step.retryAvailable,false);
+  assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+});
+
 test('a completed read opens one continuation only for the reconciled original phase',async()=>{
   const f=fixture();
   await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
