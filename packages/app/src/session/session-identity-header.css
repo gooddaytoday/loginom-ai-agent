@@ -80,6 +80,11 @@
   min-inline-size: 0;
 }
 
+/* Reserve space for the current conversation after shortening the ancestors. */
+.session-header-layout:has(.session-location-project-navigation) .session-header-title {
+  min-inline-size: min(12ch, 25%);
+}
+
 .session-header-title > [data-slot="session-title-child"] {
   min-inline-size: 0;
   max-inline-size: 100%;

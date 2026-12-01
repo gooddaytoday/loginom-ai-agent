@@ -617,7 +617,7 @@
         "packages/app/e2e/user-story/model-selection-flow.spec.ts": "LAB-2676: Type the mutable project inventory.",
         "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload. LAB-2764: restore the 890px review fixture and verify the project action in Loginom Desktop across five widths and both sidebar states.",
         "packages/app/src/session/header/fit.ts": "LAB-2764: size only the project label within the location menu trigger as collapsible.",
-        "packages/app/src/session/session-identity-header.css": "LAB-2764: reserve the project action before shortening the ancestor trail.",
+        "packages/app/src/session/session-identity-header.css": "LAB-2764: reserve space for the project action and current title before shortening the ancestor trail.",
         "packages/app/e2e/regression/session-websearch-dock.spec.ts": "LAB-2676: Check the non-empty web-search form fields.",
         "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2676: Check the elicitation forms against the client form type.",
