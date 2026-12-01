@@ -255,7 +255,7 @@ export async function connectionService(
   async function failPending(candidate: ActiveConnection, failure: string) {
     const activeGeneration = state.active?.generation ?? state.missingKey?.generation ?? 0
     const { pendingNotice, cleanupFailure } = await discardPending(activeGeneration)
-    state.failure = failure
+    state.failure = state.missingKey ? credentialKeyMissing : failure
     state.cleanupFailure = cleanupFailure
     state.pendingNotice = pendingNotice
     state.pending = undefined
