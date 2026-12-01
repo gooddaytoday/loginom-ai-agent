@@ -3810,15 +3810,30 @@ for (const viewport of [
     await expect(main).toHaveJSProperty("scrollTop", 0)
 
     if (viewport.name === "desktop") {
-      // Wheel over the settings gutter or the page list scrolls the page beside it.
+      // The gutter scrolls the page even when the sidebar list overflows.
       await settings.hover({ position: { x: 16, y: 200 } })
       await page.mouse.wheel(0, 200)
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
       const top = await scroller.evaluate((element) => element.scrollTop)
-      await settings.getByRole("tab", { name: "General", exact: true }).hover()
+      const list = settings.getByRole("tablist")
+      const general = list.getByRole("tab", { name: "General", exact: true })
+
+      await expect(list.getByRole("tab", { name: "Network", exact: true })).toBeVisible()
+      await general.hover()
       await page.mouse.wheel(0, 200)
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(top)
+      await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+      await expect(scroller).toHaveJSProperty("scrollTop", top)
+
+      // Once the list fits, the wheel over it scrolls the page again.
+      await page.setViewportSize({ width: viewport.width, height: 768 })
+      await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0)
+      const resizedTop = await scroller.evaluate((element) => element.scrollTop)
+
+      await general.hover()
+      await page.mouse.wheel(0, 200)
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(resizedTop)
       await expect(settings.getByRole("button", { name: "Back to app" })).toBeInViewport()
+      await page.setViewportSize(viewport)
     }
 
     const pages = ["General", "Appearance", "Notifications", "Shortcuts", "Providers", "Models", "Server", "Help"]
