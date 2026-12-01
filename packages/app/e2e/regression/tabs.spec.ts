@@ -380,7 +380,7 @@ for (const viewport of [
           usages: populated
             ? [
                 { ...usage, scope: "package", nodeId: packageNodeGuids.filter, nodeLabel: "Фильтр продаж", parameter: "Filter.Expression" },
-                { ...usage, branch: ["Контроль качества"], kind: "template", scope: "package", nodeId: packageNodeGuids.nested, nodeLabel: "Внутренняя проверка", parameter: "FileName" },
+                { ...usage, branch: ["Контроль качества"], kind: "template", scope: "package", nodeId: `{${packageNodeGuids.nested.toUpperCase()}}`, nodeLabel: "Внутренняя проверка", parameter: "FileName" },
                 { ...usage, kind: "template", scope: "package", nodeId: "ee221b5e-2903-4f3d-af0b-e6b338107beb", nodeLabel: "Импорт продаж", parameter: "TableName" },
                 { ...usage, scope: "control", nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125f", nodeLabel: "Локальный тёзка", parameter: "Порог" },
               ]

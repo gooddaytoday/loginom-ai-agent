@@ -39,16 +39,8 @@ const setup = (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
 
         if (!server) throw Error("Server unavailable")
 
-        if (request.storedNode) {
-          const client = server.client
-
-          const { snapshot } = await client.rpc(PackageSchema).storedSchema(request.storedNode.package, {
-            location: { directory: request.directory },
-            signal: AbortSignal.any([signal, AbortSignal.timeout(145_000)]),
-          })
-
-          return ctx.servers.get(request.serverID)?.client === client ? snapshot : null
-        }
+        if (request.storedNode)
+          return server.client === request.storedNode.client ? request.storedNode.snapshot : null
 
         const input = request.finding
           ? { sessionID: request.sessionID, source: "saved" as const }
@@ -63,7 +55,12 @@ const setup = (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
       })
 
       createKeyed(
-        () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? ""),
+        () => {
+          const request = visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
+
+          if (!request?.storedNode || ctx.servers.get(request.serverID)?.client === request.storedNode.client)
+            return request
+        },
         (request) => model.load({ ...request }),
         { otherwise: model.close },
       )

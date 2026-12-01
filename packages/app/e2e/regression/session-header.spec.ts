@@ -936,7 +936,7 @@ for (const width of [1280, 390]) {
       body: { input: { sessionID: fixture.targetID } },
     })
 
-    loginom.save()
+    await loginom.save()
     await expect(row.getByText("сохранено", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toHaveCount(0)
     await expect(row.getByText(/Сохранение подтверждено: .+/)).toBeVisible()
@@ -1033,19 +1033,53 @@ for (const width of [1280, 390]) {
 }
 
 for (const width of [1280, 390]) {
+  test(`Loginom untitled package shows unread variables until it has a saved file at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const loginom = await openLoginomWindowFixture(page, 1, { untitled: true })
+    const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
+    const unread = page.getByRole("region", { name: "Переменные", exact: true })
+    const table = page.getByRole("table", { name: "Переменные", exact: true })
+
+    await expect(row.getByText("Пакет без имени", { exact: true })).toBeVisible()
+    await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
+    await expect(unread.getByText("Не прочитано", { exact: true })).toBeVisible()
+    await expect(table).toHaveCount(0)
+    expect(loginom.variableRequests).toHaveLength(0)
+    expect(loginom.schemaRequests).toHaveLength(0)
+    await page.screenshot({ path: testInfo.outputPath(`untitled-variables-${width}.png`) })
+
+    await loginom.save()
+    await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(unread).toHaveCount(0)
+    expect(loginom.variableRequests).toHaveLength(0)
+    await page.getByText("Переменные", { exact: true }).click()
+    await expect(table.getByRole("row", { name: /Период/ })).toContainText("Ноябрь")
+    expect(loginom.variableRequests).toHaveLength(1)
+
+    await loginom.closePackage()
+    await expect(row.getByText("Нет открытого пакета", { exact: true })).toBeVisible()
+    await expect(page.getByText("Переменные", { exact: true })).toHaveCount(0)
+  })
+
   test(`Loginom working package variables open schema nodes at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-    await openLoginomWindowFixture(page, 1, { savedSchema: true })
+    const loginom = await openLoginomWindowFixture(page, 1, { savedSchema: true })
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
     for (const label of ["Фильтр продаж", "Внутренняя проверка"]) {
+      loginom.setSchemaAvailable(true)
+      const before = loginom.schemaRequests.length
       await page.getByText("Переменные", { exact: true }).click()
       const table = page.getByRole("table", { name: "Переменные", exact: true })
+      const usage = table.getByRole("button", { name: `${label} · Filter.Expression`, exact: true })
 
-      await table.getByRole("button", { name: `${label} · Filter.Expression`, exact: true }).click()
+      await expect(usage).toBeVisible()
+      loginom.setSchemaAvailable(false)
+      await usage.click()
       await expect(page.getByRole("status", { name: "Рабочий пакет", exact: true })).toHaveCount(0)
       await expect(graph.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true")
       await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible()
+      expect(loginom.schemaRequests).toHaveLength(before + 1)
 
       if (label === "Внутренняя проверка")
         await page.screenshot({ path: testInfo.outputPath(`conversation-schema-node-${width}.png`) })

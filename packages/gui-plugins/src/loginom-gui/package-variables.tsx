@@ -14,6 +14,19 @@ const columns = ["variables.name", "variables.type", "variables.value", "variabl
 
 const row = "grid gap-x-4 gap-y-1 px-2 py-2 @min-[36rem]:grid-cols-[1fr_0.8fr_1fr_1.6fr]"
 
+const section = "@container mt-4 border-t border-border-weak-base pt-3"
+
+export function PackageVariablesUnread() {
+  const ctx = usePlugin<typeof definition>()
+
+  return (
+    <section class={section} aria-label={ctx.t("variables.title")}>
+      <h3 class="text-14-medium">{ctx.t("variables.title")}</h3>
+      <p class="mt-1 text-13-regular text-text-weak">{ctx.t("variables.unread")}</p>
+    </section>
+  )
+}
+
 export function PackageVariables(props: {
   state: VariablesState
   toggle: (open: boolean) => void
@@ -25,7 +38,7 @@ export function PackageVariables(props: {
 
   return (
     <details
-      class="@container mt-4 border-t border-border-weak-base pt-3"
+      class={section}
       open={props.state.kind !== "closed"}
       onToggle={(event) => props.toggle(event.currentTarget.open)}
     >

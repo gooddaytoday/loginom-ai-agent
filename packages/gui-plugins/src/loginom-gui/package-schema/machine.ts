@@ -1,12 +1,12 @@
-import type { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
-import type { Finding, Snapshot, Workflow } from "./contract"
+import type { ServerRef } from "@opencode/plugin/gui"
+import { normalizeSchemaGuid, type Finding, type Snapshot, type Workflow } from "./contract"
 
 export type SessionRequest = {
   sessionID: string
   serverID: string
   directory: string
   finding?: Finding
-  storedNode?: { package: StoredPackage; guid: string }
+  storedNode?: { snapshot: Extract<Snapshot, { source: "saved" }>; guid: string; client: ServerRef["client"] }
 }
 
 export type StoredRequest = { serverID: string; path: string; generation: number }
@@ -40,8 +40,9 @@ function findPath(workflows: readonly Workflow[], guid: string): readonly Workfl
 
 export function locateSavedNode(snapshot: Snapshot, guid: string) {
   if (snapshot.source !== "saved") return
-  const path = findPath(snapshot.workflows, guid)
-  const selected = path?.at(-1)?.nodes.findIndex((node) => node.guid === guid)
+  const nodeGuid = normalizeSchemaGuid(guid) ?? guid
+  const path = findPath(snapshot.workflows, nodeGuid)
+  const selected = path?.at(-1)?.nodes.findIndex((node) => node.guid === nodeGuid)
 
   if (path && selected !== undefined && selected >= 0) return { path, selected }
 }

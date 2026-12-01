@@ -16,7 +16,7 @@ import type definition from "./index"
 import { PackageSchema } from "./package-schema/contract"
 import { locateSavedNode, type SessionRequest } from "./package-schema/machine"
 import { watchVariables } from "./package-selection"
-import { PackageVariables } from "./package-variables"
+import { PackageVariables, PackageVariablesUnread } from "./package-variables"
 import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
 import { BusySnapshot, WindowList, Windows, Work, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
@@ -430,26 +430,30 @@ export function registerPackageWindows(
               <strong>{ctx.t("package.busy")}</strong>
             </Show>
           </div>
-          <Show when={variableTarget()} keyed>
-            {(target) => (
-              <div class="mx-3 max-h-[50dvh] min-w-0 overflow-y-auto px-2 pb-2 md:mx-6">
-                <PackageVariables
-                  state={variables.state(target)}
-                  toggle={(open) => variables.toggle(target, open)}
-                  retry={() => variables.retry(target)}
-                  nodeAction={(usage) => {
-                    const diagram = schema.latest
+          <Show when={snapshot()?.open === true}>
+            <div class="mx-3 max-h-[50dvh] min-w-0 overflow-y-auto px-2 pb-2 md:mx-6">
+              <Show when={variableTarget()} fallback={<PackageVariablesUnread />} keyed>
+                {(target) => (
+                  <PackageVariables
+                    state={variables.state(target)}
+                    toggle={(open) => variables.toggle(target, open)}
+                    retry={() => variables.retry(target)}
+                    nodeAction={(usage) => {
+                      const diagram = schema.latest
+                      const snapshot = diagram?.snapshot
 
-                    if (schema.loading || schema.error || diagram?.target() !== target || !diagram.snapshot ||
-                      !locateSavedNode(diagram.snapshot, usage.nodeId)) return
+                      if (schema.loading || schema.error || diagram?.target() !== target || snapshot?.source !== "saved" ||
+                        !locateSavedNode(snapshot, usage.nodeId)) return
 
-                    return () => {
-                      if (variableTarget() === target) openStoredNode(input.session, { package: target.input, guid: usage.nodeId })
-                    }
-                  }}
-                />
-              </div>
-            )}
+                      return () => {
+                        if (variableTarget() === target)
+                          openStoredNode(input.session, { snapshot, guid: usage.nodeId, client: target.client })
+                      }
+                    }}
+                  />
+                )}
+              </Show>
+            </div>
           </Show>
         </Show>
       )

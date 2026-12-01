@@ -62,6 +62,7 @@ export const dict = {
   "variables.partial": "the list may be incomplete",
   "variables.loading": "Reading variables…",
   "variables.unavailable": "Could not read the package variables.",
+  "variables.unread": "Not read",
   "variables.empty": "This package has no variables",
   "variables.emptyValue": "Empty string",
   "output.rows.one": "{{count}} row",

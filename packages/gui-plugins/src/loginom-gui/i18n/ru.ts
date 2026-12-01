@@ -64,6 +64,7 @@ export const dict = {
   "variables.partial": "список может быть неполным",
   "variables.loading": "Читаем переменные…",
   "variables.unavailable": "Не удалось прочитать переменные пакета.",
+  "variables.unread": "Не прочитано",
   "variables.empty": "В пакете нет переменных",
   "variables.emptyValue": "Пустая строка",
   "output.rows.one": "{{count}} строка",

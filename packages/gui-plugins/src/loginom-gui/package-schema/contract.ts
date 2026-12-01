@@ -127,7 +127,7 @@ export const PackageSchema = Rpc.define({
   events: {},
 })
 
-function guid(value: string) {
+export function normalizeSchemaGuid(value: string) {
   const normalized = value.replace(/^\{(.*)\}$/, "$1").toLowerCase()
 
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalized) ? normalized : undefined
@@ -150,8 +150,8 @@ export function readFinding(code: string): Finding | undefined {
 
   if (Option.isNone(decoded)) return
   const text = decoded.value.text.trim()
-  const packageGuid = guid(decoded.value.package_guid)
-  const nodeGuids = decoded.value.node_guids.map(guid).filter((value) => value !== undefined)
+  const packageGuid = normalizeSchemaGuid(decoded.value.package_guid)
+  const nodeGuids = decoded.value.node_guids.map(normalizeSchemaGuid).filter((value) => value !== undefined)
 
   if (!text || !packageGuid || !nodeGuids.length) return
 

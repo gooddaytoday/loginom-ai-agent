@@ -46,15 +46,17 @@ export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ r
 export async function openLoginomWindowFixture(
   page: Page,
   messageCount = 1,
-  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number; savedSchema?: boolean } = {},
+  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number; savedSchema?: boolean; untitled?: boolean } = {},
 ) {
   let open = true
+  let packagePath = options.untitled ? null : path
+  let schemaAvailable = options.savedSchema === true
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
 
   let windows = [
-    currentWindow,
+    options.untitled ? { ...currentWindow, package: { name: null, path: null } } : currentWindow,
     options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
   ]
 
@@ -68,6 +70,7 @@ export async function openLoginomWindowFixture(
   const peerSnapshotRequests: typeof snapshotRequests = []
   const accessRequests: unknown[] = []
   const variableRequests: typeof snapshotRequests = []
+  const schemaRequests: typeof snapshotRequests = []
   await seed(page, { locale: "ru", theme: { id: "oc-2", scheme: "light" } })
 
   const server = await mockStressTimeline(page, {
@@ -128,7 +131,7 @@ export async function openLoginomWindowFixture(
               },
             }
           : {
-              output: { open, path: open ? path : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
+              output: { open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
             }
       }
 
@@ -152,8 +155,10 @@ export async function openLoginomWindowFixture(
         return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
       }
 
-      if (rpcID === "loginom.package-variables" && method === "stored") {
+      if (rpcID === "loginom.package-variables") {
         variableRequests.push({ directory, body })
+
+        if (method !== "stored") return { unavailable: true }
 
         return {
           output: {
@@ -193,7 +198,11 @@ export async function openLoginomWindowFixture(
         rpcID === "loginom.package" && method === "storedSchema" && directory === fixture.directory &&
         Predicate.hasProperty(body, "input") && Predicate.hasProperty(body.input, "path") &&
         Predicate.hasProperty(body.input, "generation") && body.input.path === path && body.input.generation === 7
-      ) return { output: { snapshot: options.savedSchema ? savedPackageFixture : null } }
+      ) {
+        schemaRequests.push({ directory, body })
+
+        return { output: { snapshot: schemaAvailable ? savedPackageFixture : null } }
+      }
 
       if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
     },
@@ -220,11 +229,21 @@ export async function openLoginomWindowFixture(
     peerSnapshotRequests,
     accessRequests,
     variableRequests,
+    schemaRequests,
+    setSchemaAvailable(value: boolean) {
+      schemaAvailable = value
+    },
     showRequest: () => page.getByLabel("Loginom actions").textContent(),
-    save() {
+    async save() {
       modified = false
       modifiedDetectedAt = null
       lastSave = { path, confirmedAt: T0 + 60_000 }
+
+      if (!packagePath) {
+        packagePath = path
+        windows = [currentWindow, ...windows.slice(1)]
+        await notify()
+      }
     },
     setBusy() {
       busy = true
