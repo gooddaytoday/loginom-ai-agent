@@ -30,7 +30,7 @@ export function PackageChangesCard(props: {
   const actions = createPackageChangeActions(props.changes, props.target, session)
   const rows = createMemo(() => nodeRows(card(), ctx.t))
 
-  if (!rows().length) return null
+  if (!rows().length && !card().summary) return null
 
   const comparison = createMemo(() => comparisonRows(card().comparison))
 
@@ -63,16 +63,19 @@ export function PackageChangesCard(props: {
         <Show when={actions.outcome().kind !== "discarded"}>
           <ul aria-label={ctx.t("changes.counts")} class="flex flex-wrap gap-x-2 sm:ms-auto">
             <For
-              each={[
-                { kind: "added", sign: "+", color: "text-text-diff-add-base" },
-                { kind: "changed", sign: "~", color: "text-text-strong" },
-                { kind: "removed", sign: "−", color: "text-text-diff-delete-base" },
-              ]}
+              each={
+                [
+                  { kind: "added", sign: "+", color: "text-text-diff-add-base" },
+                  { kind: "changed", sign: "~", color: "text-text-strong" },
+                  { kind: "removed", sign: "−", color: "text-text-diff-delete-base" },
+                ] as const
+              }
             >
               {(counter) => (
                 <li class={counter.color}>
                   {counter.sign}
-                  {rows().filter((row) => row.kind === counter.kind).length} {ctx.t(`changes.${counter.kind}`)}
+                  {card().summary?.[counter.kind] ?? rows().filter((row) => row.kind === counter.kind).length}{" "}
+                  {ctx.t(`changes.${counter.kind}`)}
                 </li>
               )}
             </For>

@@ -22,6 +22,7 @@ import { scriptedHost } from "./fixture/loginom-dock-host"
 import { pluginsLoaded } from "./fixture/routes"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { rememberSavedPackage } from "../../loginom-agent/src/package-schema"
+import { savedPackageWithNodes } from "../../loginom-host/test/fixture/text-import-package"
 
 const fixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
 
@@ -145,7 +146,8 @@ test("loginom.package.schema reads the requested source and confines it to the c
 
       expect(yield* call(other, "window")).toEqual({ status: 200, body: { output: { snapshot: null } } })
       expect(yield* call(project, "window", otherWorkspace.id)).toEqual({
-        status: 200, body: { output: { snapshot: null } },
+        status: 200,
+        body: { output: { snapshot: null } },
       })
       expect(requests).toEqual([])
       expect(yield* call(project)).toEqual({ status: 200, body: { output: { snapshot: seen } } })
@@ -185,24 +187,74 @@ test("loginom.package.schema reads the requested source and confines it to the c
       }
       yield* permissions()
       expect(yield* call(project, "saved")).toMatchObject({
-        status: 200, body: { output: { snapshot: { source: "saved" } } },
+        status: 200,
+        body: { output: { snapshot: { source: "saved" } } },
       })
+      const sensitive = join(project, "import-sources.lgp")
+      yield* Effect.promise(async () => {
+        await writeFile(
+          sensitive,
+          await savedPackageWithNodes(`
+          <Item Name="Remote">
+            <Component><Engine xsi:type="TBGImportTextFile"
+              FileName="https://fixture-user:fixture-password@example.invalid/orders.csv?download=fixture-query#fixture-fragment"/>
+            </Component>
+          </Item>
+          <Item Name="Local">
+            <Component><Engine xsi:type="TBGImportTextFile" FileName="C:\\Data\\orders.csv"/></Component>
+          </Item>
+        `),
+        )
+      })
+      const importSession = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+        model: model.ref,
+      })
+      yield* sessions.prompt({
+        sessionID: importSession.id,
+        text: "Import schema",
+        files: [{ uri: pathToFileURL(sensitive).href }],
+      })
+      yield* sessions.wait(importSession.id)
+      const imported = yield* call(project, "saved", importSession.id)
+      expect(imported).toMatchObject({
+        status: 200,
+        body: {
+          output: {
+            snapshot: {
+              workflows: [
+                {
+                  nodes: [
+                    { text_import: { file_or_url: "https://example.invalid/orders.csv" } },
+                    { text_import: { file_or_url: "C:\\Data\\orders.csv" } },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      })
+      expect(JSON.stringify(imported.body)).not.toMatch(/fixture-user|fixture-password|fixture-query|fixture-fragment/)
+
       const original = yield* Effect.promise(() => readFile(path))
       const preparedPath = join(other, "prepared.lgp")
       yield* Effect.promise(() => copyFile(fixture, preparedPath))
       const storage = PluginHost.storage(Context.get(context, KV.Service), "loginom.product")
-      yield* Effect.promise(() => rememberSavedPackage(
-        { set: (key, value) => Effect.runPromise(storage.set(key, value)) },
-        session.id,
-        { canonicalPath: preparedPath, sourcePath: preparedPath, file: { data: original.toString("base64") } },
-      ))
+      yield* Effect.promise(() =>
+        rememberSavedPackage({ set: (key, value) => Effect.runPromise(storage.set(key, value)) }, session.id, {
+          canonicalPath: preparedPath,
+          sourcePath: preparedPath,
+          file: { data: original.toString("base64") },
+        }),
+      )
       for (const action of ["external_directory", "read"] as const) {
         yield* permissions(action)
         expect(yield* call(project, "saved")).toEqual(unavailable)
       }
       yield* permissions()
       expect(yield* call(project, "saved")).toMatchObject({
-        status: 200, body: { output: { snapshot: { source: "saved" } } },
+        status: 200,
+        body: { output: { snapshot: { source: "saved" } } },
       })
       yield* Effect.promise(() => writeFile(preparedPath, Buffer.concat([original, Buffer.of(0)])))
       expect(yield* call(project, "saved")).toEqual(unavailable)

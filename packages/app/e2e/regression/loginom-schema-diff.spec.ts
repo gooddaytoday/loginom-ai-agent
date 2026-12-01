@@ -8,7 +8,7 @@ function fact(table: Locator, name: string) {
 
 for (const width of [1280, 390]) {
   test(`compares a package copy with its original from the conversation at ${width}px`, async ({ page }, testInfo) => {
-    const { calls, card, sessionID, version } = await setupPackageChanges(page, { width, diagram: true })
+    const { calls, card, sessionID, version, revision } = await setupPackageChanges(page, { width, diagram: true })
     const tableName = "Настройки и связи"
     const port = "Вход «Входной источник данных»"
     const group = "Выручка по регионам"
@@ -110,7 +110,7 @@ for (const width of [1280, 390]) {
     await card.getByRole("button", { name: "Отменить сохранение" }).click()
     await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
     expect(calls).toEqual([
-      { method: "save-version", input: { sessionID } },
+      { method: "save-version", input: { sessionID, revision } },
       { method: "undo-save", input: { sessionID, path: version } },
     ])
   })

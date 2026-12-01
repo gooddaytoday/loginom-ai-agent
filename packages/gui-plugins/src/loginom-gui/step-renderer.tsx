@@ -53,7 +53,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 }
 
-function Step(props: ToolRendererProps) {
+export function Step(props: ToolRendererProps) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))

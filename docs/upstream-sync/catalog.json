@@ -202,6 +202,7 @@
       "title": "Built-in GUI tool renderers and timeline controls (C3.0, C3.18) and provider setup (C2.6)",
       "paths": [
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
+        "packages/app/e2e/tsconfig.json",
         "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/timeline.ts",
         "packages/app/component-tests/plugin-host.fixture.tsx",
@@ -259,7 +260,6 @@
         "packages/app/src/runtime/platform/pwa.ts", "packages/app/test-browser/pwa-route.test.ts",
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/e2e/regression/loginom-schema*.spec.ts", "packages/app/e2e/utils/loginom-schema.ts",
-        "packages/app/e2e/tsconfig.json",
         "packages/app/component-tests/plugin-host.fixture.tsx", "packages/app/component-tests/plugin-host.spec.ts"
       ]
     },

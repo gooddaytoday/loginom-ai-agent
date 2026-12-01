@@ -1266,6 +1266,7 @@ function mockHandlers(
             body: ctx.payload,
           })
           if (response instanceof MockRpcError) return Effect.fail(response)
+
           if (response && "unavailable" in response)
             return Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
 

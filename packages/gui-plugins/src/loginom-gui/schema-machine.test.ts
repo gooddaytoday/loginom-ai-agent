@@ -100,6 +100,8 @@ test("switches to the original workflow and keeps the selected node by GUID", ()
         sessionID: request.sessionID,
         turnID: "msg_changes",
         packageName: "Sales",
+        originalPath: "/original.lgp",
+        revision: "a".repeat(64),
         copyPath: "Sales — agent copy.lgp",
         edits: [],
         schemaDiff: {

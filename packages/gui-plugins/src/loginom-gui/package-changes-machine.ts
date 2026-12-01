@@ -1,6 +1,6 @@
 export type Outcome =
   | { kind: "draft" }
-  | { kind: "saved"; path: string; name: string }
+  | { kind: "saved"; path: string; name: string; fingerprint?: string }
   | { kind: "replaced"; path: string; backupPath: string }
   | { kind: "restored"; path: string }
   | { kind: "discarded" }
