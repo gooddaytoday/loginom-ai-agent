@@ -339,7 +339,7 @@ for (const newTimeline of [false, true]) {
 }
 
 test("keeps the full counters and actions when the diff has partial details", async ({ page }) => {
-  const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, { truncated: true })
+  const { card, calls, revision, sessionID } = await setupPackageChanges(page, { truncated: true })
   await expect(card.getByRole("list", { name: "Счётчики изменений" })).toContainText("~148 изменено")
   await card.getByRole("button", { name: "Изменённые узлы (150)", exact: true }).click()
   await expect(card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")).toHaveCount(5)
