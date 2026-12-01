@@ -5,7 +5,11 @@ const usageCounters = new Set(['input_tokens', 'output_tokens', 'prompt_tokens',
   'cache_read_tokens', 'cache_write_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'cached_tokens', 'reasoning_tokens']);
 const secretField = key => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'));
 const quotedBoundary = String.raw`(?=[^\S\r\n]*(?:[;\r\n]|$))`;
-const driverAssignment = String.raw`(\bpwd\b["']?[^\S\r\n]*[:=]|(?<![?&#])\bpassword\b["']?[^\S\r\n]*=)[^\S\r\n]*`;
+const passwordAssignment = String.raw`(?<![?&#])\bpassword\b["']?[^\S\r\n]*=`;
+const driverAssignment = String.raw`(\bpwd\b["']?[^\S\r\n]*[:=]|${passwordAssignment})[^\S\r\n]*`;
+// Shared text also guards source code and cell text, where `pwd` is an ordinary
+// identifier; only native diagnostics treat a bare `pwd` as a driver password.
+const textDriverAssignment = String.raw`(${passwordAssignment})[^\S\r\n]*`;
 const quotedDriverValues = [
   new RegExp(String.raw`(?:"(?:[^"]|"")*"(?!")|'(?:[^']|'')*'(?!'))` + quotedBoundary, 'y'),
   new RegExp(String.raw`(?:"(?:\\[^\r\n]|""|[^"\\\r\n])*"(?!")|'(?:\\[^\r\n]|''|[^'\\\r\n])*'(?!'))` + quotedBoundary, 'y'),
@@ -60,8 +64,8 @@ const fields = [
   /\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|api[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/,
 ];
 const bareQuery = /[?&][\w%.-]+=[^\s<>"'`]+/;
-const driverFieldPattern = new RegExp([fields[0].source, driverAssignment].join('|'), 'gi');
-const logDriverFieldPattern = new RegExp([fields[0].source, bareQuery.source, driverAssignment].join('|'), 'gi');
+const driverFieldPattern = new RegExp([fields[0].source, textDriverAssignment].join('|'), 'gi');
+const logDriverFieldPattern = new RegExp([fields[0].source, bareQuery.source, textDriverAssignment].join('|'), 'gi');
 const fieldPattern = new RegExp(fields.map(field => field.source).join('|'), 'gi');
 const logFieldPattern = new RegExp([fields[0], bareQuery, ...fields.slice(1)].map(field => field.source).join('|'), 'gi');
 
@@ -238,7 +242,9 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     if(shortKnown.some(value=>raw.includes(value)||raw.includes(encodeURIComponent(value))||raw.includes(JSON.stringify(value).slice(1,-1))))
       return '[сообщение скрыто]';
     // maskNative already covers URLs, queries, driver passwords and key fields.
-    return tokens(maskNative(replaceKnown(raw, knownMark)).replaceAll(knownMark, marker))
+    // An auth scheme token goes first, as part of any key value around it.
+    const schemed = replaceKnown(raw, knownMark).replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, knownMark);
+    return tokens(maskNative(schemed).replaceAll(knownMark, marker))
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,'[секрет скрыт]')
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'')
       .trim().slice(0,1000)||'[сообщение скрыто]';
@@ -293,7 +299,10 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
           result[key] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
         }
         else if (secretField(key) || (logQueries && oauthField(value, key))) result[key] = marker;
-        else if (sanitizeNativeErrors && typeof item === 'string' && (key === 'error_details' || key === 'message' && value.kind === 'error'))
+        // A native failure and its native copy keep the nativeText form, so the
+        // journal returns an already sanitized failure unchanged.
+        else if (sanitizeNativeErrors && typeof item === 'string' && (key === 'error_details' || key === 'message'
+            && (value.kind === 'error' || value.code === 'NODE_EXECUTION_FAILED' || /^(?:loginom|native)_/.test(value.source))))
           result[key] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
             && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';

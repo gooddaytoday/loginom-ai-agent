@@ -149,7 +149,8 @@ test('MCP application refusals remain typed normal content and the same connecti
     const profile=`Файл «${win32.join('C:\\','Users','Example Name','input.csv')}» недоступен`;
     const classVariants=Object.values(nativeErrorRedactionClasses).flat();
     await recordExecution({operation_id:'journal-native-error',phase:'node_execution_error_toast_observed',
-      failure:{message:'Safe failure',native:{message:driverPassword+'\n'+doubledQuotes}},
+      failure:{code:'NODE_EXECUTION_FAILED',message:'Safe failure',
+        native:{source:'loginom_error_toast',message:driverPassword+'\n'+doubledQuotes}},
       native_processes:{processes:[{error_details:'Console: '+connectionValue+'; https://example.test/private-path'},
         {error_details:'Short: '+shortValue},{error_details:odbc},{error_details:unbraced},
         ...nativeErrorRedactionCases.map(([,message])=>({error_details:message})),
@@ -173,6 +174,19 @@ test('MCP application refusals remain typed normal content and the same connecti
     assert.deepEqual(classFailures.slice(0,5),[],`${classFailures.length} of ${classVariants.length} JSONL variants failed`);
     assert.deepEqual(recorded.slice(nativeErrorRedactionCases.length+classVariants.length),nativeErrorPlainTexts);
     assert.doesNotMatch(journal,/qz7(?:left|right|file|host|path|user|known)/);
+    // The procedure compares the journal copy of a sanitized failure with the
+    // failure itself; any rewrite turns a verified failure into NODE_APPLY_STOPPED.
+    const sanitize=createRedactor([nativeErrorKnownValue],{sanitizeNativeErrors:true}).nativeText;
+    const sanitizedFailures=classVariants.flatMap(variant=>{
+      const message=sanitize(variant.message);
+      return [{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_error_toast',message}},
+        {code:'NODE_EXECUTION_FAILED',message:('Loginom сообщил после запуска: '+message).slice(0,1000),
+          native:{source:'loginom_post_launch_error_toast',attribution:'own_action_wait',message}}];
+    });
+    const acknowledged=await recordExecution({operation_id:'journal-native-failures',phase:'node_execution_error_toast_observed',
+      failures:sanitizedFailures});
+    const changed=acknowledged.failures.filter((failure,index)=>JSON.stringify(failure)!==JSON.stringify(sanitizedFailures[index]));
+    assert.deepEqual(changed.slice(0,3),[],`${changed.length} of ${sanitizedFailures.length} sanitized failures changed in the journal`);
     assert.equal(evidence.outcome.output.ui.dialogs[0].error_toast.message,
       'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
     assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);

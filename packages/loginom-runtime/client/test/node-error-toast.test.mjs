@@ -298,6 +298,23 @@ test('an owned failed child yields a redacted native error and exact node identi
  assert.doesNotMatch(JSON.stringify(reply),/fixture-known-value|Profile One|Fixture's Profile|fixture-url-value|path-value|query-value|bare-value/);
 });
 
+// The journal must return the sanitized failure unchanged, or the durable
+// acknowledgement fails and the verified failure becomes NODE_APPLY_STOPPED.
+for(const [label,message] of [
+ ['quoted value', 'Сбой узла: token="qz7a qz7b" при чтении'],
+ ['quoted value in parentheses', 'Сбой узла (access_token="qz7a qz7b"), повторите запуск'],
+ ['bare fragment token', 'Сбой узла: callback#access_token=qz7a&state=1'],
+ ['key field with an auth scheme', 'Сбой узла: X-Auth-Token: Bearer qz7opaque'],
+])test('a verified native failure survives the redacting journal: '+label,async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor(['fixture-known-value'],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const fixture=replay(undefined,'execute_graph_node',{nodeId:'fc94c88b-6b37-451b-9d57-a9378122d8a3',redactor,record,message});
+ const reply=waitReply(await applyToast(fixture,record,{unconfirmedCleanup:true}));
+ assert.equal(reply._meta?.loginom?.error?.attribution,'verified_node');
+ assert.doesNotMatch(JSON.stringify(reply),/qz7/);
+});
+
 test('an unowned native notification does not turn a routine runtime error into a Loginom failure',async()=>{
  const fixture=replay('owner','execute_graph_node',{nodeId:'fc94c88b-6b37-451b-9d57-a9378122d8a3'});
  const error=waitReply(await applyToast(fixture))._meta?.loginom?.error;
