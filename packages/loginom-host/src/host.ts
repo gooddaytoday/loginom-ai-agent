@@ -1116,14 +1116,17 @@ export async function createLoginomHost(options: {
       }
       throw new Error("LOGINOM_REPLY_INVALID")
     },
-    async packageAccess(input: typeof PackageRecheck.Type, expectedGeneration?: number): Promise<PackageAccess> {
+    async packageAccess(
+      input: typeof PackageRecheck.Type,
+      run?: { chat: string; generation: number },
+    ): Promise<PackageAccess> {
       const { sessionID, packagePath } = input
       const unavailable = { packagePath, kind: "unavailable" } as const
       const { generation } = await service.api.status()
-      if (expectedGeneration !== undefined && generation !== expectedGeneration) return unavailable
+      if (run && generation !== run.generation) return unavailable
       const children = generations.get(generation)?.children
       if (!children) return unavailable
-      const chat = createHash("sha256").update(sessionID).digest("hex")
+      const chat = run?.chat ?? chatId(sessionID)
       const current = children.get(chat)
       const live = (key: string, child: Promise<Runtime>) =>
         children.get(key) === child && !lost.has(key) && !stale.has(key)
