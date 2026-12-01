@@ -159,7 +159,7 @@ type Event =
 
 type Effect =
   | { type: "cancel" }
-  | { type: "status"; attempt: number; delay?: number; timeout?: number }
+  | { type: "status"; attempt: number; delay?: number; timeout?: number; retryProfile?: true }
   | { type: "acknowledge"; attempt: number; id: string }
   | { type: "check"; attempt: number; input: Candidate }
   | { type: "save"; attempt: number; input: { revision: number; validationId: string } }
@@ -177,7 +177,12 @@ export const initial: State = { type: "unavailable", attempt: 0 }
 function form(status: Status): Form {
   return {
     status,
-    draft: { url: status.url, username: status.username, password: "", noPassword: !status.hasPassword },
+    draft: {
+      url: status.url,
+      username: status.username,
+      password: "",
+      noPassword: !status.hasPassword && !status.secretServiceKeyMissing,
+    },
   }
 }
 
@@ -230,22 +235,24 @@ export function transition(state: State, event: Event): Transition {
     } satisfies Transition
   }
 
+  function load(now: number, retryProfile?: true): Transition {
+    return {
+      state: { type: "loading", attempt, until: now + startupWait, starting: false },
+      effects: [{ type: "cancel" }, { type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
+    }
+  }
+
   switch (event.type) {
     case "disposed":
       return { state: { type: "disposed", attempt }, effects: [{ type: "cancel" }] }
     case "target":
-      return event.available
-        ? {
-            state: { type: "loading", attempt, until: event.now + startupWait, starting: false },
-            effects: [{ type: "cancel" }, { type: "status", attempt }],
-          }
-        : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
+      return event.available ? load(event.now) : { state: { type: "unavailable", attempt }, effects: [{ type: "cancel" }] }
     case "refresh":
-      if (state.type === "unavailable") return transition(state, { type: "target", available: true, now: event.now })
+      if (state.type === "unavailable") return load(event.now, true)
 
       if (state.type !== "editing") return keep
 
-      return refresh(state, attempt)
+      return refresh(state, attempt, undefined, true)
     case "acknowledge": {
       if (state.type !== "editing" || !state.status.pendingNotice) return keep
       const issue = state.issue === "restoreTimedOut" ? undefined : state.issue
@@ -410,10 +417,10 @@ function waitingTasks(status: Status) {
   return status.application?.state === "pending" ? status.application.tasks : 0
 }
 
-function refresh(state: Form, attempt: number, issue?: Issue): Transition {
+function refresh(state: Form, attempt: number, issue?: Issue, retryProfile?: true): Transition {
   return {
     state: { type: "refreshing", attempt, status: state.status, draft: state.draft, issue, edited: false },
-    effects: [{ type: "status", attempt }],
+    effects: [{ type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
   }
 }
 
@@ -431,13 +438,15 @@ function message(state: State) {
 
   if (state.type === "refreshing") return "loading"
 
-  if (state.type === "unavailable") return "serviceUnavailable"
+  if (state.type === "unavailable") return state.issue ? undefined : "serviceUnavailable"
 
   if (state.type === "verified") return "verified"
 
   if (!("status" in state)) return
 
   if (state.status.pendingOutcome) return state.status.pendingOutcome
+
+  if (state.status.secretServiceKeyMissing) return "secretServiceKeyMissing"
 
   if (state.status.failed) return "activationFailed"
 
@@ -489,6 +498,11 @@ export function view(state: State) {
     retry:
       state.type === "unavailable" ||
       (state.type === "editing" &&
-        (waiting(state.status) || issue === "unavailable" || issue === "changed" || issue === "saveFailed")),
+        (state.status.secretServiceKeyMissing ||
+          waiting(state.status) ||
+          issue === "secretServiceUnavailable" ||
+          issue === "unavailable" ||
+          issue === "changed" ||
+          issue === "saveFailed")),
   }
 }
