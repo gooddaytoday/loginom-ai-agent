@@ -8,8 +8,11 @@ const PendingSession = Symbol("pending session")
 
 export function showWindowFeedback(ctx: Parameters<Plugin.Setup<typeof definition>>[0], result: typeof WindowFeedback.Type) {
   const messages = []
+
   if (result.layout) messages.push(ctx.t(`window.${result.layout}`))
+
   if (result.focus !== "focused") messages.push(ctx.t(`window.${result.focus}`))
+
   if (messages.length) showToast({ title: ctx.t("window.show"), description: messages.join(" ") })
 }
 

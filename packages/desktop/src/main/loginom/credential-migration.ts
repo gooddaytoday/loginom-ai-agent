@@ -51,6 +51,7 @@ export async function migrate(input: {
   if (!(await exists(path.join(source, "connection.json")))) return { state: "none" }
 
   const from = connectionStore(source, credentials(input.platform, input.protection))
+
   // The codec of Desktop's service Host (SEC-01): on Linux it seals the record with the Host's Secret Service key
   // before the first write, and without Secret Service nothing with the secrets reaches the service's profile.
   // Built where it is used: an unsupported platform must fail as a step, not reject.
@@ -90,6 +91,7 @@ export async function migrate(input: {
     .catch((error: Error) => failed("write", error))
 
   if (moved.state === "failed") return moved
+
   return erase(input.platform, target, from, service, moved)
 }
 
@@ -103,9 +105,11 @@ async function erase(
   done: Outcome,
 ): Promise<Outcome> {
   if (platform !== "linux") return done
+
   // Once nothing is left to erase, no start asks Secret Service again. Linux 0.4 records read without it.
   if (!(await from.holdsSecrets().catch(() => true))) return done
   const text = await readFile(path.join(target, "connection.json"), "utf8").catch(() => "")
+
   if (Option.isNone(sealedRecord(text))) return done
 
   return Promise.resolve()
