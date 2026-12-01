@@ -48,7 +48,7 @@ export default function Page() {
       }
 
       controller = new AbortController()
-      const timeout = effect.type === "check" ? 245_000 : 12_000
+      const timeout = effect.type === "check" ? 245_000 : effect.type === "status" && effect.retryProfile ? 35_000 : 12_000
 
       const deadline = startup
         ? Math.min(timeout, startup.until - now)
@@ -86,7 +86,7 @@ export default function Page() {
               ? undefined
               : plugin === "starting"
                 ? ({ ok: true, state: "starting" } as const)
-                : await rpc?.status({}, options).catch(() => undefined)
+                : await rpc?.status(effect.retryProfile ? { retryProfile: true } : {}, options).catch(() => undefined)
 
           dispatch({
             type: "status",
