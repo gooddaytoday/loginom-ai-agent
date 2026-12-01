@@ -110,6 +110,10 @@ async function erase(
 
   return Promise.resolve()
     .then(() => service().read())
+    // The service's file may have gone between the two reads; without a record it opened, 0.4 keeps the password.
+    .then((active) => {
+      if (!active) throw Error("LOGINOM_STORE_INVALID")
+    })
     .then(() => from.eraseSecrets())
     .then(
       () => done,
