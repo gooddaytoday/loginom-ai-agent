@@ -57,7 +57,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   }
   const failure = () => {
     const value = state()
-    if (value.kind === "ready") return value.failure
+    if (value.kind === "ready" || value.kind === "opening") return value.failure
   }
   const recoveryWarning = () =>
     (outcome().kind === "pendingDiscard" || outcome().kind === "pendingUndo") && failure() === "unconfirmed"
