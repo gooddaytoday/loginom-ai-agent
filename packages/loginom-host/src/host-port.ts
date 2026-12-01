@@ -471,7 +471,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             : request
           const copyRetryKey = createHash("sha256").update(JSON.stringify(["packageCopy", mutation])).digest("hex")
           let legacyID: string | undefined
-          if (writes && request.action !== "open") {
+          if (writes) {
             try {
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,

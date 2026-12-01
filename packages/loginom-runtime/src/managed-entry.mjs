@@ -480,7 +480,7 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
+      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
         throw Error("LOGINOM_REQUEST_INVALID")
       if (["save-version", "check-save", "discard"].includes(action) &&
           (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)))

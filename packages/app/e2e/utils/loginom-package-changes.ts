@@ -130,8 +130,6 @@ export async function setupPackageChanges(
         })
       if (method === "replace-original" && options.changed)
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
-      if (method === "open" && input && typeof input === "object" && "path" in input)
-        return { output: { path: input.path } }
       if (method === "save-version" && options.interrupted) {
         outcome = { kind: "pending", action: "save-version" }
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })

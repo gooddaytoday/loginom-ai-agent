@@ -1303,14 +1303,6 @@ export async function createBridge(config, session, { browserTransport: managedB
         const closing = action === 'undo-save' && input.path === active
           || action === 'discard' && await copies.originalFor(active);
         const result = await copies.execute(action, input, signal);
-        if (action === 'open') {
-          if (active && active !== result.path && (await copyStorage.workspace(active))?.modified) throw notApplied();
-          const response = await invokeCopyTool('dock_prepare', {
-            operation_id:'package-copy-view-' + randomUUID(), intent:'open_package', package_path:result.path,
-          }, signal);
-          const proof = JSON.parse(response.content[0].text);
-          if (proof.prepared !== true || proof.workspace?.package_ref?.path !== result.path) throw notApplied();
-        }
         if (closing) forgetCopyPreparation();
         return result;
       },

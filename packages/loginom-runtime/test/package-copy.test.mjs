@@ -161,16 +161,13 @@ test('the card rehydrates actual save, replacement, and restore outcomes from th
   assert.equal(files.get(original), 'original package');
 });
 
-test('the reviewed revision can save and open only its own packages', async t => {
+test('the reviewed revision saves its own version and viewing is not a copy action', async t => {
   const {server, review, copy, files} = await fixture(t);
   const {revision} = await review();
   assert.equal((await server.execute('save-version', {revision})).path, firstVersion);
   assert.equal(files.get(firstVersion), edited);
-  assert.deepEqual(await server.execute('open', {path:firstVersion}), {path:firstVersion});
-  assert.deepEqual(await server.execute('open', {path:copy}), {path:copy});
-  const foreign = '/user/Another.lgp';
-  files.set(foreign, 'unrelated');
-  await assert.rejects(server.execute('open', {path:foreign}), {code:'copy_missing'});
+  // The agent's window is not a viewer: «Посмотреть в Loginom» needs its own window (В-72).
+  for (const path of [firstVersion, copy]) await assert.rejects(server.execute('open', {path}), {code:'access_denied'});
 });
 test('save-version chooses v3, deduplicates calls and can undo only the owned version', async t => {
   const {files, server, runtime, copy} = await fixture(t);

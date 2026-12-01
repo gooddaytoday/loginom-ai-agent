@@ -52,7 +52,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   }
   const failure = () => {
     const value = state()
-    if (value.kind === "ready" || value.kind === "opening") return value.failure
+    if (value.kind === "ready") return value.failure
   }
   const recoveryWarning = () =>
     ["pendingDiscard", "pendingUndo", "pendingReplace", "pendingRestore"].includes(outcome().kind) && failure() === "unconfirmed"
@@ -60,21 +60,6 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   const disabled = (action?: Action) =>
     !session() || !ready() || failure() === "stale" ||
     (failure() === "unconfirmed" && !canRecover(outcome(), action))
-
-  async function openPackage(path: string) {
-    const current = session()
-
-    if (!current || !ready()) return
-    send({ kind: "open" })
-    try {
-      const reply = await current.server.client
-        .rpc(packageCopy)
-        .open({ sessionID: current.id, path }, { location: { directory: current.directory } })
-      send({ kind: "opened", ok: decodeRestored(reply).path === path })
-    } catch {
-      send({ kind: "opened", ok: false })
-    }
-  }
 
   async function act(action: Action) {
     const current = session()
@@ -205,11 +190,6 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         return ctx.t("changes.pendingRestore")
     }
   }
-  const viewedPackage = () => {
-    const value = outcome()
-    if (value.kind === "saved" || value.kind === "replaced" || value.kind === "restored") return value.path
-    return card().copyPath
-  }
 
   return (
     <section
@@ -253,11 +233,6 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           </p>
         )}
       </Show>
-      <Show when={state().openFailed}>
-        <p role="alert" class="text-text-danger-base">
-          {ctx.t("changes.openFailed")}
-        </p>
-      </Show>
       <Show when={outcome().kind !== "discarded" && outcome().kind !== "stale" && outcome().kind !== "unavailable"}>
         <div class="flex flex-wrap items-center gap-2">
           <Switch>
@@ -281,15 +256,6 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                 {ctx.t("changes.resumeRestore")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "saved"}>
-              <Button
-                size="small"
-                disabled={!session() || !ready()}
-                onClick={() => void openPackage(viewedPackage())}
-              >
-                {ctx.t("changes.open")}
-              </Button>
-            </Match>
           </Switch>
           <Show when={webUrl(card().schemaUrl)}>
             {(url) => (
@@ -297,15 +263,6 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                 {ctx.t("changes.schema")}
               </Button>
             )}
-          </Show>
-          <Show when={["draft", "replaced", "restored"].includes(outcome().kind)}>
-            <Button
-              size="small"
-              disabled={!session() || !ready()}
-              onClick={() => void openPackage(viewedPackage())}
-            >
-              {ctx.t("changes.loginom")}
-            </Button>
           </Show>
           <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
             <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("replace")}>

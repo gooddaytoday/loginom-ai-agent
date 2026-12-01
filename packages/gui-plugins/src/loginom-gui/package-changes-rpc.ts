@@ -23,7 +23,6 @@ export const packageCopy = {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
     "check-save": { input: json(CopyStatusRequest), output: json(CopySaveCheck) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(CopyVersion) },
-    open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
     "undo-save": { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyEmpty) },
     "replace-original": {
       input: json(Schema.Struct({ ...target, ...ReplacementSelection, confirmed: Schema.Literal(true) })),

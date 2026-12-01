@@ -264,7 +264,8 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.match(edit.content[0].text,/copy_for_edit/);
     await writeFile(file,JSON.stringify({copy:{original,path:draft,baseline:await digest(original)},versions:{},backups:{}}));
     const signal=new AbortController().signal;
-    await bridge.packageCopy('open',{path:draft},signal);
+    const draftOpened=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:draft,operation_id:'draft-open'}});
+    assert.notEqual(draftOpened.isError,true,JSON.stringify(draftOpened));
     const savedReview=await client.callTool({name:'dock_action_run',arguments:{
       action_key:'package.save_checkpoint',operation_id:'review-save',parameters:{path:draft,conflict_policy:'replace'},
     }});
@@ -275,8 +276,9 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.deepEqual(Buffer.from(review.original,'base64'),originalArchive);
     assert.deepEqual(Buffer.from(review.copy,'base64'),editedArchive);
     const version=await bridge.packageCopy('save-version',{revision:review.revision},signal);
-    await bridge.packageCopy('open',{path:version.path},signal);
-    assert.equal(f.copy.active,version.path);
+    // Viewing a card's package never switches the agent's working window (В-72).
+    await assert.rejects(bridge.packageCopy('open',{path:version.path},signal),{code:'access_denied'});
+    assert.equal(f.copy.active,draft);
     await bridge.packageCopy('undo-save',{path:version.path},signal);
     assert.equal(files.has(version.path),false);
     const replaced=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:draft,fingerprint:review.revision},signal);
@@ -291,7 +293,7 @@ test('the bridge restores the backup in the same window after confirmed replacem
     const restored=await bridge.packageState(browser,false);
     assert.equal(restored.lastSave?.path,original);
     assert.ok(restored.lastSave.confirmedAt>=lastSave.confirmedAt);
-    assert.deepEqual(f.copy.opened,[original,draft,version.path,draft,replaced.backupPath]);
+    assert.deepEqual(f.copy.opened,[original,draft,replaced.backupPath]);
     const shared='/common/Team/Shared.lgp';
     files.set(shared,'shared original');
     const prepared=await client.callTool({name:'dock_prepare',arguments:{

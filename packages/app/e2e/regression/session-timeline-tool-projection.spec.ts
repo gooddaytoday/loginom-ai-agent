@@ -105,8 +105,9 @@ test("shows a package changes result and saves and undoes a version", async ({ p
     "−1 удалено",
   ])
   await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
-  const loginom = card.getByRole("button", { name: "Посмотреть в Loginom" })
-  await expect(loginom).toBeVisible()
+  // В-72: viewing needs its own Loginom window; the card never switches the agent's working window.
+  await expect(card.getByRole("status")).toHaveText(copy)
+  await expect(card.getByRole("button", { name: "Посмотреть в Loginom" })).toHaveCount(0)
   await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
   const disclosure = card.getByRole("button", { name: "Изменённые узлы (5)", exact: true })
   await expect(disclosure).toHaveAttribute("aria-expanded", "false")
@@ -119,22 +120,17 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(nodes.getByText(/Фильтр по дате — .*изменены связи/)).toBeVisible()
   await expect(nodes.getByText(/Итоги продаж — переименован из «Группировка»/)).toBeVisible()
   await expect(nodes.locator("del")).toHaveText("Промежуточная выгрузка")
-  await loginom.click()
-  await expect.poll(() => calls.slice()).toEqual([{ method: "open", input: { sessionID, path: copy } }])
 
   const save = card.getByRole("button", { name: "Сохранить новой версией" })
   await save.click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
   await page.reload()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
-  await card.getByRole("button", { name: "Открыть", exact: true }).click()
-  await expect.poll(() => calls.at(-1)).toEqual({ method: "open", input: { sessionID, path: version } })
+  await expect(card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
   await expect(save).toBeEnabled()
   expect(calls).toEqual([
-    { method: "open", input: { sessionID, path: copy } },
     { method: "save-version", input: { sessionID, revision } },
-    { method: "open", input: { sessionID, path: version } },
     { method: "undo-save", input: { sessionID, path: version } },
   ])
   await card.getByRole("button", { name: "Отменить изменения" }).click()
@@ -180,8 +176,8 @@ test("confirms replacement on a narrow screen and restores the previous version"
 })
 
 for (const reload of [false, true]) {
-  test(`checks an interrupted save ${reload ? "after reloading" : "in the current card"} and opens the confirmed version`, async ({ page }) => {
-    const { card, calls, copy, revision, sessionID, statusReads, version } =
+  test(`checks an interrupted save ${reload ? "after reloading" : "in the current card"} and offers to undo the confirmed version`, async ({ page }) => {
+    const { card, calls, copy, revision, sessionID, statusReads } =
       await setupPackageChanges(page, { interrupted: "saved" })
     await card.getByRole("button", { name: "Сохранить новой версией" }).click()
     await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
@@ -190,11 +186,9 @@ for (const reload of [false, true]) {
     await card.getByRole("button", { name: "Проверить сохранение" }).click()
     await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
     await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
-    await card.getByRole("button", { name: "Открыть", exact: true }).click()
-    await expect.poll(() => calls).toEqual([
+    expect(calls).toEqual([
       { method: "save-version", input: { sessionID, revision } },
       { method: "check-save", input: { sessionID, revision, copyPath: copy } },
-      { method: "open", input: { sessionID, path: version } },
     ])
     expect(statusReads()).toBe(reload ? 2 : 1)
   })
@@ -351,13 +345,9 @@ test("keeps the full counters and actions when the diff has partial details", as
   await expect(card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")).toHaveCount(5)
   await expect(card.getByText("Показана часть деталей. Счётчики учитывают все изменения.")).toBeVisible()
   await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
-  await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
-  expect(calls).toEqual([
-    { method: "open", input: { sessionID, path: copy } },
-    { method: "save-version", input: { sessionID, revision } },
-  ])
+  expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
 })
 
 test("keeps actions above all 150 changed node rows on a narrow screen", async ({ page }, testInfo) => {
