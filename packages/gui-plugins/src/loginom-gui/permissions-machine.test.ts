@@ -13,6 +13,26 @@ test("default removes the profile pair rather than writing an explicit Ask", () 
   })
 })
 
+test("shows a saved denial of package saves from before agent copies", () => {
+  const loading = transitionPermissions(initialPermissions, { type: "load" })
+  const ready = transitionPermissions(loading, {
+    type: "loaded",
+    attempt: loading.attempt,
+    entries: profile([
+      { action: "loginom_dock_action_run", resource: "*", effect: "deny" },
+      { action: "loginom_dock_prepare", resource: "local_package", effect: "deny" },
+      { action: "dashboard_publish", resource: "*", effect: "deny" },
+      { action: "dashboard_delete", resource: "*", effect: "deny" },
+    ]),
+  })
+
+  expect(permissionView(ready, "save")).toEqual({
+    value: "deny",
+    workspaceOverride: undefined,
+    profileOverride: undefined,
+  })
+})
+
 test("a successful save displays the persisted value and warns only if the profile masked it", () => {
   const loading = transitionPermissions(initialPermissions, { type: "load" })
   const broad = { action: "*", resource: "*", effect: "ask" } as const
