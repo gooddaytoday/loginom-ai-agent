@@ -142,12 +142,22 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
           || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
       const [source, target, part] = pending.paths;
       const hash = pending.after[target];
-      // The surviving verified staging file proves that the move never
-      // published this version. The source can already have been edited.
+      // A verified stage and an absent target prove that the move did not publish this version.
       if (!pending.before[source] || !hash || pending.before[target] !== null || pending.before[part] !== null
-          || observed[target] !== null
-          || (observed[part] !== null && observed[part] !== hash)) throw uncertain();
-      if (observed[part] !== null) await storage.removeStagedCopy(part, hash).catch(() => { throw uncertain(); });
+          || observed[target] !== null) throw uncertain();
+      const partHash = observed[part];
+      if (partHash !== null) {
+        if (partHash !== hash) {
+          const version = pending.action === 'save-version' && pending.next.versions?.[target];
+          if (!version?.recordID || version.hash !== hash || version.sourceHash !== pending.before[source])
+            throw uncertain();
+          // A short write within a chunk can be proved from the original draft if it is still intact.
+          if (!pending.publicationPrefixes?.includes(partHash) && !await storage.matchesPublicationPrefix({
+            part, partHash, source, sourceHash:version.sourceHash, recordID:version.recordID, hash,
+          }).catch(() => false)) throw uncertain();
+        }
+        await storage.removeStagedCopy(part, partHash).catch(() => { throw uncertain(); });
+      }
       if (await storage.digest(target) !== null) throw uncertain();
     }
     const next = applied ? pending.next : previous;
@@ -164,10 +174,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     try { await unlocked(path); }
     catch { throw uncertain(); }
   }
-  async function transaction(state, action, {before, after, next, backupOnly, nativeSave, closesDraft, review, replacement, input, result}, run, signal) {
+  async function transaction(state, action, {before, after, next, backupOnly, nativeSave, closesDraft, review, replacement, input, result, publicationPrefixes}, run, signal) {
     abortBeforeDispatch(signal);
     const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave, closesDraft, review, replacement,
-      input, result};
+      input, result, publicationPrefixes};
     await persist({...state, pending});
     try {
       await event(pending, 'package_copy_admitted');
@@ -357,7 +367,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await transaction(state, action, {
         before:snapshot([copy.path, sourceHash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
         next:{...state, versions:{...state.versions, [path]:{hash,sourceHash,original:copy.original,fingerprint,review:input.revision,recordID}}, copy:{...copy, version:path}},
-        review:input.revision, input, result,
+        review:input.revision, input, result, publicationPrefixes:publication.prefixHashes,
       }, () => publication.publish(path, part, signal), signal);
       return result;
     }

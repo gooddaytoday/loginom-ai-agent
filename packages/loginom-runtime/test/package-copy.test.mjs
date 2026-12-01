@@ -1011,3 +1011,89 @@ test('a same-name publication from another conversation survives an old card', a
   await otherChat.execute('undo-save', {path:published.path, recordID:published.recordID});
   assert.equal(files.has(published.path), false);
 });
+
+async function interruptedUpload(t, interruptAt, written = 0) {
+  const state = await fixture(t);
+  const {files, native, server, review, status, copy} = state;
+  const payload = 'x'.repeat(800_000);
+  files.set(copy, payload);
+  const {revision} = await review();
+  const create = native.CreateFile.bind(native);
+  let writes = 0;
+  let part;
+  native.CreateFile = path => {
+    part = path;
+    const stream = create(path);
+    return {WriteBuffer(buffer) {
+      if (++writes === interruptAt) {
+        if (written) stream.WriteBuffer(buffer.subarray(0, written));
+        throw Error('connection lost during publication stream');
+      }
+      stream.WriteBuffer(buffer);
+    }};
+  };
+  await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
+  native.CreateFile = create;
+  assert.equal(writes, interruptAt);
+  assert.equal(files.bytes(part).length, (interruptAt - 1) * 524_288 + written);
+  assert.equal(files.has(firstVersion), false);
+  assert.equal(files.get(copy), payload);
+  assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+  return {...state, part, payload, revision};
+}
+
+for (const {name, interruptAt, written} of [
+  {name:'after one complete chunk', interruptAt:2, written:0},
+  {name:'within the second chunk', interruptAt:2, written:37},
+  {name:'with an empty staging file', interruptAt:1, written:0},
+]) {
+  test(`interrupted upload of new version recovers to draft ${name}`, async t => {
+    const {files, runtime, status, copy, part, payload, revision} = await interruptedUpload(t, interruptAt, written);
+    const reopened = runtime();
+    assert.deepEqual(await reopened.execute('check-save', {revision, copyPath:copy}), {kind:'draft'});
+    assert.deepEqual(await status(revision), {kind:'draft'});
+    assert.equal(files.has(firstVersion), false);
+    assert.equal(files.get(copy), payload);
+    assert.equal(files.has(part), false);
+    assert.equal((await reopened.execute('save-version', {revision})).path, firstVersion);
+    assert.equal(files.get(firstVersion), payload);
+    assert.equal(files.get(original), 'original package');
+  });
+}
+
+test('interrupted upload of new version uses its recorded prefix after the draft changes', async t => {
+  const {files, runtime, review, copy, part, revision} = await interruptedUpload(t, 2);
+  const modified = 'edited while disconnected';
+  files.set(copy, modified);
+  const reopened = runtime();
+  assert.deepEqual(await reopened.execute('check-save', {revision, copyPath:copy}), {kind:'draft'});
+  assert.equal(files.has(firstVersion), false);
+  assert.equal(files.has(part), false);
+  assert.equal(files.get(copy), modified);
+  await assert.rejects(reopened.execute('save-version', {revision}), {code:'copy_changed'});
+  assert.equal((await reopened.execute('save-version', {revision:(await review()).revision})).path, firstVersion);
+  assert.equal(files.get(firstVersion), modified);
+});
+
+test('interrupted upload of new version recorded before the fix still recovers', async t => {
+  const {files, journal, runtime, copy, part, revision} = await interruptedUpload(t, 2);
+  const previous = JSON.parse(await readFile(journal, 'utf8'));
+  delete previous.pending.publicationPrefixes;
+  await writeFile(journal, JSON.stringify(previous));
+
+  assert.deepEqual(await runtime().execute('check-save', {revision, copyPath:copy}), {kind:'draft'});
+  assert.equal(files.has(part), false);
+  assert.equal(files.has(firstVersion), false);
+});
+
+test('interrupted upload of new version preserves a foreign file at its staging path', async t => {
+  const {files, runtime, status, copy, part, payload, revision} = await interruptedUpload(t, 2);
+  const foreign = Buffer.from(files.bytes(part));
+  foreign[foreign.length - 1] ^= 0xff;
+  files.set(part, foreign);
+  await assert.rejects(runtime().execute('check-save', {revision, copyPath:copy}), {code:'state_check_required'});
+  assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+  assert.deepEqual(files.bytes(part), foreign);
+  assert.equal(files.has(firstVersion), false);
+  assert.equal(files.get(copy), payload);
+});
