@@ -85,6 +85,7 @@ export interface MockServerConfig {
   // directory it resolves.
   onLocationGet?: (directory: string) => void
   sessions: MockSession[]
+  checkedDeletion?: boolean
   pageMessages: (
     sessionId: string,
     limit: number,
@@ -1328,8 +1329,13 @@ function mockHandlers(
               : Effect.fail(new MockSessionNotFound({ sessionID: ctx.params.sessionID, message: "Session not found" }))
           }),
         sessionRemove: () => noContent,
-        sessionTree: (ctx) => Effect.succeed({ sessionIDs: [...sessionTree(ctx.params.sessionID)] }),
+        sessionTree: (ctx) =>
+          config.checkedDeletion === false
+            ? Effect.fail(new MockNotFound({ message: "Not Found" }))
+            : Effect.succeed({ sessionIDs: [...sessionTree(ctx.params.sessionID)] }),
         sessionRemoveTree: (ctx) => {
+          if (config.checkedDeletion === false) return Effect.fail(new MockNotFound({ message: "Not Found" }))
+
           const ids = sessionTree(ctx.params.sessionID)
           const confirmed = new Set(ctx.payload.confirmedSessionIDs)
 

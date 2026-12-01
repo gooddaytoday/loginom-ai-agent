@@ -23,7 +23,13 @@ async function openConversation(
   state: State,
   saveResult: "saved" | "blocked" | "no-receipt" = "saved",
   holdDiscard = false,
-  options: { batch?: "tabs" | "tree"; holdSnapshot?: boolean; legacy?: boolean; dirtyDescendants?: boolean } = {},
+  options: {
+    batch?: "tabs" | "tree"
+    holdSnapshot?: boolean
+    legacy?: boolean
+    dirtyDescendants?: boolean
+    checkedDeletion?: boolean
+  } = {},
 ) {
   const records = options.batch
     ? [conversation, other, options.batch === "tree" ? { ...child, parentID: conversation.id } : child]
@@ -32,6 +38,7 @@ async function openConversation(
   const { sessions, directory } = await mockWorkspace(page, {
     name: "Loginom",
     sessions: records,
+    checkedDeletion: options.checkedDeletion,
     plugins:
       state === "unregistered"
         ? []
@@ -510,15 +517,15 @@ for (const phase of ["snapshot", "discard"] as const) {
 }
 
 test("a server without checked deletion keeps the package and conversation open", async ({ page }) => {
-  const fixture = await openConversation(page, "dirty")
-  const checkedDelete = `/api/session/${conversation.id}/tree`
-  await page.route(
-    (url) => url.origin === SERVER && url.pathname === checkedDelete,
-    (route) =>
-      route.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" }, json: { message: "Not Found" } }),
+  const fixture = await openConversation(page, "dirty", "saved", false, { checkedDeletion: false })
+
+  const result = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/session/${conversation.id}/tree`,
   )
+
   await confirmDelete(page)
 
+  expect((await result).status()).toBe(404)
   await expect(page.getByText("Не удалось удалить разговор")).toBeVisible()
   await expect(deleteDialog(page)).toBeVisible()
   await expect(tab(page)).toBeVisible()
