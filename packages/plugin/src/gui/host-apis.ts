@@ -990,6 +990,13 @@ export interface Layout {
     readonly directory?: string
     /** The prompt the draft starts with. */
     readonly prompt: string
+    /** Places an explicit skill mention before the prompt. The selected server must provide the skill. */
+    readonly skill?: {
+      /** Stable skill ID on the selected server. */
+      readonly id: string
+      /** Display name of the selected skill. */
+      readonly name: string
+    }
   }): void
 }
 

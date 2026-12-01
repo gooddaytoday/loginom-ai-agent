@@ -1,5 +1,7 @@
-import { expect, test, type Page } from "@playwright/test"
-import { gatePrompts, gateSkill, salesCsv, salesFile } from "../../../server/test/fixture/loginom-gate-scenarios"
+import { expect, test, type Locator, type Page } from "@playwright/test"
+import { mkdir, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { catalogSkill, gatePrompts, gateSkill, salesCsv, salesFile } from "../../../server/test/fixture/loginom-gate-scenarios"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 
 async function openCatalog(page: Page, title: string) {
@@ -8,6 +10,26 @@ async function openCatalog(page: Page, title: string) {
   if (await tabs.isVisible()) await tabs.click()
   await page.getByRole("navigation").getByRole("button", { name: title, exact: true }).click()
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible()
+}
+
+async function startOrdinaryConversation(page: Page) {
+  const tabs = page.locator('[data-slot="mobile-tabs-trigger"]')
+
+  if (await tabs.isVisible()) await tabs.click()
+  await page.getByRole("button", { name: "Новый разговор", exact: true }).first().click()
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
+}
+
+async function openTrial(page: Page, editor: Locator) {
+  const picker = page.getByRole("dialog", { name: "Открыть проект", exact: true })
+  await expect(picker.or(editor).first()).toBeVisible()
+
+  if (await picker.isVisible()) {
+    await picker.getByRole("treeitem", { name: "workspace", exact: true }).click()
+    await picker.getByRole("button", { name: "Выбрать папку", exact: true }).click()
+  }
+
+  await expect(page).toHaveURL(/\/new-session\?draftId=/)
 }
 
 test("7б · Сохранить навык из разговора", async ({ page, baseURL }, info) => {
@@ -48,8 +70,10 @@ test("7б · Сохранить навык из разговора", async ({ pa
 })
 
 test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
+  test.setTimeout(120_000)
+
   if (!baseURL) throw new Error("Missing Playwright app URL")
-  await withLoginomGate({ page, baseURL, scenario: "7", info }, async () => {
+  await withLoginomGate({ page, baseURL, scenario: "7", info }, async (gate) => {
     await test.step("Открыть каталог и карточку комплектного действия", async () => {
       await openCatalog(page, "Каталог")
       const cards = page.getByRole("article")
@@ -59,7 +83,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
         "Создать дашборд",
         "Проверить",
       ])
-      await expect(page.getByRole("button", { name: "Создать своё", exact: true })).toBeDisabled()
+      await expect(page.getByRole("button", { name: "Создать своё", exact: true })).toBeEnabled()
       await gateScreenshot(page, info, "07-catalog")
 
       const tier = page.getByRole("group", { name: "Кто подготовил" })
@@ -76,13 +100,110 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await expect(
         detail.getByText("Прочитать локальный пакет и создать документ встроенным генератором.", { exact: true }),
       ).toBeVisible()
-      await gateScreenshot(page, info, "07-catalog-permissions")
+      await detail.getByRole("button", { name: "Закрыть", exact: true }).last().click()
     })
     await test.step.skip("В-49, этап E (контекст LAB-2181) · подтвердить установку элемента сообщества", async () => {})
-    await test.step.skip(
-      "В-34, В-42 (контекст LAB-2181) · «Создать своё»: авторинг, проба, включение и публикация",
-      async () => {},
-    )
+
+    const skillCard = (name = catalogSkill.name) =>
+      page.getByRole("article").filter({ has: page.getByRole("heading", { name, exact: true }) })
+
+    const button = (name: string) => page.getByRole("button", { name, exact: true })
+
+    await test.step("Создать черновик с нуля и найти его по автору", async () => {
+      await button("Создать своё").click()
+      await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible()
+      await page.getByLabel("Название", { exact: true }).fill(catalogSkill.name)
+      await page.getByLabel("Когда агент его применяет", { exact: true }).fill(catalogSkill.description)
+      await page.getByLabel("Что делать", { exact: true }).fill(catalogSkill.instructions)
+      await gateScreenshot(page, info, "07-new-skill")
+      await button("Сохранить черновик").click()
+      await expect(skillCard().getByText("Черновик", { exact: true })).toBeVisible()
+      await expect(skillCard().getByRole("button", { name: "Отправить на проверку" })).toBeDisabled()
+      await expect(skillCard().getByText("Скоро")).toBeVisible()
+      await page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Каталог" }).click()
+      await page.getByRole("group", { name: "Кто подготовил" }).getByRole("button", { name: "Своё" }).click()
+      await expect(page.getByRole("article").getByRole("heading")).toHaveText([catalogSkill.name])
+    })
+
+    await test.step("Попробовать черновик в отдельном разговоре", async () => {
+      await skillCard().getByRole("button", { name: "Попробовать" }).click()
+      await openTrial(page, gate.editor)
+      await expect(gate.editor.locator('[data-mention="skill"]')).toHaveText(`@${catalogSkill.name}`)
+      await expect(gate.editor).toContainText("Покажи на примере")
+      await gateScreenshot(page, info, "07-skill-trial")
+      await gate.submit.click()
+      await expect(page.getByText(catalogSkill.tryReply, { exact: true })).toBeVisible()
+    })
+
+    await test.step("Сверить доступность навыка в новых разговорах после включения и выключения", async () => {
+      await openCatalog(page, "Каталог")
+      await skillCard().getByRole("button", { name: "Включить" }).click()
+      await expect(skillCard().getByText("Включён", { exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "07-own-enabled")
+      await startOrdinaryConversation(page)
+      await gate.editor.fill(catalogSkill.enabled)
+      await gate.submit.click()
+      await expect(page.getByText(catalogSkill.enabledReply, { exact: true })).toBeVisible()
+
+      await openCatalog(page, "Каталог")
+      await skillCard().getByRole("button", { name: "Выключить" }).click()
+      await expect(skillCard().getByText("Выключен", { exact: true })).toBeVisible()
+      await page.reload()
+      await expect(skillCard().getByText("Выключен", { exact: true })).toBeVisible()
+      await startOrdinaryConversation(page)
+      await gate.editor.fill(catalogSkill.disabled)
+      await gate.submit.click()
+      await expect(page.getByText(catalogSkill.disabledReply, { exact: true })).toBeVisible()
+    })
+
+    await test.step("Импортировать SKILL.md и папку со справкой", async () => {
+      await openCatalog(page, "Каталог")
+      await button("Создать своё").click()
+      await button("Из файла").click()
+      const input = page.getByLabel("Выбрать SKILL.md", { exact: true })
+      await input.setInputFiles({
+        name: "SKILL.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# Нет метаданных"),
+      })
+      await expect(page.getByRole("alert")).toContainText("Не удалось прочитать навык")
+      await input.setInputFiles({
+        name: "SKILL.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from(
+          "---\nname: Проверка входа\ndescription: При проверке входного порта\n---\nСверь имена полей.",
+        ),
+      })
+      await expect(page.getByLabel("Что делать", { exact: true })).toHaveValue("Сверь имена полей.")
+      await button("Сохранить черновик").click()
+      await expect(skillCard("Проверка входа").getByText("Не проверен Loginom", { exact: true })).toBeVisible()
+
+      await button("Создать своё").click()
+      await button("Из файла").click()
+      const folder = info.outputPath("skill-folder")
+      await mkdir(path.join(folder, "references"), { recursive: true })
+      await Promise.all([
+        writeFile(
+          path.join(folder, "SKILL.md"),
+          `---\nname: ${catalogSkill.imported}\ndescription: При проверке сценария\n---\n${catalogSkill.importedInstructions}`,
+        ),
+        writeFile(path.join(folder, "references", "rules.md"), "Для каждого узла сверь имена полей."),
+        writeFile(path.join(folder, "run.sh"), "exit 0"),
+      ])
+      await page.getByLabel("Выбрать папку навыка", { exact: true }).setInputFiles(folder)
+      await expect(page.getByText("references/rules.md", { exact: true })).toBeVisible()
+      await expect(page.getByText("Пропущены файлы: run.sh", { exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "07-skill-import")
+      await button("Сохранить черновик").click()
+      await skillCard(catalogSkill.imported).getByRole("button", { name: "Попробовать" }).click()
+      const consent = page.getByRole("dialog", { name: catalogSkill.imported })
+      await expect(consent).toContainText("Loginom этот навык не проверял")
+      await consent.getByRole("button", { name: "Понимаю, продолжить" }).click()
+      await openTrial(page, gate.editor)
+      await expect(gate.editor.locator('[data-mention="skill"]')).toHaveText(`@${catalogSkill.imported}`)
+      await gate.submit.click()
+      await expect(page.getByText(catalogSkill.folderReply, { exact: true })).toBeVisible()
+    })
   })
 })
 

@@ -73,6 +73,10 @@ import {
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
+import { OwnSkillsRpc } from "./own-skills-contract"
+import { ownSkillsProfile } from "./own-skills"
+
+export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
 
 export { Dashboard }
@@ -176,6 +180,8 @@ type PackageConversation = {
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   deviceOnly: boolean,
+  bindOwnSkills: ReturnType<typeof ownSkillsProfile>,
+  allowOwnSkill: (id: string) => boolean,
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -207,7 +213,11 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
-    await ctx.skill.transform((editor) => apply(editor, catalog, hub))
+    const ownSkills = await bindOwnSkills(ctx, allowOwnSkill)
+    await ctx.skill.transform((editor) => {
+      ownSkills.apply(editor)
+      apply(editor, catalog, hub)
+    })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
     // completed calls change only at a step boundary, and after a step that called a tool only a steer is delivered there.
@@ -429,6 +439,10 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (event.action === "skill" && event.source?.type === "tool" && event.resources.some((id) => !ownSkills.canInvoke(id))) {
+        event.effect = "deny"
+        return
+      }
       if (deviceOnly && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
         event.message = terminalClosedText
@@ -1075,6 +1089,9 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
+    await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
+    const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
+    await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
       void windows.events.emit("changed", {}).catch(() => undefined)
     })
@@ -1084,6 +1101,7 @@ export default (
     return async () => {
       unsubscribeApplication()
       unsubscribeWindows()
+      unsubscribeSkills()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()
