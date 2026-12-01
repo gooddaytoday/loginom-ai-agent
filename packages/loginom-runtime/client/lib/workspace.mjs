@@ -132,13 +132,15 @@ async function captureWorkspaceStep(page, options) {
       const file=packageNode.PackageFileName, nodeGuid=activeNode?.FGuid;
       const draft=()=>{
         const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(
-          'input,textarea,select,[contenteditable],.CodeMirror,.monaco-editor,.ace_editor')]))].filter(visible);
+          'input,textarea,select,[contenteditable],.CodeMirror,.monaco-editor,.ace_editor,.x-form-checkbox,.x-form-radio')]))].filter(visible);
         if(fields.length>512)return null;
         const values=[];let size=0;
         for(const field of fields){
           if(field.matches('.monaco-editor,.ace_editor')||field.matches('input[type="file"],input[type="password"]'))return null;
           let value;
-          if(field.matches('.CodeMirror')){
+          // Loginom Ext check state lives on the owner, not in input.value or .checked.
+          if(field.matches('.x-form-checkbox,.x-form-radio'))value=JSON.stringify(['ext',!!field.closest('.x-form-cb-checked')]);
+          else if(field.matches('.CodeMirror')){
             const editor=field.CodeMirror,doc=editor?.getDoc?.();
             if(editor?.getWrapperElement?.()!==field||!doc||typeof doc.getLine!=='function')return null;
             const first=doc.firstLine?.(), last=doc.lastLine?.(), count=last-first+1;

@@ -393,6 +393,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','cli','manual_input'],['wizard','rpc','manual_input'],
   ['wizard','cli','manual_input_then_recover'],['wizard','rpc','manual_input_then_recover'],
   ['wizard','cli','manual_input_before_check'],['wizard','rpc','manual_input_before_check'],
+  ['wizard','cli','manual_checkbox_before_check'],['wizard','rpc','manual_checkbox_before_check'],
   ['wizard','cli','manual_input_before_recover'],['wizard','cli','manual_input_before_close_confirmation'],
   ['wizard','cli','unchanged_recovery'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
@@ -400,7 +401,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
   const lateInput=fault==='manual_input_during_resume',afterCheck=fault==='manual_input_after_check';
   const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
-  const recoverEdited=fault==='manual_input_then_recover',earlyInput=fault==='manual_input_before_check';
+  const recoverEdited=fault==='manual_input_then_recover',earlyCheckbox=fault==='manual_checkbox_before_check';
+  const earlyInput=fault==='manual_input_before_check'||earlyCheckbox;
   const beforeRecovery=fault==='manual_input_before_recover',duringRecovery=fault==='manual_input_before_close_confirmation';
   const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||fault==='unchanged_recovery';
   const page=await browser.newPage();
@@ -418,6 +420,11 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
   }));
   await page.goto(origin+'/app');
+  if(earlyCheckbox)await page.locator('#screen').evaluate(screen=>{
+   const owner=document.createElement('div'),input=document.createElement('input');
+   owner.id='flag';input.type='button';input.setAttribute('role','checkbox');input.className='x-form-checkbox';
+   input.onclick=()=>owner.classList.toggle('x-form-cb-checked');owner.append(input);screen.append(owner);
+  });
   if(supportsRecovery)await page.locator('#wizard').evaluate(root=>{
    const close=document.createElement('button');
    close.id='cancel';close.textContent='Cancel';root.append(close);
@@ -569,7 +576,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   assert.equal(stopped.output.pending_phase,'open',JSON.stringify(stopped));
   assert.equal(stopped.error.message,'UI_EPOCH_CHANGED');
   await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
-  if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
+  if(earlyCheckbox)await page.locator('#flag input').click();
+  else if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
   const recover=()=>f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'recover',signal});
   if(beforeRecovery||duringRecovery){
    await assert.rejects(recover,/Keep the manual changes/);
@@ -601,7 +609,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
     status=outcome?.status;
    }
    assert.deepEqual({offered,status,configured:f.calls.includes('configure'),value:await page.locator('#condition').inputValue()},
-    {offered:false,status:'blocked',configured:false,value:'42'});
+    {offered:false,status:'blocked',configured:false,value:earlyCheckbox?'17':'42'});
+   if(earlyCheckbox)assert.equal(await page.locator('#flag').evaluate(e=>e.classList.contains('x-form-cb-checked')),true);
    await assertEditedRecoveryRefused();
    return;
   }
@@ -646,7 +655,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    assert.match(inspected.structuredContent.output.next_step.instruction,/new operation_id/);
    await assert.rejects(recover,/Keep the manual changes/);
    assert.equal(await page.locator('#confirm-close').count(),0);
-   assert.equal(await page.locator('#condition').inputValue(),'42');
+   assert.equal(await page.locator('#condition').inputValue(),earlyCheckbox?'17':'42');
   }
   const save={action_key:'package.save_checkpoint',operation_id:'save'};
   assert.ok(guard.admit('dock_action_run',save).blocked);
