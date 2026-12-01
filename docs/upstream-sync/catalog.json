@@ -398,7 +398,10 @@
         "packages/app/e2e/regression/new-session.spec.ts",
         "packages/app/e2e/utils/app-direction.html", "packages/app/e2e/utils/app-direction.fixture.tsx",
         "packages/app/e2e/utils/direction.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff."
+      }
     },
     {
       "id": "CAT-17",
