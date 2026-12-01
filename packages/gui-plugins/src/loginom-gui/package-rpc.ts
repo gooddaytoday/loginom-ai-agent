@@ -2,11 +2,12 @@ import { Definition } from "@loginom-ai-agent/loginom-agent/package-list"
 import type { Package as ServerPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import type { ServerRef } from "@opencode/plugin/gui"
 import { Effect } from "effect"
 import type { PackageConnectionIdentity } from "./contract"
 import { startupWait, statusPollDelay } from "./machine"
 import type { Package, Listing } from "./package-model"
-import { loginomLocation, type LoginomServer } from "./server"
+import { profileDirectory } from "./profile-service"
 
 function toPackage(item: typeof ServerPackage.Type, folder: string): Package {
   return { name: item.name, path: item.path, modified: item.modifiedAt, size: item.sizeBytes, folder }
@@ -16,10 +17,14 @@ export function samePackageConnection(left: PackageConnectionIdentity, right: Pa
   return left.server === right.server && left.key === right.key && left.generation === right.generation
 }
 
-export async function packageConnection(server: LoginomServer, signal: AbortSignal) {
+export async function packageConnection(server: ServerRef, signal: AbortSignal) {
   const startup = AbortSignal.any([signal, AbortSignal.timeout(startupWait)])
   const requestSignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(12_000)])
-  const location = await loginomLocation(server, requestSignal(startup))
+  const directory = await profileDirectory(server, requestSignal(startup))
+
+  if (!directory) throw Error("Loginom location unavailable")
+
+  const location = { directory }
   const { client } = server
   const settings = client.rpc(ConnectionSettingsRpc)
 

@@ -8,7 +8,7 @@ import type definition from "./index"
 import { transitionUpload, type UploadState } from "./machine"
 import { matches, visible, type Folder, type Recent, type Listing, type Package } from "./package-model"
 import { packageConnection, type Connection } from "./package-rpc"
-import { loginomServer } from "./server"
+import { profileService } from "./profile-service"
 
 const PERSONAL = "/user"
 
@@ -72,7 +72,7 @@ export default function Picker(props: {
     ctx.toast.show({ variant: "error", title: ctx.t("packages.uploadUncertain") })
   })
 
-  const server = createMemo(() => loginomServer(ctx))
+  const server = createMemo(() => profileService(ctx))
 
   const target = createMemo(() => {
     const current = server()
