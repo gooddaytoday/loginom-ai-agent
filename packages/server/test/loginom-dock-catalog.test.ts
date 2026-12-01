@@ -617,7 +617,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     )
   }
 
-  for (const scenario of ["competing rejection", "receiptless timeout"]) {
+  for (const scenario of ["competing rejection", "receiptless timeout", "repeated receiptless timeout"]) {
     it.live(
       `two failures of a Loginom read stop the turn after a ${scenario}`,
       () =>
@@ -628,18 +628,20 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             read: { type: "object", properties: { ports: { type: "array", items: { type: "integer" } } } },
           })
           const wait = tool("dock_node_wait", { operation_id: { type: "string" } })
-          const timedOut = scenario === "receiptless timeout"
+          const timedOut = scenario !== "competing rejection"
+          const bothTimedOut = scenario === "repeated receiptless timeout"
           const host = scriptedHost({
             catalog: () => [read, wait],
             call(input) {
               const { operation_id: id } = Schema.decodeUnknownSync(Schema.Struct({ operation_id: Schema.String }))(
                 input.args,
               )
-              if (id === "read-1" && timedOut) throw Error("LOGINOM_RUNTIME_TIMEOUT")
+              if ((id === "read-1" && timedOut) || (id === "read-2" && bothTimedOut))
+                throw Error("LOGINOM_RUNTIME_TIMEOUT")
               const rejected = id === "read-b"
               const operationId = rejected ? "read-2" : id
-              const state = input.name === wait.name ? "settled" : "running"
-              const status = state === "settled" ? "FAILED" : undefined
+              const state = input.name === wait.name || (bothTimedOut && id === "read-3") ? "settled" : "running"
+              const status = state === "settled" ? (id === "read-3" ? "SUCCEEDED" : "FAILED") : undefined
               const phase = rejected ? "request_rejected" : "read"
               const outputs = { ports: [0], variablePorts: [] }
               return {
@@ -677,8 +679,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             input: { operation_id: operation, source_operation_id: source, ...(ports && { read: { ports } }) },
           })
           const poll = (operation: string) => ({ tool: "loginom_dock_node_wait", input: { operation_id: operation } })
+          const timedOutReads = [start("read-1"), start("read-2", "orders", [0])]
           const steps = timedOut
-            ? [start("read-1"), start("read-2", "orders", [0]), poll("read-2")]
+            ? [...timedOutReads, ...(bothTimedOut ? [] : [poll("read-2")])]
             : [start("read-1"), poll("read-1"), start("read-2"), start("read-b", "inventory"), poll("read-2")]
           yield* test.wizard(id, script(...steps, start("read-3")))
 
@@ -686,8 +689,30 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             modelRequests: (yield* test.requests(id)).length,
             hostCalls: host.requests("call").length,
           }).toEqual({ modelRequests: steps.length, hostCalls: steps.length })
-          const errors = (yield* test.calls(id)).filter((call) => call.state.status === "error")
+          const errors = (yield* test.calls(id)).flatMap((call) =>
+            call.state.status === "error" ? [call.state.error] : [],
+          )
           expect(errors).toHaveLength(2)
+
+          if (bothTimedOut) {
+            expect(errors.map((error) => error.message)).toEqual(["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_TIMEOUT"])
+            for (const control of [
+              { source: "orders", firstPorts: [0], secondPorts: [0], requests: 2 },
+              { source: "orders", firstPorts: [0], secondPorts: [1], requests: 3 },
+              { source: "inventory", firstPorts: undefined, secondPorts: [0], requests: 3 },
+            ]) {
+              const trial = yield* test.create("compare timeouts by source and port")
+              yield* test.wizard(
+                trial,
+                script(
+                  start("read-1", "orders", control.firstPorts),
+                  start("read-2", control.source, control.secondPorts),
+                  { text: "continued with a separate target" },
+                ),
+              )
+              expect((yield* test.requests(trial)).length).toBe(control.requests)
+            }
+          }
         }).pipe(Effect.provideService(Flag.Overrides, undefined)),
       timeout,
     )

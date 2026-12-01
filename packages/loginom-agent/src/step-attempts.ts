@@ -3,9 +3,11 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Predicate, Schema } from "effect"
 import { LoginomMetadata } from "./loginom-metadata"
 
-type CallInput = Exclude<SessionMessage.ToolState, { status: "streaming" }>
+type CallInput = Pick<SessionMessage.ToolStateRunning, "input"> & { metadata?: Record<string, unknown> }
 type StepTool = Pick<SessionMessage.AssistantTool, "type" | "id" | "name"> & {
-  state: { status: "streaming" } | (Pick<CallInput, "status" | "input"> & { metadata?: Record<string, unknown> })
+  state:
+    | { status: "streaming" }
+    | (CallInput & ({ status: "running" | "completed" } | { status: "error"; error: { message: string } }))
 }
 type StepMessage<Tool extends StepTool> =
   | { type: "assistant"; id: string; content: readonly (Tool | { type: "reasoning" | "text" })[] }
@@ -105,10 +107,13 @@ function stepInput(
   )
 }
 
+function requestedOutputs(input: Record<string, unknown>) {
+  return Option.getOrUndefined(readInput(input.read === undefined ? {} : input.read))
+}
+
 function defaultedSelection(input: Record<string, unknown>, defaults: ReadSelection["defaults"]) {
   if (!defaults) return
-
-  const read = Option.getOrUndefined(readInput(input.read === undefined ? {} : input.read))
+  const read = requestedOutputs(input)
   if (read) return { ports: read.ports ?? defaults.ports, variablePorts: read.variable_ports ?? defaults.variablePorts }
 }
 
@@ -268,6 +273,48 @@ export function failedRead(attempt: Attempt) {
   return value?.status ? value.status === "FAILED" : state.status === "error"
 }
 
+function timedOutReadInput(attempt: Attempt) {
+  const call = attempt.call
+  const state = call.state
+  if (
+    call === attempt.result &&
+    call.name === "loginom_dock_node_read" &&
+    state.status === "error" &&
+    state.error.message === "LOGINOM_RUNTIME_TIMEOUT" &&
+    !facts(call)
+  )
+    return state.input
+}
+
+function compatiblePorts(first: readonly number[] | undefined, second: readonly number[] | undefined) {
+  return (
+    first === undefined ||
+    second === undefined ||
+    JSON.stringify(first.toSorted((a, b) => a - b)) === JSON.stringify(second.toSorted((a, b) => a - b))
+  )
+}
+
+function repeatedTimeout(previous: Attempt, attempt: Attempt) {
+  const first = timedOutReadInput(previous)
+  const second = timedOutReadInput(attempt)
+  if (!first || !second || typeof first.source_operation_id !== "string") return false
+  if (
+    stepInput(first, "loginom_dock_node_read", false, "omit") !==
+    stepInput(second, "loginom_dock_node_read", false, "omit")
+  )
+    return false
+
+  const left = requestedOutputs(first)
+  const right = requestedOutputs(second)
+  // Two transport timeouts exhaust the retry for a compatible request even when neither resolved the source defaults.
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    compatiblePorts(left.ports, right.ports) &&
+    compatiblePorts(left.variable_ports, right.variable_ports)
+  )
+}
+
 export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<Tool>[]) {
   const byTarget = new Map<string, Attempt<Tool>[]>()
   const receipts = new Set<string>()
@@ -295,7 +342,7 @@ export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<T
     const selection = call.name === "loginom_dock_node_read" ? "omit" : undefined
     const key = call.name + ":" + stepInput(call.state.input, call.name, true, selection)
     const prior = byTarget.get(key) ?? []
-    const index = prior.findLastIndex((previous) => sameStep(previous, attempt))
+    const index = prior.findLastIndex((previous) => sameStep(previous, attempt) || repeatedTimeout(previous, attempt))
     const previous = prior[index]
     if (previous) {
       repeated.delete(previous)

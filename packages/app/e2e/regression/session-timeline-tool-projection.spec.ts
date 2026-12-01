@@ -526,7 +526,7 @@ test("Loginom: counts distinct terminal failures of the same asynchronous read",
   await page.screenshot({ path: testInfo.outputPath("step-failed-390.png"), animations: "disabled" })
 })
 
-for (const scenario of ["competing rejection", "receiptless timeout"]) {
+for (const scenario of ["competing rejection", "receiptless timeout", "repeated receiptless timeout"]) {
   test(`Loginom: offers the original read after a ${scenario}`, async ({ page }, testInfo) => {
     const outputs = { ports: [0], variablePorts: [] }
     const readSelection = { ...outputs, defaults: outputs }
@@ -542,7 +542,8 @@ for (const scenario of ["competing rejection", "receiptless timeout"]) {
       ...(state === "settled" && { status: "FAILED" }),
     })
 
-    const timedOut = scenario === "receiptless timeout"
+    const timedOut = scenario !== "competing rejection"
+    const bothTimedOut = scenario === "repeated receiptless timeout"
 
     const first = toolPart(
       "prt_source_first",
@@ -552,13 +553,13 @@ for (const scenario of ["competing rejection", "receiptless timeout"]) {
       timedOut ? { error: "LOGINOM_RUNTIME_TIMEOUT" } : { metadata: { loginom: receipt("first", "settled") } },
     )
 
-    const second = toolPart(
-      "prt_source_second",
-      readTool,
-      "completed",
-      { ...read, operation_id: "second", read: { ports: [0] } },
-      { metadata: { loginom: receipt("second", "running"), loginomPending: true } },
-    )
+    const retryInput = { ...read, operation_id: "second", read: { ports: [0] } }
+
+    const second = bothTimedOut
+      ? toolPart("prt_source_second", readTool, "error", retryInput, { error: "LOGINOM_RUNTIME_TIMEOUT" })
+      : toolPart("prt_source_second", readTool, "completed", retryInput, {
+          metadata: { loginom: receipt("second", "running"), loginomPending: true },
+        })
 
     const competing = toolPart(
       "prt_source_competing",
@@ -577,14 +578,17 @@ for (const scenario of ["competing rejection", "receiptless timeout"]) {
     )
 
     const requested = Promise.withResolvers<string>()
+    const parts = [first, second]
+
+    if (!timedOut) parts.push(competing)
+
+    if (!bothTimedOut) parts.push(settled)
+
     await setupTimeline(page, {
       locale: "ru",
       viewport: { width: 1280, height: 860 },
       tabs: [sessionID],
-      messages: [
-        userMessage(),
-        assistantMessage(timedOut ? [first, second, settled] : [first, second, competing, settled]),
-      ],
+      messages: [userMessage(), assistantMessage(parts)],
       onRpc: ({ rpcID, method }) =>
         rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
       onPrompt: ({ body }) => requested.resolve(decodeRetry(body).metadata.loginomRetry),
