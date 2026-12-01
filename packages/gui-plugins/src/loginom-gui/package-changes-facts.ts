@@ -63,7 +63,11 @@ const changedNodes = Schema.Struct({ nodes: Schema.Array(node), links: Schema.Ar
 export const packageChangeSchemas = Schema.UndefinedOr(
   Schema.Union([
     Schema.Struct({ before: capturedSchema, after: capturedSchema }),
-    Schema.Struct({ scope: Schema.Literal("changed_nodes"), before: changedNodes, after: changedNodes }),
+    Schema.Struct({
+      scope: Schema.Literals(["changed_nodes", "changed_settings"]),
+      before: changedNodes,
+      after: changedNodes,
+    }),
   ]),
 ).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined))))
 

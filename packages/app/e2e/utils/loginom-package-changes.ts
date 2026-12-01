@@ -33,7 +33,7 @@ const evidence = (executionId: string, rowCount: number) => ({
   table: { kind: "tableRead", executionId, rowCount },
 })
 
-function changeFacts() {
+function changeFacts(projection: true | "changed_settings") {
   const port = (guid: string, direction: "input" | "output", name: string, index = 0) => ({
     guid,
     direction,
@@ -98,6 +98,26 @@ function changeFacts() {
     })),
   })
 
+  if (projection === "changed_settings") {
+    const source = (column_separator: string) => ({
+      guid: importer.guid,
+      label: importer.label,
+      ports: [],
+      text_import: { column_separator },
+    })
+    return {
+      edits: [
+        { kind: "node_configured", guid: importer.guid, label: importer.label },
+        { kind: "link_removed", link: toFilter, sourceLabel: importer.label, targetLabel: filter.label },
+      ],
+      schemas: {
+        scope: projection,
+        before: snapshot([source(";")], []),
+        after: snapshot([source(",")], []),
+      },
+    } satisfies Record<string, JsonValue>
+  }
+
   return {
     edits: [
       { kind: "node_added", node: { guid: added.guid, label: added.label } },
@@ -124,7 +144,7 @@ export async function setupPackageChanges(
     busy?: boolean
     stale?: boolean
     schema?: boolean
-    facts?: boolean
+    facts?: true | "changed_settings"
     diagram?: boolean | "unrelated" | "missing-lineage"
   } = {},
 ) {
@@ -163,7 +183,7 @@ export async function setupPackageChanges(
     edits,
   } satisfies Record<string, JsonValue>
 
-  if (options.facts) Object.assign(changes, changeFacts())
+  if (options.facts) Object.assign(changes, changeFacts(options.facts))
 
   if (options.diagram) {
     const { before, after } = packageSchemaDiffFixture()

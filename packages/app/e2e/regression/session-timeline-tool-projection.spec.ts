@@ -247,6 +247,26 @@ test("shows settings and connections before and after each package change", asyn
   await page.screenshot({ path: testInfo.outputPath("settings-and-connections-1280.png"), animations: "disabled" })
 })
 
+test("shows projected settings alongside recorded connection edits", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { facts: "changed_settings" })
+  await card.getByText("Изменённые узлы", { exact: true }).click()
+  const importer = card
+    .getByRole("list", { name: "Изменённые узлы" })
+    .getByRole("listitem")
+    .filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+  await importer.getByText("Настройки и связи", { exact: true }).click()
+  const settings = importer.getByRole("table", { name: "Настройки и связи" })
+  await expect(settings.getByRole("row", { name: /^Разделитель столбцов / }).getByRole("cell")).toHaveText(
+    ["точка с запятой (;)", "запятая (,)"],
+    { useInnerText: true },
+  )
+  await expect(settings.getByRole("row", { name: /^Выход / }).getByRole("cell")).toHaveText(
+    ["→ «Фильтр по дате»", "—"],
+    { useInnerText: true },
+  )
+  await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
+})
+
 test("stacks a setting name over its labelled values on a narrow screen", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { facts: true, width: 390 })
   await page.setViewportSize({ width: 390, height: 1080 })

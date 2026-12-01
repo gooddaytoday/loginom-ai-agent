@@ -113,7 +113,7 @@ export function decodePackageChanges(value: unknown): PackageChanges | undefined
   const { schemas } = changes
 
   if (changes.originalPath === changes.copyPath) return
-  // Only confirmed Save receipts provide a changed-node projection. A full pair also carries capture paths.
+  // Confirmed Save receipts can carry partial projections. A full pair also carries capture paths.
   if (!schemas || "scope" in schemas) return changes
 
   const agentCopy = loginom?.agentCopy
@@ -217,7 +217,9 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     }
   }
 
-  const snapshots = snapshotFacts(changes.schemas, t)
+  const { schemas } = changes
+  const settingsOnly = schemas && "scope" in schemas && schemas.scope === "changed_settings"
+  const snapshots = snapshotFacts(schemas, t)
 
   for (const [guid, after] of snapshots?.after ?? []) {
     const before = snapshots?.before.get(guid)
@@ -238,11 +240,12 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const after = snapshots?.after.get(guid)
     const hasSnapshots = (row.kind === "added" || !!before) && (row.kind === "removed" || !!after)
 
+    const hasPortSnapshots = hasSnapshots && !settingsOnly
     const facts = [
       ...(hasSnapshots ? compareFacts(before?.settings, after?.settings) : []),
       ...compareFacts(
-        hasSnapshots ? before?.ports : editPorts(row.before),
-        hasSnapshots ? after?.ports : editPorts(row.after),
+        hasPortSnapshots ? before?.ports : editPorts(row.before),
+        hasPortSnapshots ? after?.ports : editPorts(row.after),
       ),
     ]
 
