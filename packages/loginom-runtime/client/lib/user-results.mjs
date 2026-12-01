@@ -2,7 +2,7 @@ import {nodeOutputPortSchema,replacedLinksSchema} from './node-result-schema.mjs
 import {budgetUserPreview,previewWireSize,USER_PREVIEW_WIRE_BUDGET} from './user-preview-budget.mjs';
 import {calculatorPrecisionWarnings} from './calculator-precision-warning.mjs';
 import {createRedactor} from './redact.mjs';
-import {LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
+import {LOGINOM_METADATA_FIELD_MAX_BYTES, LOGINOM_METADATA_MAX_BYTES, loginomMetadataBytes} from './loginom-feed-metadata.mjs';
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
 export const userResultSchema = {
   type: 'object', required: ['result_version', 'operation_id'], additionalProperties: false,
@@ -162,6 +162,14 @@ export function compactActionResult(result,{wireSize=previewWireSize}={}) {
   // force another observation, or tempt clients to reuse stale references.
   const copy = structuredClone(result);
   delete copy.trace;
+  const inspected = copy.action_key === 'operation.inspect' ? copy.output?.outcome : undefined;
+  if (['package.save_as', 'package.save_checkpoint'].includes(inspected?.action_key)) {
+    inspected.trace = inspected.trace?.map(({graph, expected_graph, actual_graph, ...event}) => event);
+    if (inspected.output) {
+      delete inspected.output.expected_graph;
+      delete inspected.output.actual_graph;
+    }
+  }
   // Inspection must reconcile the same retained operation even when its table
   // could not be delivered. Preserve every effect/phase/configuration receipt.
   const node=copy.action_key==='operation.inspect'&&copy.output?.outcome?.action_key==='node.apply'
@@ -194,8 +202,36 @@ export function compactKnowledgeBundle(description) {
 }
 
 const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
+const SAVED_GRAPH_MAX_BYTES = LOGINOM_METADATA_FIELD_MAX_BYTES.savedPackageGraph;
 
-export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest} = {}) {
+export function projectSavedPackageGraph(graph, text) {
+  const packagePath = text(graph.package_path).toWellFormed();
+  const identity = {saveOperationId:graph.save_operation_id, packagePath};
+  if (graph.status === 'unavailable') return {status:'unavailable', ...identity};
+  const result = {status:'compared', ...identity, scope:'activeWorkflow', renameAttribution:'unconfirmed',
+    changes:[], savedLabels:[], uncheckedSorting:[], truncated:true};
+  const safe = value => Array.isArray(value) ? value.map(safe) : text(value).toWellFormed();
+  const append = (target, value) => {
+    target.push(value);
+    if (loginomMetadataBytes(result) > SAVED_GRAPH_MAX_BYTES) target.pop();
+  };
+  const labelsWithChanges = new Set(graph.changes.map(change => change.node_id));
+  const labels = graph.saved_labels.toSorted((left, right) =>
+    Number(labelsWithChanges.has(right.node_id)) - Number(labelsWithChanges.has(left.node_id)));
+  for (const change of graph.changes.slice(0, 16)) {
+    const {kind, node_id:nodeId, endpoints, label, before, saved, observed_before_save:observedBeforeSave, repair} = change;
+    append(result.changes, endpoints ? {kind, endpoints} : kind === 'node_added' ? {kind, nodeId} : {kind, nodeId, label:label && safe(label), before:safe(before),
+      ...(saved === undefined ? {} : {saved:safe(saved)}),
+      ...(repair ? {observedBeforeSave:safe(observedBeforeSave), repair:{label:repair.label, prompt:safe(repair.prompt)}} : {})});
+  }
+  for (const item of labels.slice(0, 32)) append(result.savedLabels, {nodeId:item.node_id, label:safe(item.label)});
+  for (const id of graph.unchecked_sorting.slice(0, 32)) append(result.uncheckedSorting, id);
+  result.truncated = result.changes.length !== graph.changes.length || result.savedLabels.length !== labels.length
+    || result.uncheckedSorting.length !== graph.unchecked_sorting.length;
+  return result;
+}
+
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest, savedFile} = {}) {
   if (verificationRequest && outcome.status === 'AMBIGUOUS')
     return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
   const path = outcome.output?.package_ref?.path;
@@ -203,9 +239,13 @@ export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, 
       || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
   const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
     && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
-  const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets).text(path).toWellFormed()].slice(0, 1000).join('')}];
+  const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets, {minimumLength:1}).text(path).toWellFormed()].slice(0, 1000).join('')}];
   if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
     evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
+  if (savedFile) {
+    evidence.push({kind:'savedFilePresence', fileExists:savedFile.fileExists});
+    if (savedFile.evidence) evidence.push(savedFile.evidence);
+  }
   return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
     ...(verificationRequest && {verificationRequest}),
     ...(receiptWindow?.documentId && {receiptWindow})};
