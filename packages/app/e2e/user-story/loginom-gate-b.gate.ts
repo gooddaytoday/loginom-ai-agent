@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test"
-import { gatePrompts, salesCsv, salesFile } from "../../../server/test/fixture/loginom-gate-scenarios"
+import { gatePrompts, gateSkill, salesCsv, salesFile } from "../../../server/test/fixture/loginom-gate-scenarios"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 
 async function openCatalog(page: Page, title: string) {
@@ -9,6 +9,43 @@ async function openCatalog(page: Page, title: string) {
   await page.getByRole("navigation").getByRole("button", { name: title, exact: true }).click()
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible()
 }
+
+test("7б · Сохранить навык из разговора", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  await withLoginomGate({ page, baseURL, scenario: "7b", info }, async (gate) => {
+    await gate.editor.fill(gatePrompts.skillContext)
+    await gate.submit.click()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    const create = page.getByRole("button", { name: "Сохранить как навык", exact: true })
+    await create.click()
+    await expect(page.getByText("Не удалось подготовить черновик навыка. Попробуйте ещё раз.", { exact: true })).toBeVisible()
+    await create.click()
+
+    await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible()
+    const name = page.getByRole("textbox", { name: "Название", exact: true })
+    const description = page.getByRole("textbox", { name: "Когда агент его применяет", exact: true })
+    const instructions = page.getByRole("textbox", { name: "Что делать", exact: true })
+    await expect(name).toHaveValue(gateSkill.draft.name)
+    await expect(description).toHaveValue(gateSkill.draft.description)
+    await expect(instructions).toHaveValue(gateSkill.draft.instructions)
+    await page.getByRole("button", { name: "Убрать", exact: true }).click()
+    await expect(instructions).toHaveValue("Задай условие и проверь оба выхода.")
+
+    const edited = "Проверка результатов фильтра"
+    await name.fill(edited)
+    await instructions.fill("Проверь, что записи из обоих выходов в сумме дают исходное число записей.")
+    await gateScreenshot(page, info, "07b-skill-draft")
+    await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click()
+
+    await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: edited, exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
+    await page.reload()
+    await expect(page.getByRole("heading", { name: edited, exact: true })).toBeVisible()
+    expect((await gate.status()).calls).toEqual([])
+    await gateScreenshot(page, info, "07b-own-catalog")
+  })
+})
 
 test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
   if (!baseURL) throw new Error("Missing Playwright app URL")

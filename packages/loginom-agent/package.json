@@ -11,6 +11,7 @@
     "./package-access": "./src/package-access.ts",
     "./package-state-contract": "./src/package-state-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",
+    "./conversation-skill": "./src/conversation-skill.ts",
     "./package-list": "./src/package-list-contract.ts",
     "./step-attempts": "./src/step-attempts.ts"
   },

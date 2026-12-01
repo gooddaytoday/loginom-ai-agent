@@ -1,4 +1,10 @@
 import {
+  readSkillDraft,
+  skillDraftMarker,
+  skillDraftTool,
+  type ConversationSkillDraft,
+} from "@loginom-ai-agent/loginom-agent/conversation-skill"
+import {
   Address,
   type Candidate,
   type CheckResult,
@@ -8,10 +14,61 @@ import {
   type StatusResult,
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import type { Package } from "./package-model"
 
 const conversationPageSize = 6
+
+export type ConversationSkillRequest =
+  | { kind: "idle" }
+  | { kind: "waiting"; id: string }
+  | { kind: "send-failed"; id: string }
+  | { kind: "no-draft" }
+
+type ConversationSkillEvent =
+  | { type: "sent"; id: string }
+  | { type: "send-failed"; id: string }
+  | { type: "ready" | "no-draft"; id: string }
+
+export function transitionConversationSkill(
+  state: ConversationSkillRequest,
+  event: ConversationSkillEvent,
+): ConversationSkillRequest {
+  if (event.type === "sent") return state.kind === "waiting" ? state : { kind: "waiting", id: event.id }
+
+  if (state.kind !== "waiting" || state.id !== event.id) return state
+
+  if (event.type === "send-failed") return { kind: "send-failed", id: event.id }
+
+  return { kind: event.type === "ready" ? "idle" : "no-draft" }
+}
+
+type ConversationSkillOutcome = { kind: "waiting" } | { kind: "no-draft" } | { kind: "ready"; draft: ConversationSkillDraft }
+
+export function conversationSkillOutcome(messages: readonly SessionMessageInfo[], id: string): ConversationSkillOutcome {
+  const start = messages.findIndex((message) => message.type === "user" && message.id === id)
+
+  if (start < 0) return { kind: "waiting" }
+
+  for (const message of messages.slice(start + 1)) {
+    if (message.type === "user" || message.type === "idle") return { kind: "no-draft" }
+
+    if (message.type !== "assistant") continue
+
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.name !== skillDraftTool || part.state.status !== "completed") continue
+
+      const draft = readSkillDraft(part.state.metadata?.[skillDraftMarker])
+
+      if (draft) return { kind: "ready", draft }
+    }
+
+    if (message.error) return { kind: "no-draft" }
+  }
+
+  return { kind: "waiting" }
+}
 
 type ProjectHistoryRequest = { type: "loading"; limit: number; requested: number }
 

@@ -28,6 +28,16 @@ export const gatePrompts = {
   import: "Импортируй учебную таблицу sales-demo.csv, подключи «Импорт» к узлу «Результат» и запусти «Результат».",
   filter: "Вставь фильтр перед «Результат»: только 2026 год.",
   save: "Сохрани учебный пакет продаж в Loginom.",
+  skillContext: "Как разделить записи по условию в Loginom?",
+}
+
+export const gateSkill = {
+  answer: "Фильтр строк делит данные на два выхода: «Соответствуют условию» и «Не соответствуют условию».",
+  draft: {
+    name: "Проверка двух выходов фильтра",
+    description: "Когда настраиваешь Фильтр строк в Loginom",
+    instructions: "Задай условие и проверь оба выхода.\n\nПример из разговора: в «Продажи.lgp».",
+  },
 }
 
 export const packagePath = "/gate/Продажи.lgp"
@@ -68,6 +78,7 @@ type Turn = {
   admitUpload?: boolean
   repeatStop?: boolean
   automaticReadRetry?: boolean
+  skillDraft?: typeof gateSkill.draft
   calls: DockCall[]
 }
 
@@ -135,10 +146,19 @@ const repeatApply = apply(
 const outage = observe({ status: "FAILED", action_key: "workspace.observe" })
 const saved = { package_ref: { path: packagePath }, save_completed: true }
 
-export type GateScenario = "7" | "8" | "9" | "10"
+export type GateScenario = "7" | "7b" | "8" | "9" | "10"
 
 export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
   "7": [],
+  "7b": [
+    { prompt: gatePrompts.skillContext, calls: [], reply: gateSkill.answer },
+    {
+      prompt: "Prepare a reusable Loginom skill",
+      calls: [],
+      skillDraft: gateSkill.draft,
+      reply: "Черновик готов. Проверьте его в редакторе.",
+    },
+  ],
   "8": [
     {
       prompt: gatePrompts.read,
@@ -312,6 +332,7 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
 }
 
 export function modelCalls(turn: Turn, uploadedPath: string | undefined) {
+  if (turn.skillDraft) return [{ tool: "own_skill_draft", input: turn.skillDraft }]
   // Recovery belongs to the app/host. The recorded model asks for this read only once.
   const requested = turn.automaticReadRetry ? turn.calls.slice(0, 1) : turn.calls
   const dock = requested.map((call) => ({ tool: `loginom_${call.name}`, input: call.input }))

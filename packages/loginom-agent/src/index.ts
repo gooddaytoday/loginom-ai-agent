@@ -34,6 +34,7 @@ import { next, permits, type Profile } from "./access"
 import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
+import { skillDraftMarker, skillDraftSchema, skillDraftTool } from "./conversation-skill"
 import { Dashboard } from "./dashboard"
 import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
@@ -213,7 +214,7 @@ export default (
     // So `experimental.tools.prepare` reads again at the first step, after a step without tool calls (where a queued
     // prompt is delivered), after a skill call and while a steer waits. A steer revokes the grant once admitted: its
     // prompt and each inbox change drop the read, so the next check sees it.
-    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean }
+    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean; skillDraft: boolean }
     const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
@@ -222,6 +223,7 @@ export default (
         task: active.user?.id ?? "",
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
+        skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
       }))
       turns.set(sessionID, read)
       // A failed read is not kept, so the next check reads again.
@@ -494,6 +496,17 @@ export default (
     })
     await ctx.tool.transform((editor) => {
       editor.add({
+        name: skillDraftTool,
+        description:
+          "Present a skill draft in the conversation for the user to review and edit. Call once only when the user asks to turn work from this conversation into a skill. It does not save or activate a skill. After the call, tell the user they can review the draft in the editor.",
+        input: skillDraftSchema,
+        options: { codemode: false },
+        execute: async (draft) => ({
+          content: "Skill draft prepared for review in the editor.",
+          metadata: { [skillDraftMarker]: draft },
+        }),
+      })
+      editor.add({
         name: connectionRequiredTool,
         description:
           "Only when the user's task requires opening or changing a Loginom server package, check connection readiness and show the connection card if setup is required. Do not use for questions or local package documentation.",
@@ -644,6 +657,11 @@ export default (
       }
       await bound(event.sessionID)
       await hide(event)
+      if ((await turn(event.sessionID)).skillDraft) {
+        Object.keys(event.tools).filter((name) => name !== skillDraftTool).forEach((name) => delete event.tools[name])
+        offered.set(event.sessionID, new Set(Object.keys(event.tools)))
+        return
+      }
       if (event.tools[connectionRequiredTool]) {
         const status = hostStarting.has(event.sessionID) ? undefined : await loginomSettings.status()
         if (!status || (status.ok && "state" in status)) {
@@ -679,6 +697,8 @@ export default (
       await bound(event.sessionID)
       if (!permits(await profile(event.sessionID), event.tool))
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
+      if (event.tool !== skillDraftTool && (await turn(event.sessionID)).skillDraft)
+        throw new Error("This request is limited to preparing a skill draft.")
       const docsRun = event.tool === "package_docs_run" ? await deliveredDocumentation(event.sessionID) : undefined
       if (docsRun) {
         const input = event.input

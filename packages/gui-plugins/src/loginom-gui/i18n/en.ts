@@ -79,6 +79,15 @@ export const dict = {
 }
 
 export default {
+  "conversationSkill.create": "Save as skill",
+  "conversationSkill.request": "Prepare a skill from this conversation.",
+  "conversationSkill.waiting": "Preparing a skill draft…",
+  "conversationSkill.ready": "Skill draft prepared",
+  "conversationSkill.review": "Review draft",
+  "conversationSkill.failed": "Could not prepare a skill draft. Try again.",
+  "conversationSkill.reviewNotice": "Review the draft before saving. It may contain details from the conversation or your files.",
+  "conversationSkill.sensitive": "Possible personal information or details from your files",
+  "conversationSkill.remove": "Remove",
   "failure.title": "Step not completed",
   "failure.checkTitle": "Check the package state",
   "failure.appliedTitle": "Step applied",
