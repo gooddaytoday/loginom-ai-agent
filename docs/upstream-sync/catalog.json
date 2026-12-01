@@ -99,8 +99,21 @@
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
       ],
       "notes": {
-        "packages/core/src/permission.ts": "C3.2. A competing reply returns ReplyInProgressError while the request remains pending.",
+        "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",
+        "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
+      }
+    },
+    {
+      "id": "CAT-32",
+      "title": "Explicit one-time permission requests (C3.23)",
+      "paths": [
+        "packages/app/src/session/requests/auto-approve.ts", "packages/app/src/session/requests/auto-approve-machine.ts",
+        "packages/app/src/session/requests/model.ts"
+      ],
+      "notes": {
+        "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31): terminal requests require explicit approval. C3.23: requests marked requireUserDecision also remain available for manual review.",
+        "packages/app/src/session/requests/model.ts": "C3.23: honor the same manual-review policy when finding the pending request."
       }
     },
     {
@@ -259,16 +272,12 @@
         "packages/app/e2e/regression/session-request-docks.spec.ts",
         "packages/app/src/session/composer/session-composer-region.tsx",
         "packages/app/src/session/requests/session-permission-dock.tsx",
-        "packages/app/src/session/requests/auto-approve.ts",
-        "packages/app/src/session/requests/auto-approve-machine.ts",
-        "packages/app/src/session/requests/model.ts",
         "packages/app/e2e/regression/multi-server.spec.ts",
         "packages/app/e2e/regression/tabs.spec.ts",
         "packages/stories/mocks/app/context/server-current.tsx",
         "packages/app/src/runtime/plugin/host.tsx",
         "packages/app/src/runtime/plugin/render.tsx",
         "packages/app/src/session/route.tsx",
-        "packages/app/src/session/screen.tsx",
         "packages/app/src/session/session-identity-header.tsx",
         "packages/app/src/session/timeline/cache.ts",
         "packages/app/src/session/timeline/controller.tsx",
@@ -294,21 +303,21 @@
         "packages/app/src/session/screen.tsx",
         "packages/app/src/session/timeline/tool-renderers.tsx",
         "packages/app/component-tests/tool-renderer.fixture.tsx",
+        "packages/app/component-tests/plugin-tool-renderer.spec.ts",
         "packages/app/component-tests/plugin-host.spec.ts",
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",
         "packages/app/e2e/regression/timeline-stream.spec.ts"
       ],
       "notes": {
-        "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31). Terminal requests always require an explicit one-time user decision, including under project auto-accept.",
         "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",
-        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching.",
+        "packages/plugin/src/gui/builtin.ts": "C2.6: provider setup priority follows the window host's reconnecting server event stream. LAB-2394: optional stopped flag in renderer props and matching. C3.23: built-in renderer projection uses the supplied message-scoped keys.",
         "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",
         "packages/session-ui/src/context/data.tsx": "LAB-2394: carry the stopped flag through renderer lookup and separation.",
         "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2394: forward the timeline's stopped flag to renderer lookup.",
         "packages/session-ui/src/timeline-next/tools/tool-display.tsx": "LAB-2394: use the stopped flag declared in shared tool props.",
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
-        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching.",
+        "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call.",
         "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types.",
         "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test.",
         "packages/app/src/session/timeline/virtualizer.tsx": "LAB-2653: restore the boundaries and direction when reconciliation retargets either end of a live selection range, and keep selected rows between retained endpoints mounted.",

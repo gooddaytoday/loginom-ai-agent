@@ -22,8 +22,10 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
   const saved=await record({phase,operation_id:job.id,internal_provenance:'artifact_delivery_v1',...details});
   requireValue(saved?.phase===phase&&saved.operation_id===job.id,'Delivery evidence was not durably acknowledged');
  };
+ const outcomeForReply=job=>job.outcome?.upload_completion_verified===true&&job.artifact.originalName!==undefined
+  ?{...job.outcome,source_name:job.artifact.originalName}:job.outcome??null;
  const snapshot=job=>structuredClone({operation_id:job.id,state:job.state,phase:job.phase,
-  upload_operation_id:job.uploadId,outcome:job.outcome??null,error:job.error??null,...(job.largeUpload?{status:job.status,bytes:job.bytes??0,total_bytes:job.artifact.bytes,percent:job.artifact.bytes?Math.min(100,(job.bytes??0)/job.artifact.bytes*100):job.status==='ready'?100:0,elapsed_ms:now()-job.started,deadline_at:job.deadline,poll_after_ms:5000}: {})});
+  upload_operation_id:job.uploadId,outcome:outcomeForReply(job),error:job.error??null,...(job.largeUpload?{status:job.status,bytes:job.bytes??0,total_bytes:job.artifact.bytes,percent:job.artifact.bytes?Math.min(100,(job.bytes??0)/job.artifact.bytes*100):job.status==='ready'?100:0,elapsed_ms:now()-job.started,deadline_at:job.deadline,poll_after_ms:5000}: {})});
  const completionProof=(job,artifact,proof)=>{
   requireValue(proof?.bytes_verified===true&&proof.upload_completion_verified===true&&proof.destination===artifact.upload.destination
     &&proof.bytes===artifact.bytes&&proof.sha256===artifact.sha256,'Final transfer proof mismatch');
@@ -33,7 +35,8 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
  const finish=async(job,artifact,final)=>{
   const outcome=final.output?.outcome;
   requireValue(final.output?.state==='resolved'&&final.output?.cleanup_confirmed===true&&outcome.status==='SUCCEEDED','Final transfer proof mismatch');
-  const result={status:'SUCCEEDED',...completionProof(job,artifact,outcome.output?.server_copy_verification),upload_completion_verified:true};
+  const result={status:'SUCCEEDED',...completionProof(job,artifact,outcome.output?.server_copy_verification),upload_completion_verified:true,
+    ...(outcome.output.existing_file_reused===true?{reused:true}:{})};
   await acknowledge(job,'artifact_delivery_completed',{result});
   job.outcome=result;job.phase='completed';job.error=null;
  };
