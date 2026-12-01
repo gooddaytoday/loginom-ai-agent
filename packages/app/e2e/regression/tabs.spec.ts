@@ -10,6 +10,7 @@ import {
   draftHref,
   expectPath,
   holdRoute,
+  holdSessionAndDraftModules,
   pageMessagesFrom,
   project,
   seed,
@@ -23,6 +24,7 @@ import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { openWithDirection } from "../utils/direction"
+import { loginomProductPlugin } from "../utils/loginom-settings"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
 
@@ -88,6 +90,7 @@ for (const viewport of [
       name: "Packages",
       directory,
       seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+      plugins: [loginomProductPlugin],
       skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
       onFileWrite: () => {},
       provider: {
@@ -399,11 +402,12 @@ for (const viewport of [
     await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toHaveCount(0)
     status = "recoverable-error"
     await picker.getByRole("button", { name: "Повторить" }).click()
-    await expect(picker.getByRole("alert")).toHaveText("Не удалось проверить подключение к Loginom.")
-    await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toHaveCount(0)
+    const connection = picker.getByRole("region", { name: "Подключиться к Loginom" })
+    await expect(connection).toBeVisible()
+    await picker.getByRole("button", { name: "Закрыть" }).click()
     status = "unconfigured"
-    await picker.getByRole("button", { name: "Повторить" }).click()
-    await expect(picker.getByRole("button", { name: "Подключить Loginom" })).toBeVisible()
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await expect(connection).toBeVisible()
     await expect(picker.getByRole("button", { name: "Файл .lgp с компьютера" })).toBeVisible()
     await expect(picker.getByRole("textbox")).toHaveCount(0)
     await expect(picker.getByRole("region", { name: "Недавние" })).toHaveCount(0)
@@ -596,6 +600,32 @@ test("recently closed fills remaining slots in Home order without open or duplic
   await expect(items).toHaveText([11, 10, 3, 4, 5, 6, 7, 8, 9].map((index) => `OOther session ${index}`))
   await menu.getByRole("searchbox", { name: "Search recently closed" }).fill("session 9")
   await expect(items).toHaveText(["OOther session 9"])
+})
+
+test("Ctrl+N opens a draft while the restored session is still loading", async ({ page }) => {
+  const workspace = await openSession(page, { name: "Restored composer" })
+  const modules = await holdSessionAndDraftModules(page)
+
+  const metadata = page.waitForResponse(
+    (response) => response.ok() && new URL(response.url()).pathname === `/api/session/${workspace.session.id}`,
+  )
+
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" })
+    await Promise.all([modules.session.arrived, metadata])
+    await expect(workspace.editor).toHaveCount(0)
+    await page.keyboard.press("ControlOrMeta+n")
+    await modules.draft.arrived
+    modules.session.release()
+    await expectSessionTitle(page, workspace.session.title)
+  } finally {
+    modules.session.release()
+    modules.draft.release()
+  }
+
+  await expect(page).toHaveURL(/\/new-session\?draftId=[^&]+$/)
+  await expect(newSessionLocation(page)).toContainText("Restored composer")
+  await expect(workspace.editor).toBeEditable()
 })
 
 test("tab strip keeps draft tabs as wide as session tabs and navigates on mouse down", async ({ page }) => {
