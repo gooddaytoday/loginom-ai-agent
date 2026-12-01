@@ -1242,8 +1242,11 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           else if(last.wizard_icon && items.filter(i=>i.wizard_icon).length===1 && node?.vendor_icon && node.label && items.at(-3)?.workflow_icon
             &&(preparedWorkflowPath?.length!==5||preparedWorkflowPath.length===items.length-2
               &&preparedWorkflowPath.every((c,i)=>c.tid===items[i].tid&&c.label===items[i].label))) {
+            // The node type lets Done recognise Loginom's automatic Join caption.
+            const icons=String(crumbs.at(-2).querySelectorAll('[class*="bg-vendor-icon-"]')[0].getAttribute('class')).split(/\s+/)
+              .filter(c=>/^bg-vendor-icon-[a-z0-9_-]{1,128}$/.test(c));
             ownerContext={status:'observed',opening_verified:false,panel_ref:refOf(panels[0]),
-              node:{ref:node.ref,tid:node.tid,label:node.label},
+              node:{ref:node.ref,tid:node.tid,label:node.label,icon:icons.length===1?icons[0]:null},
               path:items.map(({ref,tid,label})=>({ref,tid,label}))};
           }
         }
@@ -4560,6 +4563,11 @@ function readRenderedInputMapping(observation) {
         const finish=task.snapshot?.ui?.elements?.find(e=>e.ref===task.action?.ref)?.wizard_finish;
         const ownerPrefix=finish?.owner?.path?.at(-3)?.tid+'>';
         const graphPrefix=task.prepared_node_context?.workflow_ref?.prefix+';Graph;';
+        // LAB-2082: a new Join keeps its design name in the navigator while
+        // its linked inputs already gave it the automatic graph caption «Левое».
+        const joinCaption=typeof task.join_design_title==='string'&&finish?.owner?.node?.label===task.join_design_title
+          &&finish.owner.node.icon==='bg-vendor-icon-joindata'&&finish.owner.node.tid===ownerPrefix+task.join_design_title
+          &&nodeContext.tid===graphPrefix+'Левое';
         if(['finish_wizard','execute_wizard'].includes(task.action?.verb)&&effectPossible
           &&task.snapshot?.prepared_node_context?.verified===true&&task.snapshot.prepared_node_context.surface==='wizard'
           &&finish?.completion?.ready===true&&finish.completion.fields.label_mode.value==='Автоматическая метка'
@@ -4567,7 +4575,7 @@ function readRenderedInputMapping(observation) {
           &&nodeContext.surface==='graph'&&after.surface==='graph'
           &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===task.snapshot.prepared_node_context[k])
           &&nodeContext.node_id===task.prepared_node_context?.node.node_id
-          &&nodeContext.tid===graphPrefix+finish.owner.node.tid.slice(ownerPrefix.length)
+          &&(nodeContext.tid===graphPrefix+finish.owner.node.tid.slice(ownerPrefix.length)||joinCaption)
           &&after.tid?.startsWith(graphPrefix)&&after.tid!==nodeContext.tid
           &&same({...nodeContext,tid:after.tid},after)&&finishSurfaceReads<2) {
           record('wizard_finish_label_rediscovery',{attempt:++finishSurfaceReads,node_id:after.node_id,before_tid:nodeContext.tid,after_tid:after.tid});

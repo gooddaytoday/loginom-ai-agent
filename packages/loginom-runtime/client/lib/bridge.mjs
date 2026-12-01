@@ -29,12 +29,13 @@ import {javascriptContextReceiptSchema} from './javascript-context-read.mjs';
 import { createRecoveryContext } from './recovery-context.mjs';
 import { outcomeVerification } from './outcome-verification.mjs';
 import { createHostArtifactAdmission, codexInputIdentity } from './host-artifacts.mjs';
-import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle, loginomFeedMetadata, loginomSaveMetadata } from './user-results.mjs';
+import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle, loginomFeedMetadata, loginomSaveMetadata, withSavedPackageGraph } from './user-results.mjs';
 import { recordLocalDiagnostics } from './local-diagnostics.mjs';
 import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInventory, userActionKeys } from './user-workflow.mjs';
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
 import { createPackageStateReader } from './package-state.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
+import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageBytes,savedGraphMessage,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createStepRetry} from './step-retry.mjs';
@@ -99,7 +100,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, presentNodeReply, protectOperation, nodeOutputSecrets, nodeOutputPages } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -159,6 +160,27 @@ export async function createBridge(config, session, { browserTransport: managedB
   const saveAdmissions = new Map();
   let receiptOrdinal = 0;
   const receiptSequence = {id:randomUUID(),next:()=>++receiptOrdinal};
+  const knownSecrets = [config.apiKey, ...browserSecrets];
+  const maskSavedGraph = createRedactor(knownSecrets).text;
+  let savedFileRead;
+  const savedFileReleased = async () => {
+    if (!savedFileRead) return true;
+    try {
+      const response=await browser.callTool({name:'browser_run_code_unsafe',
+        arguments:{code:makeSavedPackageReleaseCode(savedFileRead.token)}},undefined,{timeout:2000});
+      const state=savedPackageReleaseState(response);
+      if (state==='released') {
+        savedFileRead=undefined;
+        return true;
+      }
+      if (state==='unavailable') savedFileRead.restartRequired=true;
+    } catch {}
+    return false;
+  };
+  const savedFileCleanupError=()=>savedFileRead?.restartRequired?{code:'SAVED_PACKAGE_READ_RESTART_REQUIRED',
+    message:'The previous Save is confirmed, but stream release cannot be verified in this page. Restart the Loginom runtime before another Save. Do not repeat the confirmed Save.'}
+    :{code:'SAVED_PACKAGE_READ_CLEANUP_PENDING',
+    message:'The previous Save is confirmed, but its read stream may still lock the file. Save is blocked until native release is confirmed. Inspect the previous Save rather than repeating it.'};
   let lastSavedPackage = null;
   // The conversation retains Save evidence after the old document loses ownership.
   let lastConfirmedSave = null;
@@ -173,7 +195,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let pinnedActions = null;
   let recoveryContext = null;
   const redactor=createRedactor([config.apiKey]);
-  const nodeOutputRedactor=nodeOutputSecrets&&createRedactor(nodeOutputSecrets);
+  const nodeOutputRedactor=nodeOutputPages&&createRedactor(knownSecrets);
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
   const startup = catalogStartup(startupOptions);
@@ -798,6 +820,10 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (!(request.params.name === 'dock_workspace_observe' && args.scope === 'bootstrap')) requirePreparedWorkspace(session.metadata);
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
+            if(saveRequest&&!(await savedFileReleased()))
+              return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
+                operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
+                error:savedFileCleanupError(),output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
             if(userProfile&&saveRequest&&args.action_key==='package.save_checkpoint'
               &&session.metadata.workspacePreparation?.state?.package_ref?.read_only===true){
               return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
@@ -856,6 +882,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 reopenedSave={path:admission.path,preparation:session.metadata.workspacePreparation};
             }
             const savedOutcome = confirmedSave ?? outcome;
+            let savedPackageGraph;
             let normalizedWorkspace = null;
             let workspaceBindingAdvice = null;
             const saveContinuations = savedOutcome.output?.workflow_continuations
@@ -906,6 +933,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               instruction:'Save rebound the saved package. Issued document/workflow/node identities remain valid; this is their current tab and navigation.'})});
             if(workspaceBindingAdvice)reply.content.push({type:'text',text:JSON.stringify(workspaceBindingAdvice)});
             if(savedOutcome.status==='SUCCEEDED'&&['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key)&&savedOutcome.output?.package_ref?.path){
+              let savedState;
               // Save As can reopen a package that Loginom immediately marks
               // modified. Report this while the model can still checkpoint it,
               // rather than discovering it only during isolated shutdown.
@@ -916,6 +944,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   loginomUrl:config.loginomUrl,loginomBuild:session.metadata.targetIdentity.loginom_build};
                 const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code:makeSavedPackageStateCode(options)}},undefined,{timeout:15000});
                 const state=parseSavedPackageState(response,options),advice=savedPackageStateAdvice(state,savedOutcome);
+                savedState=state;
                 await recordExecution({phase:'saved_package_state_observed',operation_id:savedOutcome.operation_id,state,advice});
                 reply.content.push({type:'text',text:JSON.stringify(advice)});
               }catch{
@@ -928,6 +957,39 @@ export async function createBridge(config, session, { browserTransport: managedB
                   instruction:'The save receipt remains valid, but the current open package dirty state could not be verified. Do not claim that session cleanup is confirmed.',
                   ...(recovery.enabled?{next_step:{tool:'dock_browser_recovery',arguments:{action:'start',operation_id:savedOutcome.operation_id},
                     reason:'SAVE_STATE_UNCONFIRMED',instruction:'Start browser recovery for this save yourself; do not ask the user to act in the interface.'}}:{})})});
+              }
+              if(admission && savedOutcome.operation_id===lastSavedPackage?.operation_id) {
+                if(!admission.savedGraph) {
+                  const prepared=session.metadata.workspacePreparation?.state;
+                  const identity={save_operation_id:savedOutcome.operation_id,package_path:admission.path};
+                  try {
+                    const before=actionRuntime.savedGraphBefore(savedOutcome.operation_id);
+                    if(!before||!savedState||workspaceBindingAdvice||prepared?.document_id!==admission.document_id
+                      ||savedOutcome.cleanup_complete!==true) throw Error('Saved graph binding unavailable');
+                    if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
+                    const workflow=normalizedWorkspace?.workflow_ref??prepared.workflow_ref;
+                    const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,workflow.workflow_id);
+                    const token=randomUUID();
+                    const code=makeSavedPackageGraphCode({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
+                      path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,account:savedState.account,token});
+                    savedFileRead={token,operationId:savedOutcome.operation_id};
+                    const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:24000});
+                    if(savedPackageReadRejected(response))savedFileRead=undefined;
+                    const bytes=parseSavedPackageBytes(response);
+                    savedFileRead=undefined;
+                    const graph=await compareSavedPackageGraph({bytes,before,intendedLabels});
+                    admission.savedGraph={...identity,status:'compared',...graph};
+                  } catch {
+                    await savedFileReleased();
+                    admission.savedGraph={...identity,status:'unavailable'};
+                  }
+                } else if (savedFileRead) {
+                  await savedFileReleased();
+                }
+                savedPackageGraph=admission.savedGraph;
+                reply.content.push({type:'text',text:savedGraphMessage(savedPackageGraph,maskSavedGraph)});
+                if(savedFileRead)reply.content.push({type:'text',text:JSON.stringify({status:'BLOCKED',
+                  operation_id:savedFileRead.operationId,...savedFileCleanupError()})});
               }
             }
             try {
@@ -957,7 +1019,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             }
             else if(userProfile&&saveRequest&&outcome.operation_id===operationId)
               projectSave?.(()=>({operationId:outcome.operation_id,state:'settled',status:outcome.status}));
-            return reply;
+            return userProfile&&savedPackageGraph?withSavedPackageGraph(reply,savedOutcome,savedPackageGraph,maskSavedGraph):reply;
           });
         }
         if (owner === 'remote') return await remote.callTool(request.params, undefined, {
@@ -1109,6 +1171,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       },
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
+      hasReadCleanupPending: () => !!savedFileRead,
       hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline}={}) {
       shutdownStarted = true;
       closing ??= (async () => {
@@ -1237,6 +1300,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   || normalCleanup && lastSavedPackage && lastSavedPackage.document_id !== prepared.state?.document_id) {
                 cleanup = {status:'BLOCKED', reason:'CONFIRMED_SAVE_REQUIRED'};
               } else cleanup = await browserGate(async () => {
+                if (!(await savedFileReleased())) return {status:'BLOCKED', reason:savedFileCleanupError().code};
                 actionRuntime.assertPreparationAllowed();
                 if (actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0) throw Error('Unsettled work prevents package cleanup');
                 if (failedOpen || failedDraft) {

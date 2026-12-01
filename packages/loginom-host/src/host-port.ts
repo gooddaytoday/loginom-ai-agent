@@ -782,6 +782,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             typeof result !== "object" ||
             !("recoveryPending" in result) ||
             typeof result.recoveryPending !== "boolean" ||
+            ("readCleanupPending" in result && typeof result.readCleanupPending !== "boolean") ||
             !("result" in result)
           )
             throw new Error("LOGINOM_REPLY_INVALID")
@@ -790,7 +791,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             if (write && !result.recoveryPending) {
               if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
                 await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
-              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied" || result.writeVerdict === "not_applied"))
+              if (!stepWrite && "writeVerdict" in result &&
+                (result.writeVerdict === "applied" || result.writeVerdict === "not_applied"))
                 await writes.finish(write, result.writeVerdict)
             }
             if (!write && input.name === "dock_node_wait" && step && step.step.outcome !== "check_required" && !result.recoveryPending) {
@@ -802,10 +804,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               }
             }
           }
-          if (result.recoveryPending && !("activeWork" in result && result.activeWork === true)) {
-            if (!writes) await abandon(run)
+          const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
+          if (recoveryRequired && !writes) await abandon(run)
+          if (recoveryRequired || ("readCleanupPending" in result && result.readCleanupPending === true))
             service.markRuntimeStale(run.chat)
-          }
           if (!writes && result.recoveryPending === false) {
             // Only this owner and runtime can prove completion of its prior async work.
             // Keep records durable across wait timeouts; a restart recovers them.
