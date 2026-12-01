@@ -404,24 +404,34 @@ export function createSessionQueue(input: {
 
   const sendEdit = async (operation: EditOperation & { attempt: number }, progress: MutationProgress) => {
     const signal = progress.controller.signal
+    const directory = location().directory
 
     const replacement = await editedPromptInput(
-      location().directory,
+      directory,
       operation.item,
       operation.prompt,
       operation.raw,
       operation.notes,
     )
 
-    const saved = operation.notes.length
+    const context = operation.notes.length
+      ? extractPromptContext(
+          {
+            metadata: replacement.metadata,
+            files: replacement.files.map(({ uri, ...file }) => ({ ...file, source: { type: "uri", uri } })),
+          },
+          { directory },
+        )
+      : undefined
+
+    const saved = context
       ? {
           id: operation.original,
           prompt: await pinPromptMedia(operation.prompt),
           context: [
             ...operation.notes,
-            ...(readPromptPresentation(replacement.metadata)?.comments ?? []).flatMap((comment) =>
-              comment.type === "note" && comment.data !== undefined ? [] : [commentContextItem(comment)],
-            ),
+            ...context.comments.filter((comment) => comment.type !== "note" || comment.data === undefined),
+            ...context.files,
           ],
         }
       : undefined

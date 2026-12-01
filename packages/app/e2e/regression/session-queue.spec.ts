@@ -1152,14 +1152,29 @@ for (const { submission, recovery, extra } of [
   { submission: "first submission", recovery: "the command palette after reload", extra: "plain" },
   { submission: "first submission with another chip in the draft", recovery: "the warning", extra: "chip" },
   { submission: "first submission with a commented quote", recovery: "the command palette after reload", extra: "quote" },
+  { submission: "saved edit with an unmentioned file", recovery: "the warning", extra: "file" },
 ] as const) {
   test(`a late package rejection restores the ${submission} from ${recovery}`, async ({ page }, testInfo) => {
     const { node, source } = nodeFixture
-    const editing = submission === "saved edit"
+    const editing = submission === "saved edit" || extra === "file"
 
     const mock = editing
       ? nodeQueue().mock
       : createQueueMock([], [{ id: source.messageID, type: "user", text: "Check sales", time: { created: 1 } }])
+
+    const file = { uri: "file:///repo/notes.md", name: "notes.md", description: "Sales notes" }
+
+    if (extra === "file") {
+      mock.rows[0].payload.files = [
+        {
+          data: "bm90ZXM=",
+          mime: "text/plain",
+          source: { type: "uri", uri: file.uri },
+          name: file.name,
+          description: file.description,
+        },
+      ]
+    }
 
     const view = await openQueue(page, mock, "queue", undefined, "running", undefined, {
       seed: { locale: "en", storage: { "opencode.e2e.loginom-node": "1" } },
@@ -1239,6 +1254,8 @@ for (const { submission, recovery, extra } of [
       },
     })
 
+    if (extra === "file") expect(mock.edits[0].files).toEqual([file])
+
     const [rejected] = mock.rows.splice(0, 1)
 
     mock.emit("session.inbox.cancelled", { sessionID, inboxID: rejected.id, reason: "loginom.package-changed" })
@@ -1273,6 +1290,10 @@ for (const { submission, recovery, extra } of [
     await expect(view.input).toHaveText(`${independent} ${question}`)
     await expect(chip).toHaveCount(extra === "chip" ? 2 : 1)
 
+    if (extra === "file") {
+      await expect(view.composer.locator('[data-slot="composer-context-file"]')).toContainText(file.name)
+    }
+
     if (extra === "quote") {
       const restored = view.composer.locator('[data-component="attachment-card"]').filter({ hasText: quote.comment })
 
@@ -1296,12 +1317,17 @@ for (const { submission, recovery, extra } of [
     expect(mock.changes).toEqual([])
     await page.screenshot({ path: testInfo.outputPath("late-package-rejection-restored.png") })
 
-    if (!editing) {
+    if (!editing || extra === "file") {
       const comments = extra === "chip" ? [edit, ask] : operations[0].metadata?.comments
+      const count = mock.prompts.length
 
       await view.input.press("Enter")
-      await expect.poll(() => mock.prompts.slice(2)).toMatchObject([
-        { delivery: "queue", metadata: { displayText: [independent, question].join("\n\n"), comments } },
+      await expect.poll(() => mock.prompts.slice(count)).toMatchObject([
+        {
+          delivery: "queue",
+          metadata: { displayText: [independent, question].join("\n\n"), comments },
+          files: extra === "file" ? [file] : [],
+        },
       ])
     }
   })
