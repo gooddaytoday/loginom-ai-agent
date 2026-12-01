@@ -105,6 +105,9 @@ const logDriverFieldPattern = new RegExp([fields[0].source, bareQuery.source, te
 const fieldPattern = new RegExp(fields.map(field => field.source).join('|'), 'gi');
 const logFieldPattern = new RegExp([fields[0], bareQuery, ...fields.slice(1)].map(field => field.source).join('|'), 'gi');
 
+const jsonMembers = value => value && typeof value === 'object' && !JSON.isRawJSON(value)
+  ? (Array.isArray(value) ? 0 : Object.keys(value).length) + Object.values(value).reduce((count, item) => count + jsonMembers(item), 0) : 0;
+
 function redactDriverPasswords(raw, logQueries) {
   const search = logQueries ? logDriverFieldPattern : driverFieldPattern;
   search.lastIndex = 0;
@@ -637,7 +640,10 @@ function omitWorkspaceUiField(record,key,value) {
 export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false, includeShortKnownValues = false} = {}) {
   const minKnownLength = includeShortKnownValues ? 1 : 4;
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= minKnownLength));
-  const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
+  const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4)
+    .flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1),
+      ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : [])]);
+  const hasShortKnown = raw => shortKnown.some(secret => raw.includes(secret));
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   // Exact known values go first, before any pattern can split one of them.
   function replaceKnown(raw, replacement = marker) {
@@ -653,7 +659,7 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     return renderEdits(value, privateKeySpans(value)).replace(providerToken, marker).replace(authToken, marker)
       .replace(headerValue, maskHeader).replace(binaryValue, '[binary omitted]');
   }
-  function text(raw) {
+  function text(raw, preserveUnredacted = false) {
     const value = tokens(redactDriverPasswords(replaceKnown(raw), logQueries));
     return value.replace(logQueries ? logFieldPattern : fieldPattern, part => {
       if (part[0] === '?' || part[0] === '&') return redactQuery(part);
@@ -663,14 +669,17 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
         const hash = part.indexOf('#');
         const hasQuery = query >= 0 && (hash < 0 || query < hash);
         const url = new URL(hasQuery ? part.slice(0, query) : part);
+        const parsed = url.href + (hasQuery ? part.slice(query) : '');
         if (url.username || url.password) { url.username = ''; url.password = ''; }
-        const result = url.href + (hasQuery ? redactQuery(part.slice(query)) : '');
-        return result.replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth|pwd=/i.test(fragment) ? '#' + marker : fragment);
+        const result = (url.href + (hasQuery ? redactQuery(part.slice(query)) : ''))
+          .replace(/#[\s\S]*$/, fragment => /token|password|secret|key|auth|pwd=/i.test(fragment) ? '#' + marker : fragment);
+        // Node output cells keep the original URL when nothing was removed.
+        return preserveUnredacted && result === parsed ? part : result;
       } catch { return '[URL omitted: invalid]'; }
     });
   }
   function nativeIntervals(raw) {
-    if(shortKnown.some(value=>raw.includes(value)||raw.includes(encodeURIComponent(value))||raw.includes(JSON.stringify(value).slice(1,-1))))
+    if(hasShortKnown(raw))
       return [{start:0,end:raw.length,replacement:'[сообщение скрыто]'}];
     // Keep source offsets while shielding known values and schemes for both scanners.
     const schemed = replaceKnown(raw, knownMark)
@@ -703,18 +712,28 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
   function clean(value, seen, depth, options) {
     if (depth > 40) throw new Error('Redaction nesting limit');
     if (typeof value === 'string') {
-      if (/^[\s]*[\[{]/.test(value)) {
+      // Check the whole string first, including passwords that are themselves valid JSON.
+      if (shortKnown.includes(value)) return marker;
+      if (/^[\s]*[\[{"]/.test(value)) {
         try {
-          const cleaned=JSON.stringify(clean(JSON.parse(value, (key, item, context) =>
-            typeof item === 'number' ? JSON.rawJSON(context.source) : item), seen, depth + 1, options));
+          const parsed=JSON.parse(value, (key, item, context) =>
+            typeof item === 'number' ? JSON.rawJSON(context.source) : item);
+          if (typeof parsed === 'string') {
+            return shortKnown.includes(parsed) || known.has(parsed) ? marker : text(value, options.preserveUnredacted);
+          }
+          const cleaned=JSON.stringify(clean(parsed, seen, depth + 1, {...options, parsedJson:true}));
           // Keep lossless JSON text when only insignificant whitespace differs.
           // Duplicate keys, noncanonical escapes or any redaction still use the
           // cleaned serialization, so discarded input cannot escape redaction.
-          return options.preserveJsonText&&value.replace(/"(?:\\.|[^"\\])*"|[ \t\r\n]+/g,part=>part[0]==='"'?part:'')===cleaned?value:cleaned;
+          if(options.preserveJsonText&&value.replace(/"(?:\\.|[^"\\])*"|[ \t\r\n]+/g,part=>part[0]==='"'?part:'')===cleaned)return value;
+          // Node output cells also keep escapes when nothing was removed. Every
+          // member colon must survive parsing, so no duplicate key hid a value.
+          return options.preserveUnredacted&&cleaned===JSON.stringify(parsed)
+            &&jsonMembers(parsed)===value.replace(/"(?:\\.|[^"\\])*"/g,'').split(':').length-1?value:cleaned;
         }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       }
-      return text(value);
+      return text(value, options.preserveUnredacted);
     }
     if (value == null || typeof value === 'number' || typeof value === 'boolean') return value;
     if (typeof value !== 'object' || seen.has(value)) throw new Error('Unsupported redaction input');
@@ -730,20 +749,29 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       const result = Object.create(null);
       for (const [key, raw] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
+        // Parsed JSON keys are user data. Short matches hide the full key.
+        const maskedKey = options.parsedJson && hasShortKnown(key) ? marker : replaceKnown(key);
+        let outputKey = maskedKey;
+        if (maskedKey !== key) {
+          // Keep the value of every field, including any original key matching the mask.
+          for (let suffix = 2; Object.hasOwn(value, outputKey) || Object.hasOwn(result, outputKey); suffix++) {
+            outputKey = `${maskedKey} (${suffix})`;
+          }
+        }
         const item=options.omitWorkspaceUiText?omitWorkspaceUiField(value,key,raw):raw;
         if (usageCounters.has(key)) {
           const count = scalar(item);
-          result[key] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
+          result[outputKey] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
         }
-        else if (secretField(key) || (logQueries && oauthField(value, key))) result[key] = marker;
+        else if (secretField(key) || (logQueries && oauthField(value, key))) result[outputKey] = marker;
         // A native failure and its native copy keep the nativeText form, so the
         // journal returns an already sanitized failure unchanged.
         else if (sanitizeNativeErrors && typeof item === 'string' && (key === 'error_details' || key === 'message'
             && (value.kind === 'error' || value.code === 'NODE_EXECUTION_FAILED' || /^(?:loginom|native)_/.test(value.source))))
-          result[key] = nativeText(item);
+          result[outputKey] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
-            && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[key] = '[credential operation omitted]';
-        else result[key] = clean(item, seen, depth + 1, options);
+            && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[outputKey] = '[credential operation omitted]';
+        else result[outputKey] = clean(item, seen, depth + 1, options);
       }
       return result;
     } finally { seen.delete(value); }
