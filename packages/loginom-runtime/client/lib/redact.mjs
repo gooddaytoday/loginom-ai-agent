@@ -211,11 +211,14 @@ function isOrdinaryToken(raw, start, key, separator, value) {
 
 // Ordinary diagnostics can keep a verified identifier prefix. The legacy scan
 // still claims the rest of its span, including adjacent fields in compact JSON.
-function ordinaryNativePrefix(raw, start, key, separator, value, end, json) {
+function ordinaryNativePrefix(raw, start, key, separator, value, end, jsonDelimiter) {
   const contents = raw.slice(value,end);
   if (raw[start - 1] !== '-' && relationalKey.test(key)) {
-    if (json) {
-      return contents.match(/^"[\p{L}_][\p{L}\p{N}_.-]*"(?:\s*,\s*"(?:primary|foreign)[_-]?key"\s*:\s*"[\p{L}_][\p{L}\p{N}_.-]*")*[}\]]*/iu)?.[0].length ?? 0;
+    if (jsonDelimiter) {
+      const prefix = contents.match(/^"[\p{L}_][\p{L}\p{N}_.-]*"(?:\s*,\s*"(?:primary|foreign)[_-]?key"\s*:\s*"[\p{L}_][\p{L}\p{N}_.-]*")*(\}?)/iu);
+      if (!prefix) return 0;
+      // Only a wholly relational object keeps its own closing brace.
+      return prefix[0].length - (jsonDelimiter === ',' ? prefix[1].length : 0);
     }
     return contents.match(/^[\p{L}_][\p{L}\p{N}_.-]*(?=$|[\s;,}\]])(?:;(?=$|\s))?/u)?.[0].length ?? 0;
   }
@@ -300,12 +303,12 @@ function baseNativeEdits(raw) {
       // Check the whole property name even if the base matched a suffix.
       let keyStart = start;
       if (quote) while (/[\p{L}\p{N}_-]/u.test(raw[keyStart - 1] ?? '')) keyStart--;
-      const jsonProperty = quote && raw[keyStart - 1] === '"' &&
-        /[{,]\s*$/u.test(raw.slice(Math.max(0, keyStart - 64), keyStart - 1));
+      const jsonDelimiter = quote && raw[keyStart - 1] === '"' &&
+        /([{,])\s*$/u.exec(raw.slice(Math.max(0, keyStart - 64), keyStart - 1))?.[1];
       end = withInnerPath(value, valueEnd(value, /\s/));
-      const ordinary = ordinaryNativePrefix(raw, start, name, separator, value, end, jsonProperty);
+      const ordinary = ordinaryNativePrefix(raw, start, name, separator, value, end, jsonDelimiter);
       maskStart = ordinary ? value + ordinary : start + field.trimEnd().length;
-      replacement = jsonProperty && !ordinary ? ' "' + marker + '"' : ' ' + marker;
+      replacement = jsonDelimiter && !ordinary ? ' "' + marker + '"' : ' ' + marker;
     } else {
       const key = new URLSearchParams(query.slice(1)).keys().next().value;
       if (!key || !secretParam(key)) continue;
@@ -412,20 +415,21 @@ function additionalNativeEdits({raw,tokens}) {
       replacement = marker;
       end = withInnerPath(matchEnd, valueEnd(matchEnd, /[\s&#]/g));
     } else {
-      if (!field) continue;
       const escapedJson = keyQuote === '\\"';
       let beforeQuote = start - 2;
       if (keyQuote === '"' && raw[start - 1] === '"') {
         while (beforeQuote >= 0 && /\s/.test(raw[beforeQuote])) beforeQuote--;
       }
       const json = separator === ':' && (escapedJson || keyQuote === '"' && /[{,]/.test(raw[beforeQuote] ?? ''));
+      const quotedJsonKey = json && raw.startsWith(keyQuote, start - keyQuote.length);
+      if (!field && !(quotedJsonKey && /^auth$/i.test(key))) continue;
       const header = !keyQuote && authHeaderKey.test(key);
       const driver = !json && driverAssignment;
       const value = skipSpace(raw, matchEnd, escapedJson ? escapedJsonSpace : driver ? horizontalSpace : whitespace);
       if (!json && isOrdinaryToken(raw, start, key, separator, value)) continue;
       maskStart = matchEnd;
       replacement = ' ' + marker;
-      if (json && raw.startsWith(keyQuote, start - keyQuote.length)) {
+      if (quotedJsonKey) {
         replacement = ' ' + keyQuote + marker + keyQuote;
         end = jsonValueEnd(raw, value, keyQuote);
       } else if (driver) {

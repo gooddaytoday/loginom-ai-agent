@@ -42,14 +42,18 @@ export const nativeProtectedTailCases = [
     'CONNECT reader/"fixture /private/path@ other"@//fixture:1521/db auth:'+boundaryValue, [boundaryValue]],
 ];
 
+export const nativeJsonAuthLastCase = ['ordinary PrimaryKey and neighboring auth in compact JSON',
+  JSON.stringify({PrimaryKey:'ID',auth:'qz7intervalauth'}), ['qz7intervalauth'], '"PrimaryKey":"ID"'];
+export const nativeJsonAuthFirstCase = ['auth before ordinary PrimaryKey in compact JSON',
+  JSON.stringify({auth:'qz7intervalauth',PrimaryKey:'ID'}), ['qz7intervalauth'], '"PrimaryKey":"ID"'];
+
 export const nativeIntervalRegressionCases = [
   ...['Data Source','Server'].map(key => [
     'URL token with a semicolon in '+key,
     key+'=https://fixture.test/?token=qz7intervalstart;uid=qz7intervaltail',
     ['qz7intervalstart','qz7intervaltail'],
   ]),
-  ['ordinary PrimaryKey and neighboring auth in compact JSON',
-    JSON.stringify({PrimaryKey:'ID',auth:'qz7intervalauth'}), ['qz7intervalauth'], '"PrimaryKey":"ID"'],
+  nativeJsonAuthLastCase,
 ];
 
 // Exact expectations from earlier review rounds; each row names the round
