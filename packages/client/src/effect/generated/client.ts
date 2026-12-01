@@ -276,6 +276,8 @@ import type {
   ExperimentalProjectRegisterOutput,
   ExperimentalProjectForgetInput,
   ExperimentalProjectForgetOutput,
+  ExperimentalRpcSessionCallInput,
+  ExperimentalRpcSessionCallOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -674,6 +676,7 @@ const EndpointSessionInboxEdit = (raw: RawClient["server.session"]) => (input: S
         agents: input["agents"],
         skills: input["skills"],
         metadata: input["metadata"],
+        delivery: input["delivery"],
       },
     }).pipe(Effect.mapError(mapClientError)),
   )
@@ -1766,6 +1769,15 @@ const EndpointExperimentalProjectForget =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalRpcSessionCall =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalRpcSessionCallInput) =>
+    preserveEffect<ExperimentalRpcSessionCallOutput>()(
+      raw["rpc.session.call"]({
+        params: { sessionID: input["sessionID"], rpcID: input["rpcID"], method: input["method"] },
+        payload: { input: input["input"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -1801,6 +1813,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     register: EndpointExperimentalProjectRegister(raw),
     forget: EndpointExperimentalProjectForget(raw),
   },
+  rpc: { session: { call: EndpointExperimentalRpcSessionCall(raw) } },
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>

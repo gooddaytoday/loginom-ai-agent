@@ -3,6 +3,7 @@ import type { OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@open
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { draftHref, expectPath, holdRoute, NO_PROVIDER, project, provider, seed, sessionHref, T0 } from "../utils/app"
 import { openWithDirection } from "../utils/direction"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { mockOpenCodeServer } from "../utils/mock-server"
 import {
   mockWorkspace,
@@ -858,7 +859,7 @@ test("a pending worktree session keeps Session as its mobile title until the gen
 })
 
 test("the title and message stay stable through worktree creation", async ({ page }) => {
-  const mock = await openWorktreeDraft(page, pendingDraft)
+  const mock = await openWorktreeDraft(page, { ...pendingDraft, onRpc: idleLoginomHeaderRpc })
   const pending = await submitPending(page, mock)
   await draftFollowUp(page)
   await editor(page).press("ControlOrMeta+Home")

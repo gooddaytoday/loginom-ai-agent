@@ -2,6 +2,7 @@ import { ShellNavigation } from "@opencode/plugin/gui/builtin"
 import { builtins } from "../../../gui-plugins/src/renderer"
 import loginomSetup from "../../../gui-plugins/src/loginom-gui/renderer"
 import { pagePlugin } from "../../component-tests/page-plugin.fixture"
+import { loginomNodeFixture } from "./loginom-node-fixture"
 
 // OpenCode's desktop scenarios keep its own sidebar and tab layout. Loginom scenarios opt into the built-in plugin's
 // `ShellNavigation` with `opencode.e2e.loginom-navigation`; the rest of the plugin stays active either way.
@@ -26,7 +27,11 @@ const enabled = builtins.flatMap((item) => {
 
 const fixture = localStorage.getItem("opencode.e2e.page-plugin")
 
-const fixtureBuiltins = fixture ? [...enabled, pagePlugin({ packageAction: fixture === "packages" })] : enabled
+const fixtureBuiltins = [
+  ...enabled,
+  ...(fixture ? [pagePlugin({ packageAction: fixture === "packages" })] : []),
+  ...(localStorage.getItem("opencode.e2e.loginom-node") ? [loginomNodeFixture] : []),
+]
 
 export { fixtureBuiltins as builtins }
 
