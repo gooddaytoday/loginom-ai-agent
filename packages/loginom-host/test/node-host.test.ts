@@ -326,10 +326,13 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect((await readFile(copyEffects, "utf8")).trim()).toBe("replace-original")
     expect(await check()).toMatchObject({ status: "unknown", writeID })
     await host.close()
-    // Older versions recorded the generation without the journal scope.
+    // Older Host receipts used the generation and omitted the record ID from the retry key.
     const writeFilePath = join(root, "write-outcomes", writeID + ".json")
     const legacy = JSON.parse(await readFile(writeFilePath, "utf8"))
     delete legacy.copyScope
+    legacy.copyRetryKey = createHash("sha256").update(JSON.stringify([
+      "packageCopy", { action: "replace-original", confirmed: true, sourcePath, fingerprint },
+    ])).digest("hex")
     await writeFile(writeFilePath, JSON.stringify(legacy))
     await activate(3, { ...connection, url: connection.url + "?testable=true" })
     host = await launch()
