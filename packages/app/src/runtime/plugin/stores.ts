@@ -7,6 +7,7 @@ import {
   getOwner,
   on,
   onCleanup,
+  runWithOwner,
   untrack,
   type Accessor,
   type Owner,
@@ -253,7 +254,7 @@ export function locatedHandle<T>(session: SessionRef, open: () => Persisted<T>) 
 }
 
 /**
- * A declared session store: one handle per session, opened through `locatedHandle`. Call it under an owner: an effect
+ * A declared session store: one handle per session, opened through `locatedHandle`. An effect owned by the plugin
  * drops the store of a session whose tab closed, and the oldest stores past `SESSION_STORE_MAX_UNLISTED` that no tab
  * lists.
  */
@@ -281,11 +282,13 @@ export function createSessionStore<T extends object>(input: {
 
   // Drops the stores of sessions whose tabs closed. The routed session keeps its store, and so does one no tab has
   // listed yet, up to a bound: a deep link or a new session routes and preloads before the titlebar adds its tab.
-  createRenderEffect(() => {
-    const listed = new Set(input.sessions.list().map((session) => session.key))
-    const routed = input.sessions.current()?.key
+  runWithOwner(input.owner, () => {
+    createRenderEffect(() => {
+      const listed = new Set(input.sessions.list().map((session) => session.key))
+      const routed = input.sessions.current()?.key
 
-    untrack(() => dispatch({ type: "sync", listed, routed }))
+      untrack(() => dispatch({ type: "sync", listed, routed }))
+    })
   })
 
   const create = (session: SessionRef) => {
