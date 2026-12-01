@@ -89,7 +89,7 @@ for (const viewport of [
     const workspace = await openSession(page, {
       name: "Packages",
       directory,
-      seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+      seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages", "opencode.e2e.loginom-composer": "1" } },
       plugins: [loginomProductPlugin],
       skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
       onFileWrite: () => {},

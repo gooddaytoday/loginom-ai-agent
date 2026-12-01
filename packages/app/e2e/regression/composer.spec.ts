@@ -30,7 +30,7 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   const view = await openDraft(page, {
     name: "LoginomComposer",
     provider: loginomModel,
-    seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages" } },
+    seed: { locale: "ru", storage: { "opencode.e2e.page-plugin": "packages", "opencode.e2e.loginom-composer": "1" } },
     onFileWrite: () => {},
   })
 
@@ -90,6 +90,7 @@ test("Loginom Check prepares and sends the built-in skill with the package", asy
   const view = await openDraft(page, {
     name: "LoginomPackageAction",
     provider: loginomModel,
+    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
     skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
     onFileWrite: () => {},
     onPrompt: ({ body }) => void prompts.push(body),
@@ -117,6 +118,7 @@ test("Loginom disables a package action when its skill is missing", async ({ pag
   const view = await openDraft(page, {
     name: "LoginomUnavailablePackageSkill",
     provider: loginomModel,
+    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
     skills: [{ id: "package-docs", name: "package-docs", path: "skill://package-docs/SKILL.md", content: "fixture" }],
     onFileWrite: () => {},
   })
