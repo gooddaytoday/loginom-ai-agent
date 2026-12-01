@@ -322,6 +322,7 @@ export type SessionInboxEditInput = {
   readonly agents?: ReadonlyArray<AgentAttachment> | undefined
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
   readonly metadata?: { readonly [x: string]: unknown } | undefined
+  readonly delivery?: SessionInbox.Delivery | undefined
 }
 export type SessionInboxEditOutput = void
 export type SessionInboxEditOperation<E = never> = (
@@ -852,7 +853,11 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly inboxID: SessionMessage.ID }
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly inboxID: SessionMessage.ID
+            readonly reason?: string | undefined
+          }
         }
       | {
           readonly id: Event.ID
@@ -867,6 +872,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly inboxID: SessionMessage.ID
             readonly payload: SessionInbox.UserPayload
+            readonly delivery?: SessionInbox.Delivery | undefined
           }
         }
       | {
@@ -2603,6 +2609,17 @@ export type ExperimentalProjectForgetOperation<E = never> = (
   input: ExperimentalProjectForgetInput,
 ) => Effect.Effect<ExperimentalProjectForgetOutput, E>
 
+export type ExperimentalRpcSessionCallInput = {
+  readonly sessionID: Session.ID
+  readonly rpcID: string
+  readonly method: string
+  readonly input?: unknown | undefined
+}
+export type ExperimentalRpcSessionCallOutput = { readonly output?: unknown }
+export type ExperimentalRpcSessionCallOperation<E = never> = (
+  input: ExperimentalRpcSessionCallInput,
+) => Effect.Effect<ExperimentalRpcSessionCallOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2638,6 +2655,7 @@ export interface ExperimentalApi<E = never> {
     readonly register: ExperimentalProjectRegisterOperation<E>
     readonly forget: ExperimentalProjectForgetOperation<E>
   }
+  readonly rpc: { readonly session: { readonly call: ExperimentalRpcSessionCallOperation<E> } }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
