@@ -677,12 +677,14 @@ test("Loginom: a late Execute receipt keeps distinct reads separate", async ({ p
   const source = { source_operation_id: "orders" }
   const error = { error: "LOGINOM_RUNTIME_TIMEOUT" }
   const running = { v: 1, operationId: "execute", state: "running", kind: "read" }
+
   const settled = {
     ...running,
     state: "settled",
     status: "SUCCEEDED",
     readSelection: { ports: [1], variablePorts: [], defaults: { ports: [0, 1], variablePorts: [] } },
   }
+
   const answer = "Ход продолжился после квитанции Execute."
 
   await setupTimeline(page, {
@@ -744,6 +746,7 @@ test("Loginom: marks a failed conversation in the Desktop project sidebar", asyn
   const otherTitle = "Другой разговор"
   const error = { error: "LOGINOM_RUNTIME_TIMEOUT" }
   const input = { source_operation_id: "orders" }
+
   const messages = [
     userMessage(),
     assistantMessage([toolPart("prt_sidebar_first_read", readTool, "error", input, error)]),
@@ -752,6 +755,7 @@ test("Loginom: marks a failed conversation in the Desktop project sidebar", asyn
       created: 1700000003000,
     }),
   ]
+
   const workspace = await mockWorkspace(page, {
     name: "Отчёты",
     project: { id: "proj_recovery" },
@@ -764,6 +768,7 @@ test("Loginom: marks a failed conversation in the Desktop project sidebar", asyn
     onRpc: ({ rpcID, method }) =>
       rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
   })
+
   await page.setViewportSize({ width: 1280, height: 860 })
   await page.goto(
     `/e2e/utils/settings-wsl.html?${new URLSearchParams({
