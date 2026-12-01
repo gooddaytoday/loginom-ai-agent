@@ -36,15 +36,27 @@ export function sensitiveOutputColumn(column) {
  });
 }
 
+const cellPayloadFields=['value','decimal','display_text','timezone','native'];
+const cellMetadataFields=new Set(['type','cell_type','is_null','precision','representation','non_finite']);
+
 export function redactOutputRows(rows,schema,redactor) {
- const cleaned=redactor.redact(rows,{preserveJsonText:true,preserveUnredacted:true});
+ // The reader owns the cell schema. Only the payload enters the redactor,
+ // with all rows in one batch so discovered secrets apply across cells.
+ const payload=rows.map(row=>row.map(cell=>cellPayloadFields.map(field=>cell[field])));
+ const cleaned=redactor.redact(payload,{preserveJsonText:true,preserveUnredacted:true});
  if(!Array.isArray(cleaned))return null;
  const sensitive=schema.map(sensitiveOutputColumn);
- return cleaned.map((row,rowIndex)=>row.map((cell,columnIndex)=>{
+ return cleaned.map((row,rowIndex)=>row.map((values,columnIndex)=>{
+  const original=rows[rowIndex][columnIndex];
   // A variant cell with a confirmed non-text subtype holds no credential.
-  if(sensitive[columnIndex]&&cell.is_null!==true&&!['integer','real','boolean','datetime'].includes(cell.cell_type))
-   return {type:cell.type,is_null:false,value:'[redacted]'};
-  if(Object.hasOwn(cell,'native')&&JSON.stringify(cell)!==JSON.stringify(rows[rowIndex][columnIndex])){
+  if(sensitive[columnIndex]&&original.is_null!==true&&!['integer','real','boolean','datetime'].includes(original.cell_type))
+   return {type:original.type,is_null:false,value:'[redacted]'};
+  const cell=Object.fromEntries(Object.entries(original).flatMap(([field,value])=>{
+   const index=cellPayloadFields.indexOf(field);
+   if(index>=0)return [[field,values[index]]];
+   return cellMetadataFields.has(field)?[[field,value]]:[];
+  }));
+  if(Object.hasOwn(cell,'native')&&JSON.stringify(cell)!==JSON.stringify(original)){
    const {native,...visible}=cell;
    return visible;
   }

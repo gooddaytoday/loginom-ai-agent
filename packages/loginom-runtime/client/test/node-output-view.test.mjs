@@ -288,3 +288,19 @@ test('fresh sample masks known secrets in JSON field names beyond the stored pre
  assert.equal(collision['[redacted]'],'ordinary');
  assert.deepEqual(Object.values(collision).sort(),['first','ordinary','second']);
 });
+
+test('a learned secret matching a cell field keeps the fresh sample and the next sample readable',()=>{
+ const values=Array(10).fill('preview');
+ const port=readPort(makeReceipt({values,rowCount:11}));
+ const extra=makeCell('{"password":"type","token":"value","secret":"string","note":"safe","type-label":"visible"}');
+ const output={...port,sample:[...port.sample,[extra]],sample_rows:11,sample_complete:true};
+ const redactor=createRedactor();
+ const sample=sampleFromReceipt(port,{verified:true,cleanup_complete:true,output},redactor);
+ const next=readPort(makeReceipt({values:['next',null]}));
+ const later=sampleFromReceipt(next,{verified:true,cleanup_complete:true,output:next},redactor);
+ assert.deepEqual(sample.rows.map(row=>row[0].type),Array(11).fill('string'));
+ assert.deepEqual(JSON.parse(sample.rows[10][0].value),{
+  password:'[redacted]',token:'[redacted]',secret:'[redacted]',note:'safe','[redacted]-label':'visible',
+ });
+ assert.deepEqual(JSON.parse(JSON.stringify(later.rows)),next.sample);
+});
