@@ -567,6 +567,54 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
 }
 
 for (const width of [1280, 390]) {
+  test(`Loginom replaces a lost Secret Service key after Retry at width ${width}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 })
+    let unlocked = false
+    const replacement = "replacement-password"
+    const identity = { url: loginomAddress, username: "analyst", folder: "/analyst" }
+    const form = await openLoginomSettings(page, ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.connection") return
+      if (method === "status") {
+        if (!unlocked || JSON.stringify(body) !== '{"input":{"retryProfile":true}}')
+          return { output: { ok: false, issue: "secretServiceUnavailable" } }
+        return { output: { ok: true, value: {
+          ...identity, revision: 7, generation: 0, hasPassword: false, state: "recoverable-error",
+          failed: true, secretServiceKeyMissing: true,
+        } } }
+      }
+      if (method === "check") {
+        expect(body).toEqual({
+          input: { revision: 7, url: loginomAddress, username: "analyst", password: { operation: "replace", value: replacement } },
+        })
+        return { output: { ok: true, value: { validationId: "replacement-verified", expiresAt: Date.now() + 60_000 } } }
+      }
+      if (method === "save") {
+        expect(body).toEqual({ input: { revision: 7, validationId: "replacement-verified" } })
+        return { output: { ok: true, value: {
+          ...identity, revision: 8, generation: 5, hasPassword: true, state: "ready", failed: false,
+        } } }
+      }
+    })
+    const password = form.getByLabel("Password", { exact: true })
+    const save = form.getByRole("button", { name: "Save", exact: true })
+    await expect(form.getByRole("alert")).toContainText("unlock your session’s keyring, then click Reload connection.")
+    await expect(form.getByText("Loginom service unavailable", { exact: true })).toHaveCount(0)
+    await expect(save).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath("keyring-locked.png"), animations: "disabled" })
+
+    unlocked = true
+    await form.getByRole("button", { name: "Reload connection", exact: true }).click()
+    await expect(form.getByRole("status")).toContainText("Enter your password again and save the connection.")
+    await expect(form.getByRole("textbox", { name: "Address" })).toHaveValue(loginomAddress)
+    await expect(password).toBeEditable()
+    await expect(password).toHaveValue("")
+    await page.screenshot({ path: testInfo.outputPath("keyring-key-missing.png"), animations: "disabled" })
+    await password.fill(replacement)
+    await save.click()
+    await expect(form.getByRole("status")).toContainText("Connected as analyst")
+    await expect(password).toHaveValue("")
+  })
+
   test(`Loginom keeps polling with a saved warning and acknowledges it at width ${width}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 800 })
     const directory = "/test/loginom"
@@ -3896,22 +3944,30 @@ for (const viewport of [
     await expect(main).toHaveJSProperty("scrollTop", 0)
 
     if (viewport.name === "desktop") {
+      // Leave room for the list to overflow even when the visible settings tabs change.
+      await page.setViewportSize({ width: viewport.width, height: 640 })
+      const list = settings.getByRole("tablist")
+      const general = list.getByRole("tab", { name: "General", exact: true })
+      await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0)
+
       // The gutter scrolls the page even when the sidebar list overflows.
       await settings.hover({ position: { x: 16, y: 200 } })
       await page.mouse.wheel(0, 200)
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
       const top = await scroller.evaluate((element) => element.scrollTop)
-      const list = settings.getByRole("tablist")
-      const general = list.getByRole("tab", { name: "General", exact: true })
 
-      await expect(list.getByRole("tab", { name: "Network", exact: true })).toBeVisible()
+      // Even at the top of the list, wheeling up over a tab leaves the page in place.
       await general.hover()
-      await page.mouse.wheel(0, 200)
-      await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+      await expect(list).toHaveJSProperty("scrollTop", 0)
+      await page.mouse.wheel(0, -200)
+      await page.mouse.wheel(0, 10000)
+      await expect
+        .poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop))
+        .toBeLessThanOrEqual(1)
       await expect(scroller).toHaveJSProperty("scrollTop", top)
 
       // Once the list fits, the wheel over it scrolls the page again.
-      await page.setViewportSize({ width: viewport.width, height: 768 })
+      await page.setViewportSize({ width: viewport.width, height: 840 })
       await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0)
       const resizedTop = await scroller.evaluate((element) => element.scrollTop)
 

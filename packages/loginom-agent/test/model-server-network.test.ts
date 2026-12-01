@@ -1,7 +1,34 @@
 import { expect, test } from "bun:test"
-import { createServer } from "node:http"
+import { once } from "node:events"
+import { createServer, type ServerResponse } from "node:http"
 import { connect } from "node:net"
 import { modelServerFetch } from "../src/model-server-network"
+
+test("cancelling the model response closes the unfinished HTTP response", async () => {
+  const response = Promise.withResolvers<ServerResponse>()
+  const server = createServer((_request, reply) => {
+    reply.write("first chunk")
+    response.resolve(reply)
+  })
+  try {
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const address = server.address()
+    if (!address || typeof address === "string") throw Error("Missing fixture server port")
+    const result = await modelServerFetch(`http://127.0.0.1:${address.port}`)
+    if (!result.body) throw Error("Missing fixture response body")
+    const reader = result.body.getReader()
+    expect(await reader.read()).toEqual({ value: Buffer.from("first chunk"), done: false })
+    const reply = await response.promise
+    const closed = once(reply, "close", { signal: AbortSignal.timeout(2000) })
+    await reader.cancel()
+    await closed
+    expect(reply.writableEnded).toBe(false)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
 
 test.each([
   ["an escaped", 'fixture-"private"-key', "[redacted]"],

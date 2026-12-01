@@ -3022,11 +3022,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       await remember(operation, 'reconciled', outcome);
       operation.outcome = outcome;
       operation.cleanupConfirmed = outcome.cleanup_complete === true;
-      if ((outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') &&
-          (!operation.endProtection || operation.cleanupConfirmed)) {
-        settlePending(operation);
-        operation.outcome = outcome;
-      }
+      if (outcome.status === 'SUCCEEDED' || outcome.status === 'NOT_APPLIED') settlePending(operation);
       return outcome;
     } catch (error) { return failed(operation, 'RECONCILIATION_FAILED', String(error?.message ?? error).slice(0, 1000)); }
   };
@@ -4821,7 +4817,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       running=true;
       try {
         if(!operation){
-          operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),
+          operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),nativeErrorRedactor:redactor,
             action:{action_key:'node.apply',capability:'node.apply',revision:request.contract_revision},
             checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline};
           if(admissionUncertainty?.child){

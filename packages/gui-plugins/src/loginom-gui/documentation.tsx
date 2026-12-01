@@ -6,7 +6,7 @@ import { formats, type ChatAction } from "./documentation-run"
 import { documentationDriver } from "./documentation-driver"
 import { initial, view, type State } from "./documentation-machine"
 import type definition from "./index"
-import { loginomServer } from "./server"
+import { profileService } from "./profile-service"
 
 const steps = ["docs.parameters", "docs.access", "docs.execution", "docs.result"] as const
 
@@ -22,7 +22,7 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
   const { dispatch, start, stop, check, dispose } = documentationDriver(state, write)
   onCleanup(dispose)
 
-  const server = createMemo(() => loginomServer(ctx))
+  const server = createMemo(() => profileService(ctx))
 
   // An attached .lgp already has a path the generator can read. A package from Loginom or a file picked in the browser
   // does not, so the wizard names it and asks for the local file instead of downloading it itself.

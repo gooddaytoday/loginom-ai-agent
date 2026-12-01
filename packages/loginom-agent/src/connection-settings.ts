@@ -36,18 +36,19 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
       failed: !!view.failure || view.state === "recoverable-error",
+      ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
       ...(view.cleanupFailure ? { pendingCleanupFailed: true } : {}),
       ...(pendingOutcome ? { pendingOutcome } : {}),
       ...(view.pendingNotice ? { pendingNotice: view.pendingNotice } : {}),
     }
   }
   const status = async (
-    method: "connection.status" | "connection.settings.save" | "connection.acknowledge-pending-notice",
+    method: "connection.status" | "connection.read" | "connection.settings.save" | "connection.acknowledge-pending-notice",
     input: unknown,
     fallback: Issue,
   ) => {
     try {
-      const value = readStatus(await request(method, input))
+      const value = readStatus(await request(method, input, method === "connection.read" ? 30_000 : undefined))
       return { ok: true as const, value }
     } catch (error) {
       return {
@@ -57,11 +58,11 @@ export function connectionSettings(request: Request = ServiceHost.connectionSett
     }
   }
   return {
-    async status() {
+    async status(input = {}) {
       const startup = ServiceHost.connectionSettings.startup()
       if (startup === "starting") return { ok: true, state: "starting" }
       if (typeof startup === "object") return { ok: false, issue: "unavailable", reason: startup.reason }
-      return status("connection.status", {}, "unavailable")
+      return status(input?.retryProfile ? "connection.read" : "connection.status", {}, "unavailable")
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
