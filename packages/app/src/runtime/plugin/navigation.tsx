@@ -107,6 +107,32 @@ export function useDiscardNavigationDraft() {
   }
 }
 
+/**
+ * Opens a project of the app's own server on the built-in navigation's project page, reusing its open page. False
+ * when no project page applies, so the caller keeps its own route.
+ */
+export function useOpenNavigationProject() {
+  const item = useShellNavigation()
+  const global = useGlobal()
+  const tabs = useTabs()
+
+  return (server: ServerConnection.Key, directory: string) => {
+    if (!item()?.value.projectPage || server !== ServerConnection.Key.make("sidecar")) return false
+
+    global.serverCtx(server)?.projects.touch(directory)
+
+    const existing = tabs.store.find(
+      (tab) =>
+        tab.type === "draft" && tab.projectPage && tab.server === server && pathKey(tab.directory) === pathKey(directory),
+    )
+
+    if (existing) tabs.select(existing)
+    else void tabs.newDraft({ server, directory, projectPage: true })
+
+    return true
+  }
+}
+
 function projectHistory(ctx: ServerCtx, project: string, limit: number, signal: AbortSignal) {
   return ctx.sdk.api.session.list(
     { project, limit, parentID: null, archived: false, "experimental.sortBy": "created" },
@@ -174,6 +200,7 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
   const layout = useLayout()
   const tabs = useTabs()
   const actions = createProjectSessionActions()
+  const openProjectPage = useOpenNavigationProject()
   const key = () => ServerConnection.key(props.connection)
   const ctx = () => global.serverCtx(key())
   const [projectSessions, setProjectSessions] = createSignal(new Map<string, SessionInfo[]>())
@@ -203,17 +230,7 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
   if (!props.onNavigate) onCleanup(() => setSidebarConversationActivity(undefined))
 
   const openProject = (directory: string) => {
-    if (item()?.value.projectPage) {
-      ctx()?.projects.touch(directory)
-
-      const existing = tabs.store.find(
-        (tab) =>
-          tab.type === "draft" && tab.projectPage && tab.server === key() && pathKey(tab.directory) === pathKey(directory),
-      )
-
-      if (existing) tabs.select(existing)
-      else void tabs.newDraft({ server: key(), directory, projectPage: true })
-    } else {
+    if (!openProjectPage(key(), directory)) {
       layout.home.setSelection({ server: key(), directory })
 
       if (layout.route().type !== "home") tabs.toggleHome({ home: false, current: props.tab })
