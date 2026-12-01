@@ -1,5 +1,5 @@
-import type { SessionMessageInfo } from "@opencode/client/promise"
-import { ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
+import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
+import { ToolRenderer, type ToolProjectionCall, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type { ToolRenderContribution, ToolRenderers, ToolSeparation } from "@opencode/session-ui/context"
 import { createMemo, For, mergeProps } from "solid-js"
 import { usePluginHost, type Item } from "@/runtime/plugin/host"
@@ -9,7 +9,10 @@ type RendererEntry = {
   renderer: ToolRenderContribution
   separate: boolean
   matches?: ToolRenderer["matches"]
+  project?: ToolRenderer["project"]
 }
+
+const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
 
 export function createToolRenderers(messages?: () => readonly SessionMessageInfo[]): ToolRenderers {
   const host = usePluginHost()
@@ -58,7 +61,12 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
         } satisfies ToolRenderContribution)
 
       wrapped.set(item, renderer)
-      const entry = { renderer, separate: item.value.separate === true, matches: item.value.matches }
+      const entry = {
+        renderer,
+        separate: item.value.separate === true,
+        matches: item.value.matches,
+        project: item.value.project,
+      }
 
       if (name.endsWith("*")) prefixes.push({ prefix: name.slice(0, -1), entry })
       else byTool.set(name, entry)
@@ -81,13 +89,66 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
       )?.entry
     }
 
-    const hasSeparate = [...byTool.values(), ...prefixes.map(({ entry }) => entry)].some(({ separate }) => separate)
+    const entries = [...byTool.values(), ...prefixes.map(({ entry }) => entry)]
+    const hasSeparate = entries.some(({ separate }) => separate)
+    const hasProjection = entries.some(({ project }) => project)
 
     const separate: ToolSeparation | undefined = hasSeparate
       ? { has: (name, status, metadata, stopped) => find(name, status, metadata, stopped)?.separate === true }
       : undefined
 
-    return { find, separate, hasRenderers: byTool.size > 0 || prefixes.length > 0 }
+    const project = (messages: SessionMessageInfo[]) => {
+      if (!hasProjection) return messages
+
+      const byRenderer = new Map<RendererEntry, ToolProjectionCall[]>()
+      for (const message of messages) {
+        if (message.type !== "assistant") continue
+        for (const call of message.content) {
+          if (call.type !== "tool" || (call.state.status !== "completed" && call.state.status !== "error")) continue
+
+          const entry = find(call.name, call.state.status, call.state.metadata ?? {})
+          if (!entry?.project) continue
+
+          const selected = { key: projectionKey(message.id, call.id), call }
+          const calls = byRenderer.get(entry)
+          if (calls) calls.push(selected)
+          else byRenderer.set(entry, [selected])
+        }
+      }
+
+      const display = new Map<string, Record<string, JsonValue> | null>()
+      for (const [entry, calls] of byRenderer) {
+        try {
+          const changes = entry.project?.(calls)
+          for (const { key } of calls) {
+            const change = changes?.get(key)
+            if (change !== undefined) display.set(key, change)
+          }
+        } catch {
+          // A failing contribution leaves its original transcript visible.
+        }
+      }
+      if (!display.size) return messages
+
+      return messages.map((message): SessionMessageInfo => {
+        if (message.type !== "assistant") return message
+
+        const content = message.content.flatMap((part): typeof message.content => {
+          if (part.type !== "tool") return [part]
+
+          const edit = display.get(projectionKey(message.id, part.id))
+          if (edit === null) return []
+          if (edit === undefined || (part.state.status !== "completed" && part.state.status !== "error")) return [part]
+          return [{ ...part, state: { ...part.state, metadata: { ...part.state.metadata, ...edit } } }]
+        })
+
+        return content.length === message.content.length && content.every((part, index) => part === message.content[index])
+          ? message
+          : { ...message, content }
+      })
+    }
+
+    return { find, separate, project, hasRenderers: byTool.size > 0 || prefixes.length > 0 }
   })
 
   const latest = createMemo(() => {
@@ -116,5 +177,6 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
   return {
     find: (name, status, metadata, stopped) => items().find(name, status, metadata, stopped)?.renderer,
     separate: () => items().separate,
+    project: (messages) => items().project(messages),
   }
 }
