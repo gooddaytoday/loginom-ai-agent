@@ -148,4 +148,10 @@ if (process.argv[2] === '--snapshot') {
     assert.deepEqual(ranges(authLast),[[authLast.indexOf(visible) + visible.length,authLast.length]]);
     assert.deepEqual(ranges(authFirst),[[authFirst.indexOf(':') + 1,authFirst.indexOf(',')],[authFirst.length - 1,authFirst.length]]);
   });
+
+  test('compact JSON masks the closing brace outside a nested relational object',()=>{
+    const message = JSON.stringify({auth:'qz7intervalauth',meta:{PrimaryKey:'ID'}});
+    const ranges = createRedactor().nativeIntervals(message).map(({start,end})=>[start,end]);
+    assert.deepEqual(ranges,[[8,25],[52,53]]);
+  });
 }

@@ -212,9 +212,9 @@ function ordinaryNativePrefix(raw, start, key, separator, value, end, jsonDelimi
   const contents = raw.slice(value,end);
   if (raw[start - 1] !== '-' && relationalKey.test(key)) {
     if (jsonDelimiter) {
-      const prefix = contents.match(/^"[\p{L}_][\p{L}\p{N}_.-]*"(?:\s*,\s*"(?:primary|foreign)[_-]?key"\s*:\s*"[\p{L}_][\p{L}\p{N}_.-]*")*([}\]]*)/iu);
+      const prefix = contents.match(/^"[\p{L}_][\p{L}\p{N}_.-]*"(?:\s*,\s*"(?:primary|foreign)[_-]?key"\s*:\s*"[\p{L}_][\p{L}\p{N}_.-]*")*(\}?)/iu);
       if (!prefix) return 0;
-      // Only a standalone relational diagnostic keeps its closing delimiters.
+      // Only a wholly relational object keeps its own closing brace.
       return prefix[0].length - (jsonDelimiter === ',' ? prefix[1].length : 0);
     }
     return contents.match(/^[\p{L}_][\p{L}\p{N}_.-]*(?=$|[\s;,}\]])(?:;(?=$|\s))?/u)?.[0].length ?? 0;
