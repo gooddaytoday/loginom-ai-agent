@@ -1,9 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createArtifactDelivery} from '../lib/artifact-delivery.mjs';
+import {createObservationPages} from '../lib/observation-pages.mjs';
 const request={operation_id:'delivery',artifact_id:'artifact',upload_grant_id:'grant',budget_ms:120000};
 const noEffect=(id,changes={})=>({operation_id:id,action_key:'ui.act',status:'NOT_APPLIED',phase:'preconditions',
  effect_possible:false,cleanup_complete:true,trace:[],error:{code:'UI_REFERENCE_OFFSCREEN'},...changes});
+
+test('delivery discovers all Files roots in one snapshot during folder refresh',async()=>{
+ const f=fixture(undefined,'/user'),observe=f.runtime.observe,pages=createObservationPages();
+ let revision=1;
+ f.runtime.observe=async options=>{
+  const result=await observe(options);
+  if(!f.calls.includes('double_click') || options.scope!=='roots' && !options.cursor)return result;
+  result.output.dom_epoch.revision=++revision;
+  // LAB-2113 saw 46 regions after opening a subfolder, with the DOM changing
+  // on the next browser read. Put the navigation panel beyond page one.
+  const regions=Array.from({length:42},(_,i)=>({tid:'region-'+i,ref:'ui-region-'+i}));
+  result.output.ui.elements.unshift(...regions);
+  if(options.cursor)return pages.next(options.cursor,result);
+  return pages.retain(result,{scope:options.scope,whole:options.whole});
+ };
+ const result=await f.service.deliver(request);
+ assert.equal(result.outcome.status,'SUCCEEDED',JSON.stringify(result));
+ assert.equal(result.outcome.destination,f.artifact.upload.destination);
+ assert.equal(result.outcome.bytes,f.artifact.bytes);
+ assert.equal(result.outcome.sha256,f.artifact.sha256);
+ assert.equal(f.calls.filter(call=>call==='upload').length,1);
+ assert.equal(f.calls.filter(call=>call==='verify').length,1);
+});
 
 test('folder navigation reobserves after a proven no-effect stale epoch with a new action ID',async()=>{
  const f=fixture(),observe=f.runtime.observe,act=f.runtime.uiAct;let stale=true,reads=0;const attempts=[];
