@@ -4,6 +4,7 @@ export * as LoginomHost from "./adapter"
 
 import { randomUUID } from "node:crypto"
 import { transport, type Port } from "./transport"
+import type { CopyRequest } from "./package-copy"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardDeleteResult, DashboardOperation, DashboardVersionList, PublicationRef, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
 import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
@@ -131,6 +132,18 @@ export async function acquire(session: string) {
         return Schema.decodeUnknownSync(HostTaskScope.Info)(
           await connection.request("scope", { run, mode, scope }, undefined, observe),
         )
+      })
+    },
+    async packageCopy(input: CopyRequest, signal?: AbortSignal) {
+      const abort = () => { void connection.request("interrupt", { run }).catch(() => undefined) }
+      return queued(async () => {
+        if (signal?.aborted) return { failure: { code: "not_applied", data: {} } }
+        signal?.addEventListener("abort", abort, { once: true })
+        try {
+          return await connection.request("packageCopy", { run, ...input }, 480_000, observe)
+        } finally {
+          signal?.removeEventListener("abort", abort)
+        }
       })
     },
     async tools() {

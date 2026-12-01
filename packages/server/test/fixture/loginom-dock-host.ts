@@ -23,6 +23,7 @@ export function scriptedHost(
     tools?: () => string | undefined
     /** Runs start with a browser runtime, as after `dock_prepare`. */
     prepared?: boolean
+    publicStand?: boolean
     /** Answers a dashboard storage request (`publications`); a thrown error's message is the Host's error code. */
     dashboard?: (method: string, input: Record<string, unknown>) => unknown
   } = {},
@@ -90,7 +91,12 @@ export function scriptedHost(
     if (request.method === "packageUploadTarget") {
       if (run.scope?.profile !== "loginom-automation") return fail("LOGINOM_SCOPE_DENIED")
       const folder = "/sales-user"
-      return reply({ generation: state.generation, folder, destination: `${folder}/${"a".repeat(64)}-0-${input.name}` })
+      return reply({
+        generation: state.generation,
+        folder,
+        destination: `${folder}/${"a".repeat(64)}-0-${input.name}`,
+        ...(!options.publicStand && { approvalScope: "conversation" }),
+      })
     }
     if (request.method === "admit") {
       if (run.scope?.profile !== "loginom-automation" || !run.prepared) return fail("LOGINOM_SCOPE_DENIED")

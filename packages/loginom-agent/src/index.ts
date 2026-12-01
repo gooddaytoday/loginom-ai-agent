@@ -1,3 +1,4 @@
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
@@ -45,8 +46,10 @@ import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { packageDocs } from "./package-docs"
+import { PackageActionReply, packageStateRpc } from "./package-state-contract"
+import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
-import { packageStateRpc } from "./package-state-contract"
+import { registerPackageCopy } from "./package-copy"
 import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import { registerPackageSchema } from "./package-schema"
 import {
@@ -59,13 +62,13 @@ import {
   kinds,
   ownRead,
   policyDenied,
+  questionText,
   refusal,
   refusalMetadata,
   settle,
   table,
   terminalClosedText,
   withDefaults,
-  type Kind,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
@@ -162,12 +165,25 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   )
 }
 
+type PackageConversation = {
+  id: string
+  title?: string
+  location: { directory: string; workspaceID?: string }
+}
+
 export default (
-  ownsSession: (sessionID: string) => Promise<boolean>,
+  readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: { terminalDisabled: boolean; readMessage: ReadNodeOutputMessage },
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
+    const packageConversation = async (sessionID: string, workspaceID: string | undefined = ctx.location.workspaceID) => {
+      if (ctx.location.workspaceID !== undefined && workspaceID !== ctx.location.workspaceID) return
+      const session = await readSession(sessionID)
+      return session?.location.directory === ctx.location.directory
+        && session.location.workspaceID === workspaceID ? session : undefined
+    }
+    const ownsSession = async (sessionID: string) => (await packageConversation(sessionID)) !== undefined
     const readInstructions = async () => {
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
@@ -351,7 +367,9 @@ export default (
     // bound to the session that received it, even after a restart.
     const subagents = new Set<string>()
     const conversationPrefix = (sessionID: string) => `permission/conversation/${sessionID}/`
-    const conversationKey = (sessionID: string, kind: Kind) => conversationPrefix(sessionID) + kind
+    const conversationKey = (sessionID: string, scope: string) => conversationPrefix(sessionID) + scope
+    const packageGrants = new Map<string, Set<string>>()
+    const packageQuestions = new Map<string, string>()
     // The product's own directories outside the project, which the agent reads without the «outside the project»
     // question (B2.6a2): the full text of a large tool result (`<data>/tool-output`, where OpenCode and `dock.ts` keep
     // it), the bundled skills' files and the `plan` agent's plans (the directory of `core/src/plugin/plan.ts`).
@@ -366,7 +384,8 @@ export default (
     const offered = new Map<string, Set<string>>()
     // The product's defaults and settings: the rules of the default agent `build`, which has none of its own (B2.6b2).
     const settings: Permission.Rule[] = []
-    const eligible = (entry: ReturnType<typeof classify>) => conversationGrantable(entry, settings)
+    const eligible = (entry: ReturnType<typeof classify>, scopedPackage = false) =>
+      conversationGrantable(entry, settings, scopedPackage)
     await ctx.agent.transform((editor) => {
       subagents.clear()
       editor.list().forEach((agent) => {
@@ -432,20 +451,27 @@ export default (
       }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
+      const packageAction = conversationPackageAction(event)
+      const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
+      const canGrant = eligible(entry, packageAction !== undefined)
       const granted =
         event.effect !== "deny" &&
-        entry &&
-        eligible(entry) &&
-        (await ctx.storage.get(conversationKey(event.sessionID, entry.kind))) === true
+        canGrant &&
+        grantScope &&
+        (await ctx.storage.get(conversationKey(event.sessionID, grantScope))) === true
       const settled = settle(
         event,
         event.agent !== undefined && subagents.has(event.agent),
         granted && entry ? new Set([entry.kind]) : new Set(),
         ownRead(tool, event, own),
-        eligible,
+        () => canGrant,
       )
-      event.effect = settled.effect
-      if (settled.message) event.message = settled.message
+      const packageAllowed =
+        settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
+      event.effect = packageAllowed ? "allow" : settled.effect
+      // A deny keeps its own reason; only a question gets the request's text (В-75).
+      const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
+      if (message) event.message = message
     })
 
     // Local data files for Loginom (B2.5a). `loginom_file_admit` takes the execution's Host lease and answers
@@ -512,6 +538,23 @@ export default (
 
     // The lease events start once the catalog that `drop` clears exists.
     const stop = new AbortController()
+    // Upload and copy questions keep separate «always» grants for the conversation (В-75).
+    void (async () => {
+      const types = ["permission.asked", "permission.replied"] as const
+      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "permission.asked") {
+          const action = conversationPackageAction(event.data)
+          if (action && event.data.save?.length === 0) packageQuestions.set(event.data.id, action)
+          continue
+        }
+        const action = packageQuestions.get(event.data.requestID)
+        packageQuestions.delete(event.data.requestID)
+        if (!action || event.data.reply !== "always") continue
+        const sessions = packageGrants.get(action) ?? new Set<string>()
+        sessions.add(event.data.sessionID)
+        packageGrants.set(action, sessions)
+      }
+    })().catch(() => undefined)
     void (async () => {
       const types = [
         "session.deleted",
@@ -523,7 +566,9 @@ export default (
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.deleted") {
           const prefix = conversationPrefix(event.data.sessionID)
-          await Promise.allSettled(Object.keys(kinds).map((kind) => ctx.storage.remove(prefix + kind)))
+          const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
+          for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
+          await Promise.allSettled([...Object.keys(kinds), ...packageActions].map((scope) => ctx.storage.remove(prefix + scope)))
         } else if (event.type === "session.execution.started") void hold(event.data.sessionID)
         else {
           repeats.reset(event.data.sessionID)
@@ -767,6 +812,12 @@ export default (
         return code ? { code } : {}
       },
     })
+    await registerPackageCopy(ctx, async (sessionID) =>
+      !dashboard() &&
+      await ownsSession(sessionID).catch(() => false) &&
+      !await rules({ sessionID }, "loginom_dock_action_run") &&
+      !await rules({ sessionID }, "loginom_package_copy"),
+    )
     await ctx.rpc.register(work, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
@@ -834,12 +885,73 @@ export default (
       sample: (value) => readNodeOutput(async (input) =>
         (await ownsSession(input.sessionID)) ? options.readMessage(input) : undefined, value),
     })
+    const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
+    const packageActionInput = Schema.Struct({
+      sessionID: Schema.String,
+      path: Schema.NullOr(Schema.String),
+      workspaceID: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
+    })
+    const targetId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512))
+    const savePackageInput = Schema.Struct({ ...packageActionInput.fields, targetId })
+    const closePackageInput = Schema.Union([
+      Schema.Struct({ ...savePackageInput.fields, decision: Schema.Literals(["save", "discard"]) }),
+      Schema.Struct({
+        ...packageActionInput.fields,
+        decision: Schema.Literals(["clean", "cancel"]),
+        targetId: Schema.optional(targetId),
+      }),
+    ])
+    const actOnPackage = async (session: PackageConversation,
+      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
+      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
+        .then(Schema.decodeUnknownPromise(PackageActionReply))
+        .catch((error: unknown): typeof PackageActionReply.Type => {
+          if (decision !== "save") return { status: "blocked" }
+          if (error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY") return { status: "not_attempted" }
+          return { status: "unknown" }
+        })
+      const loginom = decodeLoginomMetadata(result._meta?.loginom)
+      return {
+        status: result.status,
+        ...(result.lastSave && { lastSave: result.lastSave }),
+        ...(loginom && { metadata: { loginom } }),
+      }
+    }
     await ctx.rpc.register(packageStateRpc, {
       snapshot: async ({ sessionID }, call) => {
         if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
         return ServiceHost.packageState(sessionID, call.signal)
+      },
+      active: async () => {
+        const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.Unknown })))(
+          await ServiceHost.packageInventory(),
+        )
+        return Promise.all(entries.map(async (entry) => {
+          const session = await readSession(entry.sessionID)
+          return {
+            ...entry,
+            directory: session?.location.directory ?? null,
+            workspaceID: session?.location.workspaceID ?? null,
+            title: session?.title ?? null,
+          }
+        }))
+      },
+      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      save: async (value, call) => {
+        const input = Schema.decodeUnknownSync(savePackageInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return actOnPackage(session, input.path, "save", false, input.targetId)
+      },
+      close: async (value, call) => {
+        const input = Schema.decodeUnknownSync(closePackageInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        if (input.decision === "cancel") return { status: "cancelled" }
+        return actOnPackage(session, input.path, input.decision, true, input.targetId)
       },
     })
     await ctx.rpc.register(permission, {
@@ -858,7 +970,8 @@ export default (
         })
         if (!request) return closed()
         const entry = classify(request.action, request.resources)
-        if (!entry || !eligible(entry))
+        const packageAction = conversationPackageAction(request)
+        if (!entry || !eligible(entry, packageAction !== undefined) || (packagePermissionAction(request) && !packageAction))
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -874,7 +987,7 @@ export default (
           return call.error("not_grantable", `the administrator's policy sets «${kinds[entry.kind]}»`, {
             action: request.action,
           })
-        const key = conversationKey(input.sessionID, entry.kind)
+        const key = conversationKey(input.sessionID, packageAction ?? entry.kind)
         let saved = false
         // Only the client whose reply was accepted can grant this kind for the conversation.
         try {
@@ -910,7 +1023,9 @@ export default (
           open
             .filter((item) => {
               const other = classify(item.action, item.resources)
-              return eligible(other) && other?.kind === entry.kind
+              const otherPackage = conversationPackageAction(item)
+              return eligible(other, otherPackage !== undefined) && other?.kind === entry.kind &&
+                (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )

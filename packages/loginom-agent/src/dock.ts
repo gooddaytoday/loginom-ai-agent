@@ -10,9 +10,16 @@ import { createHash } from "node:crypto"
 import { mkdir, realpath, writeFile } from "node:fs/promises"
 import { basename, extname, join, resolve } from "node:path"
 import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/errors"
+import {
+  DockReply,
+  loginomReceiptId,
+  loginomResultState,
+  loginomResultSummary,
+} from "@loginom-ai-agent/loginom-host/loginom-result"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
+import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
@@ -27,8 +34,8 @@ import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
-import { loginomResultState, loginomResultSummary } from "./loginom-result"
 import { manualEditNotice } from "./manual-edits"
+import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
@@ -45,14 +52,8 @@ const Catalog = Schema.Struct({
     }),
   ),
 })
-const Reply = Schema.Struct({
-  content: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
-  structuredContent: Schema.optional(Schema.Unknown),
-  isError: Schema.optional(Schema.Boolean),
-  _meta: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-})
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
-const decodeReply = Schema.decodeUnknownSync(Reply)
+const decodeReply = Schema.decodeUnknownSync(DockReply)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepMetadata)
 
@@ -250,6 +251,9 @@ export async function dockTools(input: {
             resolve(directory, args.local_package_path),
         )
     }
+    const editCopy = name === "dock_prepare" && args.copy_for_edit === true
+    if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
+      throw Error("copy_for_edit requires open_package with a server package_path")
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     const packagePermission = packagePath
       ? await (async () => {
@@ -297,13 +301,19 @@ export async function dockTools(input: {
       ...(typeof targetPath === "string" ? { path: targetPath } : {}),
       ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
     }
+    const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
+    const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
     await input.files.ask(call, {
-      action: key,
+      action: permission?.action ?? key,
       resources: [resource],
-      save: uploadTarget ? [] : ["*"],
-      metadata: uploadTarget
-        ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
-        : { loginom: details },
+      save: permission || uploadTarget ? [] : ["*"],
+      metadata: {
+        ...(conversation && { approvalScope: "conversation" }),
+        ...(uploadTarget
+          ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
+          : { loginom: details }),
+        ...(editCopy && copyQuestion(String(args.package_path))),
+      },
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
@@ -377,7 +387,7 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
-    }, forwarded.operation_id)
+    })
   }
 
   // Inline attachments of the session's user messages reach a Dock call as eager admissions, as 0.4 admitted `data:`
@@ -408,18 +418,15 @@ export function prepareOperationId(callId: string) {
 }
 
 export async function dockToolResult(
-  result: typeof Reply.Type,
+  result: typeof DockReply.Type,
   generation: Lease["generation"],
   feed?: DockMetadataInput,
-  requestedOperationId?: unknown,
 ): Promise<Tool.Result> {
   const text = result.content
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("\n\n")
-  const state = loginomResultState(result as Parameters<typeof loginomResultState>[0])
-  const summary = oversized(text)
-    ? loginomResultSummary(result as Parameters<typeof loginomResultSummary>[0])
-    : undefined
+  const state = loginomResultState(result)
+  const summary = oversized(text) ? loginomResultSummary(result) : undefined
   const outputPath = summary ? await retain(text) : undefined
   const body =
     summary && outputPath
@@ -435,11 +442,7 @@ export async function dockToolResult(
       : fields
   const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
   const content = notice ? [notice, body].filter(Boolean).join("\n\n") : body
-  const receipt = result.structuredContent
-  const receiptId = receipt && typeof receipt === "object" && "operation_id" in receipt ? receipt.operation_id : undefined
-  const operationId = notice
-    ? [receiptId, requestedOperationId].find((id) => typeof id === "string" && stepOperationIdPattern.test(id))
-    : undefined
+  const operationId = notice && state !== "failed" ? loginomReceiptId(result) : undefined
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
     feed && {

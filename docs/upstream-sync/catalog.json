@@ -319,10 +319,27 @@
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call.",
         "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types.",
-        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test.",
+        "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload.",
         "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
+    },
+    {
+      "id": "CAT-34",
+      "title": "Desktop quit confirmation before stopping the background service (S10-11)",
+      "note": "Shared Russian runtime strings are classified by CAT-25; keep the S10-11 keys documented here.",
+      "paths": [
+        "packages/desktop/src/main/lifecycle/index.ts",
+        "packages/desktop/src/main/lifecycle/machine.ts",
+        "packages/desktop/src/main/lifecycle/machine.test.ts",
+        "packages/desktop/src/main/plugin/lifecycle.test.ts",
+        "packages/desktop/src/main/loginom/quit-packages.ts",
+        "packages/desktop/src/main/loginom/quit-packages.test.ts",
+        "packages/desktop/src/main/loginom/quit-dialog.ts",
+        "packages/desktop/src/main/windows/index.ts",
+        "packages/desktop/test/system-proxy.fixture.ts",
+        "packages/app/src/runtime/i18n/desktop-native.ts"
+      ]
     },
     {
       "id": "CAT-09",

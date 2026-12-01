@@ -58,7 +58,7 @@ test("Dock combines runtime Save evidence with Host busy and package access with
 
 test.each([false, null])("Dock retains a saved file presence result of %s alongside the successful Save", async (fileExists) => {
   const path = "/account/saved.lgp"
-  const host = { agentCopy: { originalPath: "/account/source.lgp", path } }
+  const host = { agentCopy: { originalPath: "/account/source.lgp", path, revision: "a".repeat(64) } }
   const options = {
     knownSecrets: [],
     savedFile: { fileExists },
