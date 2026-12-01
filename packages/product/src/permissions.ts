@@ -41,12 +41,21 @@ export const permissionTable: readonly Entry[] = [
 
 export const permissionKinds = Object.keys(permissionDefaults) as Kind[]
 
-/** Older Save settings used the upload key for both operations. Project approval receipts are separate from these rules. */
+const legacySaveSettings = permissionTable.filter(
+  (entry) => entry.kind === "save" && entry.action !== serverPackageCopyPermission.action,
+)
+
+/** Preserve the old Save setting and rules for the entire prepare tool. */
 export function withPackageCopyRules(rules: readonly Rule[]): readonly Rule[] {
   if (rules.some((rule) => rule.action === serverPackageCopyPermission.action && rule.resource === "*")) return rules
+  const upload = rules.findLast((rule) =>
+    rule.action === localPackageUploadPermission.action && rule.resource === localPackageUploadPermission.resource,
+  )
+  const grouped = upload && legacySaveSettings.every((entry) =>
+    rules.findLast((rule) => rule.action === entry.action && rule.resource === entry.resource)?.effect === upload.effect,
+  )
   return rules.flatMap((rule) =>
-    rule.action === localPackageUploadPermission.action &&
-    (rule.resource === localPackageUploadPermission.resource || rule.resource === "*")
+    rule.action === localPackageUploadPermission.action && (rule.resource === "*" || (grouped && rule === upload))
       ? [rule, { ...serverPackageCopyPermission, effect: rule.effect }]
       : [rule],
   )

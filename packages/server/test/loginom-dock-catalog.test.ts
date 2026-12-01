@@ -1099,6 +1099,29 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
   )
 
   it.live(
+    "an explicit upload-only rule still asks before a server copy (В-75)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host, undefined, {
+          permissions: [{ action: "loginom_dock_prepare", resource: "local_package", effect: "allow" }],
+        })
+        const id = yield* test.create("upload allowed", true)
+        const copy = {
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/Демо.lgp", copy_for_edit: true },
+        }
+        yield* test.wizard(id, script(copy, { text: "end" }), false)
+        const pending = yield* Effect.race(test.question(id), test.sessions.wait(id).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toEqual([])
+        if (!pending) throw Error("expected permission to copy a server package")
+        expect((yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "reject" })).status).toBe(204)
+        yield* test.sessions.wait(id)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "«сказать иначе» (В-22): the user's words reach the model as the call's result, and the turn goes on",
     () =>
       Effect.gen(function* () {
