@@ -32,6 +32,7 @@ export const nativeErrorRedactionCases = [
     'Файл "[путь скрыт]" не найден (узел "Импорт")'],
   ['ambiguous apostrophe before punctuation inside a quoted path',
     `'${win32.join('C:\\','Users',"Teachers' Notes",'report (1)')}'.`, "'[путь скрыт]'."],
+  ['URL next to diagnostic punctuation', 'Request ...https://example.test/x refused', 'Request ...[URL скрыт] refused'],
 ];
 
 // Both outputs know this value, as they know the connection password.
@@ -50,6 +51,9 @@ export const nativeErrorPlainTexts = [
   'Неверный пароль или имя пользователя',
   'Срок действия token истёк',
   'Duplicate key=5 in column "Код"',
+  "PrimaryKey: ID; ForeignKey: CustomerID; Unexpected token: ')'",
+  'Поля compass, session_id и code отсутствуют',
+  'Напишите на reader@example.test или проверьте data/input.csv',
   'Узел "Калькулятор 1" (группа «Подготовка/Очистка») завершился с ошибкой',
   'Значение ‘A/B’ не найдено в справочнике “Регионы”',
   'Строка 5: ожидалось ";" после значения',
@@ -132,6 +136,38 @@ export const nativeErrorRedactionClasses = {
   path: variants('path', pathShapes, {keepsAfter: (kind, placed) => kind[1] || placed.bracketed}),
   field: fieldVariants(),
   driver: driverVariants(),
+  assignments: [
+    ['secret key', `secret-key=${sides[0]} — отказ`],
+    ['access key', 'access-key=>qz7left — отказ'],
+    ['subscription header', 'Ocp-Apim-Subscription-Key:\tqz7left — отказ'],
+    ['custom header', 'X-Service-Api-Key:=qz7left — отказ'],
+    ['driver shorthand', 'PASSWD=qz7left qz7right;UID=reader — отказ'],
+    ['driver password suffix', 'ProxyPWD:=qz7left qz7right;UID=reader — отказ'],
+    ['localized driver password', 'Пароль\t=>\tqz7left qz7right;UID=reader — отказ'],
+    ['multiline quoted field', 'token="qz7left\nqz7right" — отказ'],
+    ['escaped closer on the first line', 'token="qz7left\\\"\nqz7right" — отказ'],
+    ['escaped closer on the second line', 'token="qz7left\n\\\" qz7right" — отказ'],
+    ['multiline typographic field', 'secret-key=«qz7left\nqz7right» — отказ'],
+    ['quoted assignment', 'secret_key="qz7left\\\" qz7right" — отказ'],
+    ['authorization header', 'Authorization:\tToken qz7left qz7right\n— отказ'],
+    ['alternate header separator', 'Authorization=>Token qz7left qz7right\n— отказ'],
+    ['cookie with a user address', 'Cookie:user=qz7left@example.test; second=qz7right\n— отказ'],
+    ['Oracle Easy Connect', 'Oracle qz7user/qz7left=qz7right@//qz7host:1521/qz7path — отказ'],
+    ['JSON credentials', '{"Authorization":"Token qz7left qz7right","pass":"qz7left","Cookie":"qz7right","credentials":{"user":"qz7left","password":"qz7right"},"session_id":"qz7left","status":403} — отказ'],
+    ['escaped JSON credentials', String.raw`{\"Authorization\":\"Token qz7left qz7right\",\"Cookie\":\"qz7left\",\"credentials\":[\"qz7right\"],\"session_id\":\"qz7left\",\"status\":403} — отказ`],
+    ['escaped JSON and escaped quote inside a value', String.raw`{\n\t\"credentials\"\n:\t{\"password\":\"qz7left\\\" qz7right\"},\n\"status\":403\n} — отказ`],
+  ].map(([label, message]) => ({label, message, secrets:sides,
+    keep:['— отказ', ...message.includes('UID=') ? [';UID=reader'] : [], ...message.includes('403') ? ['status', '403'] : []]})),
+  authority: variants('authority', [
+    ['schemeless user info', character => `qz7user:qz7left${character}qz7right@qz7host.example.test/qz7path`,
+      ['qz7user', 'qz7host', 'qz7path', ...sides]],
+    ['Oracle connect string', character => `qz7user/qz7left${character}qz7right@qz7host`,
+      ['qz7user', 'qz7host', ...sides]],
+  ], {allowed: (kind, character) => !hasSpace(kind, character) && !/[&;]/.test(character)}),
+  session: variants('session query', [
+    ['relative session ID', character => `api/v1/data?sessionid=qz7left${character}qz7right&page=2`, sides],
+    ['bare OAuth code', character => `callback?code=qz7left${character}qz7right&state=1`, sides],
+  ], {allowed: (kind, character) => !/[\s&#]/.test(character)}),
 };
 // A known value at the start, middle or end of a secret must not end it early.
 nativeErrorRedactionClasses.known = Object.values(nativeErrorRedactionClasses).flat()

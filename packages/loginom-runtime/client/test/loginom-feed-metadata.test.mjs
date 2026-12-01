@@ -331,6 +331,22 @@ test('v1 keeps ordinary native diagnostics, captions and bare file names unchang
   assert.deepEqual(nativeErrorPlainTexts.map(message => verifiedNativeError(message).error.message), nativeErrorPlainTexts);
 });
 
+for (const [label, message, expected] of [
+  ['quote-heavy field', 'token=«qz7left ' + '«x» '.repeat(17_070) + 'qz7right» — отказ', 'token= [redacted] — отказ'],
+  ['unfinished key blocks', '-----BEGIN PRIVATE KEY-----\n'.repeat(3_658), '-----BEGIN PRIVATE KEY-----'],
+  ['near-miss JWT segments', 'eyJa-'.repeat(20_480), 'eyJa-'],
+]) test(`native diagnostics scan 100 KiB of ${label} within one second`, () => {
+  const redact = createRedactor().nativeText;
+  assert.ok(Buffer.byteLength(message) >= 100 * 1024);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `100 KiB took ${elapsed.toFixed(1)} ms`);
+  assert.ok(masked.startsWith(expected));
+  if (label === 'quote-heavy field') assert.equal(masked, expected);
+  assert.equal(redact(masked), masked);
+});
+
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {
   const tool = 'dock_node_wait';
   const sensitive = {...port([[cell('abc')], [{type:'string', is_null:true, value:null}]]), schema:[{...column, name:'Password'}]};
