@@ -142,19 +142,20 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label'])
+for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','first-reconcile-link','second-reconcile-link','navigation-return-link','inspect-large-graph','inspect-private-label','journal-caption'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async t=>{
  const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
+ if(fault==='journal-caption')addSaveJournalCaption(page);
  const checkDelivery=['inspect-large-graph','inspect-private-label'].includes(fault);
  const linkRace=checkDelivery||['first-reconcile-link','second-reconcile-link','navigation-return-link'].includes(fault);
  const privateLabel='fixture-private-save-label-123';
  let journalDirectory,onRecord;
- if(checkDelivery){
+ if(checkDelivery||fault==='journal-caption'){
   journalDirectory=await mkdtemp(join(tmpdir(),'save-inspect-journal-'));
   t.after(()=>rm(journalDirectory,{recursive:true,force:true}));
   onRecord=createExecutionJournal({directory:journalDirectory,metadata:{sessionId:'save-session'},knownSecrets:[privateLabel]});
   if(fault==='inspect-private-label')page.addNode(privateLabel,104,220,['Output_Data-0']);
-  else for(let i=0;i<115;i++)page.addNode('Узел_'+i+'_'+ 'Данные'.repeat(14),104,220,['Output_Data-0']);
+  if(fault==='inspect-large-graph')for(let i=0;i<115;i++)page.addNode('Узел_'+i+'_'+ 'Данные'.repeat(14),104,220,['Output_Data-0']);
  }
  page.staleSavedNavigation=['stale-navigation','second-reconcile-link','navigation-return-link'].includes(fault);
  const prepared=page.context.__loginomDockPreparationV1.receipts.get('prepared'),nativePort={};
@@ -334,6 +335,11 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  }
  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
+ if(fault==='journal-caption'){
+  assert.equal(inspected.output.outcome.trace.find(event=>event.event==='save_result_observed')?.graph_matches,true);
+  const journal=await readFile(join(journalDirectory,'execution-events.jsonl'),'utf8');
+  assert.equal(journal.includes(saveJournalSecret),false);
+ }
  assert.deepEqual(updates,[true,false]);
  assert.equal(inspected.output.outcome.output.package_ref.path,path);
  assert.equal(page.saveWrites,1);assert.equal(restores,fault==='retry-restore'?2:1);
@@ -1185,6 +1191,55 @@ async function restSavePage(modified, restReference = true) {
  page.click=async item=>{if(item.symbol==='native-save'){page.events.push('native_save');page.save();page.menu=false;return;}return click(item);};
  return page;
 }
+
+const saveJournalSecret='fixture-save-journal-value-2604';
+
+function addSaveJournalCaption(page) {
+ const caption='https://example.invalid/data?token='+saveJournalSecret+'&view=table';
+ page.addNode(caption,256,256,['Output_Data-0']);
+ page.edges.push(caption+'|Output_Data-0|Приёмник|Input_Data-0');
+ const diagram=page.model.FDiagram;
+ const node={FGuid:'caption-guid',FIconCls:'source',FCell:{}};
+ node.FLabel={FRawValue:caption,parent:node,FCell:{parent:node.FCell}};
+ diagram.FNodes??={FCollection:[]};
+ diagram.FNodes.FCollection.push(node);
+ diagram.FmxGraph.view.getState=()=>({shape:{node:diagram.FmxGraph.container.children
+  .find(element=>element.tid===page.prefix+';Graph;'+caption)}});
+}
+
+for(const [action,graphDiffers,fields] of [
+ ['package.save_checkpoint',false,['checkpoint.graph','open_saved_package_observed.graph','postcondition_verified.graph']],
+ ['package.save_as',false,['checkpoint.graph','reopened_package_observed.graph','postcondition_verified.graph']],
+ ['package.save_as',true,['output.expected_graph','output.actual_graph']],
+]) test('Save journal masks graph captions for '+action+(graphDiffers?' with a reopened graph mismatch':''),async t=>{
+ const page=linkPage();
+ addSaveJournalCaption(page);
+ if(graphDiffers)page.onReopen=()=>page.edges.push('Источник|Output_Data-0|Приёмник|Input_Data-0');
+ const directory=await mkdtemp(join(tmpdir(),'save-journal-caption-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const engine=runtime(page,{onRecord:createExecutionJournal({directory,metadata:{sessionId:'save-session'}})});
+ const saved=await engine.run(action,{path:'/user/data/packages/caption.lgp',conflict_policy:'fail'},{operationId:'caption-save'});
+ assert.equal(saved.status,graphDiffers?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(saved));
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ const [prepared,completed]=journal.trim().split('\n').map(line=>JSON.parse(line));
+ assert.equal(prepared.phase,'prepared');
+ assert.equal(completed.phase,'completed');
+ const key='@caption-guid:'+encodeURIComponent('https://example.invalid/data?token=%5Bredacted%5D&view=table');
+ for(const field of fields)await t.test(field,()=>{
+  const [location,name]=field.split('.');
+  const graphs=location==='checkpoint'?[prepared.checkpoint.graph,completed.checkpoint.graph]
+   :location==='output'?[completed.outcome.output[name]]
+   :[completed.outcome.trace.find(event=>event.event===location)?.graph];
+  for(const graph of graphs){
+   assert.ok(graph,field);
+   assert.equal(JSON.stringify(graph).includes(saveJournalSecret),false,field+' leaks the caption token');
+   assert.ok(graph.nodes.includes(key));
+   assert.deepEqual(graph.ports.find(port=>port.node_label===key)?.tids,[key+';Output_Data[0]']);
+   assert.ok(graph.links.includes(key+'|Output_Data[0]|Приёмник|Input_Data[0]'));
+  }
+ });
+ assert.equal(journal.includes(saveJournalSecret),false);
+});
 
 function addLinkToActiveGraph(page) {
  page.edges.push('Источник|Output_Data-0|Приёмник|Input_Data-0');
