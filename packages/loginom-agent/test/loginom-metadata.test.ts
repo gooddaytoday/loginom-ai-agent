@@ -407,6 +407,7 @@ test("Dock preserves the verified-write step and independent metadata for the sa
   })
 })
 
+// #1577: a failed reply never attributes manual edits; the Host carries them to the next reply with an operation ID.
 test.each(["operation", "next-operation"])("Dock attributes manual edits to their own operation (%s)", async (operationId) => {
   const step = {
     outcome: "check_required",
@@ -424,7 +425,6 @@ test.each(["operation", "next-operation"])("Dock attributes manual edits to thei
     { ...value, _meta: { loginomFields } },
     4,
     { toolCallId: "call" },
-    operationId,
   ).catch((error: unknown) => error)
   expect(result).toHaveProperty(
     "message",
@@ -438,7 +438,6 @@ test.each(["operation", "next-operation"])("Dock attributes manual edits to thei
       operationId: feed.operationId,
       state: "settled",
       step,
-      ...(operationId === feed.operationId && { manualEdits, verificationStale: true }),
     },
   })
 })
