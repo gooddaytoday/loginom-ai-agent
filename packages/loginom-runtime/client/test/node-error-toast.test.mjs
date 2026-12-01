@@ -10,7 +10,7 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
-import {nativeDriverAddressCases,nativeFieldBoundaryCases,nativeIntervalRegressionCases,nativeJsonKeyRegressionNames,nativeProtectedTailCases,
+import {nativeDriverAddressCases,nativeFieldBoundaryCases,nativeIntervalRegressionCases,nativeJsonAuthFirstCase,nativeJsonKeyRegressionNames,nativeProtectedTailCases,
  nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 // l667lin-diag:661–737: successful native Train, then a toast outside
@@ -326,7 +326,7 @@ for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...na
 const jsonValue='qz7private';
 const jsonToastCases=['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames].map(key=>
  ['JSON key '+key,'{'+JSON.stringify(key)+':'+JSON.stringify(jsonValue)+' ,"status":403}',[jsonValue],{[key]:'[redacted]',status:403}]);
-const intervalToastCases=nativeIntervalRegressionCases.map(([label,message,secrets,keep])=>[label,message,secrets,undefined,keep]);
+const intervalToastCases=[...nativeIntervalRegressionCases,nativeJsonAuthFirstCase].map(([label,message,secrets,keep])=>[label,message,secrets,undefined,keep]);
 for(const [label,message,secrets,expectedJson,keep] of [...jsonToastCases,...nativeFieldBoundaryCases,...nativeProtectedTailCases,...intervalToastCases])test('a post-launch field survives the release journal: '+label,async context=>{
  const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
  context.after(()=>rm(directory,{recursive:true,force:true}));

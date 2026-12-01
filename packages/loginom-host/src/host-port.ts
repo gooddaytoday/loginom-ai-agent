@@ -4,12 +4,13 @@ import type { createLoginomHost } from "./host"
 import { packageUploadDestination, PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference } from "./file-reference"
 import { hostException, hostFailure, uncertainCall } from "./errors"
-import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
+import { runtimeCallTimeout, writeOutcomePrepareTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { StepCheckRequest, StepFields, StepOperationId } from "./step-state"
 import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
 import { isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
+import { NodeOutputReceipt } from "./node-output"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest } from "./package-copy"
 import { Schema } from "effect"
@@ -267,6 +268,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       return
     }
     try {
+      if (data.method === "nodeOutput") {
+        const request = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString, receipt: NodeOutputReceipt }))(input)
+        const chat = createHash("sha256").update(request.session).digest("hex")
+        const busy = [...acquiring.values()].includes(chat) || [...runs.values()].some((run) => run.chat === chat && run.calls > 0)
+        const result = busy || service.recoveries.has(chat) || service.journal.pending().length || service.writes?.pending(chat).length
+          ? null
+          : await service.readNodeOutput(chat, request.receipt)
+        reply({ id: data.id, result })
+        return
+      }
       const hasPackageInput = "packageInput" in input && input.packageInput !== undefined
       if (hasPackageInput && (data.method !== "call" || !("name" in input) || input.name !== prepareTool.name))
         throw new Error("LOGINOM_SCOPE_DENIED")
@@ -879,7 +890,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
               name: input.name, arguments: callArgs, ...(packageArtifact ? { packageArtifact } : {}),
-            }, 8_000))
+            }, writeOutcomePrepareTimeout))
             if (intent.effect === "control") {
               const pending = writes.pending(run.chat)
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
@@ -1062,6 +1073,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
+          if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
+            if (writes && write) await writes.finish(write, "not_applied")
+            if (recovery.id) {
+              await service.journal.settle(recovery.id, true)
+              run.active.delete(recovery.id)
+            }
+            throw error
+          }
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)
             throw uncertainCall(stepId)
