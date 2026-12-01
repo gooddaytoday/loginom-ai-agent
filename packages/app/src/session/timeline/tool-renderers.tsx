@@ -1,5 +1,5 @@
-import type { JsonValue, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
-import { ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
+import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
+import { ToolRenderer, type ToolProjectionCall, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type { ToolRenderContribution, ToolRenderers, ToolSeparation } from "@opencode/session-ui/context"
 import { createMemo, For, mergeProps } from "solid-js"
 import { usePluginHost, type Item } from "@/runtime/plugin/host"
@@ -11,6 +11,8 @@ type RendererEntry = {
   matches?: ToolRenderer["matches"]
   project?: ToolRenderer["project"]
 }
+
+const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
 
 export function createToolRenderers(): ToolRenderers {
   const host = usePluginHost()
@@ -92,7 +94,7 @@ export function createToolRenderers(): ToolRenderers {
     const project = (messages: SessionMessageInfo[]) => {
       if (!hasProjection) return messages
 
-      const byRenderer = new Map<RendererEntry, SessionMessageAssistantTool[]>()
+      const byRenderer = new Map<RendererEntry, ToolProjectionCall[]>()
       for (const message of messages) {
         if (message.type !== "assistant") continue
         for (const call of message.content) {
@@ -101,9 +103,10 @@ export function createToolRenderers(): ToolRenderers {
           const entry = find(call.name, call.state.status, call.state.metadata ?? {})
           if (!entry?.project) continue
 
+          const selected = { key: projectionKey(message.id, call.id), call }
           const calls = byRenderer.get(entry)
-          if (calls) calls.push(call)
-          else byRenderer.set(entry, [call])
+          if (calls) calls.push(selected)
+          else byRenderer.set(entry, [selected])
         }
       }
 
@@ -111,9 +114,9 @@ export function createToolRenderers(): ToolRenderers {
       for (const [entry, calls] of byRenderer) {
         try {
           const changes = entry.project?.(calls)
-          for (const call of calls) {
-            const change = changes?.get(call.id)
-            if (change !== undefined) display.set(call.id, change)
+          for (const { key } of calls) {
+            const change = changes?.get(key)
+            if (change !== undefined) display.set(key, change)
           }
         } catch {
           // A failing contribution leaves its original transcript visible.
@@ -127,7 +130,7 @@ export function createToolRenderers(): ToolRenderers {
         const content = message.content.flatMap((part): typeof message.content => {
           if (part.type !== "tool") return [part]
 
-          const edit = display.get(part.id)
+          const edit = display.get(projectionKey(message.id, part.id))
           if (edit === null) return []
           if (edit === undefined || (part.state.status !== "completed" && part.state.status !== "error")) return [part]
           return [{ ...part, state: { ...part.state, metadata: { ...part.state.metadata, ...edit } } }]

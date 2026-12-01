@@ -72,7 +72,7 @@ export const demoTool: ToolRenderer = {
   title: "Проверка данных",
   separate: true,
   project(calls) {
-    return new Map(calls.filter((call) => call.id === "repeated").map((call) => [call.id, null]))
+    return new Map(calls.filter(({ call }) => call.id === "repeated").map(({ key }) => [key, null]))
   },
   render(props) {
     if (props.status === "streaming") throw new Error("Renderer fixture failed on partial input")

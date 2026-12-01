@@ -3798,6 +3798,44 @@ for (const width of [1280, 390]) {
 }
 
 for (const width of [1280, 390]) {
+  test(`Loginom keeps an upload when messages reuse a tool call ID at ${width}px`, async ({ page }, testInfo) => {
+    const file = (operationId: string, name: string) => ({
+      v: 1,
+      kind: "upload",
+      state: "settled",
+      status: "SUCCEEDED",
+      operationId,
+      upload: { operationId, name, folder: "/user", destination: `/user/${name}` },
+    })
+    const sales = file("sales:upload", "sales.csv")
+    const north = file("north:upload", "north.tsv")
+    const uploads = [sales, sales, north]
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      sessionMessages: [
+        userMessage(),
+        ...uploads.map((loginom, index) =>
+          assistantMessage([
+            toolPart("call_0", "loginom_dock_artifact_delivery_status", "completed", {}, {
+              metadata: { generation: 1, loginom },
+            }),
+          ], { id: `msg_upload_${index}`, created: 1700000001000 + index * 2_000 }),
+        ),
+      ],
+    })
+
+    for (const name of ["sales.csv", "north.tsv"]) {
+      const receipt = page.getByText(`Загрузил «${name}» в /user`, { exact: true })
+      await expect(receipt).toHaveCount(1)
+      await expect(receipt).toBeVisible()
+    }
+    await page.screenshot({ path: testInfo.outputPath(`loginom-reused-call-id-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
   test(`Loginom preserves companion results for verified uploads at ${width}px`, async ({ page }, testInfo) => {
     const packageUpload = {
       operationId: "package:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",

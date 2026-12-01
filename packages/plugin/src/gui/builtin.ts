@@ -156,6 +156,12 @@ export interface ToolRendererProps {
   readonly onOpenChange?: (open: boolean) => void
 }
 
+export interface ToolProjectionCall {
+  /** Opaque display key for this call in its containing message. */
+  readonly key: string
+  readonly call: SessionMessageAssistantTool
+}
+
 /** A built-in plugin's renderer for one tool it owns. */
 export interface ToolRenderer {
   /**
@@ -168,9 +174,10 @@ export interface ToolRenderer {
   /**
    * Changes the timeline presentation of calls selected by this renderer. Unlisted calls keep their original rows.
    * A null entry omits the row, while an object adds display-only metadata. The transcript stays intact.
+   * Return edits keyed by the supplied projection keys. Tool call IDs can repeat in different messages.
    * @param calls - The renderer's settled calls in transcript order, within the current session.
    */
-  project?(calls: readonly SessionMessageAssistantTool[]): ReadonlyMap<string, Record<string, JsonValue> | null>
+  project?(calls: readonly ToolProjectionCall[]): ReadonlyMap<string, Record<string, JsonValue> | null>
   /** Keep visible calls on their own rows, even when tool activity is grouped. */
   readonly separate?: boolean
   /**
