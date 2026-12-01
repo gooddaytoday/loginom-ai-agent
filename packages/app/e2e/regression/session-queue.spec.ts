@@ -1248,7 +1248,7 @@ for (const { submission, recovery } of [
 
       await view.input.press("Enter")
       await expect.poll(() => mock.prompts.slice(2)).toMatchObject([
-        { delivery: "queue", metadata: { displayText: `${independent} ${question}`, comments } },
+        { delivery: "queue", metadata: { displayText: [independent, question].join("\n\n"), comments } },
       ])
     }
   })
