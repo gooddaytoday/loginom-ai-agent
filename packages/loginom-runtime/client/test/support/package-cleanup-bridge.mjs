@@ -8,7 +8,6 @@ import {join} from 'node:path';
 import {Client as AgentClient} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import * as executor from '../../lib/executor.mjs';
-import * as journal from '../../lib/execution-journal.mjs';
 import * as workspace from '../../lib/workspace.mjs';
 import {serverDownloadTools} from '../../lib/storage-policy.mjs';
 import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
@@ -145,6 +144,8 @@ mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClie
 mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{StreamableHTTPClientTransport:ExternalTransport}});
 mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExports:{...workspace,
   makeWorkspacePrepareCode:options=>workspace.makeWorkspacePrepareCode({...options,platform:'darwin'})}});
+// Load the real journal after replacing the filesystem boundary.
+const journal=await import('../../lib/execution-journal.mjs?mock-filesystem');
 mock.module(new URL('../../lib/execution-journal.mjs',import.meta.url).href,{namedExports:{...journal,createExecutionJournal:options=>{
   const f=current,record=journal.createExecutionJournal(options);
   if(!f.afterArtifactRecord)return record;
@@ -984,7 +985,8 @@ const productCases=['product-success','product-unsettled','product-gate-unsettle
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
   'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
-  'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled',
+  'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1066,6 +1068,47 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       assert.notEqual(receipt?.status,'SUCCEEDED');
       const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
       assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+      return;
+    }
+    if(scenario.startsWith('terminal-rename-')){
+      const journalPath=join(directory,'execution-events.jsonl');
+      const original=await readFile(journalPath,'utf8');
+      const renameReached=Promise.withResolvers(), release=Promise.withResolvers();
+      const stalled=scenario==='terminal-rename-stalled';
+      const failed=scenario==='terminal-rename-ack-failed';
+      let publication;
+      f.renameCleanupReceipt=(from,to)=>{
+        if(to!==journalPath)return;
+        publication=(async()=>{
+          if(!stalled)await renameFile(from,to);
+          renameReached.resolve();
+          await release.promise;
+          if(stalled)await renameFile(from,to);
+          if(failed)throw Object.assign(Error('Journal publication reply failed'),{code:'EIO'});
+        })();
+        return publication;
+      };
+      t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+      t.mock.method(performance,'now',()=>Date.now());
+      const closing=bridge.close({deadline:Date.now()+1000,closeOuterBrowser:async()=>{f.events.push('outer-browser-close');}});
+      try{
+        await Promise.race([renameReached.promise,closing.then(()=>assert.fail('Close skipped terminal publication'))]);
+        assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
+          ['package-cleanup','browser-close','outer-browser-close']);
+        if(failed)release.resolve();
+        else t.mock.timers.tick(900);
+        const result=await closing;
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(result.package_cleanup.status,'BLOCKED');
+        assert.equal(result.package_cleanup.audit_error?.code,failed?'CLEANUP_AUDIT_WRITE_FAILED':'CLEANUP_AUDIT_DEADLINE');
+        assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),result.package_cleanup);
+        assert.equal(await readFile(journalPath,'utf8'),original,'the journal still shows an unconfirmed terminal success');
+      }finally{
+        release.resolve();
+        await publication?.catch(()=>{});
+        await closing;
+      }
+      assert.equal(await readFile(journalPath,'utf8'),original,'late publication changed the journal after the reply');
       return;
     }
     if(scenario.startsWith('probe-terminal-sync-')){

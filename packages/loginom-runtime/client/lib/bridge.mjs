@@ -1190,8 +1190,21 @@ export async function createBridge(config, session, { browserTransport: managedB
         const writeCloseAudit=event=>writeBeforeDeadline(()=>recordExecution(event),auditDeadline);
         const writeTerminalAudit=async event=>{
           const controller=new AbortController();
+          let publication;
+          const publish=(commit,rollback)=>{
+            publication=writeBeforeDeadline(commit,auditDeadline).catch(async error=>{
+              await rollback().catch(()=>{});
+              throw error;
+            });
+            return publication;
+          };
           try {
-            await writeBeforeDeadline(()=>recordExecution(event,{terminal:true,signal:controller.signal}),auditDeadline);
+            await writeBeforeDeadline(()=>recordExecution(event,{terminal:true,signal:controller.signal,publish}),auditDeadline);
+          } catch(error) {
+            // A timed-out queue or draft cannot publish. Once rename starts,
+            // let its rollback use the remaining close budget before replying.
+            if(!publication)throw error;
+            await writeBeforeDeadline(()=>publication,closeDeadline);
           } finally {controller.abort();}
         };
         let lifecycleCleanupFailed=false;
