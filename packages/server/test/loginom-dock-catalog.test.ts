@@ -569,6 +569,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     () =>
       Effect.gen(function* () {
         const destination = "/server/exports/отчёт.csv"
+        const longDestination = "/server/exports/" + Array(9).fill("界".repeat(75)).join("/") + "/отчёт.csv"
+        expect(Buffer.byteLength(longDestination)).toBe(2064)
         const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
         const started = Promise.withResolvers<void>()
         const finish = Promise.withResolvers<void>()
@@ -578,7 +580,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           artifact_id: `artifact-${id}`,
           verification_id: `${operation(id)}:export-download`,
           node: { document_id: "doc", workflow_id: "flow", node_id: `node-${id}` },
-          destination,
+          destination: id === "third" ? longDestination : destination,
           name: "отчёт.csv",
           bytes: 24,
           sha256: "a".repeat(64),
@@ -636,7 +638,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                           artifactId: file.artifact_id,
                           verificationId: file.verification_id,
                           name,
-                          destination,
+                          destination: file.destination,
                           bytes: file.bytes,
                           sha256: file.sha256,
                           node: { documentId: node.document_id, workflowId: node.workflow_id, nodeId: node.node_id },
@@ -703,6 +705,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           },
         })
         expect(feed[3]).toEqual({ v: 1, operationId: "first", state: "settled", status: "SUCCEEDED", step })
+        expect(feed[5]).toMatchObject({
+          omitted: { "export.destination": expect.any(Number) },
+          export: { artifactId: "artifact-third", destination: expect.stringContaining("…") },
+        })
         expect(feed.filter((item) => item && typeof item === "object" && "export" in item)).toHaveLength(3)
         expect(feed.filter((item) => item && typeof item === "object" && "files" in item)).toHaveLength(3)
         expect(feed[7]).toBeUndefined()
@@ -729,6 +735,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         for (const [index, files] of summaries.entries()) {
           expect(yield* turn(copied[index].id, forked.id)).toEqual({ status: 200, body: { output: { files } } })
         }
+        const nested = yield* test.sessions.fork({ sessionID: forked.id })
+        const nestedPrompts = yield* test.sessions.messages({ sessionID: nested.id, order: "asc", type: "user" })
+        expect(yield* turn(nestedPrompts[2].id, nested.id)).toEqual({
+          status: 200,
+          body: { output: { files: summaries[2] } },
+        })
         expect((yield* turn(messages[0].id, forked.id)).body).toMatchObject({ type: "not_found" })
         const partial = yield* test.sessions.fork({ sessionID: id, before: calls[1].messageID })
         const [partialPrompt] = yield* test.sessions.messages({ sessionID: partial.id, order: "asc", type: "user" })
@@ -741,6 +753,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           await fs.rename(root, path.join(journal, "journal-backup"))
           await fs.writeFile(root, "not a directory")
         })
+        expect((yield* turn(copied[2].id, forked.id)).body).toMatchObject({ type: "not_found" })
         yield* test.wizard(id, script(call("apply", "journal-unavailable")))
         const unavailable = (yield* test.calls(id)).at(-1)
         expect(unavailable?.state).toMatchObject({

@@ -25,6 +25,10 @@ test("the first confirming turn keeps the artifact; a recreated runtime can reus
   expect(exportReceipts(temp.directory).record(sessionID, first, receipt)).toBe("recorded")
 
   const reopened = exportReceipts(temp.directory)
+  const copied = { ...receipt, destination: "/exports/…ёт.txt" }
+  expect(reopened.original(sessionID, copied)).toEqual(receipt)
+  expect(reopened.original(Session.ID.create(), copied)).toBeUndefined()
+  expect(reopened.original(sessionID, { ...copied, verification_id: "another-verification" })).toBeUndefined()
   expect(reopened.record(sessionID, repeated, receipt)).toBe("duplicate")
   expect(reopened.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
   expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [] })

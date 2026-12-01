@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -35,7 +36,11 @@ export function exportRecord(file: typeof ExportMetadata.Type): typeof ExportRec
   }
 }
 
-export function copiedExportTurn(messages: readonly SessionMessage.Info[], promptID: SessionMessage.ID) {
+export async function copiedExportTurn(
+  messages: readonly SessionMessage.Info[],
+  promptID: SessionMessage.ID,
+  original: (file: typeof ExportRecord.Type) => Promise<typeof ExportRecord.Type | undefined>,
+) {
   const prompt = messages[0]
   if (prompt?.type !== "user" || prompt.id !== promptID) return
   const files = new Map<string, typeof ExportRecord.Type>()
@@ -45,7 +50,11 @@ export function copiedExportTurn(messages: readonly SessionMessage.Info[], promp
       if (part.type !== "tool" || part.state.status !== "completed" || !part.name.startsWith("loginom_dock_")) continue
       const metadata = decodeLoginomMetadata(part.state.metadata?.loginom)
       const file = metadata?.state === "settled" ? metadata.export : undefined
-      if (file && !files.has(file.artifactId)) files.set(file.artifactId, exportRecord(file))
+      if (!file || files.has(file.artifactId)) continue
+      const copy = exportRecord(file)
+      const receipt = metadata?.omitted?.["export.destination"] ? await original(copy) : copy
+      if (!receipt) return
+      files.set(file.artifactId, receipt)
     }
   }
   return { files: [...files.values()] }
@@ -133,6 +142,18 @@ export function exportReceipts(directory: string) {
           )
           .all(sessionID, messageID)
         return { files: rows.map(({ receipt }) => storedReceipt(receipt)) }
+      })
+    },
+    original(sessionID: string, copied: typeof ExportRecord.Type) {
+      if (!existsSync(path)) return undefined
+      return bestEffort("original", () => {
+        using database = new Database(path, { readonly: true })
+        const row = database.query<{ receipt: string }, [string, string]>(
+          "SELECT receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
+        ).get(sessionID, copied.artifact_id)
+        if (!row) return
+        const receipt = storedReceipt(row.receipt)
+        return isDeepStrictEqual(receipt, { ...copied, destination: receipt.destination }) ? receipt : undefined
       })
     },
     remove(sessionID: string) {

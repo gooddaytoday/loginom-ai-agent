@@ -100,6 +100,7 @@ export async function diagnosticsCommand(args: string[], paths: DiagnosticsProfi
       chat,
       logs: [{ dir: join(paths.data, "log"), prefix: "cli" }],
       knownSecrets: known.secrets,
+      secretsRetiredAt: known.retiredAt,
       users: known.users,
       manifest: {
         generated: now.toISOString(),
