@@ -255,10 +255,12 @@
       "paths": ["packages/desktop/**"]
     },
     {
-      "id": "CAT-30",
+      "id": "CAT-31",
       "title": "Conversation folders and Desktop navigation (C1.4a)",
       "paths": [
         "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/session-create-outcome.ts",
+        "packages/app/src/new-session/screen.tsx", "packages/app/src/new-session/view.tsx",
+        "packages/app/src/shell/tabs/schema.ts",
         "packages/app/src/runtime/server/sync.tsx",
         "packages/app/src/runtime/plugin/forget-workspace.ts", "packages/server/test/project.test.ts",
         "packages/app/src/runtime/plugin/navigation.tsx", "packages/app/src/shell/tabs/tabs.tsx",

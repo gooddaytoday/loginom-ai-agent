@@ -392,6 +392,31 @@ export interface ShellNavigationInput {
   announce(status: NavigationActivity, label: string): void
 }
 
+/** A project page can place the normal, unsent composer inside its own layout. */
+export interface NavigationProjectPageInput {
+  /** The project selected by the navigation. */
+  readonly project: NavigationProject
+  /**
+   * Renders the project draft's composer.
+   *
+   * @param placeholder - The prompt shown before the user types.
+   */
+  composer(placeholder: string): JSX.Element
+  /**
+   * Lists this project's top-level sessions by creation time.
+   *
+   * @param limit - Number of sessions to return.
+   * @param signal - Cancels the request when the page closes.
+   */
+  sessions(limit: number, signal: AbortSignal): Promise<readonly Pick<NavigationSession, "id" | "title">[]>
+  /**
+   * Opens a conversation displayed on the page.
+   *
+   * @param id - Conversation ID.
+   */
+  openSession(id: string): void
+}
+
 /** A built-in replacement for the local server's navigation and new-session workspace policy. */
 export interface ShellNavigation {
   /** Label for the shell's new-session action. */
@@ -404,6 +429,12 @@ export interface ShellNavigation {
    * @param input - Reactive inventory and shell actions.
    */
   render(input: ShellNavigationInput): JSX.Element
+  /**
+   * Optionally replace the draft layout when the user explicitly opens a project page.
+   *
+   * @param input - The selected project, its composer and history.
+   */
+  projectPage?(input: NavigationProjectPageInput): JSX.Element
   /**
    * Choose the directory the new draft opens in.
    *

@@ -103,7 +103,7 @@ story("project creation preserves the entered name when retrying an error", asyn
   await expect(page.locator("[data-created]")).toHaveAttribute("data-created", "Отчёт: Q1/Q2")
 })
 
-story("the project pencil opens the project page without a separate draft action", async ({ mount, page }) => {
+story("the project pencil selects its folder without a separate draft action", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")
   await page.evaluate(async (url) => (await import(url)).mountSidebar(), fixture)
   const projects = page.getByRole("region", { name: "projects" })

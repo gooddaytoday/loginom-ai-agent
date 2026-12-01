@@ -378,12 +378,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   if (ctx.desktop) {
     const folders = ctx.main(ManagedFolders)
+    const ProjectPage = lazy(() => import("./project-page"))
 
     ctx.add(ShellNavigation, {
       get newSessionTitle() {
         return ctx.t("newConversation")
       },
       sidebarShortcut: "mod+b",
+      projectPage: (input) => (
+        <Suspense>
+          <ProjectPage input={input} folders={folders} />
+        </Suspense>
+      ),
       render: (input) => (
         <Navigation
           input={input}

@@ -12,6 +12,13 @@ export const ManagedFolders = Ipc.define({
     isDraftDirectory: { input: Schema.String, output: Schema.Boolean },
     project: { input: Schema.String, output: Schema.String },
     conversation: { input: Schema.String, output: Schema.String },
+    projectSources: { input: Schema.String, output: Schema.Array(Schema.String) },
+    addProjectSource: { input: Schema.String, output: Schema.Void },
+    readProjectInstructions: { input: Schema.String, output: Schema.String },
+    saveProjectInstructions: {
+      input: Schema.Struct({ directory: Schema.String, text: Schema.String }),
+      output: Schema.Void,
+    },
   },
 })
 

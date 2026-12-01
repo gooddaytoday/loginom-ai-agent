@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, Show, type JSX } from "solid-js"
 import type { SessionInfo } from "@opencode/client/promise"
 import { useQuery } from "@tanstack/solid-query"
 import { displayName } from "@opencode/ui/project-avatar"
@@ -7,6 +7,7 @@ import { homeSessionsQuery } from "../../home/sessions/queries"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
+import { useServer } from "@/runtime/server/current"
 import { sessionLabel } from "@/session/title"
 import { sessionStatus } from "@/shell/layout/project-avatar-state"
 import { setSidebarConversationActivity } from "@/shell/sidebar-peek"
@@ -106,6 +107,65 @@ export function useDiscardNavigationDraft() {
   }
 }
 
+function projectHistory(ctx: ServerCtx, project: string, limit: number, signal: AbortSignal) {
+  return ctx.sdk.api.session.list(
+    { project, limit, parentID: null, archived: false, "experimental.sortBy": "created" },
+    { signal },
+  )
+}
+
+export function useNavigationProjectPage(directory: () => string | undefined) {
+  const item = useShellNavigation()
+  const server = useServer()
+  const actions = createProjectSessionActions()
+
+  const target = createMemo(() => {
+    const root = directory()
+    const entry = item()
+
+    if (!root || server.conn.type !== "sidecar" || !entry?.value.projectPage) return
+
+    const project = server.ctx.projects.unique().find((item) => pathKey(item.worktree) === pathKey(root))
+
+    if (project) return { entry, project }
+  })
+
+  return (composer: (placeholder: string) => JSX.Element, fallback: () => JSX.Element) => (
+    <Show when={target()} fallback={fallback()}>
+      {(target) => {
+        let history: SessionInfo[] = []
+
+        return (
+          <Contribution plugin={target().entry.plugin} fallback={fallback}>
+            {() =>
+              target().entry.value.projectPage?.({
+                get project() {
+                  const project = target().project
+
+                  return { id: project.id, directory: project.worktree, title: displayName(project) }
+                },
+                composer,
+                async sessions(limit, signal) {
+                  const page = await projectHistory(server.ctx, target().project.id, limit, signal)
+                  signal.throwIfAborted()
+                  history = page.data
+
+                  return history.map((session) => ({ id: session.id, title: sessionLabel(session) }))
+                },
+                openSession(id) {
+                  const session = history.find((session) => session.id === id)
+
+                  if (session) actions.openProjectSession(server.conn, target().project.worktree, session)
+                },
+              })
+            }
+          </Contribution>
+        )
+      }}
+    </Show>
+  )
+}
+
 export function PluginNavigation(props: { connection: ServerConnection.Sidecar; tab?: Tab; onNavigate?: () => void }) {
   const item = useShellNavigation()
   const global = useGlobal()
@@ -143,9 +203,22 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
   if (!props.onNavigate) onCleanup(() => setSidebarConversationActivity(undefined))
 
   const openProject = (directory: string) => {
-    layout.home.setSelection({ server: key(), directory })
+    if (item()?.value.projectPage) {
+      ctx()?.projects.touch(directory)
 
-    if (layout.route().type !== "home") tabs.toggleHome({ home: false, current: props.tab })
+      const existing = tabs.store.find(
+        (tab) =>
+          tab.type === "draft" && tab.projectPage && tab.server === key() && pathKey(tab.directory) === pathKey(directory),
+      )
+
+      if (existing) tabs.select(existing)
+      else void tabs.newDraft({ server: key(), directory, projectPage: true })
+    } else {
+      layout.home.setSelection({ server: key(), directory })
+
+      if (layout.route().type !== "home") tabs.toggleHome({ home: false, current: props.tab })
+    }
+
     props.onNavigate?.()
   }
 
@@ -206,10 +279,7 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
 
                 if (!current) return false
 
-                const page = await current.sdk.api.session.list(
-                  { project, limit: limit + 1, parentID: null, archived: false, "experimental.sortBy": "created" },
-                  { signal },
-                )
+                const page = await projectHistory(current, project, limit + 1, signal)
 
                 signal.throwIfAborted()
                 setProjectSessions((previous) => new Map(previous).set(project, page.data.slice(0, limit)))
