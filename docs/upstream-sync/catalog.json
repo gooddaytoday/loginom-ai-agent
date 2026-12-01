@@ -455,7 +455,7 @@
         "packages/app/src/composer/editor/editor.tsx", "packages/app/src/composer/machine.ts",
         "packages/app/src/composer/adapter.ts",
         "packages/app/src/composer/model.ts", "packages/app/src/composer/request.ts",
-        "packages/app/src/composer/schema.ts", "packages/app/src/composer/submit.ts",
+        "packages/app/src/composer/schema.ts", "packages/app/src/composer/schema.test.ts", "packages/app/src/composer/submit.ts",
         "packages/app/src/composer/comment-note.ts", "packages/app/src/session/composer/queue-machine.ts",
         "packages/app/src/session/composer/queue-machine.test.ts", "packages/app/src/session/composer/queue.ts",
         "packages/app/src/session/composer/queue-recovery.ts", "packages/app/src/session/composer/controller.ts",
@@ -473,7 +473,8 @@
         "packages/app/e2e/regression/composer.spec.ts", "packages/app/e2e/regression/session-queue.spec.ts", "packages/app/e2e/utils/windows-menu.fixture.tsx"
       ],
       "notes": {
-        "packages/app/src/composer/submit.ts": "Saves structured prompts before admission for local recovery from a later delivery rejection.",
+        "packages/app/src/composer/submit.ts": "Saves the captured context and quote coordinates of structured prompts before admission for local recovery.",
+        "packages/app/src/session/composer/queue.ts": "Restores rejected context without replacing existing draft comments or structured notes.",
         "packages/protocol/src/groups/session.ts": "Adds optional delivery on inbox.edit (CAT-25).",
         "packages/protocol/src/api.ts": "Wires existing session Location middleware into experimental.rpc.session.call.",
         "packages/core/src/session/session.ts": "Commits edited contents and optional steer together, then wakes on steer (CAT-25).",

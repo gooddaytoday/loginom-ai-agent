@@ -376,7 +376,12 @@ export const ComposerStore = Persistence.struct({
       Persistence.struct({
         id: Schema.String,
         prompt: Prompt,
-        notes: Persistence.array(NoteContextItem),
+        context: Persistence.optional(Persistence.array(Schema.Union([FileContextItem, NoteContextItem, QuoteContextItem]))),
+        sources: Persistence.optional(
+          Persistence.array(Persistence.struct({ key: Schema.String, source: TimelineQuoteSource })),
+        ),
+        // Earlier recovery copies stored only the structured notes.
+        notes: Persistence.optional(Persistence.array(NoteContextItem)),
       }),
     ),
   ),

@@ -178,6 +178,7 @@ export type ComposerSubmitEffect =
       attempt: number
       session: ComposerSession
       value: ComposerSubmission
+      sources: CapturedDraft["sources"]
       /** A prompt shows in the Session as soon as it starts, before the composer clears. */
       sendFirst: boolean
       ready: Promise<void>
@@ -287,6 +288,7 @@ export function transitionComposerSubmit(
           attempt: state.attempt,
           session: event.session,
           value,
+          sources: state.draft.sources,
           sendFirst: state.kind.type === "prompt",
           ready: event.ready,
           complete: event.complete,

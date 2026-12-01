@@ -1145,11 +1145,13 @@ for (const delivery of ["queue", "steer", "remove chip"] as const) {
   })
 }
 
-for (const { submission, recovery } of [
-  { submission: "saved edit", recovery: "the warning" },
-  { submission: "saved edit", recovery: "the command palette after reload" },
-  { submission: "first submission", recovery: "the warning" },
-  { submission: "first submission", recovery: "the command palette after reload" },
+for (const { submission, recovery, extra } of [
+  { submission: "saved edit", recovery: "the warning", extra: "plain" },
+  { submission: "saved edit", recovery: "the command palette after reload", extra: "plain" },
+  { submission: "first submission", recovery: "the warning", extra: "plain" },
+  { submission: "first submission", recovery: "the command palette after reload", extra: "plain" },
+  { submission: "first submission with another chip in the draft", recovery: "the warning", extra: "chip" },
+  { submission: "first submission with a commented quote", recovery: "the command palette after reload", extra: "quote" },
 ] as const) {
   test(`a late package rejection restores the ${submission} from ${recovery}`, async ({ page }, testInfo) => {
     const { node, source } = nodeFixture
@@ -1176,16 +1178,40 @@ for (const { submission, recovery } of [
     const warning = page.getByText("The Loginom package changed, closed, or could not be verified before delivery.")
     const rows = view.rows.locator('[data-action="session-queue-edit"]')
 
+    const openPackage = () =>
+      page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "Тестовый пакет", exact: true }).click()
+
+    const quote = { type: "quote", text: "Check sales", comment: "Use the quarter totals" }
+
     if (editing) {
       await expect(view.rows).toHaveCount(2)
       await view.input.fill(independent)
       await view.input.press("ControlOrMeta+ArrowUp")
     } else {
-      await page.locator('[data-slot="titlebar-v2"]').getByRole("button", { name: "Тестовый пакет", exact: true }).click()
+      await openPackage()
       await page.getByRole("button", { name: "Спросить агента", exact: true }).click()
     }
 
     await expect(chip).toBeVisible()
+
+    if (extra === "quote") {
+      const sourceText = userRow(page, source.messageID).getByText(quote.text, { exact: true })
+      await expect(sourceText).toBeVisible()
+      await sourceText.evaluate((element) => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+      })
+      await page.getByRole("toolbar", { name: "Quote selection" }).getByRole("button", { name: "Quote", exact: true }).click()
+      const comment = page.locator('[data-component="composer-quote-comment"]').getByRole("textbox")
+      await expect(comment).toBeFocused()
+      await comment.fill(quote.comment)
+      await comment.press("Enter")
+      await expect(comment).toHaveCount(0)
+    }
+
     await view.input.fill(question)
     await view.input.press("Enter")
 
@@ -1203,11 +1229,13 @@ for (const { submission, recovery } of [
     await expect(view.input).toHaveText(independent)
     await expect.poll(() => mock.rows).toHaveLength(2)
     const operations = editing ? mock.edits : mock.prompts
+    const ask = { origin: "loginom-gui", data: expect.stringContaining('"intent":"ask"') }
+    const edit = { origin: "loginom-gui", data: expect.stringContaining('"intent":"edit"') }
     expect(operations[0]).toMatchObject({
       delivery: "queue",
       metadata: {
         displayText: question,
-        comments: [{ origin: "loginom-gui", data: expect.stringContaining('"intent":"ask"') }],
+        comments: extra === "quote" ? [ask, quote] : [ask],
       },
     })
 
@@ -1219,6 +1247,12 @@ for (const { submission, recovery } of [
     await expect(userRow(page, rejected.id)).toHaveCount(0)
     await expect(view.input).toHaveText(independent)
     await expect(chip).toHaveCount(0)
+
+    if (extra === "chip") {
+      await openPackage()
+      await page.getByRole("button", { name: "Изменить узел с агентом", exact: true }).click()
+      await expect(chip).toHaveCount(1)
+    }
 
     if (recovery === "the warning") {
       const restore = page.getByRole("button", { name: "Restore rejected prompt", exact: true })
@@ -1237,14 +1271,33 @@ for (const { submission, recovery } of [
     }
 
     await expect(view.input).toHaveText(`${independent} ${question}`)
-    await expect(chip).toBeVisible()
+    await expect(chip).toHaveCount(extra === "chip" ? 2 : 1)
+
+    if (extra === "quote") {
+      const restored = view.composer.locator('[data-component="attachment-card"]').filter({ hasText: quote.comment })
+
+      await expect(restored).toBeVisible()
+      await restored.click()
+      const comment = page.locator('[data-component="composer-quote-comment"]').getByRole("textbox")
+
+      await expect(comment).toHaveValue(quote.comment)
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            [...(CSS.highlights.get("timeline-quote-source") ?? [])].map((range) => range.toString()),
+          ),
+        )
+        .toEqual([quote.text])
+      await comment.press("Escape")
+    }
+
     await expect(rows).toHaveText([next])
     expect(mock.prompts).toHaveLength(editing ? 0 : 2)
     expect(mock.changes).toEqual([])
     await page.screenshot({ path: testInfo.outputPath("late-package-rejection-restored.png") })
 
     if (!editing) {
-      const comments = operations[0].metadata?.comments
+      const comments = extra === "chip" ? [edit, ask] : operations[0].metadata?.comments
 
       await view.input.press("Enter")
       await expect.poll(() => mock.prompts.slice(2)).toMatchObject([

@@ -130,11 +130,12 @@ describe("an edit always returns the draft it replaced", () => {
       draft: draft("my unsent draft"),
     })
 
+    const recovery = { id: one.id, context: [{ type: "quote", text: "original", commentID: "quote1" }] } as const
+
     const recovered = transitionQueue(editing.state, {
       type: "draft.recover",
-      id: one.id,
       prompt: prompt("rejected update"),
-      notes: [],
+      recovery,
     })
 
     expect(recovered.effects).toEqual([])
@@ -143,7 +144,7 @@ describe("an edit always returns the draft it replaced", () => {
 
     expect(restores(cancelled.effects)[0]?.stash).toMatchObject({
       prompt: [{ content: "my unsent draft" }, { content: "\n\n" }, { content: "rejected update" }],
-      recoveredEdits: [one.id],
+      recovered: [recovery],
     })
     expect(rowIDs(cancelled.state)).toEqual([two.id])
   })

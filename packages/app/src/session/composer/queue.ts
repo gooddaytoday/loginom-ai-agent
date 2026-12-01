@@ -1,10 +1,11 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptAttachment } from "@opencode/client/promise"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { uuid } from "@opencode/util/uuid"
 import type { ComposerDelivery, ComposerQueue, ComposerSession } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
-import { contextItemKey, type NoteContextItem } from "@/composer/schema"
-import type { ImageAttachmentPart, Prompt } from "@/composer/state"
+import { contextItemKey, type NoteContextItem, type TimelineQuoteSource } from "@/composer/schema"
+import type { ContextItem, ImageAttachmentPart, Prompt } from "@/composer/state"
 import { clonePrompt, promptLength } from "@/composer/prompt-parts"
 import { buildPromptRequest } from "@/composer/request"
 import { commentContextItem, formatPromptComment, readPromptPresentation } from "@/composer/comment-note"
@@ -34,6 +35,7 @@ import {
   type QueueEvent,
   type QueueMutationStage,
   type QueuedPrompt,
+  type RejectedPromptContext,
 } from "./queue-machine"
 
 export function createSessionQueue(input: {
@@ -107,6 +109,31 @@ export function createSessionQueue(input: {
     input.draft.context.replace([...ambient, ...notes])
   }
 
+  const restoreRejectedContext = (recovery: RejectedPromptContext) => {
+    const context: ContextItem[] = [...input.draft.context.items()]
+    const sources = new Map<string, TimelineQuoteSource>()
+
+    for (const item of recovery.context) {
+      const key = contextItemKey(item)
+
+      const occupied = context.some(
+        (current) =>
+          contextItemKey(current) === key || (item.commentID !== undefined && current.commentID === item.commentID),
+      )
+
+      const restored = occupied ? { ...item, commentID: uuid() } : item
+      const source = recovery.sources?.find((entry) => entry.key === key)?.source
+
+      context.push(restored)
+
+      if (source) sources.set(contextItemKey(restored), source)
+    }
+
+    input.draft.context.replace(context)
+    sources.forEach((source, key) => input.draft.quoteSource.add(key, source))
+    discardSavedEdit(recovery.id)
+  }
+
   const perform = (effect: QueueEffect) => {
     if (effect.type === "draft.load") {
       input.draft.mode.set("normal")
@@ -130,7 +157,7 @@ export function createSessionQueue(input: {
       input.draft.mode.set(effect.stash.mode)
       setDraftNotes(keep ? [...restoredNotes, ...notes] : restoredNotes)
       input.draft.set(prompt, cursor)
-      effect.stash.recoveredEdits?.forEach(discardSavedEdit)
+      effect.stash.recovered?.forEach(restoreRejectedContext)
 
       if (effect.stash.retry) input.draft.retry.set(effect.stash.retry)
 
@@ -153,12 +180,13 @@ export function createSessionQueue(input: {
       return
     }
 
-    if (effect.type === "draft.merge") {
+    if (effect.type === "draft.merge" || effect.type === "draft.recover") {
       const prompt = mergePrompt(input.draft.current(), effect.prompt)
       input.draft.set(prompt, promptLength(prompt))
-      effect.context.forEach((item) => input.draft.context.add(item))
 
-      if (effect.recoveredEdit) discardSavedEdit(effect.recoveredEdit)
+      if (effect.type === "draft.recover") return restoreRejectedContext(effect.recovery)
+
+      effect.context.forEach((item) => input.draft.context.add(item))
 
       if (effect.focus !== false) input.restoreFocus(promptLength(prompt))
 
@@ -377,10 +405,6 @@ export function createSessionQueue(input: {
   const sendEdit = async (operation: EditOperation & { attempt: number }, progress: MutationProgress) => {
     const signal = progress.controller.signal
 
-    const saved = operation.notes.length
-      ? { id: operation.original, prompt: await pinPromptMedia(operation.prompt), notes: [...operation.notes] }
-      : undefined
-
     const replacement = await editedPromptInput(
       location().directory,
       operation.item,
@@ -388,6 +412,19 @@ export function createSessionQueue(input: {
       operation.raw,
       operation.notes,
     )
+
+    const saved = operation.notes.length
+      ? {
+          id: operation.original,
+          prompt: await pinPromptMedia(operation.prompt),
+          context: [
+            ...operation.notes,
+            ...(readPromptPresentation(replacement.metadata)?.comments ?? []).flatMap((comment) =>
+              comment.type === "note" && comment.data !== undefined ? [] : [commentContextItem(comment)],
+            ),
+          ],
+        }
+      : undefined
 
     signal.throwIfAborted()
     const target = { sessionID: input.sessionID, inboxID: operation.original }
@@ -561,7 +598,11 @@ export function createSessionQueue(input: {
       }
 
       restoring.add(source.id)
-      dispatch({ type: "draft.recover", id: source.id, prompt: source.prompt, notes: source.notes })
+      dispatch({
+        type: "draft.recover",
+        prompt: source.prompt,
+        recovery: { id: source.id, context: source.context ?? source.notes ?? [], sources: source.sources },
+      })
     } catch {
       if (!signal.aborted) showToast({ title: language.t("common.requestFailed") })
     } finally {

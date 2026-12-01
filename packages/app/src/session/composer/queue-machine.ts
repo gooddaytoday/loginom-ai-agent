@@ -4,11 +4,17 @@ import type { ComposerDelivery } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
 import { appendPrompt, clonePrompt, isAttachment, promptLength } from "@/composer/prompt-parts"
-import type { NoteComment, NoteContextItem } from "@/composer/schema"
+import type { NoteComment, NoteContextItem, TimelineQuoteSource } from "@/composer/schema"
 import { formatNoteComment, readPromptPresentation, type PromptComment } from "@/composer/comment-note"
 import { type BlobReference, createLegacyBlobReference } from "@/runtime/persistence/drafts"
 
 export type QueuedPrompt = Extract<SessionInboxInfo, { type: "user" }>
+
+export type RejectedPromptContext = {
+  readonly id: string
+  readonly context: readonly ContextItem[]
+  readonly sources?: readonly { key: string; source: TimelineQuoteSource }[]
+}
 
 export type EditStash = {
   readonly prompt: Prompt
@@ -16,7 +22,7 @@ export type EditStash = {
   readonly mode: "normal" | "shell"
   readonly retry: ReturnType<ComposerStateTarget["retry"]["current"]>
   readonly notes?: readonly NoteContextItem[]
-  readonly recoveredEdits?: readonly string[]
+  readonly recovered?: readonly RejectedPromptContext[]
 }
 
 // The queued prompt loaded in the composer. `stash` is the draft the composer held before the first row opened; every
@@ -130,9 +136,8 @@ export type QueueEvent =
   | { readonly type: "inbox.synced"; readonly items: readonly QueuedPrompt[] }
   | {
       readonly type: "draft.recover"
-      readonly id: string
       readonly prompt: Prompt
-      readonly notes: readonly NoteContextItem[]
+      readonly recovery: RejectedPromptContext
     }
   | { readonly type: "edit.start"; readonly id: string; readonly reverted: boolean; readonly draft: EditStash }
   | { readonly type: "edit.mediaPinned"; readonly attempt: number; readonly blobs: ReadonlyMap<string, BlobReference> }
@@ -201,8 +206,8 @@ export type QueueEffect =
       readonly prompt: Prompt
       readonly context: readonly ContextItem[]
       readonly focus?: false
-      readonly recoveredEdit?: string
     }
+  | { readonly type: "draft.recover"; readonly prompt: Prompt; readonly recovery: RejectedPromptContext }
   | {
       readonly type: "media.pin"
       readonly attempt: number
@@ -242,15 +247,7 @@ export function transitionQueue(state: QueueState, event: QueueEvent): QueueTran
 
   if (event.type === "draft.recover") {
     if (state.status !== "editing" && state.status !== "editing-while-mutating")
-      return changed(state, [
-        {
-          type: "draft.merge",
-          prompt: event.prompt,
-          context: event.notes,
-          focus: false,
-          recoveredEdit: event.id,
-        },
-      ])
+      return changed(state, [event])
 
     const stash = state.edit.stash
     const prompt = mergePrompt(stash.prompt, event.prompt)
@@ -263,8 +260,7 @@ export function transitionQueue(state: QueueState, event: QueueEvent): QueueTran
           ...stash,
           prompt,
           cursor: promptLength(prompt),
-          notes: [...(stash.notes ?? []), ...event.notes],
-          recoveredEdits: [...(stash.recoveredEdits ?? []), event.id],
+          recovered: [...(stash.recovered ?? []), event.recovery],
         },
       },
     })

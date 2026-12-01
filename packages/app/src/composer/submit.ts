@@ -3,7 +3,8 @@ import type { SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
 import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
-import { isCommentItem, type ContextItem, type ImageAttachmentPart, type NoteContextItem, type Prompt } from "./state"
+import { isCommentItem, type ContextItem, type ImageAttachmentPart, type Prompt } from "./state"
+import { durableNote } from "./schema"
 import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt } from "./prompt-parts"
 import type {
   ComposerAdapter,
@@ -235,7 +236,7 @@ export function createComposerSubmit(input: ComposerSubmitInput) {
     }
 
     if (effect.type === "handoff") {
-      const prompt = effect.sendFirst ? dispatchPrompt(input, effect.session, effect.value) : undefined
+      const prompt = effect.sendFirst ? dispatchPrompt(input, effect.session, effect.value, effect.sources) : undefined
 
       void effect.ready
         .then(() => effect.complete?.())
@@ -637,7 +638,12 @@ function currentSelection(input: ComposerSubmitInput): ComposerSelection | undef
   }
 }
 
-function dispatchPrompt(input: ComposerSubmitInput, session: ComposerSession, value: ComposerSubmission): PromptSend {
+function dispatchPrompt(
+  input: ComposerSubmitInput,
+  session: ComposerSession,
+  value: ComposerSubmission,
+  sources: CapturedDraft["sources"] = [],
+): PromptSend {
   // A steer appears in the timeline before the composer clears; queued prompts appear in the queue on admission.
   if (value.delivery === "steer")
     session.handoff.set({
@@ -659,7 +665,7 @@ function dispatchPrompt(input: ComposerSubmitInput, session: ComposerSession, va
 
   const track = input.adapter.controls().model.selection.trackSessionCommit
 
-  const sending = sendPrompt(session, value, track, input.recovery).then(
+  const sending = sendPrompt(session, value, track, input.recovery, sources).then(
     () => ({ ok: true as const }),
     (error) => ({ ok: false as const, error }),
   )
@@ -897,16 +903,19 @@ async function sendPrompt(
   value: ComposerSubmission,
   track: ModelSelection["trackSessionCommit"] | undefined,
   recovery: ComposerQueue["recovery"] | undefined,
+  sources: CapturedDraft["sources"],
 ) {
   const request = await buildSubmissionRequest(session, value)
 
-  const notes =
-    recovery &&
-    value.context.filter(
-      (item): item is NoteContextItem & { key: string } => item.type === "note" && item.data !== undefined,
-    )
-
-  const saved = notes?.length ? { id: value.id, prompt: await pinPromptMedia(value.prompt), notes } : undefined
+  const saved =
+    recovery && value.context.some((item) => item.type === "note" && item.data !== undefined)
+      ? {
+          id: value.id,
+          prompt: await pinPromptMedia(value.prompt),
+          context: value.context.map(({ key, ...item }) => (item.type === "note" ? durableNote(item) : item)),
+          sources,
+        }
+      : undefined
 
   // Switching agent or model reconfigures the session immediately, and with it
   // the remainder of a running turn. A steer targets that turn, so its
