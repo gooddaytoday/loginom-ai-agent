@@ -31,7 +31,15 @@ export async function build(input: {
   })
 
   return buildDiagnosticsArchive({
-    logs: input.logs,
+    runtime: path.join(loginom, "runtime"),
+    logs: [
+      ...input.logs,
+      {
+        dir: path.join(loginom, "validation"),
+        prefix: "validation",
+        match: /^validation\/startup-(?:phases|failures)\.jsonl$/,
+      },
+    ],
     attachDumps: input.attachDumps,
     knownSecrets: known.secrets,
     secretsRetiredAt: known.retiredAt,

@@ -27,7 +27,7 @@ afterEach(async () => {
 })
 
 test.skipIf(process.platform !== "linux")(
-  "Desktop's archive omits a log begun before the service erased an older password",
+  "Desktop exports validation stages and operation IDs with the same secret protection as its logs",
   async () => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-archive-")))
     roots.push(root)
@@ -57,6 +57,14 @@ test.skipIf(process.platform !== "linux")(
     await Bun.sleep(20)
     appendFileSync(path.join(logs, "run-1", "main.log"), "still running after the erase\n")
     put(path.join(logs, "run-2", "main.log"), "signed in with fixture-desktop-current\n")
+    const validationLog = "validation/startup-phases.jsonl"
+    const failureLog = "validation/startup-failures.jsonl"
+    const operationLog = "runtime/generations/2/chats/fixture-chat/attempts/fixture-attempt/execution-events.jsonl"
+    const privateFile = "validation/profile/cookies.jsonl"
+    put(path.join(loginom, validationLog), '{"phase":"login.navigation","note":"fixture-desktop-current"}\n')
+    put(path.join(loginom, failureLog), '{"phase":"login.navigation","error":{"code":"LOGINOM_LOGIN_FAILED"}}\n')
+    put(path.join(loginom, operationLog), '{"session_id":"fixture-dock-session","operation_id":"fixture-operation"}\n')
+    put(path.join(loginom, privateFile), '{"example":"private browser data"}\n')
 
     const { zip, manifest } = await DebugArchive.build({
       data,
@@ -77,6 +85,11 @@ test.skipIf(process.platform !== "linux")(
       expect.objectContaining({ name: "desktop/run-1/main.log", status: "omitted", reason: "retired-secret" }),
     )
     expect(new TextDecoder().decode(files.get("desktop/run-2/main.log"))).toBe("signed in with [redacted]\n")
+    expect(new TextDecoder().decode(files.get(validationLog))).toContain('"phase":"login.navigation"')
+    expect(new TextDecoder().decode(files.get(failureLog))).toContain('"code":"LOGINOM_LOGIN_FAILED"')
+    expect(new TextDecoder().decode(files.get(operationLog))).toContain('"operation_id":"fixture-operation"')
+    expect(new TextDecoder().decode(files.get(operationLog))).toContain('"session_id":"fixture-dock-session"')
+    expect([...files.keys()]).not.toContain(privateFile)
   },
 )
 
