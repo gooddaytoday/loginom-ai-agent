@@ -15,6 +15,7 @@ import { chatId, loginomHostPort } from "../src/host-port"
 import { LoginomHost } from "../src/adapter"
 import { transport } from "../src/transport"
 import { HostTaskScope } from "../src/task-scope"
+import type { ManualEdits } from "../src/manual-edits"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { WindowSnapshot } from "../src/windows"
@@ -270,6 +271,13 @@ async function managedFixture() {
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
+          }
+          if (input.name === 'dock_node_apply' && input.arguments.fixtureRename) {
+            const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+            state.graph.nodes[0].label = input.arguments.fixtureRename;
+            state.graph.matchesSaved = false;
+            writeFileSync(${JSON.stringify(work)}, JSON.stringify(state));
+            return { content: [{ type: 'text', text: 'Agent renamed the node' }] };
           }
           const observe = input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph';
           if (observe || input.name === 'dock_node_read' && input.arguments.kind === 'source') {
@@ -1054,6 +1062,8 @@ test.each([
   { checkpoint: "Desktop with a stopped source read", queued: false, desktop: true, reopen: "same IDs" },
   { checkpoint: "Desktop with a stopped source read and a queued edit", queued: true, desktop: true, reopen: "same IDs" },
   { checkpoint: "CLI with another saved package", queued: true, desktop: false, reopen: "another package" },
+  { checkpoint: "LAB-2667 CLI with an unsaved agent rename", queued: false, desktop: false, reopen: "agent rollback" },
+  { checkpoint: "LAB-2667 CLI with an agent rollback and a saved user move", queued: false, desktop: false, reopen: "mixed rollback" },
 ])("manual edits after Stop and retry on $checkpoint", async ({ queued, desktop, reopen }) => {
   const { node, directory, work } = await managedFixture()
   const { host, close } = await managedHost(directory, node, desktop, desktop)
@@ -1074,19 +1084,20 @@ test.each([
       await refresh()
       return run
     }
-    const graph = (label: string, observation?: string, replacement = false) =>
+    const graph = (label: string, { observation = "", replacement = false, matchesSaved = false, x = 0 } = {}) =>
       Bun.write(work, JSON.stringify({
         activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true, observation,
         graph: {
           document: replacement && reopen !== "same IDs" ? "doc-new" : "doc",
           workflow: replacement && reopen !== "same IDs" ? "wf-new" : "wf",
           savedWorkflow: replacement && reopen === "another package" ? "b".repeat(64) : "a".repeat(64),
+          matchesSaved,
           links: [],
-          nodes: [{ guid: "import", label, type: "import", position: { x: 0, y: 0 } }],
+          nodes: [{ guid: "import", label, type: "import", position: { x, y: 0 } }],
         },
       }))
     const prepare = { intent: "open_package", package_path: "/user/Sales.lgp" }
-    await graph("Импорт")
+    await graph("Импорт", { matchesSaved: true })
     await refresh()
     await run.call("dock_prepare", prepare, task)
     await nextTask("msg_first_edit")
@@ -1094,21 +1105,32 @@ test.each([
     const observe = tools.get("loginom_dock_workspace_observe")
     const describe = tools.get("loginom_dock_action_describe")
     const read = tools.get("loginom_dock_node_read")
-    if (!observe || !describe || !read) throw Error("Dock tools not registered")
+    const apply = tools.get("loginom_dock_node_apply")
+    if (!observe || !describe || !read || !apply) throw Error("Dock tools not registered")
     const call = (id: string, signal = new AbortController().signal) => ({
       sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
       signal, progress: async () => undefined,
     })
-    const rename = { kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }
-    const edits = [rename]
+    const rename = { kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" } satisfies
+      (typeof ManualEdits.Type)["edits"][number]
+    const edits: (typeof ManualEdits.Type)["edits"][number][] = []
+    const rollsBackAgent = reopen === "agent rollback" || reopen === "mixed rollback"
+    if (rollsBackAgent) {
+      expect((await apply.execute({ fixtureRename: "Правка агента" }, call("rename"))).content).toBe("Agent renamed the node")
+      await nextTask("msg_stop")
+      if (reopen === "mixed rollback")
+        edits.push({ kind: "node_moved", guid: "import", label: "Импорт", from: { x: 0, y: 0 }, to: { x: 20, y: 0 } })
+    } else if (reopen !== "another package") {
+      edits.push(rename)
+    }
     if (queued) {
       await graph("Продажи")
       expect((await describe.execute({}, call("describe"))).metadata).toEqual({ generation: 1 })
       await nextTask("msg_second_edit")
       edits.push({ ...rename, from: "Продажи", to: "Продажи за год" })
     }
-    const label = queued ? "Продажи за год" : "Продажи"
-    await graph(label, "hold")
+    const label = queued ? "Продажи за год" : rollsBackAgent ? "Импорт" : "Продажи"
+    await graph(rollsBackAgent ? "Правка агента" : label, { observation: "hold" })
     const stopped = (desktop
       ? read.execute({ kind: "source", operation_id: "read-source" }, call("stop", stop.signal))
       : observe.execute({ scope: "graph" }, call("stop", stop.signal))
@@ -1124,13 +1146,13 @@ test.each([
 
     const retry = await nextTask("msg_retry")
     expect(host.hasRuntime(1, chatId(sessionID))).toBe(desktop)
-    await graph(label, undefined, !desktop)
+    await graph(label, { replacement: !desktop, matchesSaved: !desktop, x: reopen === "mixed rollback" ? 20 : 0 })
     if (!desktop) {
       await retry.call("dock_prepare", reopen === "another package" ? { ...prepare, package_path: "/user/Other.lgp" } : prepare, task)
       await refresh()
     }
     const result = await observe.execute({ scope: "graph" }, call("retry"))
-    expect(result.metadata).toEqual(reopen === "another package" ? { generation: 1 } : {
+    expect(result.metadata).toEqual(reopen === "another package" || edits.length === 0 ? { generation: 1 } : {
       generation: 1,
       loginom: {
         v: 1, operationId: "runtime-observe-1", state: "settled",
@@ -1138,6 +1160,7 @@ test.each([
         verificationStale: true,
       },
     })
+    if (reopen === "agent rollback") expect(result.content).not.toContain("Учёл ваши правки в Loginom")
     expect((await observe.execute({ scope: "graph" }, call("after-retry"))).metadata).toEqual({ generation: 1 })
     await retry.release()
   } finally {

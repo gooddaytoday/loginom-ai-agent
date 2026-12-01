@@ -1121,7 +1121,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           })),
           links:graph.native_links,
         });
-        return savedWorkflow?{...snapshot,savedWorkflow}:snapshot;
+        return savedWorkflow?{...snapshot,savedWorkflow,matchesSaved:state.modified===false}:snapshot;
       },
       async schemaSnapshot(signal) {
         const prepared=session.metadata.workspacePreparation?.state;

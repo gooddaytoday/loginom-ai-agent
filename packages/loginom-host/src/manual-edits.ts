@@ -20,6 +20,7 @@ const Snapshot = Schema.Struct({
   document: Schema.NonEmptyString,
   workflow: Schema.NonEmptyString,
   savedWorkflow: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+  matchesSaved: Schema.optional(Schema.Boolean),
   nodes: Schema.Array(Node).check(Schema.isMaxLength(200)),
   links: Schema.Array(Link).check(Schema.isMaxLength(400)),
 })
@@ -65,6 +66,8 @@ const caption = (label: string) =>
   label.length <= 100 ? label : label.slice(0, 99).replace(/[\uD800-\uDBFF]$/u, "") + "…"
 const sameWorkflow = (left: Workflow, right: Workflow) =>
   left.document === right.document && left.workflow === right.workflow
+const samePosition = (left: typeof Position.Type, right: typeof Position.Type) =>
+  left.x === right.x && left.y === right.y
 
 function sameReopenedWorkflow(before: Graph, after: Graph) {
   if (sameWorkflow(before, after) || !before.savedWorkflow || before.savedWorkflow !== after.savedWorkflow)
@@ -83,19 +86,22 @@ function snapshot(value: unknown) {
   return graph
 }
 
-function compare(before: Graph, after: Graph) {
+function compare(before: Graph, after: Graph, saved?: Graph) {
   const edits: (typeof Edit.Type)[] = []
   const oldNodes = new Map(before.nodes.map((node) => [node.guid, node]))
   const newNodes = new Map(after.nodes.map((node) => [node.guid, node]))
+  const savedNodes = saved && new Map(saved.nodes.map((node) => [node.guid, node]))
+  const savedLinks = saved && new Set(saved.links.map(linkKey))
   for (const node of after.nodes) {
-    const previous = oldNodes.get(node.guid)
+    const savedNode = savedNodes?.get(node.guid)
+    const previous = oldNodes.get(node.guid) ?? savedNode
     if (!previous) {
       edits.push({ kind: "node_added", node: { ...node, label: caption(node.label) } })
       continue
     }
-    if (previous.label !== node.label)
+    if (previous.label !== node.label && savedNode?.label !== node.label)
       edits.push({ kind: "node_renamed", guid: node.guid, from: caption(previous.label), to: caption(node.label) })
-    if (previous.position.x !== node.position.x || previous.position.y !== node.position.y)
+    if (!samePosition(previous.position, node.position) && !(savedNode && samePosition(savedNode.position, node.position)))
       edits.push({
         kind: "node_moved",
         guid: node.guid,
@@ -105,20 +111,22 @@ function compare(before: Graph, after: Graph) {
       })
   }
   for (const node of before.nodes)
-    if (!newNodes.has(node.guid)) edits.push({ kind: "node_removed", node: { ...node, label: caption(node.label) } })
+    if (!newNodes.has(node.guid) && (!savedNodes || savedNodes.has(node.guid)))
+      edits.push({ kind: "node_removed", node: { ...node, label: caption(node.label) } })
   for (const [kind, current, other, nodes] of [
     ["link_removed", before.links, after.links, oldNodes],
     ["link_added", after.links, before.links, newNodes],
   ] as const) {
     const otherKeys = new Set(other.map(linkKey))
     for (const link of current) {
-      if (!otherKeys.has(linkKey(link)))
-        edits.push({
-          kind,
-          link,
-          sourceLabel: caption(nodes.get(link.source)?.label ?? ""),
-          targetLabel: caption(nodes.get(link.target)?.label ?? ""),
-        })
+      const key = linkKey(link)
+      if (otherKeys.has(key) || (savedLinks && savedLinks.has(key) === (kind === "link_added"))) continue
+      edits.push({
+        kind,
+        link,
+        sourceLabel: caption(nodes.get(link.source)?.label ?? ""),
+        targetLabel: caption(nodes.get(link.target)?.label ?? ""),
+      })
     }
   }
   if (!edits.length) return
@@ -133,10 +141,11 @@ function boundedEdits(edits: Edits["edits"], omitted = 0): Edits {
 }
 
 export function graphSteps() {
-  const chats = new Map<string, { task: string; generation: number; checkpoint: Checkpoint }>()
+  const chats = new Map<string, { task: string; generation: number; checkpoint: Checkpoint; saved?: Graph }>()
   return (chat: string, task: string, generation: number) => {
     const previous = chats.get(chat)
     const checkpoint = previous?.generation === generation ? previous.checkpoint : undefined
+    const saved = previous?.generation === generation ? previous.saved : undefined
     const pending = checkpoint?.kind === "pending" ? checkpoint : undefined
     // While edits await delivery, the post-call graph only distinguishes new manual edits from tool changes.
     const previousGraph = checkpoint?.kind === "pending" ? checkpoint.after : checkpoint?.graph
@@ -164,19 +173,28 @@ export function graphSteps() {
         let comparison = baseline
         let fresh = baseline && snapshot(before)
         let queued = pending
-        if (openedSavedPackage && previousGraph && settled && sameReopenedWorkflow(previousGraph, settled)) {
+        let savedAtReopen: Graph | undefined
+        if (openedSavedPackage && previousGraph && settled &&
+          (sameWorkflow(previousGraph, settled) ? !fresh : sameReopenedWorkflow(previousGraph, settled))) {
           const workflow = { document: settled.document, workflow: settled.workflow }
-          comparison = { ...previousGraph, ...workflow }
+          // A reopen can discard unsaved tool changes. Report only differences that also change the saved graph.
+          savedAtReopen = settled.matchesSaved && saved?.savedWorkflow === settled.savedWorkflow ? saved : undefined
+          comparison = savedAtReopen ? { ...previousGraph, ...workflow } : undefined
           fresh = settled
           if (queued) queued = { ...queued, ...workflow }
         }
+        const observed = settled ?? fresh
+        current.saved = observed?.savedWorkflow
+          ? [settled, fresh, saved].find((graph) =>
+              graph?.matchesSaved && graph.savedWorkflow === observed.savedWorkflow && sameWorkflow(graph, observed))
+          : observed ? undefined : saved
         const carry = queued
           && (!fresh || sameWorkflow(queued, fresh))
           && (!settled || sameWorkflow(queued, settled))
           ? queued
           : undefined
         if (comparison && fresh && sameWorkflow(comparison, fresh) && (!settled || sameWorkflow(fresh, settled))) {
-          const edits = compare(comparison, fresh)
+          const edits = compare(comparison, fresh, savedAtReopen)
           if (edits) {
             const report = carry
               ? boundedEdits([...carry.report.edits, ...edits.edits], carry.report.omitted + edits.omitted)

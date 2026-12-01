@@ -105,6 +105,45 @@ test.each([
   expect(step("chat", "three", 1).settle(null, reopened)).toEqual(expected)
 })
 
+test("reopening a saved graph ignores rollback of unsaved nodes, positions and links", () => {
+  const step = graphSteps()
+  const saved = { ...graph, savedWorkflow: "a".repeat(64), matchesSaved: true }
+  step("chat", "one", 1).settle(null, saved)
+  const dirty = {
+    ...saved, matchesSaved: false,
+    nodes: [{ ...imported, position: { x: 10, y: 30 } }, sorted],
+    links: [{ ...link, target: sorted.guid }],
+  }
+  step("chat", "two", 1).settle(saved, dirty)
+  const reopened = { ...saved, document: "other", workflow: "other" }
+  expect(step("chat", "three", 1).settle(null, reopened, true)).toBeUndefined()
+})
+
+test("a later confirmed save replaces the saved graph used after reopen", () => {
+  const step = graphSteps()
+  const saved = { ...graph, savedWorkflow: "a".repeat(64), matchesSaved: true }
+  step("chat", "one", 1).settle(null, saved)
+  const savedAgain = { ...saved, nodes: [{ ...imported, label: "Сохранённое имя" }, grouped] }
+  step("chat", "two", 1).settle(saved, savedAgain)
+  const dirty = { ...savedAgain, matchesSaved: false, nodes: [{ ...imported, label: "Несохранённое имя" }, grouped] }
+  step("chat", "three", 1).settle(savedAgain, dirty)
+  const reopened = { ...savedAgain, document: "other", workflow: "other" }
+  expect(step("chat", "four", 1).settle(null, reopened, true)).toBeUndefined()
+})
+
+test("a reopen without a confirmed saved graph only carries edits already observed", () => {
+  const step = graphSteps()
+  const unknown = { ...graph, savedWorkflow: "a".repeat(64), matchesSaved: false }
+  step("chat", "one", 1).settle(null, unknown)
+  const edited = { ...unknown, nodes: [{ ...imported, label: "Продажи" }, grouped] }
+  step("chat", "two", 1).settle(edited, edited)
+  const reopened = { ...unknown, document: "other", workflow: "other", matchesSaved: true }
+  expect(step("chat", "three", 1).settle(null, reopened, true)).toEqual({
+    edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }],
+    omitted: 0,
+  })
+})
+
 test.each([
   { scope: "workflow", snapshot: { ...graph, workflow: "other" }, generation: 1 },
   { scope: "generation", snapshot: graph, generation: 2 },

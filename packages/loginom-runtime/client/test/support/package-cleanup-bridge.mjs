@@ -258,11 +258,11 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
   const client=new AgentClient({name:'manual-graph-snapshot',version:'1'});
   t.after(async()=>{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});});
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
-  const snapshot=async(document_id,packagePath=path,module='Module',account='test-2')=>{
+  const snapshot=async(document_id,packagePath=path,module='Module',account='test-2',modified=false)=>{
     const prefix='MF;TF-'+document_id;
     const workflow_ref={tab_tid:'tab-'+document_id,prefix,workflow_id:'workflow-'+document_id,
       navigation_path:['Server','Packages','Sales',module,'Workflow'].map((label,index)=>({tid:prefix+';b.s_'+index,label}))};
-    f.manualGraph={status:'READY',document_id,loginom_account:account,workflow_ref,
+    f.manualGraph={status:'READY',document_id,loginom_account:account,workflow_ref,modified,
       package_ref:{path:packagePath,persisted:packagePath!==null},
       graph:{document_id,workflow_ref,complete:true,interaction_ready:true,native_links:[],
         nodes:[{ref:{node_id:'import-guid'},type:'imports.text',label:'Import',position:{x:1,y:2}}]}};
@@ -277,10 +277,13 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
   assert.notEqual(original.workflow,reopened.workflow);
   assert.match(original.savedWorkflow,/^[a-f0-9]{64}$/);
   assert.equal(reopened.savedWorkflow,original.savedWorkflow);
+  assert.equal(original.matchesSaved,true);
   assert.notEqual((await snapshot('three',secondPath)).savedWorkflow,original.savedWorkflow);
   assert.notEqual((await snapshot('four',path,'Other module')).savedWorkflow,original.savedWorkflow);
   assert.notEqual((await snapshot('five',path,'Module','other-account')).savedWorkflow,original.savedWorkflow);
   assert.equal((await snapshot('six',null)).savedWorkflow,undefined);
+  assert.equal((await snapshot('seven',path,'Module','test-2',true)).matchesSaved,false);
+  assert.equal((await snapshot('eight',path,'Module','test-2',null)).matchesSaved,false);
 });
 
 // External Loginom fixture only: a synchronous first menu fetch stalls the real
