@@ -64,6 +64,13 @@ test('calculator dialog text is omitted from the rollback proof and propagated e
   assert.equal(saved.receipt.proof.validation_receipt.trace[1].root_ref,'owner');
   const outcome={error:{code:'NODE_APPLY_STOPPED',message:'Node procedure refused: '+message,cause:{code,message}}};
   await record({phase:'completed',outcome});
+  const inline=await record({phase:'node_step_completed',outcome:{
+    error:{code,message:'Unknown MID'},
+    output:{wizard:{calculator_validation:{source:'loginom_wizard_error_tooltip',message:'Unknown MID'}}},
+    trace:[{event:'wizard_calculator_validation_failed',message:'Unknown MID'}],
+  }});
+  assert.equal(inline.outcome.error.message,'Unknown MID');
+  assert.equal(inline.outcome.trace[0].message,'Unknown MID');
   assert.doesNotMatch(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/calculator-dialog-canary/);
   assert.equal(validation_receipt.trace[1].message,message);
 });

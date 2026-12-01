@@ -233,16 +233,22 @@ function omitWorkspaceUiText(ui) {
 
 const calculatorValidationCode='WIZARD_CALCULATOR_VALIDATION_FAILED';
 const calculatorDialogDismissed='wizard_calculator_preview_error_dismissed';
+const calculatorDialogSource='loginom_calculator_preview_error_dialog';
+const omitMessage=value=>typeof value?.message==='string'?{...value,message:marker}:value;
 function omitWorkspaceUiField(record,key,value) {
   if(key==='ui')return omitWorkspaceUiText(value);
   if(key==='message' && typeof value==='string'
-    && (record.source==='loginom_calculator_preview_error_dialog' || record.event===calculatorDialogDismissed
-      || record.code===calculatorValidationCode || record.cause?.code===calculatorValidationCode))return marker;
+    && (record.source===calculatorDialogSource || record.event===calculatorDialogDismissed
+      || record.cause?.code===calculatorValidationCode))return marker;
+  if(key==='cause' && value?.code===calculatorValidationCode)return omitMessage(value);
+  if(key!=='error' && key!=='trace')return value;
   // The compact calculator rollback proof retains event names and refs but
   // omits the validation event's source. The dismissal still binds its text.
-  if(key==='trace' && Array.isArray(value) && value.some(entry=>entry?.event===calculatorDialogDismissed))
-    return value.map(entry=>entry?.event==='wizard_calculator_validation_failed' && typeof entry.message==='string'
-      ? {...entry,message:marker} : entry);
+  const nativeDialog=record.output?.wizard?.calculator_validation?.source===calculatorDialogSource
+    || Array.isArray(record.trace) && record.trace.some(entry=>entry?.event===calculatorDialogDismissed);
+  if(nativeDialog && key==='error' && value?.code===calculatorValidationCode)return omitMessage(value);
+  if(nativeDialog && key==='trace' && Array.isArray(value))
+    return value.map(entry=>entry?.event==='wizard_calculator_validation_failed'?omitMessage(entry):entry);
   return value;
 }
 
