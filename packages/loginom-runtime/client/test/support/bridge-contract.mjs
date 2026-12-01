@@ -16,8 +16,7 @@ import { createBundledSkillFixture } from './bundled-skill-fixture.mjs';
 import { createActionCatalogFixture } from './action-catalog-fixture.mjs';
 import {nativeErrorKnownValue,nativeErrorPlainTexts,nativeErrorRedactionCases,nativeErrorRedactionClasses,
   nativeErrorRedactionFailures} from './native-error-redaction-cases.mjs';
-import {createActionRuntime,executorTools,makeArtifactUploadCode,makeNativeOutputDownloadCode,makeArtifactDownloadCode,
-  rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult} from '../../lib/executor.mjs';
+import * as executor from '../../lib/executor.mjs';
 
 // The SDK client compiles every advertised outputSchema on each listTools().
 // The bridge advertises several identical large schemas, so compile each
@@ -91,11 +90,10 @@ test('MCP application refusals remain typed normal content and the same connecti
     makeWorkspacePrepareCode: options => workspace.makeWorkspacePrepareCode({ ...options, platform: 'darwin' }),
   } });
   mock.module(new URL('../../lib/executor.mjs', import.meta.url).href, { namedExports: {
-    executorTools,makeArtifactUploadCode,makeNativeOutputDownloadCode,makeArtifactDownloadCode,
-    rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult,
+    ...executor,
     createActionRuntime: options => {
       recordExecution=options.onRecord;
-      return actionRuntime=createActionRuntime({...options,
+      return actionRuntime=executor.createActionRuntime({...options,
         nodeApplyHandlers:nodeHandlers=new Map(options.nodeApplyHandlers),
         nodeApplyDriverFactory:input=>input.operation.id==='bridge-background'
           ?Object.fromEntries(['verifySource','mapPorts','openWizard','finish','waitExecution','readOutput','verifyContinuation']
