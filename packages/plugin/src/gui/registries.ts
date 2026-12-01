@@ -438,7 +438,12 @@ export interface SettingsPage {
       /** The originating conversation, if Settings opened from one. */
       readonly sessionID?: string
       /** The originating composer's model selection, including a change before submission. */
-      readonly model?: { readonly providerID: string; readonly modelID: string }
+      readonly model?: {
+        /** The selected model's provider ID. */
+        readonly providerID: string
+        /** The selected model's ID within the provider. */
+        readonly modelID: string
+      }
     }
   }): JSX.Element
 }
