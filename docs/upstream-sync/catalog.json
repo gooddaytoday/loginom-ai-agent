@@ -346,7 +346,10 @@
         "packages/server/src/handlers/session.ts", "packages/server/test/session-admit-location.test.ts",
         "packages/server/test/loginom-dock-catalog.test.ts", "packages/server/test/loginom-host-lease.test.ts"
       ],
-      "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC."
+      "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
+      "notes": {
+        "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2595: the first package request can check connection readiness during the Host handshake; ordinary requests keep answering."
+      }
     },
     {
       "id": "CAT-22",

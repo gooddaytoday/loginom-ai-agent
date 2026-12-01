@@ -14,6 +14,7 @@ import {
   instructionsBytes,
   instructionsMaxBytes,
   TerminalPolicyRpc,
+  type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
@@ -284,6 +285,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
     // lease is `undefined`. A failed record write only loses that lease: the event loop below must keep running to
     // release the others.
     const runs = new Map<string, { lease: Promise<ServiceHost.Lease | undefined>; endTurn: () => Promise<void> }>()
+    const hostStarting = new Set<string>()
     // Why the Host refused a session's lease; the model is told (B2.5d).
     const refused = new Map<string, string>()
     // A dashboard session never leases the Host (0.4 `turnLifecycle.acquireRun`): without a lease it has no Dock
@@ -316,6 +318,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       refused.delete(sessionID)
       offered.delete(sessionID)
       deleted.delete(sessionID)
+      hostStarting.delete(sessionID)
       dock.forget(sessionID)
       const lease = await current?.lease
       if (lease) await ServiceHost.release(lease).catch(() => undefined)
@@ -452,17 +455,10 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const loginomSettings = connectionSettings(undefined, { publicStandDisabled: deviceOnly })
-    const connectionNeeded = async () => {
-      if (!ServiceHost.connected()) return
-      const status = await loginomSettings.status()
-      if (!status.ok || !("value" in status)) return
-      const value = status.value
-
-      if (value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
-        (value.state !== "ready" && value.failed))
-        return value
-    }
+    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: deviceOnly })
+    const connectionNeeded = (value: Status) =>
+      value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
+      (value.state !== "ready" && value.failed)
     const repeats = repeatGuard({
       ask: ctx.tool.ask,
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID }),
@@ -471,14 +467,19 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       editor.add({
         name: connectionRequiredTool,
         description:
-          "Only when the user's task requires opening or changing a Loginom server package, show the connection card and end the turn. Do not use for questions or local package documentation.",
+          "Only when the user's task requires opening or changing a Loginom server package, check connection readiness and show the connection card if setup is required. Do not use for questions or local package documentation.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: false },
-        execute: async () => {
-          const status = await connectionNeeded()
-          if (!status) return { content: "No Loginom setup is required." }
+        execute: async (_, call) => {
+          const signal = call.signal
+          const status = await settledStatus(signal)
+          signal.throwIfAborted()
+          if (!status.ok)
+            return { content: "Loginom is unavailable. Explain that the Loginom operation could not start and stop." }
+          if (!connectionNeeded(status.value))
+            return { content: "No Loginom setup is required. Continue the task using the Loginom tools now available." }
           return {
-            content: status.recoveryPending
+            content: status.value.recoveryPending
               ? "Loginom has an incomplete operation to recover. Let the user verify the scenario in Loginom and confirm recovery in the card. End this turn without retrying, opening packages, or suggesting new connection settings."
               : "Loginom is not connected. The connection card is visible to the user. End this turn without retrying or opening packages. The application will signal when the user connects.",
             metadata: { connectionRequired: true },
@@ -559,6 +560,9 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
         repeats.reset(event.sessionID)
       }
       void hold(event.sessionID)
+      // The Host may finish starting after Dock skips this tool snapshot.
+      if (ServiceHost.connectionSettings.startup() === "starting") hostStarting.add(event.sessionID)
+      else hostStarting.delete(event.sessionID)
       await dock.refresh(event.sessionID, current.profile, event.model, current.task)
     })
 
@@ -581,7 +585,13 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, deviceOnly
       await bound(event.sessionID)
       await hide(event)
       if (event.tools[connectionRequiredTool]) {
-        if (await connectionNeeded()) {
+        const status = hostStarting.has(event.sessionID) ? undefined : await loginomSettings.status()
+        if (!status || (status.ok && "state" in status)) {
+          event.system.push({
+            type: "text",
+            text: `Loginom is starting. If the current user task needs to open or change a Loginom server package, call ${connectionRequiredTool} first and follow its result. Answer other requests normally.`,
+          })
+        } else if (status.ok && connectionNeeded(status.value)) {
           event.system.push({
             type: "text",
             text: `Loginom is not connected. If the current user task needs to open or change a Loginom server package, call ${connectionRequiredTool} first to show the connection card, then stop and wait. Answer other requests normally, without showing the card.`,

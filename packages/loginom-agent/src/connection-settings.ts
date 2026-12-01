@@ -58,9 +58,10 @@ export function connectionSettings(
     method: "connection.status" | "connection.settings.save" | "connection.acknowledge-pending-notice",
     input: unknown,
     fallback: Issue,
+    signal?: AbortSignal,
   ) => {
     try {
-      const value = readStatus(await request(method, input))
+      const value = readStatus(await request(method, input, undefined, signal))
       return { ok: true as const, value }
     } catch (error) {
       return {
@@ -69,12 +70,14 @@ export function connectionSettings(
       }
     }
   }
-  return {
+  // The Host request waits for the handshake. The public status RPC can answer while it is still pending.
+  const settledStatus = (signal?: AbortSignal) => status("connection.status", {}, "unavailable", signal)
+  const rpc = {
     async status() {
       const startup = ServiceHost.connectionSettings.startup()
       if (startup === "starting") return { ok: true, state: "starting" }
       if (typeof startup === "object") return { ok: false, issue: "unavailable", reason: startup.reason }
-      return status("connection.status", {}, "unavailable")
+      return settledStatus()
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
@@ -107,6 +110,7 @@ export function connectionSettings(
       }
     },
   } satisfies RpcHandlers<typeof ConnectionSettingsRpc>
+  return { ...rpc, settledStatus }
 }
 
 function issue(error: unknown, fallback: Issue): Issue {
