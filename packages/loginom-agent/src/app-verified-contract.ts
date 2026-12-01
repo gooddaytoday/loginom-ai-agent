@@ -1,8 +1,10 @@
 import { Rpc } from "@opencode/schema/rpc"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Schema } from "effect"
 import { LoginomEvidence } from "./loginom-metadata"
 
-export const request = Schema.Struct({ sessionID: Schema.NonEmptyString, promptID: Schema.NonEmptyString })
+export const request = Schema.Struct({ sessionID: Session.ID, promptID: SessionMessage.ID })
 const source = Schema.Struct({
   operationId: Schema.NonEmptyString,
   attempt: Schema.optional(Schema.Int),
@@ -29,9 +31,14 @@ const reason = Schema.Literals([
   "noReopenedGraphReadReceipt",
   "noSavedVersionExecutionReceipt",
 ])
-export const gap = Schema.Struct({ reason, status: Schema.Literals(["notRequested", "unconfirmed"]) })
+export const call = Schema.Struct({ messageID: Schema.String, toolCallID: Schema.String })
+export const gap = Schema.Struct({
+  reason,
+  status: Schema.Literals(["notRequested", "unconfirmed"]),
+  call: Schema.optional(call),
+})
 export const Report = Schema.Struct({ facts: Schema.Array(summaryFact), notVerified: Schema.Array(gap) })
-export const Definition = Rpc.define({
+export const AppVerifiedRpc = Rpc.define({
   id: "loginom.appVerified",
   methods: {
     summary: {

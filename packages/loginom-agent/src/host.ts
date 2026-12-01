@@ -13,7 +13,9 @@ import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
+import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
 import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
@@ -105,6 +107,13 @@ export async function start(input: {
   return { recovered, close }
 }
 
+/** Read the conversation's existing runtime without taking a run lease. */
+export async function packageSchema(sessionID: string) {
+  if (!connected()) return null
+  const connection = await state.current?.ready
+  return connection?.request?.("package.schema", { sessionID }, 14_000) ?? null
+}
+
 /** Whether the Host finished its handshake: before that, `acquire` waits for it (up to the handshake's 180 s). */
 export function connected() {
   return state.current?.startup === "ready" && !state.current.closing
@@ -149,6 +158,10 @@ export const dashboard = {
     if (Option.isNone(source)) throw new Error("LOGINOM_REPLY_INVALID")
     return source.value
   },
+}
+
+export function recheckPackage(input: typeof PackageRecheck.Type) {
+  return request("package.recheck", input)
 }
 
 export async function packageState(sessionID: string) {
@@ -201,6 +214,14 @@ export const packageFolders = {
     signal.throwIfAborted()
     return decodeFolderListings(reply, input)
   },
+}
+
+export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const view = await connectionView()
+  if (view.generation !== input.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+  if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  return request("packages.upload", input, 145_000, signal)
 }
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {

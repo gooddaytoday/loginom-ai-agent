@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { OpenCode } from "@opencode/client/promise"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Deferred, Effect, Fiber, Layer, Schedule } from "effect"
+import { Deferred, Effect, Fiber, Layer, PlatformError, Schedule } from "effect"
 import { ModelServerRpc } from "../../loginom-host/src/model-server-rpc"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -92,10 +92,17 @@ it.live(
           const fs = yield* FSUtil.Service
           return FSUtil.Service.of({
             ...fs,
-            writeWithDirs: (target, content, mode) =>
+            rename: (source, target) =>
               failProfileWrite && target === config
-                ? Effect.fail(new FSUtil.FileSystemError({ method: "writeWithDirs" }))
-                : fs.writeWithDirs(target, content, mode),
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: target,
+                    }),
+                  )
+                : fs.rename(source, target),
           })
         }),
       ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
@@ -339,82 +346,91 @@ it.live(
   20_000,
 )
 
-it.live(
-  "preserves a model server and a shell update written concurrently from different Locations",
-  () =>
-    Effect.gen(function* () {
-      const { path } = yield* tmpdirScoped("loginom-model-server-concurrent-")
-      const modelDirectory = join(path, "model-location")
-      const shellDirectory = join(path, "shell-location")
-      yield* Effect.promise(() => Promise.all([mkdir(modelDirectory), mkdir(shellDirectory)]))
-      const config = join(path, "loginom-ai-agent.jsonc")
-      yield* Effect.promise(() => Bun.write(config, '{\n  // keep this comment\n  "shell": "bash"\n}\n'))
-      const shellWrite = yield* Deferred.make<void>()
-      const releaseShell = yield* Deferred.make<void>()
-      const delayedFilesystem = Layer.effect(
-        FSUtil.Service,
-        Effect.gen(function* () {
-          const fs = yield* FSUtil.Service
-          return FSUtil.Service.of({
-            ...fs,
-            writeWithDirs: (target, content, mode) => {
-              const write = fs.writeWithDirs(target, content, mode)
-              return target === config && typeof content === "string" && !content.includes('"providers"')
-                ? Deferred.succeed(shellWrite, undefined).pipe(
-                    Effect.andThen(Deferred.await(releaseShell)),
-                    Effect.andThen(write),
-                  )
-                : write
-            },
-          })
-        }),
-      ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
-      const routes = yield* serveRoutes(
-        {
-          database: { path: ":memory:" },
-          config: { directory: path, project: false, claude: false },
-          fs: { filewatcher: false },
-          models: { fetch: false },
-        },
-        [FSUtil.node.replace(delayedFilesystem)],
-      )
-      yield* routes.pluginsLoaded(modelDirectory)
-      yield* routes.pluginsLoaded(shellDirectory)
-      const client = OpenCode.make({
-        baseUrl: "http://opencode.local",
-        fetch: Object.assign(
-          (input: RequestInfo | URL, init?: RequestInit) => routes.handler(new Request(input, init)),
-          { preconnect: fetch.preconnect },
-        ),
-      })
-      const endpoint = new URL("http://opencode.local/api/experimental/config")
-      endpoint.searchParams.set("location[directory]", shellDirectory)
-      const shell = yield* Effect.promise(() =>
-        routes.fetch(endpoint, {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ shell: "zsh" }),
-        }),
-      ).pipe(Effect.forkScoped)
-      yield* Deferred.await(shellWrite)
-      const provider = yield* Effect.promise(() =>
-        client
-          .rpc(ModelServerRpc)
-          .save(
-            { address: "http://127.0.0.1:41234/v1", models: ["alpha"] },
-            { location: { directory: modelDirectory } },
+for (const { field, patch } of [
+  { field: "shell", patch: { shell: "zsh" } },
+  { field: "permissions", patch: { permissions: [{ action: "edit", resource: "*", effect: "deny" }] } },
+]) {
+  it.live(
+    `preserves a model server and ${field} written concurrently from different Locations`,
+    () =>
+      Effect.gen(function* () {
+        const { path } = yield* tmpdirScoped("loginom-model-server-concurrent-")
+        const modelDirectory = join(path, "model-location")
+        const patchDirectory = join(path, "patch-location")
+        yield* Effect.promise(() => Promise.all([mkdir(modelDirectory), mkdir(patchDirectory)]))
+        const config = join(path, "loginom-ai-agent.jsonc")
+        yield* Effect.promise(() => Bun.write(config, '{\n  // keep this comment\n  "shell": "bash"\n}\n'))
+        const patchWrite = yield* Deferred.make<void>()
+        const releasePatch = yield* Deferred.make<void>()
+        const delayedFilesystem = Layer.effect(
+          FSUtil.Service,
+          Effect.gen(function* () {
+            const fs = yield* FSUtil.Service
+            return FSUtil.Service.of({
+              ...fs,
+              rename: (source, target) =>
+                Effect.gen(function* () {
+                  if (target === config && (yield* Deferred.succeed(patchWrite, undefined)))
+                    yield* Deferred.await(releasePatch)
+                  yield* fs.rename(source, target)
+                }),
+            })
+          }),
+        ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+        const routes = yield* serveRoutes(
+          {
+            database: { path: ":memory:" },
+            config: { directory: path, project: false, claude: false },
+            fs: { filewatcher: false },
+            models: { fetch: false },
+          },
+          [FSUtil.node.replace(delayedFilesystem)],
+        )
+        yield* routes.pluginsLoaded(modelDirectory)
+        yield* routes.pluginsLoaded(patchDirectory)
+        const client = OpenCode.make({
+          baseUrl: "http://opencode.local",
+          fetch: Object.assign(
+            (input: RequestInfo | URL, init?: RequestInit) => routes.handler(new Request(input, init)),
+            { preconnect: fetch.preconnect },
           ),
-      ).pipe(Effect.forkScoped({ startImmediately: true }))
+        })
+        const endpoint = new URL("http://opencode.local/api/experimental/config")
+        endpoint.searchParams.set("location[directory]", patchDirectory)
+        const configPatch = yield* Effect.promise(() =>
+          routes.fetch(endpoint, {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(patch),
+          }),
+        ).pipe(Effect.forkScoped)
+        yield* Deferred.await(patchWrite)
+        const provider = yield* Effect.promise(() =>
+          client
+            .rpc(ModelServerRpc)
+            .save(
+              { address: "http://127.0.0.1:41234/v1", models: ["alpha"] },
+              { location: { directory: modelDirectory } },
+            ),
+        ).pipe(Effect.forkScoped({ startImmediately: true }))
 
-      yield* Fiber.await(provider).pipe(Effect.timeoutOption("1 second"))
-      yield* Deferred.succeed(releaseShell, undefined)
-      const saved = yield* Fiber.join(provider)
-      expect((yield* Fiber.join(shell)).status).toBe(204)
-      if (!saved.ok) throw new Error(`Concurrent model server save failed: ${saved.issue}`)
-      const text = yield* Effect.promise(() => Bun.file(config).text())
-      expect(text).toContain('"shell": "zsh"')
-      expect(text).toContain(`"${saved.value.providerID}"`)
-      expect(text).toContain("// keep this comment")
-    }),
-  20_000,
-)
+        const finishedWhileBlocked = yield* Fiber.await(provider).pipe(Effect.timeoutOption("1 second"))
+        yield* Deferred.succeed(releasePatch, undefined)
+        const saved = yield* Fiber.join(provider)
+        expect((yield* Fiber.join(configPatch)).status).toBe(204)
+        if (!saved.ok) throw new Error(`Concurrent model server save failed: ${saved.issue}`)
+        const entries = yield* Effect.promise(() => client.config.get({ location: { directory: path } }))
+        const persisted = entries.find((entry) => entry.type === "document" && entry.profile)
+        expect(persisted).toMatchObject({
+          info: {
+            ...patch,
+            providers: { [saved.value.providerID]: { settings: { baseURL: "http://127.0.0.1:41234/v1" } } },
+          },
+        })
+        expect(finishedWhileBlocked._tag).toBe("None")
+        const text = yield* Effect.promise(() => Bun.file(config).text())
+        expect(text).toContain("// keep this comment")
+      }),
+    20_000,
+  )
+}

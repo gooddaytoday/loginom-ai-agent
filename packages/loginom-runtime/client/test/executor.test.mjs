@@ -14,6 +14,7 @@ import {withStorageIdentity} from '../lib/storage-policy.mjs';
 import {readPreparedNodeContext} from '../lib/node-context.mjs';
 import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
+import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
@@ -53,21 +54,26 @@ test('a retained preparation cannot mask a settled node worker using the same ID
 });
 
 for(const action of ['package.save_checkpoint','package.save_as'])
-for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty'])
+for(const fault of ['none','retry-restore','recover-owner','recover-awaiting','reopened','stale-navigation','path','graph','guid','type','account','document','native-session','dirty','first-reconcile-link','second-reconcile-link'])
 test(action+' reconciles a lost Save As response without repeating Save: '+fault,async()=>{
  const page=await restSavePage([fault==='dirty'],false),binding={...page.storageBinding,loginom_build:build};
- page.staleSavedNavigation=fault==='stale-navigation';
+ page.staleSavedNavigation=['stale-navigation','second-reconcile-link'].includes(fault);
  const prepared=page.context.__loginomDockPreparationV1.receipts.get('prepared'),nativePort={};
  const portIdentity={tid:'MF;TF-1;Graph;Vars;Output_Var-4'};
  prepared.nodeTargetPortIdentities=new WeakMap([[nativePort,portIdentity]]);
  const form=page.app.Application.FInstance.FMainForm,connection=form.FMapTree.FServerConnection;
  connection.FSession={};connection.FRemoteSession={};form.FReconnecting=false;
  if(fault==='retry-restore')page.context.Ext.Msg={cfg:{}};
+ const tracker=createProtectedOperation(undefined,'https://loginom.invalid');
+ const updates=[];
+ tracker.subscribe(update=>updates.push(update.active));
  const engine=runtime(page,{getStorageBinding:()=>binding,
+  protectOperation:tracker.begin,
   execute:(code,options)=>page.execute(withStorageIdentity(code,binding,options?.storageSession))});
  const path='/user/data/packages/lost-save.lgp',click=page.click.bind(page),initialPath=page.packagePath;
  let restoring=fault.startsWith('recover-');
  page.click=async item=>{
+  if(item.symbol==='file_dialog.confirm')assert.equal(tracker.snapshot()?.active,true);
   await click(item);
   if(item.symbol==='file_dialog.confirm'&&page.saveWrites===1){
    // The native application has committed Save As; its response is lost and
@@ -100,6 +106,8 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  page.waitForFunction=async fn=>assert.equal(await page.evaluate(fn),true);
  const stopped=await engine.run(action,{path,conflict_policy:'fail'},{operationId:'lost-save'});
  assert.equal(stopped.status,'AMBIGUOUS',JSON.stringify(stopped));
+ assert.deepEqual(updates,[true]);
+ assert.equal(tracker.snapshot().operationId,'lost-save');
  assert.equal(cancelledRecovery,0,'cleanup must not cancel the native recovery prompt and log out');
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared'),oldPackage=original.packageNode;
  if(fault==='reopened'){
@@ -115,6 +123,7 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
  if(fault==='retry-restore'){
   const waiting=await engine.inspect({operationId:'lost-save'});
   assert.equal(waiting.output.state,'pending');assert.equal(page.saveWrites,1);
+  assert.deepEqual(updates,[true]);
  }
  if(restoring){
   // The same native Save can update its displayed path before reconnect,
@@ -132,15 +141,43 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
   assert.equal(settled.output.state,'resolved',JSON.stringify({recovery,settled}));
   assert.equal(settled.output.outcome.status,'SUCCEEDED');
   assert.equal(settled.output.outcome.effect_possible,true);assert.equal(page.saveWrites,1);
+  assert.deepEqual(updates,[true,false]);
   return;
+ }
+ const linkRace=['first-reconcile-link','second-reconcile-link'].includes(fault);
+ let crumbsAtEdit;
+ if(linkRace){
+  const getCmp=page.context.Ext.getCmp;
+  const afterDoubleClick=page.afterDoubleClick;
+  let returned=false;
+  page.afterDoubleClick=async()=>{await afterDoubleClick();returned=true;};
+  page.context.Ext.getCmp=id=>{
+   const component=getCmp(id);
+   if(id==='save-crumb-4'&&connection.Connected&&page.edges.length===0&&(fault==='first-reconcile-link'||returned)){
+    crumbsAtEdit=original.crumbs;
+    addLinkToActiveGraph(page);
+   }
+   return component;
+  };
  }
  const inspected=await engine.inspect({operationId:'lost-save'});
  assert.equal(inspected.output.outcome.effect_possible,true,'Inspection must retain the original possible Save effect');
+ if(linkRace){
+  assert.equal(page.storage.get(path).edges.length,0);
+  assert.equal(page.edges.length,1);
+  assert.equal(inspected.output.state,'pending',JSON.stringify(inspected));
+  assert.equal(inspected.output.outcome.status,'AMBIGUOUS');
+  assert.deepEqual(original.crumbs,crumbsAtEdit);
+  assert.equal(original.packageNode,oldPackage);
+  assert.equal(page.saveWrites,1);
+  return;
+ }
  const mismatch=['path','graph','guid','type'].includes(fault);
  const protectedIdentity=['account','document','native-session','dirty'].includes(fault);
  if(mismatch||protectedIdentity){
   assert.equal(inspected.output.state,protectedIdentity?'pending':'resolved',JSON.stringify(inspected));
   assert.equal(inspected.output.outcome.status,protectedIdentity?'AMBIGUOUS':'NOT_APPLIED');
+  assert.deepEqual(updates,protectedIdentity?[true]:[true,false]);
   if(mismatch)assert.equal(inspected.output.outcome.error.code,'SAVE_RESULT_MISMATCH');
   assert.equal(original.packageNode,oldPackage);assert.equal(page.saveWrites,1);
   if(mismatch){
@@ -153,12 +190,14 @@ test(action+' reconciles a lost Save As response without repeating Save: '+fault
    const settled=await engine.inspect({operationId:'lost-save'});
    assert.equal(settled.output.state,'resolved',JSON.stringify(settled));
    assert.equal(settled.output.outcome.status,'SUCCEEDED');assert.equal(page.saveWrites,1);
+   assert.deepEqual(updates,[true,false]);
    assert.equal(prepared.nodeTargetPortIdentities?.get(nativePort)?.tid,portIdentity.tid);
   }
   return;
  }
  assert.equal(inspected.output.state,'resolved',JSON.stringify(inspected));
  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
+ assert.deepEqual(updates,[true,false]);
  assert.equal(inspected.output.outcome.output.package_ref.path,path);
  assert.equal(page.saveWrites,1);assert.equal(restores,fault==='retry-restore'?2:1);
  assert.equal(page.context.__loginomDockPreparationV1.receipts.get('prepared').packageNode,
@@ -1008,6 +1047,40 @@ async function restSavePage(modified, restReference = true) {
  return page;
 }
 
+function addLinkToActiveGraph(page) {
+ page.edges.push('Источник|Output_Data-0|Приёмник|Input_Data-0');
+ const graph=page.model.FDiagram.FmxGraph.container;
+ graph.children=page.elements().find(element=>element.symbol==='workflow.graph').children;
+ for(const child of graph.children)child.parentElement=graph;
+}
+
+test('ordinary Save As refuses a link added while rebinding the reopened workflow',async()=>{
+ const page=await restSavePage([false],false);
+ const receipt=page.context.__loginomDockPreparationV1.receipts.get('prepared');
+ const {tab,packageNode,nodeTargetWorkflowNode}=receipt;
+ const crumbs=page.elements().filter(element=>['save_crumb','save_nav_parent'].includes(element.kind))
+  .map(element=>({tid:element.getAttribute('data-tid'),label:element.textContent}));
+ receipt.crumbs=crumbs;
+ const getCmp=page.context.Ext.getCmp;
+ let reopenedReads=0;
+ page.context.Ext.getCmp=id=>{
+  const component=getCmp(id);
+  if(id==='save-crumb-4'&&page.tabTid!==tab.getAttribute('data-tid')&&++reopenedReads===2)addLinkToActiveGraph(page);
+  return component;
+ };
+ const path='/user/data/packages/rebind-graph-race.lgp';
+ const saved=await run(page,'package.save_as',{path,conflict_policy:'fail'});
+ assert.equal(page.storage.get(path).edges.length,0);
+ assert.equal(page.edges.length,1);
+ assert.equal(saved.status,'AMBIGUOUS',JSON.stringify(saved));
+ assert.equal(saved.effect_possible,true);
+ assert.equal(saved.trace.some(event=>event.event==='save_continuations_observed'),false);
+ assert.equal(receipt.tab,tab);
+ assert.equal(receipt.packageNode,packageNode);
+ assert.equal(receipt.nodeTargetWorkflowNode,nodeTargetWorkflowNode);
+ assert.deepEqual(receipt.crumbs,crumbs);
+});
+
 test('ordinary Save As rebinds preparation before the next workflow activation',async()=>{
  const page=await restSavePage([false],false);
  const original=page.context.__loginomDockPreparationV1.receipts.get('prepared');
@@ -1153,10 +1226,7 @@ test('Save recovery refuses a link added after the saved graph snapshot',async()
  page.context.Ext.getCmp=id=>{
   const component=getCmp(id);
   if(page.saveWrites>writesBefore&&id==='save-crumb-4'&&page.edges.length===0){
-   page.edges.push('Источник|Output_Data-0|Приёмник|Input_Data-0');
-   const graph=page.model.FDiagram.FmxGraph.container;
-   graph.children=page.elements().find(element=>element.symbol==='workflow.graph').children;
-   for(const child of graph.children)child.parentElement=graph;
+   addLinkToActiveGraph(page);
   }
   return component;
  };

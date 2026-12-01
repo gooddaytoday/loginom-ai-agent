@@ -9,7 +9,8 @@ import { DashboardDelete, DashboardDeleteResult, DashboardOperation, DashboardVe
 import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
-import { decodeStepProgress, type StepProgress } from "./step-progress"
+import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { Busy, decodeBusy, decodeStepProgress, type DockProgress } from "./step-progress"
 
 const state: { connection?: ReturnType<typeof transport> } = {}
 export function connect(port: Port) {
@@ -19,6 +20,11 @@ export function connect(port: Port) {
 export function disconnect() {
   state.connection?.close()
   state.connection = undefined
+}
+export async function busy(session: string) {
+  const connection = state.connection
+  if (!connection) return null
+  return Schema.decodeUnknownSync(Schema.NullOr(Busy))(await connection.request("busy", { session }, 6_000))
 }
 export async function acquire(session: string) {
   const connection = state.connection
@@ -132,7 +138,7 @@ export async function acquire(session: string) {
       admissions?: { userMessage: string; files: InputFile[] }[],
       packageInput?: { admissionID: string; file: InputFile },
       scanReceipt?: { profile_id: string; records: number; sha256: string; bytes: number; identity: unknown; basis: "backend_exact_scan" },
-      progress?: (value: StepProgress) => void,
+      progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },
     ) {
       // Serialize before transport admission so waiting does not consume the IPC timeout
@@ -151,8 +157,19 @@ export async function acquire(session: string) {
             observe,
             progress && ((value) => {
               if (signal?.aborted || queue.released) return
-              const update = decodeStepProgress(value)
-              if (update) progress(update)
+              if (value && typeof value === "object" && "busy" in value) {
+                const busy = decodeBusy(value.busy)
+                if (!busy) return
+                const { _meta } = withLoginomMetadata({}, {
+                  operationId: busy.operationId,
+                  state: busy.active ? "running" : "settled",
+                  busy,
+                })
+                if (_meta?.loginom) progress({ loginom: _meta.loginom })
+              } else {
+                const update = decodeStepProgress(value)
+                if (update) progress({ loginomStep: update })
+              }
             }),
           )
         } finally {

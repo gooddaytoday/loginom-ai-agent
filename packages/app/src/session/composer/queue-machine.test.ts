@@ -248,6 +248,13 @@ describe("optimistic rows", () => {
     expect(refused.effects).toContainEqual({ type: "toast", key: "common.requestFailed" })
     expect(rowIDs(refused.state)).toEqual(["inb_1", "inb_2"])
 
+    // Stopped before its request, as by the model's limit, the row returns without a toast.
+    const stopped = transitionQueue(requested.state, { type: "mutation.failed", attempt, hidden: [], quiet: true })
+
+    expect(stopped.effects.some((effect) => effect.type === "toast")).toBe(false)
+    expect(stopped.state.status).toBe("idle")
+    expect(rowIDs(stopped.state)).toEqual(["inb_1", "inb_2"])
+
     // Confirmed, it stays hidden until the server's events catch up, or until its expiry if they never do.
     const confirmed = transitionQueue(requested.state, { type: "mutation.succeeded", attempt })
     const expiry = confirmed.effects.find((effect) => effect.type === "timer.start")

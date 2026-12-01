@@ -249,9 +249,11 @@ export type SessionDomain = Pick<
   | "context"
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
-    /** Reads the persisted transcript from a user message up to the next user message, including compacted history. */
-    readonly turn: (input: { readonly sessionID: Session.ID; readonly promptID: SessionMessage.ID }) => Effect.Effect<readonly SessionMessage.Info[], unknown>
     readonly hook: ModelHooks<SessionHooks>
+    readonly turnMessages: (input: {
+      sessionID: Session.ID
+      promptID: SessionMessage.ID
+    }) => Effect.Effect<readonly SessionMessage.Info[], unknown>
     readonly experimental: {
       readonly activePrompt: (input: { sessionID: Session.ID }) => Effect.Effect<SessionActivePrompt, unknown>
     }

@@ -4,6 +4,7 @@ import { Plugin } from "@opencode/plugin/effect"
 import type { IntegrationMethodRegistration } from "@opencode/plugin/effect/integration"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
 import { Effect, Schema, Stream } from "effect"
@@ -38,6 +39,7 @@ import { WorktreeStrategies } from "../worktree/strategies.js"
 import { Generate } from "../generate.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
+import { storageNamespace } from "./storage.js"
 import type { Interface } from "../plugin.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 
@@ -619,7 +621,30 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           .pipe(Effect.map((interrupted) => ({ interrupted }))),
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
-      turn: sessions.turn,
+      turnMessages: Effect.fn(function* ({
+        sessionID,
+        promptID,
+      }: Parameters<Plugin.Context["session"]["turnMessages"]>[0]) {
+        const prompt = yield* sessions.message({ sessionID, messageID: promptID })
+        if (prompt?.type !== "user") return []
+        const turn: SessionMessage.Info[] = [prompt]
+        let anchor = prompt.id
+        const limit = 64
+        while (true) {
+          const page = yield* sessions.messages({
+            sessionID,
+            limit,
+            order: "asc",
+            cursor: { id: anchor, direction: "next" },
+          })
+          for (const message of page) {
+            if (message.type === "user") return turn
+            turn.push(message)
+            anchor = message.id
+          }
+          if (page.length < limit) return turn
+        }
+      }),
       experimental: {
         activePrompt: (input) => sessions.activePrompt(input.sessionID),
       },
@@ -678,10 +703,7 @@ export const requirements = LayerNode.group([
 ])
 
 export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["storage"] {
-  const namespace = `plugin:${pluginID
-    .split("")
-    .map((value) => value.charCodeAt(0).toString(16).padStart(4, "0"))
-    .join("")}:`
+  const namespace = storageNamespace(pluginID)
   return {
     get: (key) => kv.get(namespace + key),
     set: (key, value) => kv.set(namespace + key, value),
