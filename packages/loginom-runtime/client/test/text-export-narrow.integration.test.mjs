@@ -8,6 +8,7 @@ import {runInThisContext} from 'node:vm';
 import {chromium} from 'playwright-core';
 import {createArtifactStore} from '../lib/artifacts.mjs';
 import {readNativeExportFile} from '../lib/text-export-output.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 const origin='https://loginom.invalid';
 const tabBar='MF;cntMain;cntWorkspace;Workspace;t.br';
@@ -56,9 +57,17 @@ const markup=`
  </section>
  <section id="files-home" hidden><div data-tid="MF;TF-3;NavigationBar;NavigationPanel">Файлы</div></section>`;
 
-async function setupPage(page,name) {
+async function setupPage(page,name,innerScroll) {
  await page.route(origin+'/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:markup}));
  await page.goto(origin);
+ if(innerScroll)await page.locator('.toolbar').evaluate((toolbar,scrollRoom)=>{
+  const inner=document.createElement('div');
+  inner.id='inner';
+  inner.style.cssText='width:930px;height:24px;overflow-x:hidden';
+  toolbar.style.width=(930+scrollRoom)+'px';
+  toolbar.before(inner);
+  inner.append(toolbar);
+ },innerScroll);
  await page.evaluate(({name,payload})=>{
   const byId=id=>document.getElementById(id);
   const counters=globalThis.fixtureCounters={root:0,refresh:0,download:0};
@@ -93,6 +102,8 @@ async function setupPage(page,name) {
   byId('files-root').onclick=()=>{counters.root++;activate('root');};
   byId('refresh').onclick=()=>{
    counters.refresh++;
+   const inner=byId('inner');
+   if(inner)globalThis.fixtureScrollAtRefresh={inner:inner.scrollLeft,outer:byId('clip').scrollLeft};
    const row=document.createElement('div'),cell=document.createElement('div');
    row.className='x-grid-item';
    cell.dataset.tid='MF;TF-2;FileStorageForm;colName_result.csv';
@@ -112,7 +123,7 @@ async function setupPage(page,name) {
  },{name,payload});
 }
 
-for(const variant of ['narrow','wide','foreign-name'])test('first export read '+variant,{
+for(const variant of ['narrow','wide','foreign-name','nested-15','nested-230','tab-replaced','same-tab-epoch'])test('first export read '+variant,{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,timeout:45000,
 },async t=>{
  const directory=await mkdtemp(join(tmpdir(),'export-narrow-'));
@@ -120,17 +131,33 @@ for(const variant of ['narrow','wide','foreign-name'])test('first export read '+
  let browser;
  t.after(async()=>{await browser?.close();await rm(directory,{force:true,recursive:true});});
  browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,
-  chromiumSandbox:true,downloadsPath:directory});
+  chromiumSandbox,downloadsPath:directory});
  const viewport=variant==='wide'?{width:1280,height:800}:{width:1024,height:633};
  const page=await browser.newPage({viewport,acceptDownloads:true});
  const wrongName=variant==='foreign-name';
- await setupPage(page,wrongName?'another.csv':'result.csv');
+ const innerScroll={'nested-15':15,'nested-230':230}[variant];
+ const replaceTab=variant==='tab-replaced';
+ await setupPage(page,wrongName?'another.csv':'result.csv',innerScroll);
  const execution={verified:true,owner_verified:true,status:'completed',execution_id:'exec'};
  const ctx={document_id:'doc',node,workflow_ref:workflow,execution,deadline:Date.now()+40000};
  const events=[];
+ let injected=false;
  const options={execute:code=>runInThisContext('('+code+')')(page),artifactStore,operation:{id:'export'},
   targetOrigin:origin,targetBuild:'7.4.2',storageDirectories,receiptOptions:()=>({}),
-  onRecord:async event=>{events.push(event);return event;}};
+  onRecord:async event=>{
+   events.push(event);
+   if(!injected&&(replaceTab||variant==='same-tab-epoch')&&event.phase==='export_file_step_prepared'){
+    injected=await page.evaluate(({ref,replaceTab})=>{
+     const state=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+     if(state?.ids.get(document.getElementById('refresh'))!==ref)return false;
+     const tab=document.getElementById('files-tab');
+     if(replaceTab)tab.replaceWith(tab.cloneNode(true));
+     else tab.classList.add('fixture-tab-repaint');
+     return true;
+    },{ref:event.action.ref,replaceTab});
+   }
+   return event;
+  }};
  const config={destination,configured:{destination_check:{verified:true,destination,existed:false}}};
  let result,failure;
  try {result=await readNativeExportFile(options,ctx,config,execution);} catch(error) {failure=error;}
@@ -141,7 +168,19 @@ for(const variant of ['narrow','wide','foreign-name'])test('first export read '+
  t.diagnostic(JSON.stringify({viewport,counters,refreshBox:before?.ancestors[0]?.box,scroll:before?.scroll,
   failure:failure?.message,storage:last?.storage?.reason,lastTab:last?.workflow?.tab_tid,
   download:download?.error?.code,bytes:result?.bytes,sha256:result?.sha256}));
- if(wrongName){
+ if(innerScroll){
+  const positions=await page.evaluate(()=>globalThis.fixtureScrollAtRefresh);
+  assert.deepEqual(positions,{inner:0,outer:210});
+ }
+ if(replaceTab||variant==='same-tab-epoch'){
+  assert.equal(injected,true);
+  assert.ok(events.some(e=>e.phase==='export_file_step_completed'&&e.outcome.error?.code==='UI_EPOCH_CHANGED'));
+ }
+ if(replaceTab){
+  assert.ok(failure);
+  assert.deepEqual(counters,{root:0,refresh:0,download:0});
+  assert.equal(events.some(e=>e.phase==='export_file_download_prepared'),false);
+ }else if(wrongName){
   assert.ok(failure);
   assert.equal(download?.error?.code,'DOWNLOAD_FILENAME_MISMATCH');
   assert.equal(events.some(e=>e.phase==='export_file_bytes_verified'),false);
@@ -154,5 +193,5 @@ for(const variant of ['narrow','wide','foreign-name'])test('first export read '+
   assert.equal(retained.buffer.toString(),payload);
  }
  assert.equal(await page.locator('#graph-tab').evaluate(e=>e.classList.contains('x-tab-active')),true);
- assert.deepEqual(counters,{root:0,refresh:1,download:1});
+ if(!replaceTab)assert.deepEqual(counters,{root:0,refresh:1,download:1});
 });

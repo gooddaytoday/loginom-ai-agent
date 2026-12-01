@@ -239,6 +239,7 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
  const roots=()=>read({discover_roots:true});
  const act=async(s,e,verb='click',extra={})=>{
   const original={workflow:s.workflow_ref,directory:s.file_storage?.directory,package:s.package_identity,tid:e.tid,label:e.label,root:s.observation_root?.ref,tab:s.active_tab_ref};
+  const refresh=verb==='click'&&e.tid===s.workflow_ref.prefix+';FileStorageForm;btnRefresh';
   for(let attempt=0;attempt<3;attempt++){
   guard();need(quiet(s)&&e.allowed_actions.includes(verb),'Export storage gesture unavailable');
   const fileRow=e.tid?.startsWith(s.workflow_ref.prefix+';FileStorageForm;colName_');
@@ -259,7 +260,10 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
    // Keep the stable table root during scroll retries: virtual rows can
    // detach after the gesture, so they cannot own its post-observation.
    const fresh=await read({root_ref:verb==='scroll'?original.root:e.ref}),matches=fresh.ui.elements.filter(x=>x.ref===e.ref&&x.tid===original.tid&&x.label===original.label);
-   need(quiet(fresh)&&JSON.stringify(fresh.workflow_ref)===JSON.stringify(original.workflow)&&fresh.file_storage?.directory===original.directory&&JSON.stringify(fresh.package_identity)===JSON.stringify(original.package)&&matches.length===1,'Export control changed during pre-gesture refresh');
+   need(quiet(fresh)&&JSON.stringify(fresh.workflow_ref)===JSON.stringify(original.workflow)&&fresh.file_storage?.directory===original.directory
+    &&JSON.stringify(fresh.package_identity)===JSON.stringify(original.package)&&matches.length===1
+    &&(!refresh||fresh.active_tab_ref===original.tab&&fresh.file_storage?.status==='observed'&&matches[0].interaction?.state==='point_observed'),
+    'Export control changed during pre-gesture refresh');
    s=fresh;e=matches[0];continue;
   }
   if(verb==='scroll'&&fileRow&&original.root&&r.status==='AMBIGUOUS'&&!uncertain
@@ -338,11 +342,11 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
   let s=await navigateExportDirectory({directory,inDirectory,row,act});
   r=await roots();const refreshRoot=one(r.ui.elements.filter(e=>e.tid===r.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
   const details=await read({root_ref:refreshRoot.ref}),refresh=one(details.ui.elements.filter(e=>e.tid===details.workflow_ref.prefix+';FileStorageForm;btnRefresh'));
+  const sameStorage=(before,after)=>quiet(after)&&after.file_storage?.status==='observed'&&after.file_storage.directory===directory
+   &&before.active_tab_ref&&after.active_tab_ref===before.active_tab_ref
+   &&['workflow_ref','package_identity'].every(k=>JSON.stringify(after[k])===JSON.stringify(before[k]));
+  need(sameStorage(s,details),'Export refresh storage context changed');
   if(refresh.interaction?.state==='outside_viewport'){
-   const sameStorage=(before,after)=>quiet(after)&&after.file_storage?.status==='observed'&&after.file_storage.directory===directory
-    &&before.active_tab_ref&&after.active_tab_ref===before.active_tab_ref
-    &&['workflow_ref','package_identity'].every(k=>JSON.stringify(after[k])===JSON.stringify(before[k]));
-   need(sameStorage(s,details),'Export refresh storage context changed');
    guard();
    const geometry=await execute(`async page=>page.evaluate(({tid,ref,epoch,tabTid,tabRef,origin})=>{
     const elements=document.querySelectorAll('[data-tid='+JSON.stringify(tid)+']');
@@ -353,18 +357,23 @@ export async function readNativeExportFile(options,ctx,configuration,execution){
      ||tabs.length!==1||state.ids.get(tabs[0])!==tabRef)return null;
     const button=element.getBoundingClientRect();
     const ancestors=[];
-    let scroll=null;
+    let owner=null;
     for(let p=element;p&&ancestors.length<24;p=p.parentElement){
      const r=p.getBoundingClientRect(),s=getComputedStyle(p);
      ancestors.push({tag:p.tagName,tid:p.getAttribute('data-tid'),box:{x:r.x,y:r.y,width:r.width,height:r.height},
       client_width:p.clientWidth,scroll_width:p.scrollWidth,scroll_left:p.scrollLeft,overflow_x:s.overflowX,min_width:s.minWidth});
-     if(scroll||p===element||p===document.body||p===document.scrollingElement||!['auto','scroll','hidden'].includes(s.overflowX)
-      ||button.left<innerWidth||button.top>=innerHeight||button.bottom<=0)continue;
-     const from=p.scrollLeft,right=Math.min(innerWidth,r.left+p.clientLeft+p.clientWidth);
-     const delta=Math.min(Math.ceil(button.right-right),p.scrollWidth-p.clientWidth-from);
-     if(delta<=0)continue;
-     p.scrollTo({left:from+delta,behavior:'instant'});
-     scroll={from,to:p.scrollLeft};
+     if(owner||p===element||p===document.body||p===document.scrollingElement||!['auto','scroll','hidden'].includes(s.overflowX))continue;
+     const right=r.left+p.clientLeft+p.clientWidth;
+     if(button.right>right)owner={element:p,right};
+    }
+    let scroll=null;
+    if(owner&&button.left>=innerWidth&&button.top<innerHeight&&button.bottom>0){
+     const p=owner.element,from=p.scrollLeft;
+     const delta=Math.min(Math.ceil(button.right-Math.min(innerWidth,owner.right)),p.scrollWidth-p.clientWidth-from);
+     if(delta>0){
+      p.scrollTo({left:from+delta,behavior:'instant'});
+      scroll={from,to:p.scrollLeft};
+     }
     }
     return {viewport:{width:innerWidth,height:innerHeight},ancestors,scroll};
    },${JSON.stringify({tid:refresh.tid,ref:refresh.ref,epoch:details.dom_epoch.document,tabTid:details.workflow_ref.tab_tid,
