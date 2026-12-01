@@ -4,7 +4,7 @@ import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
-import { canRecover, initial, transition, type Action, type Outcome } from "./package-changes-machine"
+import { canRecover, initial, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { comparisonRows, type PackageChanges } from "./package-changes-data"
 import {
   decodeEmpty,
@@ -41,6 +41,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       const loaded: Outcome = known.kind !== "pending" ? known
         : known.action === "discard" ? { kind: "pendingDiscard", recorded: true }
         : known.action === "undo-save" ? { kind: "pendingUndo", path: known.path }
+        : known.action === "replace-original"
+          ? { kind: "pendingReplace", selection: { sourcePath: known.sourcePath, fingerprint: known.fingerprint } }
         : { kind: known.action === "save-version" ? "pendingSave" : "unavailable" }
       send({ kind: "loaded", outcome: loaded })
     } catch {
@@ -60,7 +62,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     if (value.kind === "ready" || value.kind === "opening") return value.failure
   }
   const recoveryWarning = () =>
-    (outcome().kind === "pendingDiscard" || outcome().kind === "pendingUndo") && failure() === "unconfirmed"
+    ["pendingDiscard", "pendingUndo", "pendingReplace"].includes(outcome().kind) && failure() === "unconfirmed"
   const ready = () => state().kind === "ready"
   const disabled = (action?: Action) =>
     !session() || !ready() || failure() === "stale" ||
@@ -88,9 +90,10 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     const working = transition(before, { kind: "start", action })
     if (working.kind !== "working" || working === before) return
     send({ kind: "start", action })
+    let replacement: Replacement | undefined
     try {
       if (
-        action === "replace" &&
+        action === "replace" && working.outcome.kind !== "pendingReplace" &&
         !(await ctx.dialogs.confirm({
           title: ctx.t("changes.confirmTitle"),
           description: ctx.t("changes.confirmDetail", { name: card().packageName }),
@@ -148,13 +151,16 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
             return { kind: "draft" }
           case "replace": {
-            const published = working.outcome.kind === "saved" ? working.outcome : undefined
-            const fingerprint = published ? published.fingerprint : revision
-            if (!fingerprint) return working.outcome
+            const from = working.outcome
+            if (from.kind === "pendingReplace") replacement = from.selection
+            if (from.kind === "draft") replacement = { sourcePath: card().copyPath, fingerprint: revision }
+            if (from.kind === "saved" && from.fingerprint)
+              replacement = { sourcePath: from.path, fingerprint: from.fingerprint }
+            if (!replacement) return from
             return {
               kind: "replaced",
               ...decodeReplaced(await rpc["replace-original"]({
-                sessionID, sourcePath: published?.path ?? card().copyPath, fingerprint, confirmed: true,
+                sessionID, ...replacement, confirmed: true,
               }, options)),
             }
           }
@@ -173,7 +179,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
       })()
       send({ kind: "success", outcome: result })
     } catch (error) {
-      send({ kind: "failure", failure: rpcFailure(error) })
+      send({ kind: "failure", failure: rpcFailure(error), replacement })
     }
   }
 
@@ -200,6 +206,8 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
         return ctx.t("changes.pendingSave")
       case "pendingUndo":
         return ctx.t("changes.pendingUndo")
+      case "pendingReplace":
+        return ctx.t("changes.pendingReplace")
     }
   }
   const viewedPackage = () => {
@@ -266,6 +274,11 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             <Match when={outcome().kind === "pendingSave"}>
               <Button size="small" variant="contrast" disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
                 {ctx.t("changes.checkSave")}
+              </Button>
+            </Match>
+            <Match when={outcome().kind === "pendingReplace"}>
+              <Button size="small" variant="contrast" disabled={disabled("replace")} onClick={() => void act("replace")}>
+                {ctx.t("changes.resumeReplace")}
               </Button>
             </Match>
             <Match when={outcome().kind === "saved"}>

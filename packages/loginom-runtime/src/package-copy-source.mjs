@@ -31,6 +31,15 @@ export function replacementFingerprint({ originalPath, copyPath, originalHash, c
   return createHash("sha256").update(JSON.stringify([originalPath, copyPath, originalHash, copyHash])).digest("hex")
 }
 
+export function pendingReplacement(pending) {
+  if (pending.replacement) return pending.replacement
+  // Older journals recorded the selection in the proposed settled state.
+  const sourcePath = pending.paths[0]
+  const confirmation = pending.next?.versions?.[sourcePath]?.replacedFrom ?? pending.next?.copy?.replacedFrom
+  if (confirmation && confirmation.path === sourcePath)
+    return { sourcePath, fingerprint: pending.review ? confirmation.fingerprint : undefined }
+}
+
 export async function readPackageCopyStatus(file, { copyPath, revision }) {
   const state = await readFile(file, "utf8").then(JSON.parse, error => {
     if (error.code !== "ENOENT") throw error
@@ -42,8 +51,13 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
     if (state.versions[path]?.review === revision) return { kind: "pending", action: "undo-save", path }
   }
   const pendingBackup = pending?.action === "restore-previous" && state.backups[pending.nativeSave?.backupPath]
-  if (pending && pending.action !== "undo-save" && (pending.review === revision || pendingBackup?.review === revision))
+  if (pending && pending.action !== "undo-save" && (pending.review === revision || pendingBackup?.review === revision)) {
+    if (pending.action === "replace-original") {
+      const selection = pendingReplacement(pending)
+      return selection?.fingerprint ? { kind: "pending", action: "replace-original", ...selection } : { kind: "unavailable" }
+    }
     return { kind: "pending", action: pending.action }
+  }
   const backup = Object.entries(state.backups).find(([, value]) => value.review === revision)
   if (backup) return backup[1].restored
     ? { kind: "restored", path: backup[1].original }

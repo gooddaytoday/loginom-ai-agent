@@ -523,6 +523,8 @@ export default {
   "changes.resumeDiscard": "Завершить отмену",
   "changes.pendingUndo": "Подтверждение отмены сохранения прервалось.",
   "changes.resumeUndo": "Завершить отмену сохранения",
+  "changes.pendingReplace": "Подтверждение замены прервалось.",
+  "changes.resumeReplace": "Завершить замену",
   "changes.pendingSave": "Подтверждение сохранения прервалось.",
   "changes.checkSave": "Проверить сохранение",
   "changes.partialDetails": "Показана часть деталей. Счётчики учитывают все изменения.",

@@ -51,8 +51,9 @@ const SavedVersion = Schema.Struct({ kind: Schema.Literal("saved"), ...CopyVersi
 export const CopySaveCheck = Schema.Union([Schema.Struct({ kind: Schema.Literal("draft") }), SavedVersion])
 export const CopyStatus = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["draft", "discarded", "stale", "unavailable"]) }),
-  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literals(["discard", "save-version", "replace-original", "restore-previous"]) }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literals(["discard", "save-version", "restore-previous"]) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("undo-save"), path: PackagePath }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("replace-original"), sourcePath: PackagePath, fingerprint: CopyRevision }),
   SavedVersion,
   Schema.Struct({ kind: Schema.Literal("replaced"), ...CopyReplacement.fields }),
   Schema.Struct({ kind: Schema.Literal("restored"), ...CopyRestore.fields }),

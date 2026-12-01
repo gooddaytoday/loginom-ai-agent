@@ -1,4 +1,4 @@
-import { readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
+import { pendingReplacement, readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
@@ -83,6 +83,11 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     const {pending, ...previous} = state;
     if (!pending) return state;
     if (!pending.before) throw uncertain();
+    if (pending.action === 'replace-original' && retry?.action === pending.action) {
+      const selection = pendingReplacement(pending);
+      if (!selection || retry.input.confirmed !== true || retry.input.sourcePath !== selection.sourcePath ||
+          retry.input.fingerprint !== selection.fingerprint) throw uncertain();
+    }
     let observed;
     try {
       observed = snapshot(...await Promise.all(Object.keys(pending.before).map(async path => [path, await storage.digest(path)])));
@@ -152,9 +157,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     try { await unlocked(path); }
     catch { throw uncertain(); }
   }
-  async function transaction(state, action, {before, after, next, backupOnly, nativeSave, closesDraft, review}, run, signal) {
+  async function transaction(state, action, {before, after, next, backupOnly, nativeSave, closesDraft, review, replacement}, run, signal) {
     abortBeforeDispatch(signal);
-    const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave, closesDraft, review};
+    const pending = {id:'package-copy-' + randomUUID(), action, paths:Object.keys(before), before, after, next, backupOnly, nativeSave, closesDraft, review, replacement};
     await persist({...state, pending});
     try {
       await event(pending, 'package_copy_admitted');
@@ -367,10 +372,11 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       preparedBackups:{...state.preparedBackups},
     };
     delete next.preparedBackups[path];
-    await replace({path, source, sourceHash, previous, backupPath, next, review, reuseBackup});
+    const replacement = {sourcePath:source, fingerprint:input.fingerprint};
+    await replace({path, source, sourceHash, previous, backupPath, next, review, reuseBackup, replacement});
     return output;
 
-    async function replace({path, source, sourceHash, previous, backupPath, next, review, restore = false, reuseBackup = false}) {
+    async function replace({path, source, sourceHash, previous, backupPath, next, review, replacement, restore = false, reuseBackup = false}) {
       await exact(path, previous);
       await exact(source, sourceHash);
       abortBeforeDispatch(signal);
@@ -387,7 +393,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const backupOnly = needsBackup ? {...before, [backupPath]:previous} : undefined;
       const after = snapshot([path, sourceHash], [sidecar(path), previous], [backupPath, restore ? sourceHash : previous]);
       if (needsBackup) after[backupPart] = null;
-      await transaction(state, action, {before, after, next, backupOnly, review, nativeSave:{path, backupPath, restore}}, async id => {
+      await transaction(state, action, {before, after, next, backupOnly, review, replacement, nativeSave:{path, backupPath, restore}}, async id => {
         if (needsBackup) await storage.copy(path, backupPath, previous, backupPart, signal);
         if (!restore) await exact(backupPath, previous);
         try { return await executeSave(id); }

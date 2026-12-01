@@ -37,6 +37,7 @@ export async function setupPackageChanges(
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
+    interruptedReplace?: boolean
     truncated?: boolean
     renames?: number
     newTimeline?: boolean
@@ -44,7 +45,9 @@ export async function setupPackageChanges(
 ) {
   const calls: { method: string; input: unknown }[] = []
   let statusReads = 0
-  let outcome: { kind: string; action?: string; path?: string; name?: string; backupPath?: string; fingerprint?: string } = { kind: "draft" }
+  let outcome: {
+    kind: string; action?: string; path?: string; name?: string; backupPath?: string; fingerprint?: string; sourcePath?: string
+  } = { kind: "draft" }
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
@@ -142,6 +145,15 @@ export async function setupPackageChanges(
         return { output: method === "check-save" ? outcome : output }
       }
       if (method === "replace-original") {
+        if (options.interruptedReplace && (outcome.kind === "draft" || outcome.kind === "saved")) {
+          outcome = {
+            kind: "pending",
+            action: "replace-original",
+            sourcePath: outcome.path ?? copy,
+            fingerprint: outcome.fingerprint ?? revision,
+          }
+          return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+        }
         const output = { path: original, backupPath: backup }
         outcome = { kind: "replaced", ...output }
         return { output }

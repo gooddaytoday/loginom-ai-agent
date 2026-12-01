@@ -262,6 +262,41 @@ for (const reload of [false, true]) {
   })
 }
 
+for (const published of [false, true]) {
+  for (const reload of [false, true]) {
+    test(`finishes an interrupted replacement from a ${published ? "saved version" : "draft"} ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
+      const { card, calls, revision, copy, version, savedFingerprint, sessionID, statusReads, backup } =
+        await setupPackageChanges(page, { interruptedReplace: true, width: reload ? 390 : 1280 })
+      if (published) {
+        await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+        await expect(card.getByRole("status")).toContainText("Сохранено новой версией")
+      }
+      await card.getByRole("button", { name: "Заменить исходный…" }).click()
+      const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+      await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
+      await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+      if (reload) await page.reload()
+      const resume = card.getByRole("button", { name: "Завершить замену" })
+      await expect(resume).toBeEnabled()
+      await expect(card.getByRole("button", { name: "Заменить исходный…" })).toHaveCount(0)
+      if (published && reload)
+        await page.screenshot({ path: testInfo.outputPath("package-changes-replace-recovery-390.png"), animations: "disabled" })
+      await resume.click()
+      await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
+      await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
+      const input = {
+        sessionID, sourcePath: published ? version : copy, fingerprint: published ? savedFingerprint : revision, confirmed: true,
+      }
+      expect(calls).toEqual([
+        ...(published ? [{ method: "save-version", input: { sessionID, revision } }] : []),
+        { method: "replace-original", input },
+        { method: "replace-original", input },
+      ])
+      expect(statusReads()).toBe(reload ? 2 : 1)
+    })
+  }
+}
+
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })

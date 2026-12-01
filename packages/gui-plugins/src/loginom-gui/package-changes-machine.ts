@@ -9,7 +9,9 @@ export type Outcome =
   | { kind: "pendingDiscard"; recorded: boolean }
   | { kind: "pendingSave" }
   | { kind: "pendingUndo"; path: string }
+  | { kind: "pendingReplace"; selection: Replacement }
 
+export type Replacement = { sourcePath: string; fingerprint: string }
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
 export type State = { outcome: Outcome; openFailed?: boolean } & (
@@ -21,7 +23,7 @@ export type State = { outcome: Outcome; openFailed?: boolean } & (
 type Event =
   | { kind: "start"; action: Action }
   | { kind: "cancel" }
-  | { kind: "failure"; failure: Failure }
+  | { kind: "failure"; failure: Failure; replacement?: Replacement }
   | { kind: "success"; outcome: Outcome }
   | { kind: "loaded"; outcome: Outcome }
   | { kind: "open" }
@@ -32,7 +34,8 @@ export const initial: State = { kind: "loading", outcome: { kind: "unavailable" 
 export function canRecover(outcome: Outcome, action?: Action) {
   return (outcome.kind === "pendingSave" && action === "checkSave") ||
     (outcome.kind === "pendingDiscard" && action === "discard") ||
-    (outcome.kind === "pendingUndo" && action === "undo")
+    (outcome.kind === "pendingUndo" && action === "undo") ||
+    (outcome.kind === "pendingReplace" && action === "replace")
 }
 
 export function transition(state: State, event: Event): State {
@@ -61,6 +64,8 @@ export function transition(state: State, event: Event): State {
       if (state.action === "save") outcome = { kind: "pendingSave" }
       if (state.action === "discard" && outcome.kind !== "pendingDiscard") outcome = { kind: "pendingDiscard", recorded: false }
       if (state.action === "undo" && outcome.kind === "saved") outcome = { kind: "pendingUndo", path: outcome.path }
+      if (state.action === "replace" && event.replacement)
+        outcome = { kind: "pendingReplace", selection: event.replacement }
     }
     return { ...ready, outcome, failure: event.failure }
   }
