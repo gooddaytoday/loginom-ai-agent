@@ -98,7 +98,7 @@ test('quit inventory confirms a closed window only when its context has no pages
     open: false, path: null, modified: null, targetId: null,
   });
   assert.deepEqual(await snapshot(lastSave), {
-    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   });
 });
 
