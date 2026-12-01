@@ -173,11 +173,19 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     "runtime/client/lib/bridge.mjs": `
       import { existsSync, readFileSync } from 'node:fs';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
-      import { loginomFeedMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
+      import { loginomFeedMetadata, loginomSaveMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
+      export let saveReply;
       export async function createBridge(_config, session, {presentNodeReply, protectOperation}) {
        protect = protectOperation;
+       saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
+        const end = await protectOperation(operation_id);
+        end();
+        return presentNodeReply({content:[{type:'text',text:status}]}, options => status === 'SUCCEEDED'
+          ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
+          : {operationId:operation_id,state:'settled',status});
+       };
        return {
         server: { connect: async () => {} }, close: async () => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
@@ -230,6 +238,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
+          if (input.name === 'dock_action_run') {
+            const { saveReply } = await import('../../../../lib/bridge.mjs');
+            return saveReply(input.arguments);
+          }
           if (input.name === 'dock_workspace_observe' && input.arguments.scope === 'graph') {
             const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
             return actionReply({
@@ -314,6 +326,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     if (Schema.is(WindowSnapshot)(value) && value.package) packageObserved.resolve(value)
   })
   try {
+    expect(runtime.ready).toMatchObject({ windowOpenedAt: expect.any(Number) })
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
     )
@@ -362,6 +375,34 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       activeWork: false,
       writeVerdict: "applied",
     })
+    const savedPath = "/account/saved.lgp"
+    const savedFileRead = {
+      kind: "savedFileRead", scope: "package", nodeCount: 2, workflowGuidMatch: true,
+      file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
+    }
+    for (const status of ["NOT_APPLIED", "FAILED", "SUCCEEDED"]) {
+      const operationId = "save-" + status.toLowerCase()
+      const result = await runtime.request("call", {
+        name: "dock_action_run",
+        arguments: { operation_id: operationId, action_key: "package.save_checkpoint", status, path: savedPath,
+          savedFile: { fileExists: true, evidence: savedFileRead } },
+      })
+      expect(result).toMatchObject({
+        result: {
+          content: [{ type: "text", text: status }],
+          _meta: {
+            loginomFields: { busy: { version: 1, windowId: expect.any(String), operationId, active: false } },
+            loginom: {
+              v: 1, operationId, status, state: "settled",
+              ...(status === "SUCCEEDED" && {
+                evidence: [{ kind: "saved", path: savedPath }, { kind: "savedFilePresence", fileExists: true }, savedFileRead],
+              }),
+            },
+          },
+        },
+      })
+      if (status !== "SUCCEEDED") expect(result).not.toHaveProperty("result._meta.loginom.evidence")
+    }
     const receipt = {
       result_version: "user-v1",
       operation_id: "test-operation",
