@@ -35,7 +35,7 @@ import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInv
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
 import { createPackageStateReader } from './package-state.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
-import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageBytes,savedGraphMessage,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
+import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createStepRetry} from './step-retry.mjs';
@@ -188,11 +188,12 @@ export async function createBridge(config, session, { browserTransport: managedB
     try {
       const response = await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:24000});
       if (savedPackageReadRejected(response)) savedFileRead = undefined;
-      const bytes = parseSavedPackageBytes(response);
+      const file = parseSavedPackageRead(response);
       savedFileRead = undefined;
-      return bytes;
+      return file;
     } catch (error) {
-      await savedFileReleased();
+      if (error instanceof McpError && error.code === ErrorCode.MethodNotFound) savedFileRead = undefined;
+      else await savedFileReleased();
       throw error;
     }
   };
@@ -845,7 +846,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (!(request.params.name === 'dock_workspace_observe' && args.scope === 'bootstrap')) requirePreparedWorkspace(session.metadata);
             const saveRequest=request.params.name==='dock_action_run'
               &&['package.save_as','package.save_checkpoint'].includes(args.action_key);
-            if(saveRequest&&!(await savedFileReleased()))
+            if(saveRequest&&savedFileRead&&args.operation_id!==savedFileRead.operationId&&!(await savedFileReleased()))
               return actionReply({status:'NOT_APPLIED',action_key:args.action_key,action_revision:'1',
                 operation_id:args.operation_id??null,phase:'preconditions',effect_possible:false,cleanup_complete:true,
                 error:savedFileCleanupError(),output:{blocked_by_operation_id:savedFileRead.operationId}},{userProfile});
@@ -909,7 +910,6 @@ export async function createBridge(config, session, { browserTransport: managedB
                 reopenedSave={path:admission.path,preparation:session.metadata.workspacePreparation};
             }
             const savedOutcome = confirmedSave ?? outcome;
-            let savedPackageGraph;
             let normalizedWorkspace = null;
             let workspaceBindingAdvice = null;
             const saveContinuations = savedOutcome.output?.workflow_continuations
@@ -991,15 +991,19 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const identity={save_operation_id:savedOutcome.operation_id,package_path:admission.path};
                   try {
                     const before=actionRuntime.savedGraphBefore(savedOutcome.operation_id);
-                    if(!before||!savedState||workspaceBindingAdvice||prepared?.document_id!==admission.document_id
+                    if(!savedState||workspaceBindingAdvice||prepared?.document_id!==admission.document_id
                       ||savedOutcome.cleanup_complete!==true) throw Error('Saved graph binding unavailable');
                     if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
                     const workflow=normalizedWorkspace?.workflow_ref??prepared.workflow_ref;
                     const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,workflow.workflow_id);
-                    const bytes=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
+                    admission.savedFile={fileExists:null};
+                    const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
                       path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
                       account:savedState.account},savedOutcome.operation_id);
-                    const graph=await compareSavedPackageGraph({bytes,before,intendedLabels});
+                    const {graphs,evidence,fileExists}=await readSavedPackageFacts({file,before});
+                    admission.savedFile={fileExists,evidence};
+                    if(!graphs||!before) throw Error('Saved graph comparison unavailable');
+                    const graph=await compareSavedPackageGraph({bytes:file.bytes,graphs,before,intendedLabels});
                     admission.savedGraph={...identity,status:'compared',...graph};
                   } catch {
                     admission.savedGraph={...identity,status:'unavailable'};
@@ -1007,8 +1011,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                 } else if (savedFileRead) {
                   await savedFileReleased();
                 }
-                savedPackageGraph=admission.savedGraph;
-                reply.content.push({type:'text',text:savedGraphMessage(savedPackageGraph,maskSavedGraph)});
+                reply.content.push({type:'text',text:admission.savedFile?.fileExists===false
+                  ?'Перечитывание: в доступном каталоге файл по указанному пути не найден. Квитанция Save остаётся; не повторяйте Save без проверки.'
+                  :savedGraphMessage(admission.savedGraph,maskSavedGraph)});
                 if(savedFileRead)reply.content.push({type:'text',text:JSON.stringify({status:'BLOCKED',
                   operation_id:savedFileRead.operationId,...savedFileCleanupError()})});
               }
@@ -1036,11 +1041,13 @@ export async function createBridge(config, session, { browserTransport: managedB
               const start={runtimeId:receiptSequence.id,documentId:admission.document_id,startSequence:admission.sequence};
               projectSave?.(options=>loginomSaveMetadata(confirmedSave,{...options,
                 verificationRequest:{kind:'save',original:admission===admittedSave,...start},
-                receiptWindow:ownedConfirmation?{...start,confirmedSequence:admission.confirmed}:undefined}));
+                receiptWindow:ownedConfirmation?{...start,confirmedSequence:admission.confirmed}:undefined,
+                savedFile:ownedConfirmation?admission.savedFile:undefined}));
             }
             else if(userProfile&&saveRequest&&outcome.operation_id===operationId)
               projectSave?.(()=>({operationId:outcome.operation_id,state:'settled',status:outcome.status}));
-            return userProfile&&savedPackageGraph?withSavedPackageGraph(reply,savedOutcome,savedPackageGraph,maskSavedGraph):reply;
+            return userProfile&&ownedConfirmation
+              ? withSavedPackageGraph(reply,savedOutcome,admission.savedGraph,maskSavedGraph):reply;
           });
         }
         if (owner === 'remote') return await remote.callTool(request.params, undefined, {
@@ -1166,13 +1173,14 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (current.modified !== false) return window;
           signal.throwIfAborted();
           requireStorageDestination(path, config.storageDirectories, 'packages');
-          const bytes = await readSavedFile({
+          const {bytes} = await readSavedFile({
             origin: new URL(config.loginomUrl).origin, build: session.metadata.targetIdentity.loginom_build,
             path, documentId: prepared.document_id,
             sessionId: session.metadata.sessionId, account: prepared.loginom_account,
             target: {preparationId: preparation.operation_id, workflowId: target.workflow_id},
           }, preparation.operation_id);
           signal.throwIfAborted();
+          if (!bytes) return window;
           return session.metadata.workspacePreparation === preparation
             ? {source:'saved', name:path.split('/').at(-1), base64:bytes.toString('base64')}
             : null;

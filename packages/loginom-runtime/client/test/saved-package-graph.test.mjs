@@ -3,10 +3,11 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
-import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
+import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
 
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
 const sortingNode = '4abeb776-ab7c-48ba-ba43-0858d760c9e1';
+const extraNode = '39cf4420-a2c9-4455-8868-ea2605be1ae7';
 const output = '4ba0e2c2-69ad-3a32-bbdc-75714efe7a51';
 const input = '9dc72a3f-56bf-3bfc-84ec-f979daf4da6b';
 const before = {
@@ -14,19 +15,25 @@ const before = {
     sortingOrder:{keys:['Region','Revenue'],fields:['Region','Revenue']}}],
   links:[[join, output, sortingNode, input]],
 };
+const mtime = '2026-11-27T15:00:00.000Z';
+const responseFor = value => ({content:[{type:'text',text:`### Result\n${JSON.stringify(value)}\n### Ran Playwright code`}]});
+const readResponse = bytes => responseFor({fileExists:true,mtime,size:bytes.length,base64:bytes.toString('base64')});
 
-async function compare({label='Слияние', fixedOrder=true, linked=true, graph=before, intendedLabels}={}) {
+async function fixture({label='Слияние', fixedOrder=true, linked=true, joinId=join, extra=false}={}) {
   const columns = order => order.map(name => `<Item Name="${name}"/>`).join('');
   const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
   await archive.add('Unit_0/Unit.xml', new TextReader(`<Unit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><WorkFlow>
-    <Nodes><Item Guid="${join}" DisplayName="${label}"/><Item Guid="${sortingNode}" DisplayName="Сортировка">
+    <Nodes>${joinId ? `<Item Guid="${joinId}" DisplayName="${label}"/>` : ''}<Item Guid="${sortingNode}" DisplayName="Сортировка">
       <Component><InputSockets><Item Name="DataSource"><Socket><DataSource><ColumnDefs>${columns(['Revenue', 'Region'])}</ColumnDefs></DataSource></Socket></Item></InputSockets>
       <OutputSockets><Item Name="DataSource"><Socket><DataSource SyncThroughColumns="${!fixedOrder}"><ColumnDefs>${fixedOrder ? columns(['Region', 'Revenue']) : ''}</ColumnDefs></DataSource></Socket></Item></OutputSockets>
       <Engine xsi:type="TBGSortingEngine"><SortingColumns>${columns(['Region', 'Revenue'])}</SortingColumns></Engine></Component>
-    </Item></Nodes><Links>${linked ? `<Item><SourcePort NodeGuid="${join}" PortGuid="${output}"/><TargetPort NodeGuid="${sortingNode}" PortGuid="${input}"/></Item>` : ''}</Links>
+    </Item>${extra ? `<Item Guid="${extraNode}" DisplayName="Новый узел"/>` : ''}</Nodes><Links>${linked ? `<Item><SourcePort NodeGuid="${joinId}" PortGuid="${output}"/><TargetPort NodeGuid="${sortingNode}" PortGuid="${input}"/></Item>` : ''}</Links>
     </WorkFlow></Unit>`));
-  const base64 = Buffer.from(await archive.close()).toString('base64');
-  const bytes = parseSavedPackageBytes({content:[{type:'text', text:`### Result\n${JSON.stringify({base64})}\n### Ran Playwright code`}]});
+  return readResponse(Buffer.from(await archive.close()));
+}
+
+async function compare({graph=before,intendedLabels,...options}={}) {
+  const bytes = parseSavedPackageBytes(await fixture(options));
   return {status:'compared', ...await compareSavedPackageGraph({bytes,before:graph,intendedLabels})};
 }
 
@@ -47,6 +54,16 @@ test('an earlier rename differs from agent intent without attributing it to Save
   assert.equal(report.changes[0].before, 'Слияние');
   assert.equal(report.changes[0].saved, 'Левое');
   assert.match(savedGraphMessage(report), /В сохранённом пакете имя узла отличается: «Слияние» → «Левое»/);
+});
+
+test('an extra unlinked GUID is reported as a saved graph difference', async () => {
+  const file = parseSavedPackageRead(await fixture({extra:true}));
+  const {graphs, evidence} = await readSavedPackageFacts({file,before});
+  const report = {status:'compared', ...await compareSavedPackageGraph({bytes:file.bytes,graphs,before})};
+  assert.equal(evidence.workflowGuidMatch,false);
+  assert.deepEqual(report.changes,[{kind:'node_added',node_id:extraNode}]);
+  assert.match(savedGraphMessage(report),/есть узлы, которых не было/);
+  assert.doesNotMatch(savedGraphMessage(report),/расхождений нет/);
 });
 
 test('saved autosync falls back to input order, exposing a lost custom output order', async () => {
@@ -88,8 +105,9 @@ test('Save compares Sorting against the native order after a manual edit', async
   liveKeys = ['Revenue','Region'];
   const edited = await snapshot(2000);
   assert.equal(held.size,0);
-  assert.deepEqual((await compare({graph:original,linked:false,fixedOrder:false})).changes.map(change=>change.kind),['sorting_field_order']);
-  const report = await compare({graph:edited,linked:false,fixedOrder:false});
+  const sortingOnly = {joinId:null,linked:false,fixedOrder:false};
+  assert.deepEqual((await compare({graph:original,...sortingOnly})).changes.map(change=>change.kind),['sorting_field_order']);
+  const report = await compare({graph:edited,...sortingOnly});
   assert.deepEqual(report.changes.map(change=>[change.kind,Array.from(change.before),change.saved]),
     [['sorting_key_order',['Revenue','Region'],['Region','Revenue']]]);
   assert.deepEqual(report.unchecked_sorting,[]);
@@ -107,13 +125,29 @@ test('the same labels, links and field order produce no discrepancy', async () =
 });
 
 test('an unverified archive cannot be reported as an unchanged graph', async () => {
-  await assert.rejects(compareSavedPackageGraph({bytes:Buffer.from('not a package'),before}));
+  const bytes = Buffer.from('not a package');
+  await assert.rejects(compareSavedPackageGraph({bytes,before}));
+  assert.deepEqual(await readSavedPackageFacts({file:parseSavedPackageRead(readResponse(bytes)),before}), {fileExists:true});
   assert.match(savedGraphMessage({status:'unavailable'}), /Пакет сохранён, но/);
 });
 
+test('the same package node count can have a different workflow GUID inventory', async () => {
+  const {evidence} = await readSavedPackageFacts({file:parseSavedPackageRead(await fixture()),before});
+  assert.equal(evidence.kind,'savedFileRead');
+  assert.equal(evidence.scope,'package');
+  assert.equal(evidence.nodeCount,2);
+  assert.equal(evidence.workflowGuidMatch,true);
+  const changed = await readSavedPackageFacts({file:parseSavedPackageRead(await fixture({joinId:input})),before});
+  assert.equal(changed.evidence.nodeCount,2);
+  assert.equal(changed.evidence.workflowGuidMatch,false);
+  assert.notEqual(changed.evidence.file.hash,evidence.file.hash);
+});
+
+const noStream = ['missing','listing failed','access unknown'];
 for (const [title, scenarios] of [
   ['saved-file read releases the file for the next Save and closes only its own Files tab',
-    ['success','read failed','return failed','read stalled','open stalled','release stalled','dispose stalled','reload stalled','existing']],
+    ['success','owner check failed','read failed','return failed','read stalled','open stalled',
+      'release stalled','dispose stalled','reload stalled','existing',...noStream]],
   ['historical step reads from a manually opened tab of the same package and restores it',
     ['manual tab','dirty before read','dirty during read','different package','different session']],
 ]) test(title, async () => {
@@ -135,7 +169,18 @@ for (const [title, scenarios] of [
       await page.evaluate(({scenario,path,tabTid})=>{
         const workflow=document.querySelector('[data-tid="'+tabTid+'"]');
         class PackageTreeNode { PackageFileName=path; Package={}; HasRunningNodes(){return false;} }
-        class FileStorageForm { FFileStorage={}; }
+        const stat={Time:new Date('2026-11-27T15:00:00.000Z'),Size:1};
+        const lookupMiss=['missing','listing failed','access unknown'].includes(scenario);
+        const listing=scenario==='access unknown'?[{FileName:'SAVED.LGP'}]:[];
+        class FileStorageForm {
+          FFileStorage={GetFileInfo:filename=>filename===path&&!lookupMiss?stat:null,
+            DirectoryExists:directory=>directory==='/account',
+            FileInfoList:{GetFileInfoItemsEx(directory,masks,attributes){
+              if(directory!=='/account/'||masks[0]!=='saved.lgp'||attributes!==5)throw Error('Unexpected listing');
+              if(scenario==='listing failed')throw Error('Listing refused');
+              return listing;
+            }}};
+        }
         const pack=new PackageTreeNode(), card={Controller:{Node:{data:{node:pack}}},tab:{el:{dom:workflow}}};
         const filesTab=document.createElement('div');
         filesTab.dataset.tid='fixture-files';
@@ -178,9 +223,14 @@ for (const [title, scenarios] of [
         }};
         const connection={Connected:true,UserName:'account',Session:session};
         const FMapTree={FServerConnection:connection,PackageNodes:{Count:1,Items:()=>pack}};
-        const Workspace={getActiveTab:()=>active,items:{items:cards}};
+        const Workspace={getActiveTab(){
+          if(scenario==='owner check failed')throw Error('Owner check refused');
+          return active;
+        },items:{items:cards}};
         globalThis.bg={app:{Version:'7.4.2',PackageTreeNode,Application:{FInstance:{FMainForm:{Items:{Workspace},FMapTree}}}},
-          TBGFileOpenMode:{fomRead:0},filestorage:{FileDownloader}};
+          TBGFileOpenMode:{fomRead:0},TBGFileInfoAttributes:{fiaNormalFilesOnly:1,fiaHidden:4},
+          selectAllAsync:async rows=>accept=>accept(rows),forEach:(rows,accept)=>rows.forEach(accept),filestorage:{FileDownloader}};
+        globalThis.ReleaseObject=()=>{};
         const owner={packageNode:pack,request:'{"session":"session"}'};
         globalThis.__loginomDockPreparationV1={document,id:'doc',receipts:new Map([
           ['current',{...owner,phase:'verified',workflowId:'module-b',stepSession:{connection,nativeSession:session}}],
@@ -201,15 +251,16 @@ for (const [title, scenarios] of [
           assert.deepEqual(result, {saveRequired:true});
           assert.throws(() => parseSavedPackageBytes({content:[{type:'text',text:JSON.stringify(result)}]}),
             {code:'PACKAGE_SCHEMA_SAVE_REQUIRED'});
-        } else assert.deepEqual(await executeTarget(page), {base64:'Kg=='});
+        } else assert.deepEqual(await executeTarget(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
         assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
         assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{
           active:'workflow',files:false,readStarted:scenario==='manual tab'||scenario==='dirty during read',
         },scenario);
         continue;
       }
-      if (scenario.endsWith('failed') || scenario.endsWith('stalled')) await assert.rejects(execute(page), /Read refused|Timeout|timed out/);
-      else assert.deepEqual(await execute(page), {base64:'Kg=='});
+      if (scenario.endsWith('failed') || scenario.endsWith('stalled')) await assert.rejects(execute(page), /Owner check refused|Read refused|Listing refused|Timeout|timed out/);
+      else if(noStream.includes(scenario)) assert.deepEqual(await execute(page), {fileExists:scenario==='missing'?false:null});
+      else assert.deepEqual(await execute(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
       const unsettled = ['open stalled','release stalled','dispose stalled','reload stalled'].includes(scenario);
       assert.deepEqual(await releaseStatus(page),{state:unsettled?'pending':'released'},scenario);
       if (scenario==='reload stalled') {
@@ -225,7 +276,8 @@ for (const [title, scenarios] of [
       if(scenario==='dispose stalled')await page.evaluate(()=>globalThis.finishDisposal());
       assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
       assert.equal(await page.evaluate(()=>globalThis.trySave()),'saved',scenario);
-      assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:scenario==='existing',readStarted:scenario!=='open stalled'},scenario);
+      assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:scenario==='existing',
+        readStarted:!['open stalled','owner check failed',...noStream].includes(scenario)},scenario);
     }
   } finally { await browser.close(); }
 });
