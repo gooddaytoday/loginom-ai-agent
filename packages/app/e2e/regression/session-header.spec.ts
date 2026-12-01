@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
-import { openLoginomWindowFixture } from "../utils/loginom-windows"
+import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { REMOTE_SERVER, seed, sessionHref, T0 } from "../utils/app"
+import { REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -421,6 +421,40 @@ test.describe("location", () => {
     await actions.getByRole("menuitem", { name: "Copy path", exact: true }).click()
     await expect(card).toBeHidden()
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(worktree)
+  })
+
+  test("Loginom shows the worktree in the wide conversation header", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.setViewportSize({ width: 1920, height: 900 })
+    await mockWorkspace(page, {
+      ...workspace,
+      onRpc: idleLoginomHeaderRpc,
+      seed: {
+        settings: { appearance: { sidebarOpen: false } },
+        storage: { "opencode.e2e.loginom-navigation": "1" },
+      },
+    })
+    const desktop = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      path: sessionHref(workspace.sessions[0].id, "sidecar"),
+      loginomWindow: "taskbar",
+    })
+    await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+    const row = page.locator("[data-session-title] .session-header-layout")
+    await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute("data-state", "closed")
+    await expect(page.getByRole("button", { name: "Toggle review", exact: true })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    )
+    await expect(row.getByRole("heading", { name: "Location session", exact: true })).toBeVisible()
+    await expect(row.locator('[data-slot="session-location-project"]')).toBeVisible()
+    const worktreeName = row.locator('[data-slot="session-location-worktree"]')
+    await expect(worktreeName).toHaveText("quiet-falcon")
+    await expect(worktreeName).toBeVisible()
+    await expect(worktreeName).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: test.info().outputPath("worktree-desktop-1920.png") })
   })
 
   test("names another server only in the card, not the breadcrumb", async ({ page }) => {

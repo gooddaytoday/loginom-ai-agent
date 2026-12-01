@@ -216,6 +216,17 @@ export function SessionLocation(props: {
     </SessionLocationDetail>
   )
 
+  const inlineWorktree = () => (props.compact ? undefined : worktree())
+  const worktreeLabel = (name: () => string) => (
+    <>
+      <SessionHeaderSeparator gap={0} before={0} after={0} />
+      <Icon name="outline-worktree" class="session-location-worktree-icon shrink-0 text-v2-icon-icon-muted" />
+      <bdi dir="auto" data-slot="session-location-worktree" class="session-location-label min-w-0 truncate">
+        {name()}
+      </bdi>
+    </>
+  )
+
   const menu = (
     <>
       {/* The shift lines the card's icons and labels up with the trigger's: 2px card + 8px row padding vs the trigger's 6px. */}
@@ -243,20 +254,7 @@ export function SessionLocation(props: {
               <bdi dir="auto" data-slot="session-location-project" class="session-location-label min-w-0 truncate">
                 {projectName()}
               </bdi>
-              <Show when={!props.compact && worktree()}>
-                {(name) => (
-                  <>
-                    <SessionHeaderSeparator gap={0} before={0} after={0} />
-                    <Icon
-                      name="outline-worktree"
-                      class="session-location-worktree-icon shrink-0 text-v2-icon-icon-muted"
-                    />
-                    <bdi dir="auto" data-slot="session-location-worktree" class="session-location-label min-w-0 truncate">
-                      {name()}
-                    </bdi>
-                  </>
-                )}
-              </Show>
+              <Show when={inlineWorktree()}>{worktreeLabel}</Show>
             </Show>
           </Menu.Trigger>
         </Tooltip>
@@ -475,6 +473,13 @@ export function SessionLocation(props: {
         >
           <bdi dir="auto">{projectName()}</bdi>
         </button>
+        <Show when={inlineWorktree()}>
+          {(name) => (
+            <span class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden pe-1.5 text-[13px] leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted">
+              {worktreeLabel(name)}
+            </span>
+          )}
+        </Show>
         {separator()}
       </div>
     </Show>
