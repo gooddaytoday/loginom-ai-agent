@@ -30,9 +30,11 @@ import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
 import { registerStartScreen } from "./start-screen"
+
 import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
+import { createConnection } from "./connection"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
 
@@ -45,6 +47,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupPackageSchema(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx)
+
+  const connection = createConnection(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()
@@ -206,7 +210,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     )),
   })
 
-  const Settings = lazy(() => import("./page"))
   const Catalog = lazy(() => import("./catalog-page"))
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
@@ -234,7 +237,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           initialFile={options.file}
           acceptsFile={options.action?.acceptsFile ?? !options.action}
           recent={(account) => history.value.accounts[account] ?? []}
-          refreshSelection={() => setConnectionCheck((value) => value + 1)}
+          refreshSelection={() => {
+            setConnectionCheck((value) => value + 1)
+
+            connection.refreshFromPicker()
+          }}
+          connectionVersion={connection.version()}
+          connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
           close={dialog.close}
           showPage={options.showPage}
           select={(input) => {
@@ -344,11 +353,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     get title() {
       return ctx.t("title")
     },
-    render: () => (
-      <Suspense>
-        <Settings />
-      </Suspense>
-    ),
+    render: connection.renderSettings,
   })
 
   ctx.add(SettingsPage, {

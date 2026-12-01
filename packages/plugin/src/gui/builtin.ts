@@ -142,6 +142,8 @@ export interface ToolRendererProps {
   /** Tool-specific data attached to this call. */
   // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- A renderer decodes the metadata for its own tool.
   readonly metadata: Readonly<Record<string, unknown>>
+  /** True for the newest call of this tool in the current user turn; false for history or unknown identity. */
+  readonly latest: boolean
   /** Identifies this call in the transcript. Omitted for displays outside a turn. */
   readonly call?: {
     /** The user message that anchors this turn. */
@@ -436,6 +438,10 @@ export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-it
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** Controls immediately before the model selector in the conversation and draft composer. */
+  readonly "composer.model.before": Record<string, never>
+  /** Controls at the end of the window's content header. Empty contributions leave no header row. */
+  readonly "window.header.end": Record<string, never>
   /** Content immediately below the conversation title bar. */
   readonly "session.header.below": Omit<SlotMap["session.header"], "compact">
   /** Content immediately above the editable prompt in normal mode. */

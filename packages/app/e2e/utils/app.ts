@@ -225,3 +225,27 @@ export async function holdRoute(
 
   return { requests, arrived: arrived.promise, release: () => released.resolve() }
 }
+
+/** Hold the lazy session and draft modules on reload after the session module has loaded once. */
+export async function holdSessionAndDraftModules(page: Page) {
+  const sessionAssets = new Set(
+    await page.evaluate(() => performance.getEntriesByType("resource").map((entry) => new URL(entry.name).pathname)),
+  )
+
+  // Both production modules come from route.tsx, so the first visit identifies the session's hashed chunk.
+  const routeAsset = /^\/_assets\/route-[\w-]+\.js$/
+
+  const session = await holdRoute(
+    page,
+    ({ pathname }) =>
+      pathname === "/src/session/route.tsx" || (routeAsset.test(pathname) && sessionAssets.has(pathname)),
+  )
+
+  const draft = await holdRoute(
+    page,
+    ({ pathname }) =>
+      pathname === "/src/new-session/route.tsx" || (routeAsset.test(pathname) && !sessionAssets.has(pathname)),
+  )
+
+  return { session, draft }
+}
