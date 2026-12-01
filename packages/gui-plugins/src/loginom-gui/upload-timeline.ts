@@ -14,7 +14,9 @@ export const projectUploadSteps: NonNullable<ToolRenderer["project"]> = (calls) 
     const upload = completedUpload(receipt)
     if (!upload) continue
 
-    const key = JSON.stringify([metadata?.generation, upload.operationId])
+    const key = upload.runtimeId
+      ? JSON.stringify([upload.runtimeId, upload.operationId])
+      : JSON.stringify([metadata?.generation, upload.operationId, upload.destination])
     if (!transfers.has(key)) {
       transfers.add(key)
       continue

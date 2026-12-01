@@ -145,6 +145,7 @@ const identity = Schema.Struct({
 })
 const Upload = Schema.Struct({
   operationId: id,
+  runtimeId: Schema.optional(Schema.String.check(Schema.isUUID())),
   name: Schema.NonEmptyString,
   folder: Schema.NonEmptyString,
   destination: Schema.NonEmptyString,

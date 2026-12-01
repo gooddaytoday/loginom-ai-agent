@@ -31,6 +31,7 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
  const describeBatch=process.env.LOGINOM_TEST_DESCRIBE_BATCH==='1',applied=[];
  const account=(smoothingHp?'lab111-3-reviewer-':'lab-66-monkey-')+'a'.repeat(36),documentId='d'.repeat(36),operationId=smoothingHp?'prepare':'o'.repeat(36);
  let packageArtifact;
+ const verifiedUploads=[];
  const workflow=()=>({tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2',prefix:'MF;TF-2',
   navigation_path:['Сервер','Пакеты',(smoothingHp||sevenFiles?'Package1':packageArtifact.name.replace(/[.-]/g,'_')),'Модуль1','Сценарий'].map((label,index,labels)=>({
    tid:'MF;TF-2;cnrNaviMode;b.s_'+labels.slice(0,index+1).join('>'),label:index===0?'':label})),workflow_id:documentId+'-1'});
@@ -49,8 +50,10 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
    assert.equal(this.browser,true);assert.equal(request.name,'browser_run_code_unsafe');browserCalls++;
    const code=request.arguments.code;
    if(fullWorkspace){
-   if(openFailure&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true'))
-    throw Error(openFailure==='oversized'?'Opening refused '.repeat(4000):'Opening refused by fixture');
+   if(openPackage&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true')){
+    assert.equal(verifiedUploads.length,1,'upload receipt must be reported before the native open');
+    if(openFailure)throw Error(openFailure==='oversized'?'Opening refused '.repeat(4000):'Opening refused by fixture');
+   }
    const value=code.includes('"identityOnly":true')?{status:'BOUND',target:compatibility,authenticated:true,
       created_draft:false,effect_possible:false,document_id:documentId,loginom_account:account,target_verified:true}
      :code.includes('async function prepareWorkspace(')?{status:'READY',reason:null,phase:'exact_workflow_ready',target:compatibility,
@@ -248,7 +251,10 @@ test('user-v1 final reply budgets and prepare knowledge admission over real MCP'
     upload:{directory:'/'+account,overwrite:'reject'}})));
    packageArtifact=artifacts[0];
    const prepared=await bridge.prepareLocalPackage({intent:'open_package',operation_id:operationId},
-    {artifactID:packageArtifact.artifact_id,uploadGrantID:packageArtifact.upload.grant_id},{signal:new AbortController().signal});
+    {artifactID:packageArtifact.artifact_id,uploadGrantID:packageArtifact.upload.grant_id},
+    {signal:new AbortController().signal,onUploadVerified:proof=>verifiedUploads.push(proof)});
+   assert.equal(verifiedUploads.length,1);
+   assert.deepEqual(verifiedUploads[0],prepared.structuredContent.local_package_upload);
    const diagnosticPath=join(directory,'diagnostics',createHash('sha256').update('dock:'+session.metadata.sessionId).digest('hex'),'events.jsonl');
    if(openFailure){
     assert.equal(prepared.isError,true);

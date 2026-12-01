@@ -3695,6 +3695,7 @@ for (const width of [1280, 390]) {
     const name = "loginom_dock_artifact_delivery_status"
     const upload = {
       operationId: "transfer:upload", name: "sales#2025.csv", folder: "/user", destination: "/user/sales_2025.csv",
+      runtimeId: "11111111-1111-4111-8111-111111111111",
     }
     const metadata = {
       loginom: { v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload },
@@ -3710,11 +3711,19 @@ for (const width of [1280, 390]) {
 
     await timeline.send(partUpdated(toolPart("prt_repeat_status", name, "completed", {}, { metadata })))
     await timeline.send(partUpdated(toolPart("prt_distinct_status", name, "completed", {}, {
-      metadata: { loginom: { ...metadata.loginom, operationId: "other:upload",
-        upload: { ...upload, operationId: "other:upload", name: "north.tsv", destination: "/user/north.tsv" } } },
+      metadata: { loginom: { ...metadata.loginom,
+        upload: { ...upload, runtimeId: "22222222-2222-4222-8222-222222222222", name: "north.tsv", destination: "/user/north.tsv" } } },
     })))
     await expect(page.getByText("Загрузил «north.tsv» в /user", { exact: true })).toBeVisible()
     await expect(phrase).toHaveCount(1)
+
+    const again = { ...upload, runtimeId: "33333333-3333-4333-8333-333333333333" }
+    for (const id of ["prt_same_destination", "prt_repeated_same_destination"]) {
+      await timeline.send(partUpdated(toolPart(id, name, "completed", {}, {
+        metadata: { loginom: { ...metadata.loginom, upload: again } },
+      })))
+    }
+    await expect(phrase).toHaveCount(2)
     await page.screenshot({ path: testInfo.outputPath(`loginom-upload-${width}.png`), animations: "disabled" })
   })
 }

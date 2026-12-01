@@ -287,7 +287,7 @@ export async function dockTools(input: {
       resources: [resource],
       save: uploadTarget ? [] : ["*"],
       ...(uploadTarget
-        ? { metadata: { input: { file: uploadTarget.name, destination: uploadTarget.destination } } }
+        ? { metadata: { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } } }
         : {}),
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
@@ -313,6 +313,7 @@ export async function dockTools(input: {
     const signal = call.signal
     let publishing = Promise.resolve()
     let progressMetadata = {}
+    let confirmedUpload: ReturnType<typeof decodeLoginomMetadata>
     const result = await lease
       .call(
         name,
@@ -321,14 +322,23 @@ export async function dockTools(input: {
         signal,
         // Help and connection diagnostics carry no attachments (0.4 `toolPolicy.isLocalLoginom`).
         local.has(key) ? undefined : await admissions(call.sessionID),
-        packageSource && packagePermission && { ...packagePermission, file: packageSource.file },
+        packageSource && packagePermission && {
+          admissionID: packagePermission.admissionID, target: packagePermission.target, file: packageSource.file,
+        },
         scanReceipt,
         (update) => {
-          const metadata = { ...progressMetadata, ...update }
-          progressMetadata = metadata
+          if ("upload" in update) {
+            confirmedUpload = decodeLoginomMetadata(undefined, { toolCallId: call.id, host: { upload: update.upload } })
+            if (!confirmedUpload?.upload) return
+            progressMetadata = { ...progressMetadata, generation: update.generation, loginom: confirmedUpload }
+          } else {
+            if (signal.aborted) return
+            progressMetadata = { ...progressMetadata, ...update, ...(confirmedUpload && { loginom: confirmedUpload }) }
+          }
+          const metadata = progressMetadata
           publishing = publishing
             .then(async () => {
-              if (!signal.aborted) await call.progress(metadata)
+              if ("upload" in update || !signal.aborted) await call.progress(metadata)
             })
             .catch(() => undefined)
         },

@@ -53,6 +53,7 @@ const state = {
   inputs: new Map(),
   owner: undefined,
   uploadDirectory: undefined,
+  uploadReceiptScope: randomUUID(),
   timers: new Map(),
   exiting: false,
 }
@@ -637,12 +638,17 @@ async function handle(message) {
         if (packageArtifact !== undefined)
           return state.bridge.prepareLocalPackage(args, packageArtifact, {
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
+            onUploadVerified: message.input.stepProgress === true ? (proof) => {
+              const reply = withUploadFeedFields(name, { structuredContent: { local_package_upload: proof } }, state.uploadReceiptScope)
+              const upload = reply._meta?.loginomFields?.upload
+              if (upload) send({ id: message.id, progress: { upload } })
+            } : undefined,
           })
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
       }, controller.signal))
-      const result = withUploadFeedFields(name, reply)
+      const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
       const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before

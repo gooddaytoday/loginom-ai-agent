@@ -802,7 +802,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
-            stepProgress ? (progress) => reply({ id: requestID, progress }) : undefined,
+            stepProgress ? (progress) => reply({
+              id: requestID,
+              progress: progress && typeof progress === "object" && "upload" in progress
+                ? { upload: progress.upload, generation: lease.generation }
+                : progress,
+            }) : undefined,
           )
           if (
             !result ||

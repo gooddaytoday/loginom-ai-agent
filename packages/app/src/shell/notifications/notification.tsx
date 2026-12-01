@@ -7,6 +7,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import en from "@/runtime/i18n/en"
 import { useLanguage } from "@/runtime/i18n/language"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { canAutoApproveRequest } from "@/session/requests/auto-approve-machine"
 import { Persist, persisted, removePersisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { playSoundById } from "@/shell/notifications/sound"
@@ -425,9 +426,10 @@ export function createServerNotificationState(input: {
 
       if (kind !== "permission") return input.data.session.form.list(sessionID)?.find((form) => form.id === requestID)
 
-      if (settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))) return
-
-      return input.data.session.permission.list(sessionID)?.find((request) => request.id === requestID)
+      const autoApprove = settings.permissions.autoApproves(projectSettingsKey(input.sdk.scope, session.projectID))
+      return input.data.session.permission.list(sessionID)?.find((request) =>
+        request.id === requestID && !(autoApprove && canAutoApproveRequest(request)),
+      )
     }
 
     if (!pending()) return

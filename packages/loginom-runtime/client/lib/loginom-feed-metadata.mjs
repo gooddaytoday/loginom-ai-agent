@@ -237,7 +237,7 @@ const deliveryTools = new Set([
   'dock_artifact_delivery_cancel',
 ]);
 
-export function withUploadFeedFields(tool, reply) {
+export function withUploadFeedFields(tool, reply, runtimeId) {
   const result = reply.structuredContent;
   const isPackage = tool === 'dock_prepare';
   const isDelivered = deliveryTools.has(tool) && result?.state === 'settled' && result.status === 'SUCCEEDED';
@@ -259,7 +259,7 @@ export function withUploadFeedFields(tool, reply) {
   const issue = isPackage && result.local_package_open === 'unconfirmed' ? 'open_unconfirmed'
     : result.result_delivery === 'refused' ? 'response_budget' : undefined;
   const upload = {operationId, name, folder: destination.slice(0, slash) || '/', destination,
-    ...(issue ? {issue} : {})};
+    ...(runtimeId ? {runtimeId} : {}), ...(issue ? {issue} : {})};
   if (loginomMetadataBytes(upload) > LOGINOM_METADATA_FIELD_MAX_BYTES.upload) return reply;
 
   return {

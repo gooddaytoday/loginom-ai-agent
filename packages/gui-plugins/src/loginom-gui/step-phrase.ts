@@ -30,6 +30,7 @@ const Receipt = Schema.Struct({
   kind: displayField(Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"])),
   upload: displayField(Schema.Struct({
     operationId: text,
+    runtimeId: displayField(Schema.String.check(Schema.isUUID())),
     name: text,
     folder: text,
     destination: text,

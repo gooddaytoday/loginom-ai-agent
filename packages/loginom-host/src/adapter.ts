@@ -10,7 +10,7 @@ import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashbo
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { Busy, decodeBusy, decodeStepProgress, type DockProgress } from "./step-progress"
+import { Busy, decodeBusy, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
 
 const PackageUploadTarget = Schema.Struct({ generation: Schema.Int, destination: Schema.NonEmptyString })
 
@@ -172,7 +172,13 @@ export async function acquire(session: string) {
             Math.max(180_000, runtimeCallTimeout(name, args) + 30_000),
             observe,
             progress && ((value) => {
-              if (signal?.aborted || queue.released) return
+              if (queue.released) return
+              const upload = decodeVerifiedUpload(value)
+              if (packageInput && Option.isSome(upload)) {
+                progress(upload.value)
+                return
+              }
+              if (signal?.aborted) return
               if (value && typeof value === "object" && "busy" in value) {
                 const busy = decodeBusy(value.busy)
                 if (!busy) return

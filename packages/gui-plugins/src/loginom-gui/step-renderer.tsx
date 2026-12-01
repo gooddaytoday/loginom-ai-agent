@@ -142,7 +142,7 @@ function Step(props: ToolRendererProps) {
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
       <Show
-        when={props.metadata.loginomUploadRepeated !== true && (props.stopped || failed() || !uploadIsPrimary())
+        when={props.metadata.loginomUploadRepeated !== true && (running() || props.stopped || failed() || !uploadIsPrimary())
           ? upload()
           : undefined}
       >

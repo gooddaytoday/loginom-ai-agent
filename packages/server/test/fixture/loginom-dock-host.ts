@@ -15,7 +15,7 @@ type Request = { method: string; input: Record<string, unknown> & { run: string 
 export function scriptedHost(
   options: {
     catalog?: (generation: number) => Tool[]
-    call?: (request: Record<string, unknown>) => unknown
+    call?: (request: Record<string, unknown>, progress: (value: unknown) => void) => unknown
     admit?: (files: { name: string }[]) => unknown
     interrupt?: () => void
     artifactUploadTarget?: { name: string; destination: string }
@@ -109,7 +109,7 @@ export function scriptedHost(
     if (request.method === "call") {
       if (input.name === "dock_prepare") run.prepared = true
       return void Promise.resolve(
-        options.call?.(input) ?? { content: [{ type: "text", text: JSON.stringify({ called: input.name }) }] },
+        options.call?.(input, (progress) => send({ id: request.id, progress })) ?? { content: [{ type: "text", text: JSON.stringify({ called: input.name }) }] },
       ).then(reply, (error: unknown) => fail(error instanceof Error ? error.message : String(error)))
     }
     return fail("LOGINOM_HOST_REQUEST_FAILED")

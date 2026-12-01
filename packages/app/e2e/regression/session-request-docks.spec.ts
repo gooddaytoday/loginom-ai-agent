@@ -622,14 +622,15 @@ test("restores the draft caret before typing after a request dock closes", async
   await expect(editor).toHaveText(`${draft.slice(0, cursor)}x${draft.slice(cursor)}`)
 })
 
-function mockServer(page: Page, requests: Pick<WorkspaceInput, "sessionPermissions" | "onPermissionReply" | "forms">) {
+function mockServer(page: Page, requests: Pick<WorkspaceInput, "sessionPermissions" | "onPermissionReply" | "forms" | "seed">) {
   return mockWorkspace(page, { name: "RequestDocks", directory, sessions: [{ id: sessionID, title }], ...requests })
 }
 
 for (const width of [1280, 390]) {
-  for (const kind of ["artifact", "local package"]) {
-    test(`Loginom upload permission shows the filename and one exact destination for ${kind} at ${width}px`, async ({ page }, testInfo) => {
-      const file = kind === "artifact" ? "sales#2025.csv" : "Demo.lgp"
+  for (const file of ["sales#2025.csv", "sales#2025.tsv", "Demo.lgp"]) {
+    test(`Loginom upload permission waits for a decision for ${file} at ${width}px`, async ({ page }, testInfo) => {
+      const kind = file.endsWith(".lgp") ? "local package" : "artifact"
+      const replies: unknown[] = []
       const destination = `/user/${"a".repeat(64)}-0-${file.replace("#", "_")}`
       await page.setViewportSize({ width, height: 900 })
       const locale = width === 1280 ? "en" : "ru"
@@ -637,13 +638,15 @@ for (const width of [1280, 390]) {
         localStorage.setItem("opencode.global.dat:language", JSON.stringify({ locale }))
       }, locale)
       await mockServer(page, {
+        seed: { settings: { permissions: { autoApprove: true } } },
+        onPermissionReply: ({ body }) => { replies.push(body) },
         sessionPermissions: {
           [sessionID]: [{
             id: "permission-upload",
             sessionID,
             action: kind === "artifact" ? "loginom_dock_artifact_deliver" : "loginom_dock_prepare",
             resources: [kind === "artifact" ? destination : "local_package"],
-            metadata: { input: { file, destination } },
+            metadata: { requireUserDecision: true, input: { file, destination } },
             save: [],
           }],
         },
@@ -651,7 +654,8 @@ for (const width of [1280, 390]) {
       await page.goto(sessionHref(sessionID))
       await expectSessionTitle(page, title)
       const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
-      await expect(permission.getByRole("button", { name: /Allow once|Разрешить один раз/ })).toBeVisible()
+      const once = permission.getByRole("button", { name: /Allow once|Разрешить один раз/ })
+      await expect(once).toBeVisible()
       await expect(permission.getByRole("button", { name: /Allow always|Разрешить всегда/ })).toHaveCount(0)
       const fileLabel = locale === "en" ? "File" : "Файл"
       const destinationLabel = locale === "en" ? "Destination" : "Место назначения"
@@ -659,9 +663,12 @@ for (const width of [1280, 390]) {
       await expect(permission.getByText(`${destinationLabel}: ${destination}`, { exact: true })).toBeVisible()
       await expect(permission.getByText(destination, { exact: true })).toHaveCount(0)
       await page.screenshot({
-        path: testInfo.outputPath(`loginom-upload-permission-${kind.replace(" ", "-")}-${width}.png`),
+        path: testInfo.outputPath(`loginom-upload-permission-${file.split(".").at(-1)}-${width}.png`),
         animations: "disabled",
       })
+      expect(replies).toEqual([])
+      await once.click()
+      await expect.poll(() => replies).toEqual([{ decision: "once" }])
     })
   }
 }

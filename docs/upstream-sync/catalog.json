@@ -74,7 +74,15 @@
     {
       "id": "CAT-30",
       "title": "Explicit one-time permission requests (C3.23)",
-      "paths": ["packages/core/src/permission.ts", "packages/core/test/permission.test.ts"]
+      "paths": [
+        "packages/core/src/permission.ts", "packages/core/test/permission.test.ts",
+        "packages/app/src/session/requests/auto-approve.ts", "packages/app/src/session/requests/auto-approve-machine.ts",
+        "packages/app/src/session/requests/model.ts"
+      ],
+      "notes": {
+        "packages/app/src/session/requests/auto-approve.ts": "C3.23: requests marked requireUserDecision always stay available for manual review.",
+        "packages/app/src/session/requests/model.ts": "C3.23: honor the same manual-review policy when finding the pending request."
+      }
     },
     {
       "id": "CAT-19",

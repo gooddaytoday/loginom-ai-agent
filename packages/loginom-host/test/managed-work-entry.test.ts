@@ -204,12 +204,16 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
           step: { outcome: 'not_applied', retryAvailable: true, persistence: 'step_unsaved', save: null },
         },
-        prepareLocalPackage: async (args, pair, { signal }) => {
+        prepareLocalPackage: async (args, pair, { signal, onUploadVerified }) => {
           signal.throwIfAborted();
+          const proof = { status: 'SUCCEEDED', upload_operation_id: 'package:upload',
+            destination: '/user/demo.lgp', upload_completion_verified: true, cleanup_complete: true };
+          onUploadVerified?.(proof);
           session.metadata.workspacePreparation = { state: {
             status: 'READY', document_id: 'new-document', workflow_ref: { workflow_id: 'new-workflow' }
           } };
-          return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }] };
+          return { content: [{ type: 'text', text: JSON.stringify({ args, pair, private: true }) }],
+            structuredContent: { local_package_upload: proof } };
         },
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
@@ -349,12 +353,26 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     })
     const args = { intent: "open_package", operation_id: "local-package" }
     const packageArtifact = { artifactID: "artifact", uploadGrantID: "grant" }
-    expect(await runtime.request("call", {
-      name: "dock_prepare", arguments: args, packageArtifact, writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
-    })).toEqual({
+    const uploadProgress: unknown[] = []
+    const packageResult = await runtime.request("call", {
+      name: "dock_prepare", arguments: args, packageArtifact, stepProgress: true,
+      writeReceipt: { owner: "owner", operationID: args.operation_id, fresh: true },
+    }, undefined, (progress) => uploadProgress.push(progress))
+    const [verified] = uploadProgress.flatMap((progress) =>
+      progress && typeof progress === "object" && "upload" in progress ? [progress.upload] : [],
+    )
+    expect(verified).toMatchObject({
+      operationId: "package:upload", name: "demo.lgp", folder: "/user", destination: "/user/demo.lgp",
+      runtimeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    })
+    expect(packageResult).toEqual({
       result: {
         content: [{ type: "text", text: JSON.stringify({ args, pair: packageArtifact, private: true }) }],
-        _meta: { loginomFields: { package_schema: {
+        structuredContent: { local_package_upload: {
+          status: "SUCCEEDED", upload_operation_id: "package:upload", destination: "/user/demo.lgp",
+          upload_completion_verified: true, cleanup_complete: true,
+        } },
+        _meta: { loginomFields: { upload: verified, package_schema: {
           source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
         } } },
       },
@@ -387,6 +405,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         ...statusArgs("settled").arguments.reply,
         _meta: { loginomFields: { upload: {
           operationId: "delivery:upload", name: "sales.tsv", folder: "/user", destination: "/user/sales.tsv",
+          runtimeId: expect.stringMatching(/^[0-9a-f-]{36}$/),
         } } },
       },
       recoveryPending: false,

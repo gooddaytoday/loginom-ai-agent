@@ -535,6 +535,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     ||proof.destination!==privatePackage.upload.destination||proof.bytes!==privatePackage.bytes||proof.source_sha256!==privatePackage.sha256)
                     throw Error('Local package upload remains unconfirmed; inspect the original transfer before further changes');
                   localPackageUpload=proof;
+                  extra.onUploadVerified?.(proof);
                   if(extra.signal.aborted||Date.now()>=packageDeadline)return {status:'NOT_READY',
                     reason:extra.signal.aborted?'CANCELLED':'DEADLINE',effect_possible:false,created_draft:false,authenticated:true,
                     operation_id:preparationRequest.operation_id,target:identity.target};

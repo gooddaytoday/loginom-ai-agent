@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url"
 import { describe, expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
+import { Bus } from "@opencode/core/bus"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
@@ -11,9 +12,10 @@ import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Location } from "@opencode/schema/location"
+import { SessionEvent } from "@opencode/schema/session-event"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Effect, Layer, Schema, type Scope } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer, Schema, Stream, type Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { LanguageModel, LLMClient, type LLMRequest } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
@@ -284,6 +286,7 @@ const boot = (
     return {
       dir,
       sessions,
+      bus: Context.get(context, Bus.Service),
       call,
       question,
       told,
@@ -661,7 +664,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(pending).toMatchObject({
           action: "loginom_dock_prepare",
           save: [],
-          metadata: { input: { file: "Демо.lgp", destination } },
+          metadata: { requireUserDecision: true, input: { file: "Демо.lgp", destination } },
         })
         expect((yield* test.call(`/api/session/${id}/form`)).body.data).toEqual([])
         expect(host.requests("call")).toHaveLength(0)
@@ -694,6 +697,58 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   )
 
   it.live(
+    "the history keeps a verified local package upload when opening outlasts Stop",
+    () =>
+      Effect.gen(function* () {
+        const name = "Демо.lgp"
+        const destination = `/user/${"a".repeat(64)}-0-${name}`
+        const upload = { operationId: "package:upload", name, folder: "/user", destination }
+        const opening = Promise.withResolvers<void>()
+        const host = scriptedHost({
+          catalog: () => [tool("dock_prepare", {
+            intent: { type: "string" },
+            package_path: { type: "string" },
+            operation_id: { type: "string" },
+          })],
+          call: async (_input, progress) => {
+            progress({ upload, generation: 1 })
+            // A native open can still be waiting when Core's cooperative stop budget ends.
+            await opening.promise
+            return { content: [{ type: "text", text: "late open" }] }
+          },
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(() => opening.resolve()))
+        const test = yield* boot(host)
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, name), "LGP"))
+        const session = yield* test.create("stop during package open", true)
+        yield* test.wizard(session, script({
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", local_package_path: name },
+        }), false)
+        const pending = yield* test.question(session)
+        const progress = yield* test.bus.subscribe(SessionEvent.Tool.Progress).pipe(
+          Stream.filter((event) => event.data.sessionID === session),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.timeout("3 seconds"),
+          Effect.forkChild({ startImmediately: true }),
+        )
+        expect((yield* test.call(`/api/session/${session}/permission/${pending.id}/reply`, { decision: "once" })).status).toBe(204)
+        const [duringOpen] = Array.from(yield* Fiber.join(progress))
+        expect(duringOpen?.data.metadata).toMatchObject({ loginom: { kind: "upload", upload } })
+        yield* test.sessions.interrupt(session)
+        yield* test.sessions.wait(session)
+        const [stopped] = yield* test.calls(session)
+        expect(stopped.state).toMatchObject({
+          status: "error", error: { type: "aborted" },
+          metadata: { generation: 1, loginom: { kind: "upload", upload } },
+        })
+        expect(host.requests("interrupt")).toHaveLength(1)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "the data-file delivery permission identifies the granted file and exact destination",
     () =>
       Effect.gen(function* () {
@@ -720,7 +775,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           action: "loginom_dock_artifact_deliver",
           resources: [destination],
           save: [],
-          metadata: { input: { file: name, destination } },
+          metadata: { requireUserDecision: true, input: { file: name, destination } },
         })
         expect(host.requests("artifactUploadTarget")).toMatchObject([
           { artifactId: args.artifact_id, grantId: args.upload_grant_id },
