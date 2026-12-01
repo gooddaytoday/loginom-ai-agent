@@ -21,6 +21,7 @@ import setupPackageSchema from "./package-schema/renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
 import { LoginomRepeatDock } from "./repeat-dock"
+import { registerPackageWindows } from "./package-windows"
 import { registerStartScreen } from "./start-screen"
 import setupSteps from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
@@ -37,6 +38,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupPackageSchema(ctx)
   registerStartScreen(ctx)
   windowSetup(ctx)
+  registerPackageWindows(ctx)
 
   const ModelServer = lazy(() => import("./model-server"))
 

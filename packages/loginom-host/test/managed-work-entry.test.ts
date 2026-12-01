@@ -314,6 +314,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     if (Schema.is(WindowSnapshot)(value) && value.package) packageObserved.resolve(value)
   })
   try {
+    expect(runtime.ready).toMatchObject({ windowOpenedAt: expect.any(Number) })
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
     )
