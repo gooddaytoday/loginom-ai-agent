@@ -2,6 +2,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
+import { showToast } from "@opencode/ui/toast"
 import { createMemo, Show } from "solid-js"
 import { usePlugin, type IpcClient, type ServerRow } from "@opencode/plugin/gui"
 import type { Wsl, WslServersState } from "./contract"
@@ -10,17 +11,25 @@ import { wslRowView } from "./row-view"
 export default function WslRow(props: {
   row: ServerRow
   distro: string
+  serverId: string
   state: () => WslServersState | undefined
   api: () => IpcClient<(typeof Wsl)["spec"]> | undefined
+  setupCommand: string
   run: (action: () => Promise<void>) => void
 }) {
   const plugin = usePlugin()
   const view = createMemo(() => wslRowView(props.state(), props.distro))
 
+  const copySetup = () =>
+    props.run(async () => {
+      await navigator.clipboard.writeText(props.setupCommand)
+      showToast({ variant: "success", title: plugin.t("server.setupCopied") })
+    })
+
   return (
     <Show when={props.api()}>
       {(api) => (
-        <div class="settings-servers-row">
+        <div class="settings-servers-row flex-wrap">
           <div class="settings-servers-lead">
             <props.row.Indicator health={props.row.health()} />
             <div class="settings-servers-copy">
@@ -60,6 +69,16 @@ export default function WslRow(props: {
                   <Menu.Group>
                     <Menu.GroupLabel>{plugin.t("server.menu.label")}</Menu.GroupLabel>
                     <props.row.Items />
+                    <Show when={view().canStop}>
+                      <Menu.Item onSelect={() => props.run(() => api().stopServer({ id: props.serverId }))}>
+                        {plugin.t("server.stop")}
+                      </Menu.Item>
+                    </Show>
+                    <Show when={view().reinstall}>
+                      <Menu.Item onSelect={() => props.run(() => api().installOpencode({ name: props.distro }))}>
+                        {plugin.t("server.reinstall")}
+                      </Menu.Item>
+                    </Show>
                     <Menu.Separator />
                     <Menu.Item disabled={!view().removable} onSelect={() => props.run(() => props.row.remove())}>
                       {plugin.t("menu.remove")}
@@ -69,6 +88,14 @@ export default function WslRow(props: {
               </Menu.Portal>
             </Menu>
           </div>
+          <Show when={view().installed}>
+            <div class="flex w-full flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-xs text-v2-text-text-muted">
+              <span>{plugin.t(view().setupReady ? "server.setupHint" : "server.setupStopHint")}</span>
+              <Button variant="ghost-muted" size="small" disabled={!view().setupReady} onClick={copySetup}>
+                {plugin.t("server.copySetup")}
+              </Button>
+            </div>
+          </Show>
         </div>
       )}
     </Show>
