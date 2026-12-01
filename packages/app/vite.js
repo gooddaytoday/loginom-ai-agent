@@ -116,7 +116,7 @@ export default [
           format: "es",
         },
         optimizeDeps: {
-          exclude: [...workerDeps, ...officeDeps],
+          exclude: [...workerDeps, ...officeDeps, "@pierre/diffs/worker/worker.js"],
           rolldownOptions: { plugins: [bundleNestedWorkerDeps, skipComponentsLab] },
         },
       }

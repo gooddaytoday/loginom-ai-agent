@@ -2,6 +2,7 @@ import type { MockSession, ModelSeed } from "./mock-server"
 import { expect, type Page, type Request } from "@playwright/test"
 import type { Project, SessionMessageInfo } from "@opencode/client/promise"
 import { base64Encode, checksum } from "@opencode/util/encode"
+import { Option, Schema } from "effect"
 
 // The mocked default server. Production builds connect to their own origin, so CI points this at the app.
 export const SERVER = `http://${process.env.PLAYWRIGHT_SERVER_HOST ?? "127.0.0.1"}:${process.env.PLAYWRIGHT_SERVER_PORT ?? "4096"}`
@@ -242,4 +243,35 @@ export async function holdSessionAndDraftModules(page: Page) {
   )
 
   return { session, draft }
+}
+
+const decodeSourceMap = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ sources: Schema.Array(Schema.String) })),
+)
+
+export async function blockFileViewer(page: Page) {
+  const viewerSource = "/session-ui/src/components/file.tsx"
+  const fileAsset = /^\/_assets\/file-(?!icon-)[\w-]+\.js$/
+
+  await page.route(
+    ({ pathname }) => pathname.endsWith(viewerSource),
+    (route) => route.abort(),
+  )
+  await page.route(
+    ({ pathname }) => fileAsset.test(pathname),
+    async (route) => {
+      const sourceMapURL = new URL(route.request().url())
+      sourceMapURL.pathname += ".map"
+      sourceMapURL.search = ""
+
+      // Both the eager file context and the lazy viewer are emitted as file-*.js.
+      const response = await page.request.get(sourceMapURL.href)
+      const map = response.ok() ? Option.getOrUndefined(decodeSourceMap(await response.text())) : undefined
+      await response.dispose()
+
+      if (map?.sources.some((source) => source.endsWith(viewerSource))) return route.abort()
+
+      return route.fallback()
+    },
+  )
 }

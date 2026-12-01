@@ -153,6 +153,7 @@ const Upload = Schema.Struct({
   issue: Schema.optional(Schema.Literals(["open_unconfirmed", "response_budget"])),
 }).check(Schema.makeFilter((upload) => loginomMetadataBytes(upload) <= LOGINOM_METADATA_FIELD_MAX_BYTES.upload))
 const isUpload = Schema.is(Upload)
+const readOutputs = Schema.Struct({ ports: Schema.Array(count), variablePorts: Schema.Array(count) })
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"]),
   upload: Upload,
@@ -164,6 +165,7 @@ const extensionFields = {
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
   verificationRequest,
+  readSelection: Schema.Struct({ ...readOutputs.fields, defaults: Schema.optional(readOutputs) }),
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
