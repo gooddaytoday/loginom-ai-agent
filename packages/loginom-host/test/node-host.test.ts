@@ -155,14 +155,14 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         appendFileSync(${JSON.stringify(copyEffects)}, input.action + '\\n');
         if (input.action === 'save-version') return reply({failure:{code:'state_check_required',data:{}}});
         if (input.action === 'check-save') return reply({output:input.revision.startsWith('a')
-          ? {kind:'saved',path:'/fixture/packages/version.lgp',name:'version.lgp'} : {kind:'draft'}});
+          ? {kind:'saved',path:'/fixture/packages/version.lgp',name:'version.lgp',recordID:'c'.repeat(64)} : {kind:'draft'}});
         if (input.action === 'discard') {
           if (discardRequested) return reply({output:{}});
           discardRequested = true;
           return reply({failure:{code:'state_check_required',data:{}}});
         }
         return reply(first ? {failure:{code:'state_check_required',data:{}}}
-          : {output:{path:input.sourcePath,backupPath:'/fixture/packages/backup.lgp'}});
+          : {output:{path:input.sourcePath,backupPath:'/fixture/packages/backup.lgp',recordID:'d'.repeat(64)}});
       }
       if (operation === 'write-outcome.readback') reply(input.packagePath === ${JSON.stringify(target)} ? 'changed' : 'unavailable');
       if (operation !== 'call') return;
@@ -286,14 +286,18 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       readbackEffects.push(`${scenario}:s1`, `${scenario}:s2`, nodeID, `${scenario}:s5`)
     }
     await prepare("one", "chat")
-    const replacement = { action: "replace-original", confirmed: true, sourcePath: "/fixture/packages/version.lgp" }
+    const sourcePath = "/fixture/packages/version.lgp"
+    const fingerprint = "e".repeat(64)
+    const hash = "f".repeat(64)
+    const recordID = createHash("sha256").update(JSON.stringify([sourcePath, hash, fingerprint])).digest("hex")
+    const replacement = { action: "replace-original", confirmed: true, sourcePath, fingerprint, recordID }
     const anotherVersion = "/fixture/packages/another-version.lgp"
     async function seedCards(identity: typeof connection) {
       const chat = createHash("sha256").update("chat").digest("hex")
       const file = packageCopyJournal(join(root, "runtime"), identity, chat)
       await mkdir(dirname(file), { recursive: true })
       await writeFile(file, JSON.stringify({
-        versions: { [replacement.sourcePath]: { original: target }, [anotherVersion]: { original: target } },
+        versions: { [sourcePath]: { original: target, hash, review: fingerprint }, [anotherVersion]: { original: target } },
       }))
     }
     await seedCards(connection)
@@ -306,6 +310,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const writeID = copyOutcome.writeID
     expect(copyOutcome).toMatchObject({ status: "unknown" })
     expect(await copy({ ...replacement, sourcePath: anotherVersion })).toEqual(uncertainCopy)
+    expect(await copy({ ...replacement, recordID: "0".repeat(64) })).toEqual(uncertainCopy)
     await expect(write("blocked-by-copy")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     await prepare("copy-peer", "copy-peer-chat", "/fixture/packages/unrelated-to-copy.lgp")
     expect(await write("unrelated-to-copy", "copy-peer")).toMatchObject({ saved: true })
@@ -331,7 +336,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.request("connection.ready", {})
     await prepare("one", "chat")
     expect(await check()).toMatchObject({ status: "unknown", writeID })
-    expect(await copy()).toEqual({ output: { path: replacement.sourcePath, backupPath: "/fixture/packages/backup.lgp" } })
+    expect(await copy()).toEqual({
+      output: { path: replacement.sourcePath, backupPath: "/fixture/packages/backup.lgp", recordID: "d".repeat(64) },
+    })
     expect(await check()).toMatchObject({ writeID, status: "applied", step: { outcome: "completed" } })
     const savedReview = "a".repeat(64)
     const unappliedReview = "b".repeat(64)
@@ -339,7 +346,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await copy({ action: "save-version", revision: savedReview })).toEqual(uncertainCopy)
     expect(await copy({ action: "check-save", revision: unappliedReview, copyPath })).toEqual(uncertainCopy)
     expect(await copy({ action: "check-save", revision: savedReview, copyPath }))
-      .toEqual({ output: { kind: "saved", path: replacement.sourcePath, name: "version.lgp" } })
+      .toEqual({ output: { kind: "saved", path: replacement.sourcePath, name: "version.lgp", recordID: "c".repeat(64) } })
     expect(await check()).toMatchObject({ status: "applied" })
     expect(await copy({ action: "save-version", revision: unappliedReview })).toEqual(uncertainCopy)
     expect(await copy({ action: "check-save", revision: unappliedReview, copyPath })).toEqual({ output: { kind: "draft" } })
@@ -635,7 +642,9 @@ test("package recheck finds another conversation and reports incomplete observat
         .toEqual({ failure: { code: "not_applied", data: {} } })
       expect(await host.request("packageCopy", { run: reader, action: "save-version", revision }))
         .toEqual({ failure: { code: "state_check_required", data: {} } })
-      expect(await host.request("packageCopy", {run:reader, action:"replace-original", confirmed:true, sourcePath:"/user/shared/edit.lgp"}))
+      expect(await host.request("packageCopy", {
+        run: reader, action: "replace-original", confirmed: true, sourcePath: "/user/shared/edit.lgp", fingerprint: revision,
+      }))
         .toEqual({failure:{code:"package_busy", data:{packagePath, kind:"other_conversation", sessionID:writer}}})
     } finally {
       await host.request("release", { run: reader })
@@ -643,7 +652,7 @@ test("package recheck finds another conversation and reports incomplete observat
     const lease = await LoginomHost.acquire(reader)
     if (!lease) throw Error("Adapter unavailable")
     try {
-      const copy = { action: "restore-previous", backupPath: "/user/shared/backup.lgp" } as const
+      const copy = { action: "restore-previous", backupPath: "/user/shared/backup.lgp", recordID: revision } as const
       const signal = new AbortController()
       const waiting = lease.packageCopy(copy, signal.signal)
       const timeout = AbortSignal.timeout(2_000)

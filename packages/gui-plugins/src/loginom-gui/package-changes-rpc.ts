@@ -1,13 +1,14 @@
 import { Option, Schema } from "effect"
-import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import {
   CopyEmpty,
   CopyReplacement,
   CopyRestore,
+  CopyRestoreTarget,
   CopyRevision,
   CopySaveCheck,
   CopyStatus,
   CopyStatusRequest,
+  CopyUndoTarget,
   ReplacementSelection,
   CopyVersion,
 } from "@loginom-ai-agent/loginom-host/package-copy"
@@ -23,13 +24,13 @@ export const packageCopy = {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
     "check-save": { input: json(CopyStatusRequest), output: json(CopySaveCheck) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(CopyVersion) },
-    "undo-save": { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyEmpty) },
+    "undo-save": { input: json(Schema.Struct({ ...target, ...CopyUndoTarget })), output: json(CopyEmpty) },
     "replace-original": {
       input: json(Schema.Struct({ ...target, ...ReplacementSelection, confirmed: Schema.Literal(true) })),
       output: json(CopyReplacement),
     },
     "restore-previous": {
-      input: json(Schema.Struct({ ...target, backupPath: PackagePath })),
+      input: json(Schema.Struct({ ...target, ...CopyRestoreTarget })),
       output: json(CopyRestore),
     },
     discard: { input: json(Schema.Struct(reviewed)), output: json(CopyEmpty) },

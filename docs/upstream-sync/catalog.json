@@ -455,6 +455,8 @@
       ],
       "notes": {
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
+        "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts for repeated saves and share them between isolated tabs in the card fixture.",
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise the package-change card's publication-bound mutations and recovery from two tabs.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
         "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol.",

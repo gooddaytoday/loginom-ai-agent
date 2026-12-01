@@ -4,28 +4,30 @@ import { canRecover, initial, loadedOutcome, transition, type Outcome } from "./
 const ready = (outcome: Outcome) => transition(initial, { kind: "loaded", outcome })
 const version = "/user/Продажи — v2.lgp"
 const backupPath = "/user/Продажи — до правки.lgp"
-const replacement = { sourcePath: "/user/Копии агента/Продажи — правка агента.lgp", fingerprint: "a".repeat(64) }
+const versionID = "b".repeat(64)
+const backupID = "c".repeat(64)
+const replacement = { sourcePath: version, fingerprint: "a".repeat(64), recordID: versionID }
 
 // Every write of the card: where it starts, its exact retry, and the status a reload reads while it is pending.
 const writes = [
   { action: "save", from: { kind: "draft" }, retry: "checkSave", status: { kind: "pending", action: "save-version" } },
   {
     action: "undo",
-    from: { kind: "saved", path: version, name: "Продажи — v2.lgp" },
+    from: { kind: "saved", path: version, name: "Продажи — v2.lgp", recordID: versionID },
     retry: "undo",
-    status: { kind: "pending", action: "undo-save", path: version },
+    status: { kind: "pending", action: "undo-save", path: version, recordID: versionID },
   },
   {
     action: "replace",
-    from: { kind: "draft" },
+    from: { kind: "saved", path: version, name: "Продажи — v2.lgp", recordID: versionID, fingerprint: replacement.fingerprint },
     retry: "replace",
     status: { kind: "pending", action: "replace-original", ...replacement },
   },
   {
     action: "restore",
-    from: { kind: "replaced", path: "/user/Продажи.lgp", backupPath },
+    from: { kind: "replaced", path: "/user/Продажи.lgp", backupPath, recordID: backupID },
     retry: "restore",
-    status: { kind: "pending", action: "restore-previous", backupPath },
+    status: { kind: "pending", action: "restore-previous", backupPath, recordID: backupID },
   },
   { action: "discard", from: { kind: "draft" }, retry: "discard", status: { kind: "pending", action: "discard" } },
 ] as const

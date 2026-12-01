@@ -3,9 +3,13 @@ import { Schema } from "effect"
 import { PackagePath } from "./package-access"
 
 export const CopyRevision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const CopyRecordID = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+export const CopyUndoTarget = { path: PackagePath, recordID: CopyRecordID }
+export const CopyRestoreTarget = { backupPath: PackagePath, recordID: CopyRecordID }
 export const ReplacementSelection = {
   sourcePath: PackagePath,
-  fingerprint: Schema.optionalKey(CopyRevision),
+  fingerprint: CopyRevision,
+  recordID: Schema.optionalKey(CopyRecordID),
 }
 export const CopyCard = Schema.Struct({ copyPath: PackagePath, revision: CopyRevision })
 export const CopyStatusRequest = Schema.Struct({ sessionID: SessionID, ...CopyCard.fields })
@@ -13,9 +17,9 @@ export const CopyStatusRequest = Schema.Struct({ sessionID: SessionID, ...CopyCa
 export const CopyRequest = Schema.Union([
   Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), revision: CopyRevision }),
   Schema.Struct({ action: Schema.Literal("check-save"), ...CopyCard.fields }),
-  Schema.Struct({ action: Schema.Literal("undo-save"), path: PackagePath }),
+  Schema.Struct({ action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
   Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), ...ReplacementSelection }),
-  Schema.Struct({ action: Schema.Literal("restore-previous"), backupPath: PackagePath }),
+  Schema.Struct({ action: Schema.Literal("restore-previous"), ...CopyRestoreTarget }),
 ])
 export type CopyRequest = typeof CopyRequest.Type
 
@@ -42,18 +46,18 @@ export const CopyReply = Schema.Union([
 ])
 
 export const CopyVersion = Schema.Struct({
-  path: PackagePath, name: Schema.NonEmptyString, fingerprint: Schema.optionalKey(CopyRevision),
+  ...CopyUndoTarget, name: Schema.NonEmptyString, fingerprint: Schema.optionalKey(CopyRevision),
 })
-export const CopyReplacement = Schema.Struct({ path: PackagePath, backupPath: PackagePath })
+export const CopyReplacement = Schema.Struct({ path: PackagePath, ...CopyRestoreTarget })
 export const CopyRestore = Schema.Struct({ path: PackagePath })
 const SavedVersion = Schema.Struct({ kind: Schema.Literal("saved"), ...CopyVersion.fields })
 export const CopySaveCheck = Schema.Union([Schema.Struct({ kind: Schema.Literal("draft") }), SavedVersion])
 export const CopyStatus = Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["draft", "discarded", "stale", "unavailable"]) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literals(["discard", "save-version"]) }),
-  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("undo-save"), path: PackagePath }),
-  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("replace-original"), sourcePath: PackagePath, fingerprint: CopyRevision }),
-  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("restore-previous"), backupPath: PackagePath }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("replace-original"), ...ReplacementSelection }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("restore-previous"), ...CopyRestoreTarget }),
   SavedVersion,
   Schema.Struct({ kind: Schema.Literal("replaced"), ...CopyReplacement.fields }),
   Schema.Struct({ kind: Schema.Literal("restored"), ...CopyRestore.fields }),

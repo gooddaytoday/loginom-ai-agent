@@ -2,20 +2,19 @@ import type { CopyStatus } from "@loginom-ai-agent/loginom-host/package-copy"
 
 export type Outcome =
   | { kind: "draft" }
-  | { kind: "saved"; path: string; name: string; fingerprint?: string }
-  | { kind: "replaced"; path: string; backupPath: string }
+  | Extract<Status, { kind: "saved" | "replaced" }>
   | { kind: "restored"; path: string }
   | { kind: "discarded" }
   | { kind: "stale" }
   | { kind: "unavailable" }
   | { kind: "pendingDiscard"; recorded: boolean }
   | { kind: "pendingSave" }
-  | { kind: "pendingUndo"; path: string }
+  | { kind: "pendingUndo"; path: string; recordID: string }
   | { kind: "pendingReplace"; selection: Replacement }
-  | { kind: "pendingRestore"; backupPath: string }
+  | { kind: "pendingRestore"; backupPath: string; recordID: string }
 
-export type Replacement = { sourcePath: string; fingerprint: string }
 type Status = typeof CopyStatus.Type
+export type Replacement = Omit<Extract<Status, { action: "replace-original" }>, "action" | "kind">
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
 export type State = { outcome: Outcome } & (
@@ -42,11 +41,13 @@ export function loadedOutcome(status: Status): Outcome {
     case "save-version":
       return { kind: "pendingSave" }
     case "undo-save":
-      return { kind: "pendingUndo", path: status.path }
-    case "replace-original":
-      return { kind: "pendingReplace", selection: { sourcePath: status.sourcePath, fingerprint: status.fingerprint } }
+      return { kind: "pendingUndo", path: status.path, recordID: status.recordID }
+    case "replace-original": {
+      const { sourcePath, fingerprint, recordID } = status
+      return { kind: "pendingReplace", selection: { sourcePath, fingerprint, ...(recordID && { recordID }) } }
+    }
     case "restore-previous":
-      return { kind: "pendingRestore", backupPath: status.backupPath }
+      return { kind: "pendingRestore", backupPath: status.backupPath, recordID: status.recordID }
   }
 }
 
@@ -79,11 +80,12 @@ export function transition(state: State, event: Event): State {
     if (event.failure === "unconfirmed") {
       if (state.action === "save") outcome = { kind: "pendingSave" }
       if (state.action === "discard" && outcome.kind !== "pendingDiscard") outcome = { kind: "pendingDiscard", recorded: false }
-      if (state.action === "undo" && outcome.kind === "saved") outcome = { kind: "pendingUndo", path: outcome.path }
+      if (state.action === "undo" && outcome.kind === "saved")
+        outcome = { kind: "pendingUndo", path: outcome.path, recordID: outcome.recordID }
       if (state.action === "replace" && event.replacement)
         outcome = { kind: "pendingReplace", selection: event.replacement }
       if (state.action === "restore" && outcome.kind === "replaced")
-        outcome = { kind: "pendingRestore", backupPath: outcome.backupPath }
+        outcome = { kind: "pendingRestore", backupPath: outcome.backupPath, recordID: outcome.recordID }
     }
     return { ...ready, outcome, failure: event.failure }
   }

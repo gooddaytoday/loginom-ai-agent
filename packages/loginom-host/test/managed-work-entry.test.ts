@@ -227,7 +227,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           if (action === 'save-version') return JSON.parse(await readFile(packageCopy.file, 'utf8'));
           if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
           if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
-          const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp' };
+          const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp', recordID:'c'.repeat(64) };
           await mkdir(dirname(packageCopy.file), { recursive:true });
           await writeFile(packageCopy.file, JSON.stringify(replacement));
           return replacement;
@@ -426,8 +426,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     })
     await expect(runtime.request("packageCopy", { action: "replace-original", confirmed: true }))
       .rejects.toThrow("LOGINOM_REQUEST_INVALID")
-    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp" })).toEqual({
-      output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
+    expect(await runtime.request("packageCopy", {
+      action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp", fingerprint: "a".repeat(64),
+    })).toEqual({
+      output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
     })
     const savedPath = "/account/saved.lgp"
     const savedFileRead = {

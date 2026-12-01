@@ -17,6 +17,8 @@ const version = "/analyst/Продажи — v2.lgp"
 const backup = "/analyst/Продажи — до правки.lgp"
 const revision = "9".repeat(64)
 const savedFingerprint = "a".repeat(64)
+const savedRecordID = String(1).padStart(64, "0")
+const backupRecordID = "b".repeat(64)
 const schemaUrl = "https://loginom.example/agent-copy/schema"
 export const finalMessageID = "msg_loginom_final"
 export const finalPartID = "prt_loginom_final"
@@ -25,6 +27,14 @@ const evidence = (executionId: string, rowCount: number) => ({
   run: { kind: "executed", scope: "workspace", executionId },
   table: { kind: "tableRead", executionId, rowCount },
 })
+
+export function packageChangesState() {
+  const outcome: {
+    kind: string; action?: string; path?: string; name?: string; backupPath?: string
+    fingerprint?: string; sourcePath?: string; recordID?: string
+  } = { kind: "draft" }
+  return { outcome, publications: 0 }
+}
 
 export async function setupPackageChanges(
   page: Page,
@@ -42,13 +52,12 @@ export async function setupPackageChanges(
     truncated?: boolean
     renames?: number
     newTimeline?: boolean
+    state?: ReturnType<typeof packageChangesState>
   } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
   let statusReads = 0
-  let outcome: {
-    kind: string; action?: string; path?: string; name?: string; backupPath?: string; fingerprint?: string; sourcePath?: string
-  } = { kind: "draft" }
+  const state = options.state ?? packageChangesState()
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
@@ -119,9 +128,15 @@ export async function setupPackageChanges(
       const input = body && typeof body === "object" && "input" in body ? body.input : undefined
       if (method === "status") {
         statusReads++
-        return { output: outcome }
+        return { output: state.outcome }
       }
       calls.push({ method, input })
+      const { outcome } = state
+      // Old clients used a path alone. Keep that behavior here so the two-tab regression reaches the stale write.
+      if ((method === "undo-save" || method === "replace-original") &&
+          outcome.recordID && (outcome.kind === "saved" || outcome.action === method) &&
+          input && typeof input === "object" && "recordID" in input && input.recordID !== outcome.recordID)
+        return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
       if (method === "replace-original" && options.busy)
         return new MockRpcError({
           type: "package_busy",
@@ -131,50 +146,54 @@ export async function setupPackageChanges(
       if (method === "replace-original" && options.changed)
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
       if (method === "save-version" && options.interrupted) {
-        outcome = { kind: "pending", action: "save-version" }
+        state.outcome = { kind: "pending", action: "save-version" }
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
       }
       if (method === "check-save" && options.interrupted === "draft") {
-        outcome = { kind: "draft" }
-        return { output: outcome }
+        state.outcome = { kind: "draft" }
+        return { output: state.outcome }
       }
       if (method === "save-version" || method === "check-save") {
-        const output = { path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint }
-        outcome = { kind: "saved", ...output }
-        return { output: method === "check-save" ? outcome : output }
+        const output = {
+          path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint,
+          recordID: String(++state.publications).padStart(64, "0"),
+        }
+        state.outcome = { kind: "saved", ...output }
+        return { output: method === "check-save" ? state.outcome : output }
       }
       if (method === "replace-original") {
         if (options.interruptedReplace && (outcome.kind === "draft" || outcome.kind === "saved")) {
-          outcome = {
+          state.outcome = {
             kind: "pending",
             action: "replace-original",
             sourcePath: outcome.path ?? copy,
             fingerprint: outcome.fingerprint ?? revision,
+            recordID: outcome.recordID,
           }
           return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
         }
-        const output = { path: original, backupPath: backup }
-        outcome = { kind: "replaced", ...output }
+        const output = { path: original, backupPath: backup, recordID: backupRecordID }
+        state.outcome = { kind: "replaced", ...output }
         return { output }
       }
       if (method === "restore-previous") {
         if (options.interruptedRestore && outcome.kind === "replaced") {
-          outcome = { kind: "pending", action: "restore-previous", backupPath: backup }
+          state.outcome = { kind: "pending", action: "restore-previous", backupPath: backup, recordID: backupRecordID }
           return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
         }
-        outcome = { kind: "restored", path: original }
+        state.outcome = { kind: "restored", path: original }
         return { output: { path: original } }
       }
       if (method === "discard" && options.interruptedDiscard && outcome.kind === "draft") {
-        outcome = { kind: "pending", action: "discard" }
+        state.outcome = { kind: "pending", action: "discard" }
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
       }
       if (method === "undo-save" && options.interruptedUndo && outcome.kind === "saved") {
-        outcome = { kind: "pending", action: "undo-save", path: version }
+        state.outcome = { kind: "pending", action: "undo-save", path: version, recordID: outcome.recordID }
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
       }
       if (method === "undo-save" || method === "discard") {
-        outcome = { kind: method === "undo-save" ? "draft" : "discarded" }
+        state.outcome = { kind: method === "undo-save" ? "draft" : "discarded" }
         return { output: {} }
       }
     },
@@ -191,6 +210,8 @@ export async function setupPackageChanges(
     copy,
     revision,
     savedFingerprint,
+    savedRecordID,
+    backupRecordID,
     schemaUrl,
   }
 }

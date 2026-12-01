@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
-import { finalMessageID, finalPartID, setupPackageChanges } from "../utils/loginom-package-changes"
+import { finalMessageID, finalPartID, packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
 import { assistantMessage, partUpdated, setupTimeline, textPart, toolPart, userMessage } from "../utils/timeline"
 
 test("keeps shell and question failures in their Used group", async ({ page }) => {
@@ -91,7 +91,7 @@ test("keeps rendering when a plugin tool reports progress metadata that is not a
 })
 
 test("shows a package changes result and saves and undoes a version", async ({ page }, testInfo) => {
-  const { card, calls, sessionID, version, copy, revision } = await setupPackageChanges(page)
+  const { card, calls, sessionID, version, copy, revision, savedRecordID } = await setupPackageChanges(page)
   await expect(card.getByText("копия агента")).toBeVisible()
   const finalReply = page.getByText("Внёс изменения в копию пакета.", { exact: true })
   await expect(finalReply).toBeVisible()
@@ -131,7 +131,7 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(save).toBeEnabled()
   expect(calls).toEqual([
     { method: "save-version", input: { sessionID, revision } },
-    { method: "undo-save", input: { sessionID, path: version } },
+    { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
   ])
   await card.getByRole("button", { name: "Отменить изменения" }).click()
   await expect(card.getByRole("status")).toHaveText("Изменения отменены.")
@@ -139,8 +139,36 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   expect(calls.at(-1)).toEqual({ method: "discard", input: { sessionID, revision } })
 })
 
+test("an older tab cannot undo a publication saved again at the same path", async ({ page, context }) => {
+  const state = packageChangesState()
+  const first = await setupPackageChanges(page, { state })
+  const saved = "Сохранено новой версией: Продажи — v2.lgp"
+  const save = "Сохранить новой версией"
+  const undo = "Отменить сохранение"
+  await first.card.getByRole("button", { name: save }).click()
+  await expect(first.card.getByRole("status")).toHaveText(saved)
+
+  const nextPage = await context.newPage()
+  const second = await setupPackageChanges(nextPage, { state })
+  await expect(second.card.getByRole("status")).toHaveText(saved)
+  await second.card.getByRole("button", { name: undo, exact: true }).click()
+  await second.card.getByRole("button", { name: save }).click()
+  await expect(second.card.getByRole("status")).toHaveText(saved)
+
+  await first.card.getByRole("button", { name: undo, exact: true }).click()
+  await expect(first.card.getByRole("alert")).toHaveText("Карточка больше не соответствует текущему пакету. Пакет не изменён.")
+  expect(first.calls.at(-1)).toEqual({
+    method: "undo-save",
+    input: { sessionID: first.sessionID, path: first.version, recordID: first.savedRecordID },
+  })
+  await nextPage.reload()
+  await expect(second.card.getByRole("status")).toHaveText(saved)
+  await second.card.getByRole("button", { name: undo, exact: true }).click()
+  await expect(second.card.getByRole("button", { name: save })).toBeEnabled()
+})
+
 test("confirms replacement on a narrow screen and restores the previous version", async ({ page }, testInfo) => {
-  const { card, calls, sessionID, backup, schemaUrl, revision, copy } = await setupPackageChanges(page, {
+  const { card, calls, sessionID, backup, schemaUrl, revision, copy, backupRecordID } = await setupPackageChanges(page, {
     width: 390,
     schema: true,
   })
@@ -171,7 +199,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
   expect(calls).toEqual([
     { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
-    { method: "restore-previous", input: { sessionID, backupPath: backup } },
+    { method: "restore-previous", input: { sessionID, backupPath: backup, recordID: backupRecordID } },
   ])
 })
 
@@ -232,7 +260,7 @@ for (const reload of [false, true]) {
 
 for (const reload of [false, true]) {
   test(`finishes an interrupted undo ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
-    const { card, calls, revision, sessionID, statusReads, version } = await setupPackageChanges(page, {
+    const { card, calls, revision, sessionID, statusReads, version, savedRecordID } = await setupPackageChanges(page, {
       interruptedUndo: true,
       width: reload ? 1280 : 390,
     })
@@ -249,8 +277,8 @@ for (const reload of [false, true]) {
     await expect(save).toBeEnabled()
     expect(calls).toEqual([
       { method: "save-version", input: { sessionID, revision } },
-      { method: "undo-save", input: { sessionID, path: version } },
-      { method: "undo-save", input: { sessionID, path: version } },
+      { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
+      { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
     ])
     expect(statusReads()).toBe(reload ? 2 : 1)
   })
@@ -259,7 +287,7 @@ for (const reload of [false, true]) {
 for (const published of [false, true]) {
   for (const reload of [false, true]) {
     test(`finishes an interrupted replacement from a ${published ? "saved version" : "draft"} ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
-      const { card, calls, revision, copy, version, savedFingerprint, sessionID, statusReads, backup } =
+      const { card, calls, revision, copy, version, savedFingerprint, savedRecordID, sessionID, statusReads, backup } =
         await setupPackageChanges(page, { interruptedReplace: true, width: reload ? 390 : 1280 })
       if (published) {
         await card.getByRole("button", { name: "Сохранить новой версией" }).click()
@@ -280,6 +308,7 @@ for (const published of [false, true]) {
       await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
       const input = {
         sessionID, sourcePath: published ? version : copy, fingerprint: published ? savedFingerprint : revision, confirmed: true,
+        ...(published && { recordID: savedRecordID }),
       }
       expect(calls).toEqual([
         ...(published ? [{ method: "save-version", input: { sessionID, revision } }] : []),
@@ -293,7 +322,7 @@ for (const published of [false, true]) {
 
 for (const reload of [false, true]) {
   test(`checks an interrupted restore ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
-    const { card, calls, revision, copy, sessionID, statusReads, backup } =
+    const { card, calls, revision, copy, sessionID, statusReads, backup, backupRecordID } =
       await setupPackageChanges(page, { interruptedRestore: true, width: reload ? 390 : 1280 })
     await card.getByRole("button", { name: "Заменить исходный…" }).click()
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -311,8 +340,8 @@ for (const reload of [false, true]) {
     await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
     expect(calls).toEqual([
       { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
-      { method: "restore-previous", input: { sessionID, backupPath: backup } },
-      { method: "restore-previous", input: { sessionID, backupPath: backup } },
+      { method: "restore-previous", input: { sessionID, backupPath: backup, recordID: backupRecordID } },
+      { method: "restore-previous", input: { sessionID, backupPath: backup, recordID: backupRecordID } },
     ])
     expect(statusReads()).toBe(reload ? 2 : 1)
   })

@@ -5,15 +5,16 @@ import {
   CopyReplacement,
   CopyReply,
   CopyRestore,
+  CopyRestoreTarget,
   CopyRevision,
   CopySaveCheck,
   CopyStatus,
   CopyStatusRequest,
+  CopyUndoTarget,
   CopyVersion,
   ReplacementSelection,
   type CopyRequest,
 } from "@loginom-ai-agent/loginom-host/package-copy"
-import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import type { Plugin } from "@opencode/plugin"
 import type { RpcCallContext } from "@opencode/plugin/promise/rpc"
 import { SessionID } from "@opencode/schema/session-id"
@@ -42,14 +43,14 @@ const rpc = {
     status: { input: standard(CopyStatusRequest), output: standard(CopyStatus), errors },
     "check-save": { input: standard(CopyStatusRequest), output: standard(CopySaveCheck), errors },
     "save-version": { input: session, output: standard(CopyVersion), errors },
-    "undo-save": { input: standard(Schema.Struct({ sessionID: SessionID, path: PackagePath })), output: empty, errors },
+    "undo-save": { input: standard(Schema.Struct({ ...target, ...CopyUndoTarget })), output: empty, errors },
     "replace-original": {
       input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true), ...ReplacementSelection })),
       output: standard(CopyReplacement),
       errors,
     },
     "restore-previous": {
-      input: standard(Schema.Struct({ sessionID: SessionID, backupPath: PackagePath })),
+      input: standard(Schema.Struct({ ...target, ...CopyRestoreTarget })),
       output: standard(CopyRestore),
       errors,
     },
@@ -123,7 +124,7 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       execute(sessionID, { action: "check-save", ...review }, CopySaveCheck, call),
     "save-version": ({ sessionID, revision }, call) =>
       execute(sessionID, { action: "save-version", revision }, CopyVersion, call),
-    "undo-save": ({ sessionID, path }, call) => execute(sessionID, { action: "undo-save", path }, CopyEmpty, call),
+    "undo-save": ({ sessionID, ...target }, call) => execute(sessionID, { action: "undo-save", ...target }, CopyEmpty, call),
     "replace-original": ({ sessionID, ...selection }, call) =>
       execute(
         sessionID,
@@ -134,12 +135,12 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
         CopyReplacement,
         call,
       ),
-    "restore-previous": ({ sessionID, backupPath }, call) =>
+    "restore-previous": ({ sessionID, ...target }, call) =>
       execute(
         sessionID,
         {
           action: "restore-previous",
-          backupPath,
+          ...target,
         },
         CopyRestore,
         call,

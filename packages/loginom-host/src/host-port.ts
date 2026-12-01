@@ -469,14 +469,18 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const mutation = request.action === "check-save"
             ? { action: "save-version" as const, revision: request.revision }
             : request
-          const copyRetryKey = createHash("sha256").update(JSON.stringify(["packageCopy", mutation])).digest("hex")
           let legacyID: string | undefined
           if (writes) {
             try {
+              const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
+              // Older Host receipts omitted the ID of an older Runtime record.
+              const key = JSON.stringify(["packageCopy", mutation], (field, value) =>
+                legacyRecord && field === "recordID" ? undefined : value)
+              const copyRetryKey = createHash("sha256").update(key).digest("hex")
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
                 turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
-                copyRetryKey, ...await service.copyWriteTarget(lease.generation, run.chat, mutation),
+                copyRetryKey, ...target,
                 receipt: { owner: randomUUID(), operationID: null, fresh: false },
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })

@@ -20,7 +20,7 @@ import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
-import { packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
+import { legacyCopyTarget, packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -995,10 +995,13 @@ export async function createLoginomHost(options: {
       const { connection } = current
       const copyScope = packageCopyScope(connection)
       const file = packageCopyJournal(runtimeStateDir, connection, chat)
-      const paths = await readPackageCopyJournal(file)
-        .then((state) => packageCopyPaths(state, request).filter(Schema.is(PackagePath)))
-        .catch(() => [])
-      return { copyScope, paths: [...new Set(paths)] }
+      const { paths, legacyRecord } = await readPackageCopyJournal(file)
+        .then((state) => ({
+          paths: packageCopyPaths(state, request).filter(Schema.is(PackagePath)),
+          legacyRecord: legacyCopyTarget(state, request),
+        }))
+        .catch(() => ({ paths: [], legacyRecord: false }))
+      return { copyScope, paths: [...new Set(paths)], ...(legacyRecord && { legacyRecord }) }
     },
     async checkRecordedStep(entry: WriteRecord) {
       const unavailable = { state: "unavailable", retryAvailable: false } as const

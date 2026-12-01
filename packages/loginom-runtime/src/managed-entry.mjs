@@ -496,7 +496,10 @@ async function handle(message) {
           (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)))
         throw Error("LOGINOM_REQUEST_INVALID")
       if (action === "check-save" && typeof input.copyPath !== "string") throw Error("LOGINOM_REQUEST_INVALID")
-      if (action === "replace-original" && typeof input.sourcePath !== "string") throw Error("LOGINOM_REQUEST_INVALID")
+      if (action === "replace-original" && (typeof input.sourcePath !== "string" ||
+          typeof input.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(input.fingerprint))) throw Error("LOGINOM_REQUEST_INVALID")
+      if ((action === "undo-save" || action === "restore-previous" || input.recordID !== undefined) &&
+          (typeof input.recordID !== "string" || !/^[a-f0-9]{64}$/.test(input.recordID))) throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller) throw Error("LOGINOM_CALL_BUSY")
       const controller = new AbortController()
       state.controller = controller

@@ -279,7 +279,7 @@ test('the bridge restores the backup in the same window after confirmed replacem
     // Viewing a card's package never switches the agent's working window (В-72).
     await assert.rejects(bridge.packageCopy('open',{path:version.path},signal),{code:'access_denied'});
     assert.equal(f.copy.active,draft);
-    await bridge.packageCopy('undo-save',{path:version.path},signal);
+    await bridge.packageCopy('undo-save',{path:version.path,recordID:version.recordID},signal);
     assert.equal(files.has(version.path),false);
     const replaced=await bridge.packageCopy('replace-original',{confirmed:true,sourcePath:draft,fingerprint:review.revision},signal);
     assert.equal(replaced.path,original);
@@ -288,7 +288,7 @@ test('the bridge restores the backup in the same window after confirmed replacem
     const browser={pages:()=>[]};
     const {lastSave}=await bridge.packageState(browser,false);
     assert.equal(lastSave?.path,original);
-    assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath},signal),{path:original});
+    assert.deepEqual(await bridge.packageCopy('restore-previous',{backupPath:replaced.backupPath,recordID:replaced.recordID},signal),{path:original});
     assert.equal(files.get(original),originalArchive);
     const restored=await bridge.packageState(browser,false);
     assert.equal(restored.lastSave?.path,original);

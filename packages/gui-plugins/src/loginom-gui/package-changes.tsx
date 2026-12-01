@@ -126,14 +126,16 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             return decodeSaveCheck(await rpc["check-save"]({ sessionID, revision, copyPath: card().copyPath }, options))
           case "undo":
             if (working.outcome.kind !== "saved" && working.outcome.kind !== "pendingUndo") return working.outcome
-            decodeEmpty(await rpc["undo-save"]({ sessionID, path: working.outcome.path }, options))
+            decodeEmpty(await rpc["undo-save"]({
+              sessionID, path: working.outcome.path, recordID: working.outcome.recordID,
+            }, options))
             return { kind: "draft" }
           case "replace": {
             const from = working.outcome
             if (from.kind === "pendingReplace") replacement = from.selection
             if (from.kind === "draft") replacement = { sourcePath: card().copyPath, fingerprint: revision }
             if (from.kind === "saved" && from.fingerprint)
-              replacement = { sourcePath: from.path, fingerprint: from.fingerprint }
+              replacement = { sourcePath: from.path, fingerprint: from.fingerprint, recordID: from.recordID }
             if (!replacement) return from
             return {
               kind: "replaced",
@@ -147,7 +149,9 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             return {
               kind: "restored",
               ...decodeRestored(
-                await rpc["restore-previous"]({ sessionID, backupPath: working.outcome.backupPath }, options),
+                await rpc["restore-previous"]({
+                  sessionID, backupPath: working.outcome.backupPath, recordID: working.outcome.recordID,
+                }, options),
               ),
             }
           case "discard":
