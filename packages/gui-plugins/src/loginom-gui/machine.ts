@@ -238,7 +238,10 @@ export function transition(state: State, event: Event): Transition {
   function load(now: number, retryProfile?: true): Transition {
     return {
       state: { type: "loading", attempt, until: now + startupWait, starting: false },
-      effects: [{ type: "cancel" }, { type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
+      effects: [
+        { type: "cancel" },
+        retryProfile ? { type: "status", attempt, retryProfile } : { type: "status", attempt },
+      ],
     }
   }
 
@@ -420,7 +423,7 @@ function waitingTasks(status: Status) {
 function refresh(state: Form, attempt: number, issue?: Issue, retryProfile?: true): Transition {
   return {
     state: { type: "refreshing", attempt, status: state.status, draft: state.draft, issue, edited: false },
-    effects: [{ type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
+    effects: [retryProfile ? { type: "status", attempt, retryProfile } : { type: "status", attempt }],
   }
 }
 
