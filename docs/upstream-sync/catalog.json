@@ -400,14 +400,15 @@
       "paths": [
         "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/screen.tsx",
         "packages/app/src/new-session/view.tsx", "packages/app/src/composer/composer.tsx",
-        "packages/app/src/composer/editor/editor.tsx",
+        "packages/app/src/composer/editor/editor.tsx", "packages/app/src/session/preparing-composer.tsx",
         "packages/app/src/shell/tabs/schema.ts", "packages/app/src/shell/tabs/tabs.test.ts",
         "packages/app/e2e/regression/new-session.spec.ts",
         "packages/app/e2e/utils/app-direction.html", "packages/app/e2e/utils/app-direction.fixture.tsx",
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff."
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation.",
+        "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation."
       }
     },
     {
