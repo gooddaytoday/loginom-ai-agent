@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
