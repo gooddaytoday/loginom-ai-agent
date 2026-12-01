@@ -1,5 +1,6 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -62,6 +63,10 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     tools:executor.executorTools,describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     run:async(key,parameters,{operationId})=>{
       f.saved={status:'SUCCEEDED',action_key:key,operation_id:operationId,output:{package_ref:{path:parameters.path,active_identity:parameters.path}}};
+      if(f.savedGraph)f.saved.trace=[
+        {event:key==='package.save_as'?'reopened_package_observed':'open_saved_package_observed',graph:f.savedGraph},
+        {event:'postcondition_verified',graph:f.savedGraph},
+      ];
       return f.lost?{...f.saved,status:'AMBIGUOUS',output:{}}:f.saved;
     },
     inspect:async({operationId})=>({status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
@@ -108,6 +113,54 @@ test('a confirmed Save with an unreadable package state is recovered by a runtim
     const again=await client.callTool({name:'dock_browser_recovery',arguments:{action:'start',operation_id:'own-save'}});
     assert.equal(again.isError,true);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+for (const actionKey of ['package.save_as','package.save_checkpoint'])
+test(`full diagnostics mask encoded captions for ${actionKey}`,async t=>{
+  const secret='fixture-save-diagnostic-value-2604';
+  const graph=token=>{
+    const node='@caption-guid:'+encodeURIComponent(`https://example.invalid/data?token=${token}&view=table`);
+    return {nodes:[node,'Sink'],ports:[{node_label:node,tids:[node+';Output_Data[0]']}],
+      links:[node+'|Output_Data[0]|Sink|Input_Data[0]']};
+  };
+  const directory=await mkdtemp(join(tmpdir(),'save-diagnostics-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const stateDir=process.env.LOGINOM_TEST_SAVE_DIAGNOSTICS_DIR??directory;
+  const resources=await createBundledSkillFixture(t);
+  f.catalog=await createActionCatalogFixture(target);
+  f.stateReads=1;f.modified=false;f.lost=false;f.savedGraph=graph(secret);
+  t.after(()=>{delete f.savedGraph;});
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null,browserRecovery:true},session,
+  {browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'save-diagnostics',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const prepared=await client.callTool({name:'dock_prepare',arguments:{}});
+    assert.notEqual(prepared.isError,true);
+    const operationId=actionKey+'-diagnostics';
+    const saved=await client.callTool({name:'dock_action_run',arguments:{action_key:actionKey,
+      parameters:{path,conflict_policy:'replace'},operation_id:operationId}});
+    assert.notEqual(saved.isError,true);
+    const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:operationId}});
+    assert.notEqual(inspected.isError,true);
+    const scope=createHash('sha256').update('dock:own-session').digest('hex');
+    const journal=(await readFile(join(stateDir,'diagnostics',scope,'events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const entries=journal.filter(e=>e.event==='tool.full_result'&&e.result?.operation_id===operationId);
+    assert.deepEqual(entries.map(e=>e.tool_name),['dock_action_run','dock_operation_inspect']);
+    assert.equal(JSON.stringify(entries).includes(secret),false,'encoded token leaked into full diagnostics');
+    for (const receipt of [entries[0].result,entries[1].result.output.outcome]) {
+      assert.equal(receipt.status,'SUCCEEDED');
+      assert.equal(receipt.action_key,actionKey);
+      assert.equal(receipt.output.package_ref.path,path);
+      assert.deepEqual(receipt.trace.map(e=>e.graph),[graph('%5Bredacted%5D'),graph('%5Bredacted%5D')]);
+    }
+    assert.deepEqual(f.saved.trace.map(e=>e.graph),[graph(secret),graph(secret)]);
+  }finally{await client.close();await bridge.close();}
 });
 
 test('inspection of an ambiguous Save delivers the original saved-package follow-up',async t=>{

@@ -39,6 +39,35 @@ import selectorCatalog from '../../executor/catalog/selectors.json' with { type:
 
 const arrangementSelector = selectorCatalog.native_save_arrangement;
 
+const isSaveAction = key => ['package.save_as', 'package.save_checkpoint'].includes(key);
+
+// Saved graph keys percent-encode native captions for exact comparison, which
+// hides URLs and assignments from journal redaction. Mask each caption first.
+function maskSavedGraphCaptions(graph, maskText) {
+  const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
+    (key, separator, guid, caption) => separator + '@' + guid + ':'
+      + encodeURIComponent(maskText(new URLSearchParams('c=' + caption).get('c'))));
+  return { nodes: graph.nodes.map(mask),
+    ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) };
+}
+
+function maskSaveOutcomeCaptions(outcome, maskText) {
+  for (const event of outcome.trace ?? [])
+    if (event.graph) event.graph = maskSavedGraphCaptions(event.graph, maskText);
+  const output = outcome.output;
+  if (output?.expected_graph) output.expected_graph = maskSavedGraphCaptions(output.expected_graph, maskText);
+  if (output?.actual_graph) output.actual_graph = maskSavedGraphCaptions(output.actual_graph, maskText);
+}
+
+export function saveResultForDiagnostics(result, maskText) {
+  const inspection = result?.action_key === 'operation.inspect';
+  const outcome = inspection ? result.output?.outcome : result;
+  if (!isSaveAction(outcome?.action_key)) return result;
+  const copy = structuredClone(result);
+  maskSaveOutcomeCaptions(inspection ? copy.output.outcome : copy, maskText);
+  return copy;
+}
+
 const identifier = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' };
 const operationInspectTool = { name: 'dock_operation_inspect',
   description: 'Inspect or reconcile a Dock operation from its actual browser receipt and current UI. Read-only; explains partial effects and available recovery. A tool failure does not terminate the task.',
@@ -2619,34 +2648,21 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       operation.saveGraph = outcome.private_save_graph;
     delete outcome.private_save_graph;
   };
-  // Saved graph keys percent-encode native captions for exact comparison, which
-  // hides URLs and assignments from journal redaction. Mask each caption first.
-  const maskSavedGraphCaptions = graph => {
-    const redact = redactor ?? createRedactor();
-    const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
-      (key, separator, guid, caption) => separator + '@' + guid + ':'
-        + encodeURIComponent(redact.text(new URLSearchParams('c=' + caption).get('c'))));
-    return { nodes: graph.nodes.map(mask),
-      ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) };
-  };
+  const maskSaveCaption = (redactor ?? createRedactor()).text;
   const maskSavedGraphMismatch = outcome => {
     for (const event of outcome.trace)
       if (event.event === 'saved_graph_mismatch')
-        Object.assign(event, { expected_graph: maskSavedGraphCaptions(event.expected_graph),
-          actual_graph: maskSavedGraphCaptions(event.actual_graph) });
+        Object.assign(event, { expected_graph: maskSavedGraphCaptions(event.expected_graph, maskSaveCaption),
+          actual_graph: maskSavedGraphCaptions(event.actual_graph, maskSaveCaption) });
   };
   const remember = async (operation, phase, outcome) => {
     const record = { operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
       deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) };
-    if (['package.save_as', 'package.save_checkpoint'].includes(record.action_key)) {
+    if (isSaveAction(record.action_key)) {
       // Reconciliation still sends the exact live checkpoint to the browser.
-      if (record.checkpoint?.graph) record.checkpoint.graph = maskSavedGraphCaptions(record.checkpoint.graph);
-      for (const event of record.outcome?.trace ?? [])
-        if (event.graph) event.graph = maskSavedGraphCaptions(event.graph);
-      const output = record.outcome?.output;
-      if (output?.expected_graph) output.expected_graph = maskSavedGraphCaptions(output.expected_graph);
-      if (output?.actual_graph) output.actual_graph = maskSavedGraphCaptions(output.actual_graph);
+      if (record.checkpoint?.graph) record.checkpoint.graph = maskSavedGraphCaptions(record.checkpoint.graph, maskSaveCaption);
+      if (record.outcome) maskSaveOutcomeCaptions(record.outcome, maskSaveCaption);
     }
     return onRecord(record);
   };
