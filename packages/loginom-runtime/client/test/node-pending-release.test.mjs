@@ -614,11 +614,29 @@ for(const foreign of [false,true])test('abandon_operation after '+type+' input '
  assert.equal(f.calls.filter(c=>c==='mapping').length,1);assert.equal(receipt.cleanup_complete,clean);
 });
 
-for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu','manual-unseen-menu','ownerless-menu','manual-ownerless-menu'])test('Sort can reopen its exact port after a stopped '+stage+' is released',async()=>{
+for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu','manual-unseen-menu','ownerless-menu','manual-ownerless-menu','closed-input-wizard','reopened-input-wizard'])test('original port release: '+stage,async()=>{
  const wizard=stage.endsWith('wizard'),manual=stage.startsWith('manual-'),binding={document_id:'doc',workflow_ref:workflow,node};
  const unseen=stage.includes('unseen'),ownerless=stage.includes('ownerless');
+ const reopenedInput=stage==='reopened-input-wizard',closedInput=stage==='closed-input-wizard';
+ const type=reopenedInput||closedInput?'exports.text':'transform.sorting';
  const native=portOpeningFixture('input',{binding,origin:'http://test',operationId:'apply:n7'});
- native.node.FIconCls='bg-vendor-icon-sorting';
+ native.node.FIconCls=type==='exports.text'?'bg-vendor-icon-exporttextfile':'bg-vendor-icon-sorting';
+ if(type==='exports.text'){
+  const group=native.portTree.ParentNode,collection={FItems:[native.portTree],FParentNode:group};
+  group.ParentNode.FInputPortsRootNode=group;group.FSubNodes=collection;
+  native.portTree.FCollection=collection;
+ }
+ if(stage==='wizard'){
+  const evaluate=native.page.evaluate;
+  native.page.evaluate=async(fn,arg)=>{
+   const outcome=await evaluate(fn,arg);
+   if(arg.mode==='finish'&&outcome.verified){
+    native.page.evaluate=evaluate;
+    throw Error('Original wizard was witnessed but its browser reply was lost');
+   }
+   return outcome;
+  };
+ }
  if(stage==='manual-menu')native.graph.FPortContextMenu.hide=()=>{};
  const rightClick=native.page.mouse.click;
  if(unseen||ownerless){
@@ -637,8 +655,7 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
    if(!wizard&&options.trial){assert.equal(native.menu.visible,true);throw Error('Configure trial refused');}
    await click(options);
    if(!options.trial){
-    if(manual)throw Error('Configure click returned an error');
-    native.task.deadline=Date.now()-1;
+    if(manual||closedInput||reopenedInput)throw Error('Configure click returned an error');
    }
   };
   return locator;
@@ -655,35 +672,75 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
  const receipt={status:failed.status,action_key:'node.input_port.open.internal',action_revision:'1',operation_id:'apply:n7',
   phase:'port_open',effect_possible:failed.effect_possible,cleanup_complete:failed.cleanup_complete,output:failed,
   error:{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:failed.error},trace:failed.trace};
+ const originalWizardTree=native.card.Controller.Node.data.node;
  const closeNative=()=>{
+  const activeRoot=native.card.Controller.FController.FView?.el?.dom;
+  if(activeRoot)activeRoot.visible=false;
   native.wizard.FView.el.dom.visible=false;native.card.Controller.FController=native.graph;
   native.card.Controller.Node.data.node=originalWorkflow;native.flags.loading=0;
  };
- if(manual||ownerless){native.menu.visible=false;closeNative();}
- const ui=surface({wizard:wizard&&!manual,variableMapping:wizard&&!manual}),observe=ui.channel.observe,perform=ui.channel.perform;
+ if(manual||ownerless||closedInput||reopenedInput){native.menu.visible=false;closeNative();}
+ let editedWizard;
+ if(reopenedInput){
+  const oldRoot=native.wizard.FView.el.dom;
+  const newRoot=native.el(oldRoot.tid);
+  editedWizard=Object.assign(Object.create(Object.getPrototypeOf(native.wizard)),{
+   FModelSocket:{},FView:{el:{dom:newRoot}},draft:'manual value'});
+  native.card.Controller.FController=editedWizard;
+  native.card.Controller.Node.data.node=originalWizardTree;
+  const query=native.document.querySelectorAll;
+  native.document.querySelectorAll=selector=>query(selector).filter(element=>element!==oldRoot);
+ }
+ const open=wizard&&!manual&&!closedInput;
+ const ui=surface({wizard:open,variableMapping:open}),quietUI=surface(),observe=ui.channel.observe,perform=ui.channel.perform;
  ui.channel.observe=async options=>{
   if(options.quietGraph&&(unseen||ownerless))assert.equal(original.phase,'menu_issued');
-  const state=await observe(options);
+  const state=await (reopenedInput&&native.card.Controller.FController===native.graph?quietUI.channel.observe(options):observe(options));
   if(state.wizard.status==='observed')state.prepared_node_context.input_port={
    direction:'input',port:0,native_index:0,port_guid:'port',opening_operation_id:'apply:n7'};
   return state;
  };
- ui.channel.perform=async options=>{await perform(options);closeNative();};
+ ui.channel.perform=async options=>{
+  await perform(options);
+  if(editedWizard)editedWizard.draft=null;
+  closeNative();
+ };
  const channel=createNodeProcedure({operation:{id:'apply',deadline:Date.now()+10000,
   action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:binding,targetOrigin:'http://test',targetBuild:'7.4.2',
   record:async e=>e,execute:code=>vm.runInNewContext('('+code+')',{Date})(native.page)});
  ui.channel.reconcileInputPortOpening=(...args)=>channel.reconcileInputPortOpening(...args);
- const f=fixture({type:'transform.sorting',execute:async()=>({status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
+ const f=fixture({type,browserRecovery:reopenedInput,execute:async()=>({status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
   operation_id:'apply',phase:'observed',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt}}),
  release:()=>{const release=manual?verifyRecoveredPendingNode:releasePendingNode;
   return release({operation:f.context().operation,channel:ui.channel,readReceipt:f.context().readReceipt,deadline:Date.now()+10000});}});
  f.drivers.mapPorts=async()=>{
   f.context().operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:receipt.action_key};
+  if(closedInput||reopenedInput){
+   f.context().operation.transportUncertain=true;
+   throw Error('MCP lost the opening reply');
+  }
   throw new NodeProcedureStepError(receipt);
  };
- const apply=request();apply.target.type='transform.sorting';f.runtime.startNodeApply(apply);
+ const apply=request();apply.target.type=type;f.runtime.startNodeApply(apply);
  assert.equal((await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome.output.pending_phase,'input_mapping');
+ if(closedInput||reopenedInput)assert.deepEqual((await f.runtime.inspect({operationId:'apply'})).output.recovery_options,['abandon_operation']);
  const result=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-sort'});
+ if(reopenedInput){
+  assert.equal(result.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(result));
+  assert.equal(native.card.Controller.FController,editedWizard);
+  assert.equal(editedWizard.draft,'manual value');
+  assert.deepEqual(ui.gestures,[]);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.throws(()=>f.runtime.assertPreparationAllowed());
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped,false);
+  closeNative();
+  const afterUserClose=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-after-manual-close'});
+  assert.equal(afterUserClose.status,'SUCCEEDED',JSON.stringify(afterUserClose));
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(ui.gestures,[]);
+  return;
+ }
+ if(closedInput)assert.deepEqual(ui.gestures,[]);
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
  assert.equal(f.runtime.hasUnsettledWork(),false);
  f.runtime.assertPreparationAllowed();

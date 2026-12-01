@@ -56,12 +56,10 @@ test('port opening binds menu and wizard native identities and replays without a
  const again=await f.run();assert.equal(again.status,'SUCCEEDED',again.error);assert.equal(again.replayed,true);assert.equal(f.gestures.length,2);
 });
 
-for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-node','foreign-workflow','foreign-root','changed-data','dialog'])
+for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-node','foreign-workflow','foreign-root','replaced-root','changed-data','dialog'])
  test('reconcile a stopped input opening without issuing any gesture: '+fault,async()=>{
   const f=fixture('input');assert.equal((await f.run()).status,'SUCCEEDED');
   const opening=f.prep.inputPortOpenReceipts.get('open');
-  opening.phase='open_issued';
-  delete opening.wizard;delete opening.enginePort;delete opening.portTree;delete opening.nodeTree;
   if(fault==='missing')f.prep.inputPortOpenReceipts.clear();
   if(fault==='reserved')opening.phase='reserved';
   if(fault==='menu')opening.phase='menu_issued';
@@ -69,6 +67,11 @@ for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-n
   if(fault==='foreign-node')f.portTree.ParentNode.ParentNode.FGuid='foreign';
   if(fault==='foreign-workflow')f.portTree.ParentNode.ParentNode.ParentNode={};
   if(fault==='foreign-root')f.wizard.FView.el.dom={};
+  if(fault==='replaced-root'){
+   const oldRoot=f.wizard.FView.el.dom,query=f.document.querySelectorAll;
+   f.wizard.FView.el.dom=f.el(oldRoot.tid);
+   f.document.querySelectorAll=selector=>query(selector).filter(element=>element!==oldRoot);
+  }
   if(fault==='changed-data')f.port.data={};
   if(fault==='dialog')f.dialog.visible=true;
   if(fault==='dialog')f.task.deadline=Date.now()+100;
@@ -82,8 +85,8 @@ for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-n
   if(fault==='reserved')assert.equal(f.prep.inputPortOpenReceipts.get('open'),opening);
  });
 
-test('a timed-out native input click can be reconciled after its wizard opened',async()=>{
- const f=fixture('input'),locator=f.page.locator;
+test('a timed-out native input click without a witnessed wizard can release only on its original graph',async()=>{
+ const f=fixture('input'),locator=f.page.locator,workflow=f.card.Controller.Node.data.node;
  f.page.locator=selector=>{
   const loc=locator(selector),click=loc.click;
   loc.click=async options=>{
@@ -97,9 +100,16 @@ test('a timed-out native input click can be reconciled after its wizard opened',
  assert.ok(stopped.trace.some(e=>e.event==='input_port_open_issued'));
  assert.ok(!stopped.trace.some(e=>e.event==='input_port_open_returned'));
  const result=await openPreparedOutputPort(f.page,{...f.task,reconcile_only:true},f.readNode);
- assert.equal(result.status,'SUCCEEDED',result.error);
- assert.equal(result.opening_operation_id,'open');
- assert.equal(result.port_guid,'port');
+ assert.equal(result.status,'NOT_APPLIED');
+ assert.match(result.error,/wizard instance was not witnessed/);
+ assert.equal(f.prep.inputPortOpenReceipts.get('open').phase,'open_issued');
+ f.card.Controller.FController=f.graph;
+ f.card.Controller.Node.data.node=workflow;
+ f.wizard.FView.el.dom.visible=false;
+ const released=await openPreparedOutputPort(f.page,{...f.task,
+  release_opening:{surface:'wizard',port_guid:'port',native_index:0}},f.readNode);
+ assert.equal(released.status,'SUCCEEDED',released.error);
+ assert.equal(released.opening_operation_id,'open');
  assert.deepEqual(f.gestures,[f.portDom.tid,'mn;mniConfigurePort']);
 });
 
@@ -136,7 +146,7 @@ test('serialized input reconciliation verifies the retained opening without usin
  assert.equal(result.opening_operation_id,'open');assert.equal(f.gestures.length,2);
 });
 
-for(const icon of [null,'bg-vendor-icon-exportnative'])test('an input opening deadline after the click can be reconciled for cleanup without another click: '+icon,async()=>{
+for(const icon of [null,'bg-vendor-icon-exportnative'])test('an input opening deadline before witnessing a wizard cannot authorize wizard cleanup: '+icon,async()=>{
  const f=icon?textExportFixture(1):fixture('input'),locator=f.page.locator;
  if(icon)f.node.FIconCls=icon;
  f.page.locator=selector=>{
@@ -152,9 +162,9 @@ for(const icon of [null,'bg-vendor-icon-exportnative'])test('an input opening de
  assert.ok(failed.trace.some(e=>e.event==='input_port_open_returned'));
  assert.equal(f.prep.inputPortOpenReceipts.get('open').phase,'open_issued');
  const reconciled=await openPreparedOutputPort(f.page,{...f.task,deadline:Date.now()+10000,reconcile_only:true},f.readNode);
- assert.equal(reconciled.status,'SUCCEEDED',reconciled.error);assert.equal(reconciled.opening_operation_id,'open');
- assert.equal(reconciled.native_index,0);assert.equal(reconciled.wizard_index,icon?1:0);
- assert.equal(f.gestures.length,2);assert.equal(failed.cleanup_complete,false);
+ assert.equal(reconciled.status,'NOT_APPLIED');assert.match(reconciled.error,/wizard instance was not witnessed/);
+ assert.equal(f.prep.inputPortOpenReceipts.get('open').phase,'open_issued');
+ assert.equal(f.gestures.length,2);
 });
 
 for(const script of ['javascript','python'])

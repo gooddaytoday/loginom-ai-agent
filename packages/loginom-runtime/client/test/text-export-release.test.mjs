@@ -160,7 +160,7 @@ async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=
    const result=value=>({status:'SUCCEEDED',output:{value}});
    const rebind=code.includes('"reconcile_only":true'),releasePort=code.includes('"release_opening":{');
    if(rebind||releasePort){
-    if(rebind&&(state.autoRebindBlocked||!state.open||state.foreignWizard))throw Error('Port wizard owner could not be verified');
+    if(rebind&&(lostOpening==='click-timeout'||!state.open||state.foreignWizard))throw Error('Port wizard owner could not be verified');
     if(releasePort&&(state.portChanged||state.open))throw Error('Original native input could not be released');
     return result({...port,verified:true,cleanup_complete:true,status:'SUCCEEDED',surface:rebind?'wizard':'graph',
      phase:rebind?'verified':'released'});
@@ -225,13 +225,14 @@ for(const lostOpening of ['completed','wizard','running','foreign'])test('public
 
 test('public export browser recovery releases a completed opening after the wizard was closed',async()=>{
  const f=await stoppedRuntime('input_mapping',{lostOpening:'wizard',browserRecovery:true});
- f.state.autoRebindBlocked=true;
+ f.state.open=false;
+ f.state.portChanged=true;
  const refused=await f.runtime.recover('apply-export',{strategy:'abandon_operation',recoveryOperationId:'release-export'});
  assert.equal(refused.error.code,'NODE_RELEASE_REFUSED');
  const basis=f.runtime.browserRecoveryBasis('apply-export');
  assert.equal((await f.runtime.browserRecoveryHandoff('apply-export')).stopped,true);
 
- f.state.open=false;
+ f.state.portChanged=false;
  const recovered=await f.runtime.verifyBrowserRecovery({operationId:'apply-export',step:basis.step,attested:{actions_performed:['closed the input wizard']}});
  assert.equal(recovered.status,'continuable',JSON.stringify(recovered));
  assert.equal(recovered.original_operation.phase,'node_released');
@@ -250,12 +251,9 @@ const recoverClosedExport=async f=>{
 
 for(const browserRecovery of [false,true])test('public export review checks the original input after successful opening and wizard closure: browser='+browserRecovery,async()=>{
  const f=await stoppedRuntime('input_mapping',{lostOpening:'opened',browserRecovery});
- if(browserRecovery){
-  f.state.autoRebindBlocked=true;
-  assert.equal((await abandonExport(f,'release-open')).error?.code,'NODE_RELEASE_REFUSED');
- }
  f.state.open=false;
  f.state.portChanged=true;
+ if(browserRecovery)assert.equal((await abandonExport(f,'release-open')).error?.code,'NODE_RELEASE_REFUSED');
  const result=browserRecovery?await recoverClosedExport(f):await abandonExport(f,'release-changed');
  assert.equal(result.status,browserRecovery?'unresolved':'AMBIGUOUS',JSON.stringify(result));
  assert.equal(f.runtime.hasUnsettledWork(),true);
@@ -301,15 +299,21 @@ test('public export review still requires the original input proof when checking
  assert.deepEqual(f.calls,['open_input_port','click']);
 });
 
-for(const foreignWizard of [false,true])test('public export review reconciles a timed-out native click on its own wizard: foreign='+foreignWizard,async()=>{
+for(const foreignWizard of [false,true])test('public export review preserves an unwitnessed wizard after a timed-out native click: foreign='+foreignWizard,async()=>{
  const f=await stoppedRuntime('input_mapping',{lostOpening:'click-timeout'});
  f.state.foreignWizard=foreignWizard;
  const advice=(await f.runtime.inspect({operationId:'apply-export'})).output;
  assert.deepEqual(advice.recovery_options,['abandon_operation']);
  const result=await abandonExport(f,'release-timeout');
- assert.equal(result.status,foreignWizard?'AMBIGUOUS':'SUCCEEDED',JSON.stringify(result));
- assert.equal(f.runtime.hasUnsettledWork(),foreignWizard);
- assert.deepEqual(f.calls,foreignWizard?['open_input_port']:['open_input_port','click']);
+ assert.equal(result.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(result));
+ assert.equal(f.runtime.hasUnsettledWork(),true);
+ assert.equal(f.state.open,true);
+ if(!foreignWizard){
+  f.state.open=false;
+  assert.equal((await abandonExport(f,'release-after-manual-close')).status,'SUCCEEDED');
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+ }
+ assert.deepEqual(f.calls,['open_input_port']);
 });
 
 for(const phase of ['configure','execute'])test('public export '+phase+' refusal offers abandon and settles without repeating the phase',async()=>{

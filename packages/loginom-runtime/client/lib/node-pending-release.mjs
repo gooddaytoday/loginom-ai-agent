@@ -117,6 +117,10 @@ export class NodeReleaseBlocked extends Error {
  constructor(message,userAction) {super(message);this.userAction=userAction;}
 }
 
+const inputWizardBlocked=message=>Object.assign(new NodeReleaseBlocked(message,
+ 'Ask the user to preserve their manual settings and finish or close the input wizard themselves in Loginom. Return to the original scenario graph.'+retry),
+ {userOnly:true});
+
 // A variable mapping read can deactivate the Import and leave its draft open.
 // A completed read receipt and the original native graph prove cleanup after
 // Cancel. The failed read itself remains ambiguous.
@@ -213,7 +217,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    requireValue(typeof operation.lastReceipt.operation_id==='string'&&r.operation_id===operation.lastReceipt.operation_id,
     'The completed draft receipt identity changed');
   }
-  if(inputOpening)portOpening=await bindInputOpening(ref,inputOpening);
+  if(inputOpening?.surface==='graph')portOpening=await bindInputOpening(ref,inputOpening);
   // Close has its own receipt. Keep the original opening for every later release proof.
   if(inputOpening||completedPortOpening)
    operation.inputOpeningRelease??={reference:ref,opening:inputOpening??completedPortOpening};
@@ -250,12 +254,14 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  const observeSurface=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,
   ...(openingConfirmation?{wizardConfirmation:openingConfirmation}:{}),...(settleWizard?{settleWizard}:{}),
   ready:s=>['absent','observed'].includes(s.wizard?.status)}).catch(error=>{
-   throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300),
+   const message='The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300);
+   throw inputRelease?.opening.surface==='wizard'?inputWizardBlocked(message):new NodeReleaseBlocked(message,
     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
  let current=await observeSurface();
  if(inputRelease&&!portOpening
   &&!(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='graph')){
-  portOpening=await bindInputOpening(inputRelease.reference,inputRelease.opening);
+  try{portOpening=await bindInputOpening(inputRelease.reference,inputRelease.opening);}
+  catch(error){throw inputWizardBlocked(String(error.message).slice(0,300));}
   current=await observeSurface();
  }
  if(beforeSettlement)requireValue(same(beforeSettlement,await readReleaseGraph(operation,node,settleWizard.deadline,now)),
@@ -274,18 +280,22 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  if(portOpening?.surface==='graph')requireValue(current.wizard?.status==='absent'
   &&sameNode(current.prepared_node_context,node)&&current.prepared_node_context.surface==='graph'
   &&current.prepared_node_context.locked===false,'The stopped input port is no longer on its original graph');
- else if(portOpening)requireValue(current.wizard?.status==='observed'&&current.wizard.stage==='input_mapping'
+ else if(portOpening&&!(current.wizard?.status==='observed'&&current.wizard.stage==='input_mapping'
   &&sameNode(current.prepared_node_context,node)&&current.prepared_node_context.surface==='wizard'
   &&['direction','port','native_index','port_guid','opening_operation_id'].every(key=>
-   current.prepared_node_context.input_port?.[key]===(key==='direction'?'input':portOpening[key])),
-  'The stopped input port wizard owner changed');
+   current.prepared_node_context.input_port?.[key]===(key==='direction'?'input':portOpening[key]))))
+  throw inputWizardBlocked('The stopped input port wizard owner changed');
  if(current.wizard.status==='observed'){
   if(current.prepared_node_context?.surface!=='wizard'||!sameNode(current.prepared_node_context,node))
    throw new NodeReleaseBlocked('A Loginom wizard of another node is open',
     'Ask the user to close the open Loginom wizard of another node with its Cancel button and return to this scenario graph.'+retry);
   // A wizard draft is committed only by Done/Execute. Closing this node's own
   // draft discards uncommitted settings; earlier committed settings remain.
-  await closePreparedWizard(channel,{initialObservation:current});
+  try{await closePreparedWizard(channel,{initialObservation:current});}
+  catch(error){
+   if(portOpening?.surface==='wizard')throw inputWizardBlocked(String(error.message).slice(0,300));
+   throw error;
+  }
   cleanup.wizard_closed=true;
  }
  // A read stopped before its Table became active leaves this node's
