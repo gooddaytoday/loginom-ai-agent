@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { WorkspaceID } from "@opencode/schema/workspace-id"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
@@ -12,12 +13,15 @@ import { LanguageModel, LLMClient } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { llmClient } from "../../core/src/effect/app-node-platform"
+import { KV } from "../../core/src/kv"
+import { PluginHost } from "../../core/src/plugin/host"
 import { Session } from "../../core/src/session"
 import { SessionRunnerModel } from "../../core/src/session/runner/model"
-import { createEmbeddedRoutes } from "../../server/src/routes"
-import { scriptedHost } from "../../server/test/fixture/loginom-dock-host"
-import { pluginsLoaded } from "../../server/test/fixture/routes"
-import { ServiceHost } from "../src/host"
+import { createEmbeddedRoutes } from "../src/routes"
+import { scriptedHost } from "./fixture/loginom-dock-host"
+import { pluginsLoaded } from "./fixture/routes"
+import { ServiceHost } from "../../loginom-agent/src/host"
+import { rememberSavedPackage } from "../../loginom-agent/src/package-schema"
 
 const fixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
 
@@ -27,7 +31,7 @@ test("loginom.package.schema reads the requested source and confines it to the c
     const project = join(root, "project")
     const other = join(root, "other")
     await Promise.all([mkdir(project), mkdir(other), mkdir(join(root, "config"))])
-    const path = join(project, "attached.lgp")
+    const path = join(other, "attached.lgp")
     await copyFile(fixture, path)
     const host = scriptedHost()
     const requests: unknown[] = []
@@ -128,6 +132,13 @@ test("loginom.package.schema reads the requested source and confines it to the c
         location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
         model: model.ref,
       })
+      const otherWorkspace = yield* sessions.create({
+        location: Location.Ref.make({
+          directory: AbsolutePath.make(project),
+          workspaceID: WorkspaceID.make("wrk_schema_other"),
+        }),
+        model: model.ref,
+      })
       yield* sessions.prompt({ sessionID: session.id, text: "Schema", files: [{ uri: pathToFileURL(path).href }] })
       yield* sessions.wait(session.id)
       expect((yield* llm.requests()).length).toBeGreaterThan(0)
@@ -135,7 +146,7 @@ test("loginom.package.schema reads the requested source and confines it to the c
       const handler = Context.get(context, HttpRouter.HttpRouter)
         .asHttpEffect()
         .pipe(HttpEffect.toWebHandlerWith(context))
-      const call = (directory: string, source?: "window" | "saved") =>
+      const call = (directory: string, source?: "window" | "saved", sessionID = session.id) =>
         Effect.promise(async () => {
           const response = await handler(
             new Request(
@@ -143,7 +154,7 @@ test("loginom.package.schema reads the requested source and confines it to the c
               {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ input: { sessionID: session.id, source } }),
+                body: JSON.stringify({ input: { sessionID, source } }),
               },
             ),
           )
@@ -151,6 +162,9 @@ test("loginom.package.schema reads the requested source and confines it to the c
         })
 
       expect(yield* call(other, "window")).toEqual({ status: 200, body: { output: { snapshot: null } } })
+      expect(yield* call(project, "window", otherWorkspace.id)).toEqual({
+        status: 200, body: { output: { snapshot: null } },
+      })
       expect(requests).toEqual([])
       expect(yield* call(project)).toEqual({ status: 200, body: { output: { snapshot: seen } } })
       expect(requests).toEqual([{ sessionID: session.id }])
@@ -177,7 +191,40 @@ test("loginom.package.schema reads the requested source and confines it to the c
           },
         },
       })
+      const permissions = (action?: "external_directory" | "read") =>
+        sessions.setPermissions({
+          sessionID: session.id,
+          permissions: action ? [{ action, resource: "*", effect: "deny" }] : [],
+        })
+      const unavailable = { status: 200, body: { output: { snapshot: null } } }
+      for (const action of ["external_directory", "read"] as const) {
+        yield* permissions(action)
+        expect(yield* call(project, "saved")).toEqual(unavailable)
+      }
+      yield* permissions()
+      expect(yield* call(project, "saved")).toMatchObject({
+        status: 200, body: { output: { snapshot: { source: "saved" } } },
+      })
       const original = yield* Effect.promise(() => readFile(path))
+      const preparedPath = join(other, "prepared.lgp")
+      yield* Effect.promise(() => copyFile(fixture, preparedPath))
+      const storage = PluginHost.storage(Context.get(context, KV.Service), "loginom.product")
+      yield* Effect.promise(() => rememberSavedPackage(
+        { set: (key, value) => Effect.runPromise(storage.set(key, value)) },
+        session.id,
+        { canonicalPath: preparedPath, sourcePath: preparedPath, file: { data: original.toString("base64") } },
+      ))
+      for (const action of ["external_directory", "read"] as const) {
+        yield* permissions(action)
+        expect(yield* call(project, "saved")).toEqual(unavailable)
+      }
+      yield* permissions()
+      expect(yield* call(project, "saved")).toMatchObject({
+        status: 200, body: { output: { snapshot: { source: "saved" } } },
+      })
+      yield* Effect.promise(() => writeFile(preparedPath, Buffer.concat([original, Buffer.of(0)])))
+      expect(yield* call(project, "saved")).toEqual(unavailable)
+      yield* storage.remove("package-schema:" + session.id)
       yield* Effect.promise(() => writeFile(path, Buffer.concat([original, Buffer.of(0)])))
       expect(yield* call(project, "saved")).toEqual({ status: 200, body: { output: { snapshot: null } } })
       expect(requests).toEqual([{ sessionID: session.id }])

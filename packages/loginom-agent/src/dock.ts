@@ -385,7 +385,7 @@ export async function dockToolResult(
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
     feed && {
-      toolCallId: feed.toolCallId,
+      toolCallId: prepareOperationId(feed.toolCallId),
       agent: feed.agent,
       host,
       operation:

@@ -5,19 +5,12 @@ export function normalizePackageGuid(value) {
   return uuid.test(bare)?bare.toLowerCase():value;
 }
 
-export function requirePackageGuid(value) {
-  if(typeof value!=='string')throw Error('Missing package GUID');
-  const guid=normalizePackageGuid(value);
-  if(!uuid.test(guid))throw Error('Missing package GUID');
-  return guid;
-}
-
 const normalized = name => name.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase();
 export const children = parent => Array.from(parent?.childNodes??[]).filter(element=>element.nodeType===1);
 export const child = (parent,name) => children(parent).find(element=>element.localName===name);
 export const items = parent => children(parent).filter(element=>element.localName==='Item');
 
-export async function withSavedPackage(bytes, xmlBudget, read) {
+export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKAGE_SCHEMA_TOO_LARGE') {
   const {DOMParser}=await import('@xmldom/xmldom');
   const {Uint8ArrayReader,Uint8ArrayWriter,ZipReader}=await import('@zip.js/zip.js');
   // zip.js slices must own their buffers; Buffer.slice retains the original byte offset.
@@ -38,11 +31,11 @@ export async function withSavedPackage(bytes, xmlBudget, read) {
       if(!bounded)bytes=await entry.getData(new Uint8ArrayWriter());
       else{
         xmlBudget-=entry.uncompressedSize;
-        if(xmlBudget<0)throw Error('PACKAGE_SCHEMA_TOO_LARGE');
+        if(xmlBudget<0)throw Error(limitError);
         bytes=new Uint8Array(entry.uncompressedSize);
         let offset=0;
         await entry.getData(new WritableStream({write(chunk){
-          if(offset+chunk.byteLength>bytes.byteLength)throw Error('PACKAGE_SCHEMA_TOO_LARGE');
+          if(offset+chunk.byteLength>bytes.byteLength)throw Error(limitError);
           bytes.set(chunk,offset);
           offset+=chunk.byteLength;
         }}),{checkSignature:true});

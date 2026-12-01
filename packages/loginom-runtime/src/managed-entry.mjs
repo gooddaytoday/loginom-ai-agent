@@ -40,6 +40,7 @@ const state = {
   session: undefined,
   browser: undefined,
   windowPage: undefined,
+  windowControl: false,
   windowBaseline: undefined,
   windowPlacement: undefined,
   windowAttempt: undefined,
@@ -152,6 +153,17 @@ process.on("message", (message) => {
       process.exitCode = 1
     })
 })
+function reserveBrowserCall() {
+  const schemaRead = state.schemaRead
+  if (schemaRead) {
+    state.controller.abort()
+    state.schemaRead = undefined
+  }
+  const controller = new AbortController()
+  state.controller = controller
+  return { controller, schemaRead }
+}
+
 async function handle(message) {
   if (!message || typeof message !== "object" || typeof message.id !== "string" || typeof message.operation !== "string") return
   try {
@@ -256,10 +268,11 @@ async function handle(message) {
       // Connection validation and package listing do not load the executor.
       const { createSession } = await import("../client/lib/session.mjs")
       const { createBridge } = await import("../client/lib/bridge.mjs")
+      state.windowControl = Boolean(input.desktopWindow && !login.headless)
       const authenticated = await loginBrowser({ ...login, keepOpen: true, downloadsPath:browserDownloadsPath(directory),
         onWindowPage: async (page) => {
           state.windowPage = page
-          if (input.desktopWindow && !login.headless)
+          if (state.windowControl)
             state.windowBaseline = await prepareBrowserWindow(page, login.windowBounds, state.startupController.signal)
         },
         onContextCreated: context => {
@@ -379,10 +392,17 @@ async function handle(message) {
       return
     }
     if (message.operation === "showWindow") {
-      send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
+      const result = state.windowControl
+        ? await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal)
+        : "no-window"
+      send({ id: message.id, result })
       return
     }
     if (message.operation === "placeWindow") {
+      if (!state.windowControl) {
+        send({ id: message.id, result: "no-window" })
+        return
+      }
       if (state.windowPlacement === null) {
         send({ id: message.id, result: "moved" })
         return
@@ -422,19 +442,27 @@ async function handle(message) {
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
     if (message.operation === "write-outcome.prepare") {
-      if (state.controller) throw Error("LOGINOM_CALL_BUSY")
-      const { writeIntent } = await import("../client/lib/write-outcome.mjs")
-      const pair = message.input.packageArtifact
-      const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
-      const workspace = state.session.metadata.workspacePreparation?.state
-      const intent = writeIntent(message.input, workspace, {
-        owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
-      })
-      if (intent.effect === "save") {
-        const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-        intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+      if (state.controller && !state.schemaRead) throw Error("LOGINOM_CALL_BUSY")
+      const { controller, schemaRead } = reserveBrowserCall()
+      try {
+        if (schemaRead) await schemaRead
+        controller.signal.throwIfAborted()
+        const { writeIntent } = await import("../client/lib/write-outcome.mjs")
+        const pair = message.input.packageArtifact
+        const uploadPath = pair && state.session.artifactStore.getUploadGrant(pair.artifactID, pair.uploadGrantID).upload.destination
+        const workspace = state.session.metadata.workspacePreparation?.state
+        const intent = writeIntent(message.input, workspace, {
+          owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
+        })
+        if (intent.effect === "save") {
+          const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
+          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+        }
+        controller.signal.throwIfAborted()
+        send({ id: message.id, result: intent })
+      } finally {
+        state.controller = undefined
       }
-      send({ id: message.id, result: intent })
       return
     }
     if (message.operation === "write-outcome.readback") {
@@ -572,13 +600,7 @@ async function handle(message) {
     if (message.operation !== "call" || (state.controller && !state.schemaRead)) throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
-    const schemaRead = state.schemaRead
-    if (schemaRead) {
-      state.controller?.abort()
-      state.schemaRead = undefined
-    }
-    const controller = new AbortController()
-    state.controller = controller
+    const { controller, schemaRead } = reserveBrowserCall()
     const unsubscribeBusy = message.input.stepProgress === true
       ? state.protectedOperation.subscribe(busy => send({ id: message.id, progress: { busy } }))
       : undefined

@@ -3,7 +3,7 @@ import { basename, extname } from "node:path"
 import {
   child, children, items, readSavedNode, readSavedWorkflow, withSavedPackage,
   type SavedNode, type SavedWorkflow, type XmlElement,
-} from "../../../loginom-runtime/client/lib/saved-package-reader.mjs"
+} from "./saved-package-reader.mjs"
 
 const portNames: Record<string, string> = {
   "58f7e6c3-511e-39d7-8853-036e0a1a7612": "DataSet",
@@ -67,6 +67,17 @@ export async function extractPackageBytes(
   })
 }
 
+function readTextImport(engine: XmlElement | undefined) {
+  if (!engine) return
+  const file_or_url = engine.hasAttribute("FileName") ? engine.getAttribute("FileName") : null
+  const column_separator = engine.hasAttribute("DelimiterChar") ? engine.getAttribute("DelimiterChar") : null
+  if (file_or_url === null && column_separator === null) return
+  return {
+    ...(file_or_url !== null ? { file_or_url } : {}),
+    ...(column_separator !== null ? { column_separator } : {}),
+  }
+}
+
 const packageVariablesProjectionLimit = 256 * 1024
 
 export async function extractPackageVariables(bytes: Uint8Array) {
@@ -128,7 +139,7 @@ export async function extractPackageVariables(bytes: Uint8Array) {
         for (const node of items(child(flow.root, "Nodes"))) {
           const component = child(node, "Component")
           const engine = child(component, "Engine")
-          const { guid: nodeId, label: nodeLabel } = nodeIdentity(node, engine)
+          const { guid: nodeId, label: nodeLabel } = nodeIdentity(readSavedNode(node), engine)
           if (!nodeId) continue
           const controlPort = namedPort(child(component, "InputSockets"), "ControlVariables")
           const controlPortID = controlPort?.getAttribute("Guid")
@@ -169,10 +180,7 @@ export async function extractPackageVariables(bytes: Uint8Array) {
       definitions: elements ? definitions : null,
       defaultsCoverage: defaultsWithheld || defaultsTruncated ? "partial" as const : registryCoverage,
       defaults: elements ? defaults : null, usages, truncated: definitionsTruncated || defaultsTruncated || usagesTruncated }
-  }).catch((error: unknown) => {
-    if (error instanceof Error && error.message === "PACKAGE_SCHEMA_TOO_LARGE") throw Error("PACKAGE_VARIABLES_XML_LIMIT")
-    throw error
-  })
+  }, "PACKAGE_VARIABLES_XML_LIMIT")
 }
 
 function explicitlyVisible(entry: XmlElement) {
@@ -202,33 +210,17 @@ function packageVariableTargets(flow: XmlElement | undefined) {
   return targets
 }
 
-function nodeIdentity(node: XmlElement, engine?: XmlElement) {
+function nodeIdentity(identity: SavedNode, engine?: XmlElement) {
   const engine_type = engine?.getAttributeNS("http://www.w3.org/2001/XMLSchema-instance", "type") || engine?.getAttribute("type") || ""
-  const guid = node.getAttribute("Guid") ?? ""
-  const name = node.getAttribute("Name") ?? ""
-  const display_name = node.getAttribute("DisplayName") ?? ""
-  const label = display_name || name || engine_type || guid.slice(0, 8)
-  return { guid, name, display_name, label, engine_type }
-}
-
-function readTextImport(engine: XmlElement | undefined) {
-  if (!engine) return
-  const file_or_url = engine.hasAttribute("FileName") ? engine.getAttribute("FileName") : null
-  const column_separator = engine.hasAttribute("DelimiterChar") ? engine.getAttribute("DelimiterChar") : null
-  if (file_or_url === null && column_separator === null) return
-  return {
-    ...(file_or_url !== null ? { file_or_url } : {}),
-    ...(column_separator !== null ? { column_separator } : {}),
-  }
+  const { guid, name, display_name } = identity
+  return { guid, name, display_name, label: identity.label || engine_type || guid.slice(0, 8), engine_type }
 }
 
 function nodeEntry(identity: SavedNode, path: string, depth: number, includeTextImport = false) {
   const node = identity.element
   const component = child(node, "Component")
   const engine = child(component, "Engine") ?? component
-  const engine_type = engine?.getAttributeNS("http://www.w3.org/2001/XMLSchema-instance", "type") || engine?.getAttribute("type") || ""
-  const { guid, name, display_name } = identity
-  const label = identity.label || engine_type || guid.slice(0, 8)
+  const { guid, name, display_name, label, engine_type } = nodeIdentity(identity, engine)
   const service_name = engine_type === "TBGModelGenericComponentEngine" ? "Подмодель" : engine_type.replace(/^TBG/, "") || name || "Узел"
   const ports = (section: string) => items(child(node, section)).map((port) => {
     const guid = port.getAttribute("Guid") ?? ""
