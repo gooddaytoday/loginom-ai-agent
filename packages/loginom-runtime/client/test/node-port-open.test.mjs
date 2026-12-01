@@ -82,6 +82,47 @@ for(const fault of ['none','missing','reserved','menu','foreign-port','foreign-n
   if(fault==='reserved')assert.equal(f.prep.inputPortOpenReceipts.get('open'),opening);
  });
 
+test('a timed-out native input click can be reconciled after its wizard opened',async()=>{
+ const f=fixture('input'),locator=f.page.locator;
+ f.page.locator=selector=>{
+  const loc=locator(selector),click=loc.click;
+  loc.click=async options=>{
+   await click(options);
+   if(selector.includes('mniConfigurePort')&&!options.trial)throw Error('Native click deadline elapsed');
+  };
+  return loc;
+ };
+ const stopped=await f.run();
+ assert.equal(stopped.status,'AMBIGUOUS');
+ assert.ok(stopped.trace.some(e=>e.event==='input_port_open_issued'));
+ assert.ok(!stopped.trace.some(e=>e.event==='input_port_open_returned'));
+ const result=await openPreparedOutputPort(f.page,{...f.task,reconcile_only:true},f.readNode);
+ assert.equal(result.status,'SUCCEEDED',result.error);
+ assert.equal(result.opening_operation_id,'open');
+ assert.equal(result.port_guid,'port');
+ assert.deepEqual(f.gestures,[f.portDom.tid,'mn;mniConfigurePort']);
+});
+
+for(const replaced of [false,true])test('release on the quiet graph checks the original input object: replaced='+replaced,async()=>{
+ const f=fixture('input'),workflow=f.card.Controller.Node.data.node;
+ assert.equal((await f.run()).status,'SUCCEEDED');
+ f.card.Controller.FController=f.graph;
+ f.card.Controller.Node.data.node=workflow;
+ f.wizard.FView.el.dom.visible=false;
+ if(replaced)f.node.FPorts[0].FCollection[0]={...f.port};
+ const task={...f.task,release_opening:{surface:'wizard',port_guid:'port',native_index:0}};
+ const result=await openPreparedOutputPort(f.page,task,f.readNode);
+ if(replaced){
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.match(result.error,/Retained port menu graph changed/);
+ }else{
+  assert.equal(result.status,'SUCCEEDED',result.error);
+  assert.equal(result.phase,'released');
+  assert.equal((await openPreparedOutputPort(f.page,task,f.readNode)).phase,'released');
+ }
+ assert.deepEqual(f.gestures,[f.portDom.tid,'mn;mniConfigurePort']);
+});
+
 test('serialized input reconciliation verifies the retained opening without using the opening path',async()=>{
  const f=fixture('input'),ref=f.task.binding.workflow_ref;
  ref.tab_tid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';

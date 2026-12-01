@@ -206,7 +206,8 @@ export function createTextExportNodeSupport({targetOrigin,targetBuild,storageDir
     return verified({effect_possible:true,status:'complete',ports:[],execution_id:ctx.execution.execution_id,evidence_ref:ctx.receipt_id,file_artifacts:[output]});},
    releasePendingPhases,releasePending,
    recoveryReleasePending(state,context){
-    return releasePending(state,context,isRecoverableInputOpening(operation)?verifyRecoveredPendingNode:releasePendingNode);
+    return releasePending(state,context,operation.inputOpeningRelease||isRecoverableInputOpening(operation)
+     ?verifyRecoveredPendingNode:releasePendingNode);
    },
    // Browser recovery T4: after the model cleared what blocked the download, the
    // runtime repeats only the idempotent file read of the same completed export.

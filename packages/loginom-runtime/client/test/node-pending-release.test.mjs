@@ -321,7 +321,7 @@ test('release refuses a graph that changes between quiet reads',async()=>{
  await assert.rejects(release(stopped({graph}),surface().channel),/graph changed/);
 });
 for(const python of [false,true])test('browser recovery proves an already quiet graph without claiming a cleanup effect, Python='+python,async()=>{
- const s=surface(),operation=stopped();
+ const s=surface(),operation=stopped();let provedInput=false;
  operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:'ui.act'};
  operation.receipt={state:'completed',receipt:{operation_id:'apply:n7',action_key:'ui.act',cleanup_complete:false}};
  if(python){
@@ -332,11 +332,16 @@ for(const python of [false,true])test('browser recovery proves an already quiet 
   Object.assign(operation.receipt.receipt,{action_key:operation.lastReceipt.action_key,action_revision:'1',phase:'port_open',
    status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,output:{...node,verified:true,direction:'input',port:0,
     native_index:0,port_guid:'port',opening_operation_id:'apply:n7'}});
+  s.channel.reconcileInputPortOpening=async(reference,expected,options)=>{
+   assert.equal(reference.operation_id,'apply:n7');
+   assert.deepEqual(expected,{surface:'wizard',port:0,native_index:0,port_guid:'port'});
+   assert.deepEqual(options,{release:true});provedInput=true;
+  };
  }
  const proof=await verifyRecoveredPendingNode({operation,channel:s.channel,readReceipt:async()=>operation.receipt});
  assert.equal(proof.verified,true);assert.equal(proof.cleanup_complete,true);assert.equal(proof.effect_possible,false);
  assert.deepEqual(proof.cleanup,{wizard_closed:false,read_view_restored:false,views_returned:false});
- assert.equal(operation.receipt.receipt.cleanup_complete,python);assert.deepEqual(s.gestures,[]);
+ assert.equal(provedInput,python);assert.deepEqual(s.gestures,[]);
 });
 test('browser recovery refuses an unsafe native surface without a cleanup gesture',async()=>{
  for(const options of [{wizard:true},{views:true},{locked:true},{dialog:true},{mask:true},{menu:true},
@@ -851,7 +856,7 @@ for(const fault of [
   assert.deepEqual(expected,{surface:'wizard',port:0,native_index:0,
    port_guid:['wrong-success-port','wrong-ambiguous-port'].includes(fault)?'other-port':'port'});
   if(release){
-   assert.deepEqual(ui.gestures,[{verb:'click',ref:'ui-close'}]);
+   assert.deepEqual(ui.gestures,closes?[{verb:'click',ref:'ui-close'}]:[]);
    finalized++;
    return {verified:true,...port,surface:'graph',phase:'released'};
   }
@@ -897,7 +902,7 @@ for(const fault of [
  }
  assert.equal(f.runtime.hasUnsettledWork(),!canRelease);
  assert.deepEqual(ui.gestures,closes?[{verb:'click',ref:'ui-close'}]:[]);
- assert.equal(finalized,fault==='none'?1:0);
+ assert.equal(finalized,closes||fault==='already-closed'?1:0);
 });
 
 for(const fault of [null,'foreign','transport','cleanup'])test('JSON configure refusal releases only its own settled draft: '+fault,async()=>{

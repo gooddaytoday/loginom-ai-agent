@@ -29,18 +29,19 @@ const completedInputOpening=(operation,receipt)=>inputOpeningReceipt(operation,r
  &&receipt.status==='SUCCEEDED'&&receipt.cleanup_complete===true&&sameNode(receipt.output,operation.nodeApply.node)
  &&receipt.output.direction==='input'&&receipt.output.port===0&&receipt.output.native_index===0
  &&typeof receipt.output.port_guid==='string'&&receipt.output.port_guid
- &&receipt.output.opening_operation_id===operation.lastReceipt.operation_id;
+ &&receipt.output.opening_operation_id===operation.lastReceipt.operation_id
+ ?{surface:'wizard',port:receipt.output.port,native_index:receipt.output.native_index,port_guid:receipt.output.port_guid}:null;
 
-const refusedExportInputOpening=(operation,receipt)=>isTextExportInputOpening(operation)&&inputOpeningReceipt(operation,receipt)
+const refusedInputOpening=(operation,receipt)=>inputOpeningReceipt(operation,receipt)
  &&receipt.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
- &&receipt.output?.verified===false&&receipt.output.effect_possible===false&&receipt.output.cleanup_complete===true
- &&receipt.error?.code==='OUTPUT_PORT_OPEN_UNCONFIRMED';
+ &&(!isTextExportInputOpening(operation)||receipt.output?.verified===false&&receipt.output.effect_possible===false
+   &&receipt.output.cleanup_complete===true&&receipt.error?.code==='OUTPUT_PORT_OPEN_UNCONFIRMED');
 
 export function settledRecoverableInputOpening(operation,receipt) {
  if(!inputOpeningReceipt(operation,receipt))return false;
  const stopped=stoppedInputOpening(operation,receipt);
  return stopped?.port===0&&stopped.native_index===0&&(stopped.surface==='wizard'||isTextExportInputOpening(operation))
-  ||completedInputOpening(operation,receipt)||refusedExportInputOpening(operation,receipt);
+  ||!!completedInputOpening(operation,receipt)||isTextExportInputOpening(operation)&&refusedInputOpening(operation,receipt);
 }
 
 // Only completed, synchronous mapping refusals before Done are cancellable.
@@ -151,7 +152,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  requireValue(state?.pending&&node&&!state.result,'Release requires an unresolved phase of a known node');
  requireValue(Number.isFinite(deadline),'Release requires an explicit finite deadline');
  requireValue(!operation.transportUncertain,'The last browser call has not confirmed completion; inspect the operation again later');
- let settleWizard,beforeSettlement,openingConfirmation,portOpening,releasePortOpening,completedPortOpening;
+ let settleWizard,beforeSettlement,openingConfirmation,portOpening;
  let draftReceipt=false,variableDraft=false,inputOpeningRefused=false;
  const bindInputOpening=async(ref,expected)=>{
   const opening=await channel.reconcileInputPortOpening(ref,expected);
@@ -190,13 +191,11 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   if(ref.action_key==='node.input_port.open.internal'&&trace.some(e=>e.event==='input_port_menu_closed'
    ||e.event==='input_port_menu_issued'&&r.cleanup_complete===true&&r.status!=='SUCCEEDED'))
    requireValue(inputOpening?.surface==='graph','The port-menu cleanup receipt identity changed');
+  let completedPortOpening;
   if(isRecoverableInputOpening(operation)){
    requireValue(inputOpeningReceipt(operation,r),'The original input opening receipt is unconfirmed');
-   inputOpeningRefused=!inputOpening&&(isPythonInputOpening(operation)
-    ?r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true
-    :refusedExportInputOpening(operation,r));
-   if(completedInputOpening(operation,r))
-    completedPortOpening={surface:'wizard',port:r.output.port,native_index:r.output.native_index,port_guid:r.output.port_guid};
+   inputOpeningRefused=!inputOpening&&refusedInputOpening(operation,r);
+   completedPortOpening=completedInputOpening(operation,r);
    requireValue(inputOpening||inputOpeningRefused||completedPortOpening,'The original input opening receipt is unconfirmed');
    if(isTextExportInputOpening(operation)&&inputOpening)
     requireValue(inputOpening.port===0&&inputOpening.native_index===0,'The stopped export input opening port identity changed');
@@ -214,10 +213,10 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    requireValue(typeof operation.lastReceipt.operation_id==='string'&&r.operation_id===operation.lastReceipt.operation_id,
     'The completed draft receipt identity changed');
   }
-  if(inputOpening){
-   portOpening=await bindInputOpening(ref,inputOpening);
-   releasePortOpening=()=>channel.reconcileInputPortOpening(ref,inputOpening,{release:true});
-  }
+  if(inputOpening)portOpening=await bindInputOpening(ref,inputOpening);
+  // Close has its own receipt. Keep the original opening for every later release proof.
+  if(inputOpening||completedPortOpening)
+   operation.inputOpeningRelease??={reference:ref,opening:inputOpening??completedPortOpening};
   const graphReturn=n?.surface==='graph'&&w?.status==='absent'
     &&['confirm_wizard_close','finish_wizard','execute_wizard'].includes(gestures[0]?.verb);
   if(!draft&&r.action_key==='ui.act'&&typeof operation.lastReceipt.operation_id==='string'&&r.operation_id===operation.lastReceipt.operation_id
@@ -238,8 +237,14 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   if(wizardDraft)settleWizard={root_ref:w.root_ref,node:n,deadline};
  }
  const cleanup={wizard_closed:false,read_view_restored:false,views_returned:false};
+ const inputRelease=operation.inputOpeningRelease;
+ const verifyRelease=async()=>{
+  const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
+  if(inputRelease)await channel.reconcileInputPortOpening(inputRelease.reference,inputRelease.opening,{release:true});
+  return proof;
+ };
  if(restoreRead)cleanup.read_view_restored=await restoreRead();
- if(inputOpeningRefused)return verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
+ if(inputOpeningRefused)return verifyRelease();
  // A heavy wizard can exceed the observation budget; only the user can then
  // cancel it. Its unsaved settings are lost, which the agent must say first.
  const observeSurface=()=>channel.observe({condition:'stopped node release surface',releaseWizard:true,
@@ -248,12 +253,9 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
    throw new NodeReleaseBlocked('The Loginom workspace could not be observed for release: '+String(error.message).slice(0,300),
     'Warn the user that unsaved settings of the open wizard will be lost, ask them to close any open Loginom wizard or dialog with its Cancel button and return to this scenario graph.'+retry);});
  let current=await observeSurface();
- if(completedPortOpening){
-  // A successful opening already bound the native wizard. Reconcile
-  // its opening only if the draft is still there.
-  if(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='graph')
-   return verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
-  portOpening=await bindInputOpening(operation.lastReceipt,completedPortOpening);
+ if(inputRelease&&!portOpening
+  &&!(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='graph')){
+  portOpening=await bindInputOpening(inputRelease.reference,inputRelease.opening);
   current=await observeSurface();
  }
  if(beforeSettlement)requireValue(same(beforeSettlement,await readReleaseGraph(operation,node,settleWizard.deadline,now)),
@@ -290,9 +292,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
  // visualizers open; return through the observed scenario control only.
  if(current.wizard.status==='absent'&&current.prepared_node_context?.surface==='views'&&sameNode(current.prepared_node_context,node))
   cleanup.views_returned=(await returnFromNodeViews(channel,node)).returned;
- const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,cleanup,openingConfirmation});
- if(releasePortOpening)await releasePortOpening();
- return proof;
+ return verifyRelease();
 }
 
 function stoppedInputOpening(operation,r,{recovered=false}={}){
@@ -313,7 +313,8 @@ function stoppedInputOpening(operation,r,{recovered=false}={}){
  const ambiguous=r.status==='AMBIGUOUS'&&r.effect_possible===true&&r.cleanup_complete===false&&r.output.cleanup_complete===false;
  const cleanMenu=r.status==='NOT_APPLIED'&&r.effect_possible===false&&r.cleanup_complete===true
   &&r.output.cleanup_complete===true&&r.output.effect_possible===false&&menuIssued===1&&menuClosed===1;
- if(ambiguous&&opened===1&&(returned===1||recovered&&returned===0)&&menuIssued<=1&&menuClosed===0)
+ // An issued click can open the owned wizard before Playwright returns.
+ if(ambiguous&&opened===1&&(returned===1||(recovered||isTextExportInputOpening(operation))&&returned===0)&&menuIssued<=1&&menuClosed===0)
   return {surface:'wizard',port,native_index:nativeIndex,port_guid:portGuid};
  if(opened===0&&returned===0&&(cleanMenu||ambiguous&&menuIssued<=1&&menuClosed===0))
   return {surface:'graph',port,native_index:nativeIndex,port_guid:portGuid};
@@ -336,14 +337,23 @@ export async function verifyRecoveredPendingNode({operation,channel,readReceipt,
  requireValue(response.receipt?.operation_id===reference.operation_id&&response.receipt.action_key===reference.action_key,
   'The last browser receipt identity changed');
  const receipt=response.receipt;
- const stoppedPort=state.pending.phase==='input_mapping'&&!completedInputOpening(operation,receipt)
-  &&reference.action_key==='node.input_port.open.internal'
-  &&(receipt.effect_possible===true||Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='input_port_menu_closed'));
- const opening=stoppedPort&&stoppedInputOpening(operation,receipt,{recovered:true});
- if(stoppedPort)requireValue(opening,'The stopped input port receipt changed before browser recovery');
+ let inputRelease=operation.inputOpeningRelease;
+ if(!inputRelease){
+  const stoppedPort=state.pending.phase==='input_mapping'&&reference.action_key==='node.input_port.open.internal'
+   &&(receipt.status==='SUCCEEDED'||receipt.effect_possible===true
+    ||Array.isArray(receipt.trace)&&receipt.trace.some(e=>e.event==='input_port_menu_closed'));
+  const opening=completedInputOpening(operation,receipt)
+   ??(stoppedPort?stoppedInputOpening(operation,receipt,{recovered:true}):null);
+  if(isRecoverableInputOpening(operation)){
+   requireValue(inputOpeningReceipt(operation,receipt)
+    &&(opening?.port===0&&opening.native_index===0||!stoppedPort&&refusedInputOpening(operation,receipt)),
+   'The original input opening receipt is unconfirmed');
+  }else if(stoppedPort)requireValue(opening,'The stopped input port receipt changed before browser recovery');
+  if(opening)inputRelease={reference,opening};
+ }
  const proof=await verifyQuietNodeGraph({operation,channel,node,deadline,now,openingConfirmation:false,
   cleanup:{wizard_closed:false,read_view_restored:false,views_returned:false}});
- if(opening)await channel.reconcileInputPortOpening(reference,opening,{release:true});
+ if(inputRelease)await channel.reconcileInputPortOpening(inputRelease.reference,inputRelease.opening,{release:true});
  return proof;
 }
 
