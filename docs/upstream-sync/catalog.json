@@ -38,7 +38,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader."
     },
     {
       "id": "CAT-02",
@@ -100,8 +100,15 @@
         "packages/protocol/openapi.json",
         "packages/plugin/src/gui/registries.ts", "packages/app/src/settings/shell.tsx",
         "packages/app/src/runtime/plugin/settings-page-view.tsx", "packages/app/e2e/regression/settings.spec.ts",
-        "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts"
-      ]
+        "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
+        "packages/server/test/loginom-permissions.test.ts"
+      ],
+      "notes": {
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates.",
+        "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin.",
+        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation.",
+        "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
+      }
     },
     {
       "id": "CAT-06",
@@ -121,7 +128,8 @@
         "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-schema.test.ts",
         "packages/server/test/loginom-package-variables-scope.test.ts",
         "packages/server/test/loginom-host-lease.test.ts",
-        "packages/cli/src/server-process.ts", "packages/core/test/location-layer.test.ts",
+        "packages/cli/src/server-process.ts", "packages/cli/src/network-mode.ts", "packages/cli/test/network-mode.test.ts",
+        "packages/core/test/location-layer.test.ts",
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
         "packages/core/src/tool/plugin/shell.ts", "packages/core/src/tool.ts", "packages/core/src/formatter.ts",
@@ -136,7 +144,13 @@
       ],
       "notes": {
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
-        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change."
+        "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
+        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location.",
+        "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
+        "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host.",
+        "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
+        "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin."
       }
     },
     { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": [], "pending": "B2.7" },
