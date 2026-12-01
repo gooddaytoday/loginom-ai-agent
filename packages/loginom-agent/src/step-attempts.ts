@@ -364,19 +364,19 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
 
   for (const response of responses) {
     // Keep the retry origin stable when parallel calls describe the same target.
-    const reads = response
-      .filter((attempt) => isRead(attempt.call))
+    const calls = response
       .toSorted((a, b) => a.call.id.localeCompare(b.call.id) || a.result.id.localeCompare(b.result.id))
       .map((attempt) => ({ attempt, source: Option.getOrUndefined(operationId(readSource(attempt))) }))
 
-    // Every call in this response can confirm the source defaults, including a poll of an earlier call.
-    for (const { attempt, source } of reads) {
+    // Execute receipts also describe the retained source ports, even though only reads count as attempts.
+    for (const { attempt, source } of calls) {
+      if (!source) continue
       const selection = readSelection(attempt)
-      if (source && selection?.defaults) defaultsBySource.set(source, selection.defaults)
+      if (selection?.defaults) defaultsBySource.set(source, selection.defaults)
     }
 
-    const outcomes = reads.flatMap(({ attempt, source }) => {
-      if (receiptPending(attempt.result) || unresolvedWrite(attempt)) return []
+    const outcomes = calls.flatMap(({ attempt, source }) => {
+      if (!isRead(attempt.call) || receiptPending(attempt.result) || unresolvedWrite(attempt)) return []
 
       const failed = failedRead(attempt)
       if (!failed && attempt.result.state.status !== "completed") return []

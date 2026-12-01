@@ -840,6 +840,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const read = tool("dock_node_read", {
           operation_id: { type: "string" },
           source_operation_id: { type: "string" },
+          execution: { type: "string" },
           read: {
             type: "object",
             properties: {
@@ -892,11 +893,12 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           },
         })
         const test = yield* boot(host)
-        const start = (operation: string, source: string, ports?: number[], variablePorts?: number[]) => ({
+        const start = (operation: string, source: string, ports?: number[], variablePorts?: number[], execution?: "execute") => ({
           tool: "loginom_dock_node_read",
           input: {
             operation_id: operation,
             source_operation_id: source,
+            execution,
             ...(ports && { read: { ports, variable_ports: variablePorts } }),
           },
         })
@@ -911,16 +913,19 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           { timing: "parallel", evidence: "single", source: "single", ports: [0], variablePorts: [], continued: false },
           { timing: "parallel", evidence: "single", source: "single", ports: [0], continued: true },
           { timing: "late receipt", evidence: "wide", source: "wide", ports: [1], continued: true },
+          { timing: "Execute receipt", evidence: "wide", source: "wide", ports: [1], continued: true },
         ]
 
         for (const { timing, evidence, source, ports, variablePorts, continued } of scenarios) {
           const all = start("all", source)
           const subset = start("subset", source, [0])
           const success = start("confirmed", evidence, ports, variablePorts)
-          const pending = start("pending", evidence, ports)
+          const execute = timing === "Execute receipt"
+          const pending = start("pending", evidence, ports, undefined, execute ? "execute" : undefined)
           const receipt = { tool: "loginom_dock_node_wait", input: { operation_id: "pending" } }
-          const sibling = timing === "late receipt" ? receipt : success
-          const prefix = timing === "late receipt" ? [pending, all] : [all]
+          const polled = execute || timing === "late receipt"
+          const sibling = polled ? receipt : success
+          const prefix = execute ? [all, pending] : polled ? [pending, all] : [all]
           const steps =
             timing === "earlier"
               ? [[success, all, subset]]
@@ -939,7 +944,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             }
             const expected = {
               modelRequests: calls.length + Number(continued),
-              hostCalls: timing === "late receipt" ? 4 : 3,
+              hostCalls: polled ? 4 : 3,
               errors: 2,
               answered: continued,
             }
