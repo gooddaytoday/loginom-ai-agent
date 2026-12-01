@@ -84,6 +84,10 @@ export const dict = {
   "desktop.menu.reportBug": "Сообщить об ошибке",
   "desktop.menu.ariaLabel": "Меню Loginom AI Agent",
 
+  "desktop.diagnostics.cancel": "Отмена",
+  "desktop.diagnostics.dumps.include": "Включить аварийные дампы",
+  "desktop.diagnostics.dumps.detail": "Аварийные дампы могут содержать конфиденциальные данные из памяти процесса.",
+
   "desktop.recovery.action.relaunch": "Запустить снова",
   "desktop.recovery.action.exportLogs": "Экспортировать журналы",
   "desktop.recovery.action.keepWaiting": "Продолжить ожидание",
@@ -1147,7 +1151,10 @@ export const dict = {
   "settings.general.row.followUpBehavior.queue": "Поставить в очередь",
   "settings.general.row.followUpBehavior.steer": "Направить",
   "desktop.onboarding.defaultProject": "Проект по умолчанию",
-  "desktop.loginom.quit.unsaved": "Сохранить изменения в открытых пакетах Loginom перед выходом? Для нового пакета укажите путь в Loginom.",
+  "desktop.loginom.quit.title": "Выйти из приложения?",
+  "desktop.loginom.quit.unsaved": "Пакет «{{package}}» в разговоре «{{conversation}}» не сохранён.",
+  "desktop.loginom.quit.draft": "Новый пакет",
+  "desktop.loginom.quit.untitled": "Разговор без названия",
   "desktop.loginom.quit.unknown": "Не удалось проверить несохранённые изменения во всех открытых пакетах Loginom. Проверьте окна Loginom и повторите выход.",
   "desktop.loginom.quit.save": "Сохранить в Loginom",
   "desktop.loginom.quit.discard": "Закрыть без сохранения",

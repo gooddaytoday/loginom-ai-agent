@@ -6,6 +6,8 @@ const Inventory = Schema.Array(
   Schema.Struct({
     sessionID: Schema.String,
     directory: Schema.NullOr(Schema.String),
+    workspaceID: Schema.NullOr(Schema.String),
+    title: Schema.NullOr(Schema.String),
     state: Schema.NullOr(
       Schema.Struct({
         open: Schema.Boolean,
@@ -26,11 +28,24 @@ const SaveReply = Schema.Union([
 ])
 
 type Decision = "save" | "discard" | "cancel"
+type QuitPrompt = { kind: "unsaved"; name: string | null; conversation: string | null } | { kind: "unknown" }
 const ClosedReply = Schema.Struct({ status: Schema.Literal("closed") })
+
+type Entry = (typeof Inventory.Type)[number]
+
+function packageTarget(entry: Entry) {
+  const { directory, workspaceID, sessionID, state } = entry
+  if (!directory || state?.open !== true || state.modified !== true || !state.targetId) return
+  return {
+    location: { directory },
+    input: { sessionID, path: state.path, targetId: state.targetId, ...(workspaceID && { workspaceID }) },
+    title: entry.title,
+  }
+}
 
 export async function confirmPackageQuit(input: {
   rpc: Pick<ReturnType<typeof OpenCode.make>["rpc"], "call">
-  ask: (kind: "unsaved" | "unknown", choices: readonly Decision[]) => Promise<Decision>
+  ask: (prompt: QuitPrompt, choices: readonly Decision[]) => Promise<Decision>
   failed: (key: "saveFailed" | "saveUnknown" | "discardFailed" | "changed") => Promise<void>
 }) {
   const rpcID = "loginom.package-state"
@@ -55,65 +70,75 @@ export async function confirmPackageQuit(input: {
     return false
   }
 
-  const candidates = await read()
+  const candidates = (await read())?.map(packageTarget)
 
   if (candidates?.length === 0) return seal()
 
-  if (!candidates || candidates.some(({ state, directory }) =>
-    state?.open !== true || state.modified !== true || !state.targetId || !directory
-  )) {
-    await input.ask("unknown", ["cancel"])
+  if (!candidates || !candidates.every((candidate) => candidate !== undefined)) {
+    await input.ask({ kind: "unknown" }, ["cancel"])
     return false
   }
-  const decision = await input.ask("unsaved", ["save", "discard", "cancel"])
 
-  if (decision === "discard") {
-    const current = await read()
-    if (!current || current.some(({ sessionID, directory, state }) =>
-      !state?.targetId || !directory || state.modified !== true || !candidates.some((previous) =>
-        previous.sessionID === sessionID && previous.directory === directory
-        && previous.state?.targetId === state.targetId && previous.state.path === state.path)
-    )) {
-      await input.failed("changed")
-      return false
-    }
-    const results = await Promise.allSettled(
-      current.map(async ({ sessionID, directory, state }) => {
-        if (!directory || !state?.targetId) throw Error("Package identity unavailable")
-        const { output } = await input.rpc.call(
-          { rpcID, method: "close", location: { directory }, input: { sessionID, path: state.path, targetId: state.targetId, decision } },
-          { signal: AbortSignal.timeout(145_000) },
-        )
-        Schema.decodeUnknownSync(ClosedReply)(output)
-      }),
-    )
-
-    if (results.some((result) => result.status === "rejected")) {
-      await input.failed("discardFailed")
-      return false
-    }
-
-    return seal()
+  const choices = []
+  for (const target of candidates) {
+    const decision = await input.ask({
+      kind: "unsaved",
+      name: target.input.path?.split(/[/\\]/).at(-1) || null,
+      conversation: target.title,
+    }, ["save", "discard", "cancel"])
+    if (decision === "cancel") return false
+    choices.push({ target, decision })
   }
 
-  if (decision === "cancel") return false
-
-  for (const { sessionID, directory, state } of candidates) {
-    if (!directory || !state?.targetId) return false
+  for (const { target, decision } of choices) {
+    if (decision !== "save") continue
+    const { location, input: action } = target
     const result = await input.rpc
       .call(
-        { rpcID, method: "save", location: { directory }, input: { sessionID, path: state.path, targetId: state.targetId } },
+        { rpcID, method: "save", location, input: action },
         { signal: AbortSignal.timeout(58000) },
       )
       .then(({ output }) => Schema.decodeUnknownSync(SaveReply)(output))
       .catch(() => undefined)
 
     if (result?.status === "clean") continue
-    if (result?.status === "saved" && result.lastSave.path === state.path) continue
+    if (result?.status === "saved" && result.lastSave.path === action.path) continue
     const unknown = !result || result.status === "unknown" || result.status === "saved"
     await input.failed(unknown ? "saveUnknown" : "saveFailed")
     return false
   }
 
+  const discards = choices.filter(({ decision }) => decision === "discard")
+  if (discards.length) {
+    const current = (await read())?.map(packageTarget)
+    if (!current || !current.every((target) => target && candidates.some((candidate) =>
+      samePackage(candidate, target)))) {
+      await input.failed("changed")
+      return false
+    }
+
+    const results = await Promise.allSettled(discards
+      .filter(({ target }) => current.some((entry) => entry && samePackage(entry, target)))
+      .map(async ({ target: { location, input: action }, decision }) => {
+        const { output } = await input.rpc.call(
+          { rpcID, method: "close", location, input: { ...action, decision } },
+          { signal: AbortSignal.timeout(145_000) },
+        )
+        Schema.decodeUnknownSync(ClosedReply)(output)
+      }))
+    if (results.some((result) => result.status === "rejected")) {
+      await input.failed("discardFailed")
+      return false
+    }
+  }
+
   return seal()
+}
+
+type PackageTarget = NonNullable<ReturnType<typeof packageTarget>>
+
+function samePackage(left: PackageTarget, right: PackageTarget) {
+  return left.input.sessionID === right.input.sessionID && left.input.path === right.input.path
+    && left.input.targetId === right.input.targetId && left.location.directory === right.location.directory
+    && left.input.workspaceID === right.input.workspaceID
 }

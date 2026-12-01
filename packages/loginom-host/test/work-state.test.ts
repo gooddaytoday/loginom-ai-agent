@@ -84,7 +84,8 @@ async function fixture(desktopWindow = false) {
         send(quit.locked);
       }
       if (message.operation === 'packageAction')
-        send({ status: message.input?.decision === 'discard' && message.input?.path === '/user/package.lgp' && message.input?.close ? 'closed' : 'blocked' });
+        send({ status: message.input?.decision === 'discard' && message.input?.path === '/user/package.lgp'
+          && message.input?.targetId === 'open-package' && message.input?.close ? 'closed' : 'blocked' });
       if (message.operation === 'fixture.state') { work = message.input; send(true); }
       if (message.operation === 'fixture.exit') {
         process.send({ id: message.id, result: true }, () => process.disconnect());
@@ -131,9 +132,12 @@ test("package inventory reads only existing conversation runtimes, and explicit 
     expect(await f.host.packageInventory([sessionID, "ses_other"])).toEqual([
       { sessionID, state: { open: true, path, modified: true, modifiedDetectedAt: 101, lastSave: null } },
     ])
-    expect(await f.host.packageAction({ sessionID, path: "/user/other.lgp", decision: "discard", close: true }))
+    expect(await f.host.packageAction({ sessionID, path, decision: "discard", close: true }))
       .toEqual({ status: "blocked" })
-    expect(await f.host.packageAction({ sessionID, path, decision: "discard", close: true })).toEqual({ status: "closed" })
+    expect(await f.host.packageAction({ sessionID, path: "/user/other.lgp", decision: "discard", close: true, targetId: "open-package" }))
+      .toEqual({ status: "blocked" })
+    expect(await f.host.packageAction({ sessionID, path, decision: "discard", close: true, targetId: "open-package" }))
+      .toEqual({ status: "closed" })
     expect(await f.host.packageInventory([sessionID])).toEqual([])
     expect(await f.host.updateWorkState()).toEqual({ activeWork: false, unsettledWork: false, dispatching: false })
     const reopened = await f.host.runtime(1, chat)

@@ -109,6 +109,12 @@ test('observation usage is a separate bounded hint and never changes the authori
   assert.equal(JSON.stringify(receipt), original);
   // The exporter selects this first unchanged status/action_key/operation_id object.
   assert.deepEqual(JSON.parse(reply.content[0].text), receipt);
+  const delivered = actionReply(receipt, { observe: true, userProfile: true });
+  assert.deepEqual(delivered.content, reply.content);
+  assert.deepEqual(delivered.structuredContent, { operation_id: 'receipt-only' });
+  for (const candidate of [{ ...receipt, status: 'NOT_APPLIED' }, { ...receipt, operation_id: null }]) {
+    assert.equal(actionReply(candidate, { observe: true, userProfile: true }).structuredContent, undefined);
+  }
   const usage = JSON.parse(reply.content[1].text);
   assert.equal(usage.kind, 'dock_observation_usage');
   assert.equal(usage.observation_id, 'issued-observation');

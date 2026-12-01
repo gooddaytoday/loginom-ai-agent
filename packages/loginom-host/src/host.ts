@@ -26,6 +26,8 @@ import { decodeBusy } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowPlacement } from "./browser-window"
+import { windowPackageSchema } from "./package-schema"
+import { chatId } from "./host-port"
 
 // Installer and CLI setup share the exact Host cache identity and verifier.
 export async function verifyInstallationResources(options: {
@@ -1116,6 +1118,7 @@ export async function createLoginomHost(options: {
       })))
     },
     async packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+      if (input.decision === "discard" && !input.targetId) return { status: "blocked" }
       const chat = chatKey(input.sessionID)
       const { generation } = await service.api.status()
       const target = packageChild(generation, chat)
@@ -1138,6 +1141,21 @@ export async function createLoginomHost(options: {
     },
     hasRuntime(generation: number, chat: string) {
       return generations.get(generation)?.children.has(chat) === true
+    },
+    async packageSchema(sessionID: string) {
+      const chat = chatId(sessionID)
+      const before = await service.api.status()
+      const generation = generations.get(before.generation)
+      const child = generation?.children.get(chat)
+      if (!child || stale.has(chat) || journal.pending().length || recoveries.has(chat)) return null
+      const result = await (await child).request("packageSchema", undefined, 12_000)
+      const after = await service.api.status()
+      if (
+        before.generation !== after.generation || generation?.children.get(chat) !== child ||
+        stale.has(chat) || journal.pending().length || recoveries.has(chat)
+      ) return null
+      const snapshot = windowPackageSchema(result)
+      return snapshot ? { ...snapshot, generation: before.generation } : null
     },
     async busySnapshot(generation: number, chat: string) {
       const child = generations.get(generation)?.children.get(chat)

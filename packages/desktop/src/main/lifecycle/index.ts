@@ -5,6 +5,7 @@ import type { Event } from "electron"
 import { Context, Effect, Layer } from "effect"
 import { DeepLinks } from "../deep-links"
 import { DashboardLinks } from "../loginom/dashboard-links"
+import { showQuitDialog } from "../loginom/quit-dialog"
 import { confirmPackageQuit } from "../loginom/quit-packages"
 import { DesktopLogging, scoped } from "../native/logging"
 import { nativeT } from "../native/translations"
@@ -76,18 +77,19 @@ const runtime = Layer.effect(
 
         return confirmPackageQuit({
           rpc,
-          ask: async (kind, choices) => {
-            const cancel = choices.indexOf("cancel")
-            const { response } = await show({
-              type: "warning",
-              defaultId: cancel,
-              cancelId: cancel,
-              message: nativeT(`desktop.loginom.quit.${kind}`),
-              buttons: choices.map((choice) => nativeT(`desktop.loginom.quit.${choice}`)),
-            })
-
-            return choices[response] ?? "cancel"
-          },
+          ask: (prompt, choices) => showQuitDialog({
+            parent: getLastFocusedWindow() ?? undefined,
+            title: nativeT("desktop.loginom.quit.title"),
+            message: prompt.kind === "unknown" ? nativeT("desktop.loginom.quit.unknown") : nativeT(
+              "desktop.loginom.quit.unsaved",
+              {
+                package: prompt.name ?? nativeT("desktop.loginom.quit.draft"),
+                conversation: prompt.conversation ?? nativeT("desktop.loginom.quit.untitled"),
+              },
+            ),
+            cancel: "cancel",
+            choices: choices.map((value) => ({ value, label: nativeT(`desktop.loginom.quit.${value}`) })),
+          }),
           failed: async (key) => {
             await show({ type: "warning", message: nativeT(`desktop.loginom.quit.${key}`) })
           },

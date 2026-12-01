@@ -26,8 +26,10 @@ import { local, type Profile } from "./access"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
-import { decodeLoginomMetadata, type LoginomMetadataInput } from "./loginom-metadata"
+import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { loginomResultState, loginomResultSummary } from "./loginom-result"
+import { manualEditNotice } from "./manual-edits"
+import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 
 type Lease = ServiceHost.Lease
@@ -51,6 +53,7 @@ const Reply = Schema.Struct({
 })
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(Reply)
+const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepMetadata)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
@@ -71,6 +74,7 @@ export async function dockTools(input: {
     location: Pick<Plugin.Context["location"], "directory">
     model: Pick<Plugin.Context["model"], "list">
     session: Pick<Plugin.Context["session"], "context" | "get">
+    storage: Pick<Plugin.Context["storage"], "set">
   }
   files: Pick<Files, "ask" | "snapshot">
   profiles: string
@@ -255,14 +259,14 @@ export async function dockTools(input: {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
     const forwarded = { ...args }
-    const packageInput = packagePath
+    const packageSource = packagePath
       ? await (async () => {
           const source = await input.files.snapshot(packagePath, call)
           if (extname(source.file.name).toLowerCase() !== ".lgp")
             throw Error("local_package_path requires a .lgp file. Путь: " + source.sourcePath)
           delete forwarded.local_package_path
           if (forwarded.operation_id === undefined) forwarded.operation_id = prepareOperationId(call.id)
-          return { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: source.file }
+          return source
         })()
       : undefined
     const parameters = args.parameters as { source_switch?: { profile_id?: unknown } } | undefined
@@ -284,7 +288,7 @@ export async function dockTools(input: {
         signal,
         // Help and connection diagnostics carry no attachments (0.4 `toolPolicy.isLocalLoginom`).
         local.has(key) ? undefined : await admissions(call.sessionID),
-        packageInput,
+        packageSource && { admissionID: JSON.stringify(["local-file", call.messageID, call.id]), file: packageSource.file },
         scanReceipt,
         (update) => {
           const metadata = { ...progressMetadata, ...update }
@@ -307,10 +311,15 @@ export async function dockTools(input: {
         })
         throw Error(message)
       })
+    const schemaRef = name === "dock_prepare" ? decodeSchemaRef(result._meta?.loginomFields) : undefined
+    if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
+      // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
+      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource).catch(() => undefined)
+    }
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
-    })
+    }, forwarded.operation_id)
   }
 
   // Inline attachments of the session's user messages reach a Dock call as eager admissions, as 0.4 admitted `data:`
@@ -344,6 +353,7 @@ export async function dockToolResult(
   result: typeof Reply.Type,
   generation: Lease["generation"],
   feed?: DockMetadataInput,
+  requestedOperationId?: unknown,
 ): Promise<Tool.Result> {
   const text = result.content
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
@@ -353,7 +363,7 @@ export async function dockToolResult(
     ? loginomResultSummary(result as Parameters<typeof loginomResultSummary>[0])
     : undefined
   const outputPath = summary ? await retain(text) : undefined
-  const content =
+  const body =
     summary && outputPath
       ? `${summary}\n\nTable data and verbose details were omitted by the backend response limit. The complete original result is retained at ${outputPath}. Do not infer unread data or repeat mutations solely to retrieve omitted text.`
       : text
@@ -365,9 +375,24 @@ export async function dockToolResult(
           packageAccess: (await visiblePackageAccess(fields.packageAccess, feed?.hasSession)) ?? fields.packageAccess,
         }
       : fields
+  const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
+  const content = notice ? [notice, body].filter(Boolean).join("\n\n") : body
+  const receipt = result.structuredContent
+  const receiptId = receipt && typeof receipt === "object" && "operation_id" in receipt ? receipt.operation_id : undefined
+  const operationId = notice
+    ? [receiptId, requestedOperationId].find((id) => typeof id === "string" && stepOperationIdPattern.test(id))
+    : undefined
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
-    feed && { toolCallId: feed.toolCallId, agent: feed.agent, host },
+    feed && {
+      toolCallId: prepareOperationId(feed.toolCallId),
+      agent: feed.agent,
+      host,
+      operation:
+        typeof operationId === "string"
+          ? { operationId, state: state === "pending" ? "running" : "settled" }
+          : feed.operation,
+    },
     Option.getOrUndefined(decodeStep(result._meta?.loginomStep)),
   )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }

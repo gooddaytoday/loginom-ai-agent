@@ -15,7 +15,7 @@ import createLoginomAgent, {
 } from "@loginom-ai-agent/loginom-agent"
 import { Integration } from "@opencode/schema/integration"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Schema, Semaphore, Stream } from "effect"
+import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
@@ -31,7 +31,6 @@ import { PluginPromise } from "./promise.js"
 import { storageNamespace } from "./storage.js"
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
-const modelServerWrites = Semaphore.makeUnsafe(1)
 
 ModelResolver.registerTransportFetch((model) => {
   if (
@@ -75,10 +74,7 @@ export const plugins: readonly InternalPlugin[] = [
           Effect.runPromise(
             decodeSessionID(id).pipe(
               Effect.flatMap(sessions.get),
-              Effect.map(({ location }) =>
-                location.directory === ctx.location.directory && location.workspaceID === ctx.location.workspaceID,
-              ),
-              Effect.orElseSucceed(() => false),
+              Effect.orElseSucceed(() => undefined),
             ),
           ),
         )
@@ -95,8 +91,10 @@ export const plugins: readonly InternalPlugin[] = [
                   ManagedPolicy.decision(ManagedPolicy.statements(entries), "integration.connect", id) !== "deny",
               ),
             )
-        const mutate = <A, E>(effect: Effect.Effect<A, E>) =>
-          modelServerWrites.withPermit(Effect.uninterruptible(effect))
+        const mutate = <A, E>(edit: (profile: Config.ProfileEditor) => Effect.Effect<A, E>) =>
+          config.withProfileUpdate
+            ? config.withProfileUpdate((profile) => Effect.uninterruptible(edit(profile)))
+            : Effect.fail("Config updates are unavailable")
         const modelServer = yield* ctx.rpc
           .register(
             ModelServerRpc,
@@ -104,10 +102,9 @@ export const plugins: readonly InternalPlugin[] = [
               catalogAvailable: models.remoteAvailable ?? Effect.succeed(false),
               allowed,
               save: (id, provider, key) =>
-                mutate(
+                mutate((editor) =>
                   Effect.gen(function* () {
-                    if (!config.update || !config.profile) return yield* Effect.fail("Config updates are unavailable")
-                    const profile = yield* config.profile()
+                    const profile = yield* editor.read()
                     const providerID =
                       Object.entries(profile?.providers ?? {}).find(
                         ([existing, value]) =>
@@ -125,7 +122,7 @@ export const plugins: readonly InternalPlugin[] = [
                             value,
                           })
                         : undefined
-                    yield* config
+                    yield* editor
                       .update({ providers: { [providerID]: provider } })
                       .pipe(Effect.onError(() => (stored ? credential.remove(stored.id) : Effect.void)))
                     if (active && value) {
@@ -140,14 +137,13 @@ export const plugins: readonly InternalPlugin[] = [
                   }),
                 ),
               remove: (id) =>
-                mutate(
+                mutate((editor) =>
                   Effect.gen(function* () {
-                    if (!config.update || !config.profile) return yield* Effect.fail("Config updates are unavailable")
-                    const profile = yield* config.profile()
+                    const profile = yield* editor.read()
                     const stored = yield* credential.list(Integration.ID.make(id))
                     yield* Effect.forEach(stored, (entry) => credential.remove(entry.id))
                     if (!profile?.providers?.[id]) return
-                    return yield* config.update({ providers: { [id]: undefined } }).pipe(
+                    return yield* editor.update({ providers: { [id]: undefined } }).pipe(
                       Effect.as(undefined),
                       Effect.catch((error) =>
                         stored.length

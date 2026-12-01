@@ -264,6 +264,10 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.cli.failed.title": "Installation Failed",
   "desktop.cli.failed.message": "Failed to install CLI: {{error}}",
 
+  "desktop.diagnostics.cancel": "Cancel",
+  "desktop.diagnostics.dumps.include": "Include crash dumps",
+  "desktop.diagnostics.dumps.detail": "Crash dumps may contain sensitive data from process memory.",
+
   "desktop.recovery.action.relaunch": "Relaunch",
   "desktop.recovery.action.exportLogs": "Export Logs",
   "desktop.recovery.action.keepWaiting": "Keep Waiting",
@@ -281,7 +285,10 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.dialog.saveFile": "Save file",
   "desktop.dialog.files": "Files",
   "desktop.onboarding.defaultProject": "Default Project",
-  "desktop.loginom.quit.unsaved": "Save changes to open Loginom packages before quitting? For a new package, choose a path in Loginom.",
+  "desktop.loginom.quit.title": "Quit the application?",
+  "desktop.loginom.quit.unsaved": "Package “{{package}}” in conversation “{{conversation}}” has unsaved changes.",
+  "desktop.loginom.quit.draft": "Untitled package",
+  "desktop.loginom.quit.untitled": "Untitled conversation",
   "desktop.loginom.quit.unknown": "Loginom could not check all open packages for unsaved changes. Check the Loginom windows and try again.",
   "desktop.loginom.quit.save": "Save in Loginom",
   "desktop.loginom.quit.discard": "Close Without Saving",

@@ -48,6 +48,7 @@ const Receipt = Schema.Struct({
     ),
   ),
   files: displayField(Schema.Array(Schema.Struct({ artifactId: text, name: Schema.String, bytes: count }))),
+  manualEdits: displayField(Schema.Struct({ omitted: count })),
   evidence: displayField(Schema.Array(Schema.Unknown)),
 }) satisfies Schema.Decoder<ReceiptFields>
 
@@ -216,6 +217,7 @@ export function stepDetails(copy: Copy, facts?: Facts) {
   if (!facts) return []
 
   const path = savedPath(facts)
+  const omittedEdits = facts.manualEdits?.omitted
 
   const evidence = (facts.evidence ?? []).flatMap((entry) => {
     const decoded = decodeDetailEvidence(entry)
@@ -242,6 +244,7 @@ export function stepDetails(copy: Copy, facts?: Facts) {
       }),
     ),
     ...evidence,
+    ...(omittedEdits ? [copy.t("field.manualEdits.omitted", { count: omittedEdits })] : []),
     ...(facts.files ?? []).map((file) => copy.t("field.file", file)),
   ]
 }
