@@ -322,6 +322,7 @@
         "packages/app/src/session/session-identity-header.tsx", "packages/app/e2e/regression/session-header.spec.ts",
         "packages/app/component-tests/mobile-drawer.spec.ts", "packages/app/component-tests/mobile-drawer.fixture.tsx",
         "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
+        "packages/app/e2e/utils/page-plugin-builtins.ts",
         "packages/gui-plugins/src/loginom-gui/**"
       ]
     },

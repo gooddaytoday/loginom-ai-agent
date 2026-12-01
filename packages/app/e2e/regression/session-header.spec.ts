@@ -1053,8 +1053,11 @@ test("Loginom package state stays in the header at the newest message of a long 
 for (const entry of ["header", "sidebar pencil"] as const) {
   test(`the Loginom ${entry} opens the project page`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
-    // The sidebar lists the projects this client has used.
-    await seed(page, { usedProjects: { local: [fixture.project.id] } })
+    // The sidebar lists the projects this client has used; these scenarios opt into Loginom's navigation.
+    await seed(page, {
+      usedProjects: { local: [fixture.project.id] },
+      storage: { "opencode.e2e.loginom-navigation": "1" },
+    })
     await openLoginomWindowFixture(page)
     const name = fixture.project.name
     // Both entries act from the loaded conversation, as the reviewed scenario does.
