@@ -464,6 +464,7 @@ function turnRows(
 
   if (turn.user) rows.push(new TimelineRow.UserMessage({ userMessageID: turn.id }))
   const worked = instructionWorkedRow(turn.id, assistantMessages, instructionSource)
+
   if (worked) rows.push(worked)
 
   let assistantGroupIndex = 0

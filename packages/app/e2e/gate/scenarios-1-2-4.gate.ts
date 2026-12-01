@@ -240,14 +240,15 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
       const step = page.getByRole("listitem").filter({ has: label })
       await expect(step).toBeVisible()
       await expect(label).toHaveCount(1)
+      await step.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "4-sales-expanded")
+
       await expanded.click()
       await expect(label).toBeHidden()
 
       await page.getByRole("button", { name: "Подробно", exact: true }).filter({ visible: true }).click()
       await expect(summary).toHaveCount(0)
       await expect(step).toBeVisible()
-      await step.scrollIntoViewIfNeeded()
-      await gateScreenshot(page, info, "4-sales-detailed")
     })
   })
 })

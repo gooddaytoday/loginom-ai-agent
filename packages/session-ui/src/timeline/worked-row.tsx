@@ -15,11 +15,13 @@ export function WorkedRow(props: {
   onOpenChange(open: boolean): void
 }) {
   const i18n = useI18n()
+
   const detailed = createMemo(() => {
     const preset = props.detail && timelinePreset(props.detail)?.id
 
     return preset === "detailed" || preset === "everything"
   })
+
   const label = createMemo(() => {
     const user = props.user?.type === "user" ? props.user : undefined
     const ms = workedDuration(user, props.steps, props.instructions)
@@ -40,7 +42,7 @@ export function WorkedRow(props: {
   })
 
   const instructions = () => (
-    <ul class="mt-2 list-none">
+    <ul role="list" class="mt-2 list-none">
       <li class="flex items-center gap-1.5">
         <Icon name="post-skill" size="small" />
         <span>{i18n.t("ui.timeline.activity.instructionsUsed")}</span>

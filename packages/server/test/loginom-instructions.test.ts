@@ -165,7 +165,9 @@ it.live(
       yield* sessions.prompt({ sessionID: reformatted.id, text: "Use the reformatted instructions" })
       yield* sessions.wait(reformatted.id)
       yield* checkRequest(reformatted.id, "primary", header + profileText)
-      expect(yield* messages(reformatted.id)).toMatchObject(recordedSource)
+      const reformattedMessages = yield* messages(reformatted.id)
+      expect(reformattedMessages).toMatchObject(recordedSource)
+      expect(JSON.stringify(reformattedMessages)).not.toContain(profileText)
 
       yield* sessions.prompt({ sessionID: dropped.id, text: "Continue with the remaining context" })
       yield* sessions.wait(dropped.id)
@@ -183,6 +185,9 @@ it.live(
       expect(yield* entries(child.id)).toEqual(yield* entries(original.id))
       const forked = yield* sessions.fork({ sessionID: original.id })
       expect(yield* entries(forked.id)).toEqual({ data: [{ key: "loginom-profile", value: profileText }] })
+      yield* sessions.prompt({ sessionID: forked.id, text: "Continue from the fork" })
+      yield* sessions.wait(forked.id)
+      yield* checkRequest(forked.id, "primary", profileText)
 
       yield* sessions.prompt({ sessionID: original.id, text: "Follow up" })
       yield* sessions.wait(original.id)

@@ -4,8 +4,10 @@ import { isInterruptedError } from "./turn-phase-machine"
 
 export function instructionWorkedRow(turnID: string, steps: readonly SessionMessageAssistant[], source?: string) {
   if (!source) return
+
   const used = steps.some((step) => {
     const sources: unknown = step.metadata?.instructionSources
+
     return Array.isArray(sources) && sources.includes(source)
   })
 
@@ -18,6 +20,7 @@ export function workedDuration(
   includeCompleted = false,
 ) {
   const start = user?.time.created ?? steps[0]?.time.created
+
   const stopped =
     steps.find((step) => isInterruptedError(step.error)) ??
     (includeCompleted ? steps.findLast((step) => step.time.completed !== undefined) : undefined)

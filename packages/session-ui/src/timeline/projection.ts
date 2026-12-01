@@ -554,6 +554,7 @@ export namespace Timeline {
 
     if (userMessage) rows.push(new TimelineRow.UserMessage({ userMessageID: turnID }))
     const worked = instructionWorkedRow(turnID, assistantMessages, instructionSource)
+
     if (worked) rows.push(worked)
 
     let assistantGroupIndex = 0

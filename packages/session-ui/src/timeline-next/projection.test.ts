@@ -24,6 +24,7 @@ const step = (id: string, created: number, rest: Partial<SessionMessageAssistant
 describe("New timeline projection", () => {
   test("adds one worked row for the turn that sent the requested instruction source", () => {
     const source = "api/profile"
+
     const messages: SessionMessageInfo[] = [
       { id: "first", type: "user", text: "First question", time: { created: 1 } },
       step("first-answer", 2, { metadata: { instructionSources: ["api/other"] } }),
@@ -42,11 +43,10 @@ describe("New timeline projection", () => {
         timelineDetail: () => detailed,
         instructionSource: source,
       })
+
       const rows = timeline.rows()
 
-      expect(rows.filter((row) => row._tag === "Worked")).toMatchObject([
-        { userMessageID: "second", instructions: true },
-      ])
+      expect(rows.filter(Predicate.isTagged("Worked"))).toMatchObject([{ userMessageID: "second", instructions: true }])
       expect(rows.filter((row) => row.userMessageID === "second").map((row) => row._tag)).toEqual([
         "TurnGap",
         "UserMessage",
