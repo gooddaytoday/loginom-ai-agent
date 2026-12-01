@@ -282,6 +282,9 @@
         "packages/app/src/shell/titlebar/recently-closed-tabs-menu.tsx",
         "packages/app/src/shell/sidebar-peek.ts", "packages/app/src/shell/sidebar-toggle.tsx",
         "packages/app/component-tests/plugin-graph.spec.ts",
+        "packages/app/src/session/session-identity-header.tsx", "packages/app/e2e/regression/session-header.spec.ts",
+        "packages/app/component-tests/mobile-drawer.spec.ts", "packages/app/component-tests/mobile-drawer.fixture.tsx",
+        "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/gui-plugins/src/loginom-gui/**"
       ]
     },
