@@ -22,6 +22,7 @@ import {
   loginomProductPlugin,
   loginomSettingsFixture,
   openLoginomSettings,
+  openNetworkSettings,
 } from "../utils/loginom-settings"
 
 const directory = "C:/Projects/settings-demo"
@@ -749,6 +750,101 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   })
 }
 
+test("network settings show sanitized proxy details and save only an available port", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 1040 })
+  const screen = await openNetworkSettings(page, { proxy: "explicit" })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByRole("radio")).toHaveCount(0)
+  await expect(panel.getByText(/^(Обновления|Каталог)$/)).toHaveCount(0)
+  await expect(panel.getByText("Задан явно · переменные окружения")).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
+
+  const port = panel.getByRole("textbox", { name: "Новый порт" })
+  const save = panel.getByRole("button", { name: "Сохранить", exact: true })
+  await port.fill("32768")
+  await save.click()
+  await expect(panel.getByRole("alert")).toHaveText("Введите целое число от 1 до 32767.")
+  await port.fill("28289")
+  await save.click()
+  await expect(panel.getByRole("alert")).toHaveText("Этот порт уже занят. Выберите другой порт.")
+  await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
+  await port.fill("28291")
+  await save.click()
+  await expect(panel.getByText("Порт 28291 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible()
+  await expect(panel.getByText("Текущий порт — 28288")).toBeVisible()
+
+  await screen.getByRole("tab", { name: /^(Предпочтения|Общие)$/ }).press("Enter")
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await expect(port).toHaveValue("28291")
+  await page.screenshot({ path: info.outputPath("network-1280.png"), animations: "disabled" })
+})
+
+test("network settings fit a 390 px window and show the default port fallback", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 1000 })
+  const screen = await openNetworkSettings(page, { proxy: "system", fallback: true })
+  await screen.getByRole("button", { name: /^(Предпочтения|Общие)$/ }).click()
+  await page
+    .getByRole("group", { name: "Работа", exact: true })
+    .getByRole("menuitemradio", { name: "Сеть", exact: true })
+    .click()
+  await expect(screen.getByText("Системный · настройки Windows")).toBeVisible()
+  await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
+  await expect(
+    screen.getByText("Сохранённый порт 28289 недоступен. Служба использует порт по умолчанию 28288."),
+  ).toBeVisible()
+  const panel = screen.getByRole("tabpanel")
+  await expect
+    .poll(() =>
+      panel.evaluate((element) =>
+        Math.max(element.scrollWidth - element.clientWidth, document.documentElement.scrollWidth - window.innerWidth),
+      ),
+    )
+    .toBe(0)
+  await expect(screen.getByRole("textbox", { name: "Новый порт" })).toBeInViewport()
+  await page.screenshot({ path: info.outputPath("network-390.png"), animations: "disabled" })
+})
+
+test("network settings use the canonical service connection in the web app", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "direct", web: true })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  await expect(screen.getByText("Без прокси · прямое подключение")).toBeVisible()
+  await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
+})
+
+test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
+  const screen = await openNetworkSettings(page, { proxy: "bypassed" })
+  await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+  const panel = screen.getByRole("tabpanel")
+  await expect(panel.getByText("Прямое подключение · заданный прокси обходится (NO_PROXY=*)")).toBeVisible()
+  await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
+  await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
+})
+
+test("network settings confirm a saved port using status after the save request times out", async ({ page }) => {
+  const stall = Promise.withResolvers<void>()
+
+  try {
+    const screen = await openNetworkSettings(page, { proxy: "direct", stallSave: stall.promise })
+    await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
+    const port = screen.getByRole("textbox", { name: "Новый порт" })
+    const save = screen.getByRole("button", { name: "Сохранить", exact: true })
+    await port.fill("28290")
+    await save.click()
+    await expect(save).toBeDisabled()
+    await expect(screen.getByText("Порт 28290 сохранён. Он вступит в силу после перезапуска приложения.")).toBeVisible({
+      timeout: 18_000,
+    })
+    await expect(screen.getByRole("alert")).toHaveCount(0)
+    await expect(port).toBeEnabled()
+    await expect(port).toHaveValue("28290")
+    await expect(save).toBeDisabled()
+  } finally {
+    stall.resolve()
+  }
+})
+
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
   const draft = "Новые инструкции"
   const serviceDirectory = "/service"
@@ -1456,7 +1552,7 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
   await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "stopped", "grouped-settings": "1" })}`)
   const settings = page.getByTestId("settings-screen")
   const tabs = settings.getByRole("tab")
-  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения"]
+  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения", "Сеть"]
   const application = ["Общие", "Горячие клавиши", "Справка", "Диагностика", "Внешний вид", "Уведомления", "Серверы"]
 
   await expect(settings.getByText("Работа", { exact: true })).toBeVisible()
@@ -4522,15 +4618,30 @@ for (const viewport of [
     await expect(main).toHaveJSProperty("scrollTop", 0)
 
     if (viewport.name === "desktop") {
-      // Wheel over the settings gutter or the page list scrolls the page beside it.
+      // The gutter scrolls the page even when the sidebar list overflows.
       await settings.hover({ position: { x: 16, y: 200 } })
       await page.mouse.wheel(0, 200)
       await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
       const top = await scroller.evaluate((element) => element.scrollTop)
-      await settings.getByRole("tab", { name: "General", exact: true }).hover()
+      const list = settings.getByRole("tablist")
+      const general = list.getByRole("tab", { name: "General", exact: true })
+
+      await expect(list.getByRole("tab", { name: "Network", exact: true })).toBeVisible()
+      await general.hover()
       await page.mouse.wheel(0, 200)
-      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(top)
+      await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+      await expect(scroller).toHaveJSProperty("scrollTop", top)
+
+      // Once the list fits, the wheel over it scrolls the page again.
+      await page.setViewportSize({ width: viewport.width, height: 768 })
+      await expect.poll(() => list.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0)
+      const resizedTop = await scroller.evaluate((element) => element.scrollTop)
+
+      await general.hover()
+      await page.mouse.wheel(0, 200)
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(resizedTop)
       await expect(settings.getByRole("button", { name: "Back to app" })).toBeInViewport()
+      await page.setViewportSize(viewport)
     }
 
     const pages = ["General", "Appearance", "Notifications", "Shortcuts", "Providers", "Models", "Server", "Help"]
