@@ -4,6 +4,7 @@
 import { basename, extname, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { Runner } from "@loginom-ai-agent/loginom-host/runner-rpc"
@@ -720,6 +721,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDi
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    const network = ServiceHost.networkSettings()
+    if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {
       read: readInstructions,
       save: async ({ text }) => {
