@@ -274,6 +274,18 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const packageRef={path:'/user/manual-save.lgp',name:'manual-save',persisted:true};
     stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:nextRef,package_ref:packageRef};
     const apply=(id,args={})=>client.callTool({name:'dock_node_apply',arguments:{...undescribed,operation_id:id,...args}});
+    const treeCard=await describe({node_types:['trees.to_table'],modes:['selected_nodes']});
+    assert.notEqual(treeCard.isError,true,treeCard.content[0].text);
+    const beforeTree=browserCalls.length;
+    const rejectedTree=await apply('plain-tree-separator',{target:{kind:'new',type:'trees.to_table'},
+      inputs:[{source:{document_id:undescribed.document_id,workflow_id:undescribed.workflow_ref.workflow_id,node_id:'source-tree'},input:0,output:0}],
+      mode:'selected_nodes',parameters:{selected_paths:['/items/id'],repeat_parents:true,
+        composite_names:false,composite_labels:false,label_separator:'_'}});
+    const treeFailure=rejectedTree.structuredContent;
+    assert.equal(treeFailure.status,'NOT_APPLIED',JSON.stringify(treeFailure));
+    assert.equal(treeFailure.effect_possible,false);
+    assert.match(treeFailure.error.message,/drop label_separator or enable composite labels/);
+    assert.equal(browserCalls.length,beforeTree);
     const accepted=await apply('step-apply');
     assert.equal(accepted.isError,undefined,JSON.stringify(accepted));
     assert.equal(stepFixture.reads,1);
