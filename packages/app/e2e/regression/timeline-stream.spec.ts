@@ -2,6 +2,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
+import { readFile } from "node:fs/promises"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
+import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
 import { holdRoute } from "../utils/app"
@@ -3406,6 +3411,70 @@ function summaryDiff(index: number) {
   }
 }
 
+test("delivers the persisted Save comparison and host fields to the Loginom timeline", async ({ page }) => {
+  const packagePath = "/user/ABC-анализ.lgp"
+  const operationId = "save"
+  const nodeId = "770a65bc-5ea0-47f2-80f8-ab900e5e43c2"
+  const bytes = await readFile(
+    new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
+  )
+  const graph = await compareSavedPackageGraph({
+    bytes,
+    before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
+  })
+  const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
+  const save = {
+    action_key: "package.save_checkpoint",
+    operation_id: operationId,
+    status: "SUCCEEDED",
+    output: { package_ref: { path: packagePath } },
+  }
+  const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
+  const packageAccess = { kind: "writable", packagePath }
+  const raw = withSavedPackageGraph(
+    {
+      content: [{ type: "text", text: savedGraphMessage(report) }],
+      _meta: { loginomFields: { busy, packageAccess } },
+    },
+    save,
+    report,
+    (value: string) => value,
+  )
+  const receipt = { operationId, state: "settled", status: save.status } as const
+  const { _meta } = withLoginomMetadata(raw, { receipt })
+  const loginom = decodeLoginomMetadata(_meta?.loginom, {
+    toolCallId: operationId,
+    host: _meta?.loginomFields,
+    agent: { kind: "save", evidence: [{ kind: "saved", path: packagePath }] },
+  })
+  expect(loginom).toMatchObject({
+    v: 1,
+    operationId,
+    busy,
+    packageAccess,
+    savedPackageGraph: {
+      saveOperationId: operationId,
+      packagePath,
+      scope: "activeWorkflow",
+      renameAttribution: "unconfirmed",
+      savedLabels: [{ nodeId, label: "По убыванию выручки" }],
+      changes: expect.arrayContaining([
+        expect.objectContaining({ kind: "node_renamed", nodeId, before: "Сортировка", saved: "По убыванию выручки" }),
+      ]),
+    },
+  })
+  await setupTimeline(page, {
+    locale: "ru",
+    messages: [
+      userMessage(),
+      assistantMessage([
+        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, { metadata: { loginom } }),
+      ]),
+    ],
+  })
+  await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+})
+
 for (const width of [1280, 390]) {
   test(`Loginom shows live, completed and failed steps in both detail modes at ${width}px`, async ({
     page,
@@ -3563,6 +3632,76 @@ for (const width of [1280, 390]) {
     })
   })
 }
+
+test("Loginom shows aborted steps as stopped and preserves tool failures", async ({ page }, testInfo) => {
+  await setupTimeline(page, {
+    locale: "ru",
+    viewport: { width: 1280, height: 900 },
+    settings: { newTimeline: true },
+    sessionMessages: [
+      user,
+      {
+        ...completed,
+        content: [
+          {
+            id: "stopped-with-receipt",
+            type: "tool",
+            name: "loginom_dock_node_wait",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-1" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginom: receipts.node },
+            },
+          },
+          {
+            id: "stopped-during-progress",
+            type: "tool",
+            name: "loginom_dock_node_apply",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-2" },
+              error: { type: "aborted", message: "Tool execution interrupted" },
+              metadata: { loginomStep: receipts.waiting },
+            },
+          },
+          {
+            id: "failed-with-cancellation-message",
+            type: "tool",
+            name: "loginom_dock_node_wait",
+            time: { created: 2, ran: 2, completed: 3 },
+            state: {
+              status: "error",
+              input: { nodeGuid: "node-3" },
+              error: { type: "tool.execution", message: "Command cancelled" },
+              metadata: { loginom: receipts.failure },
+            },
+          },
+        ],
+      },
+    ],
+  })
+
+  const failure = page.locator('[data-timeline-part-id="failed-with-cancellation-message"]')
+
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 })
+
+    for (const id of ["stopped-with-receipt", "stopped-during-progress"]) {
+      const step = page.locator(`[data-timeline-part-id="${id}"]`)
+      await expect(step.getByText("Шаг остановлен", { exact: true })).toBeVisible()
+    }
+
+    await expect(failure).toContainText(
+      "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
+    )
+    await expect(failure.getByText("Шаг остановлен", { exact: true })).toHaveCount(0)
+    await expect(page.getByText("Tool execution interrupted")).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-stopped-${width}.png`), animations: "disabled" })
+  }
+})
 
 test("Loginom updates the current step when live progress arrives", async ({ page }) => {
   const timeline = await setupTimeline(page, {

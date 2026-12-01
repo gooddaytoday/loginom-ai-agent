@@ -3,7 +3,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
-import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, readSavedPackageFacts, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
+import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
 
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
 const sortingNode = '4abeb776-ab7c-48ba-ba43-0858d760c9e1';
@@ -33,8 +33,8 @@ async function fixture({label='Слияние', fixedOrder=true, linked=true, jo
 }
 
 async function compare({graph=before,intendedLabels,...options}={}) {
-  const {graphs} = await readSavedPackageFacts({response:await fixture(options),before:graph});
-  return {status:'compared', ...compareSavedPackageGraph({graphs,before:graph,intendedLabels})};
+  const bytes = parseSavedPackageBytes(await fixture(options));
+  return {status:'compared', ...await compareSavedPackageGraph({bytes,before:graph,intendedLabels})};
 }
 
 test('a saved rename follows the node GUID and offers a request, not a mutation', async () => {
@@ -57,8 +57,9 @@ test('an earlier rename differs from agent intent without attributing it to Save
 });
 
 test('an extra unlinked GUID is reported as a saved graph difference', async () => {
-  const {graphs, evidence} = await readSavedPackageFacts({response:await fixture({extra:true}),before});
-  const report = {status:'compared', ...compareSavedPackageGraph({graphs,before})};
+  const file = parseSavedPackageRead(await fixture({extra:true}));
+  const {graphs, evidence} = await readSavedPackageFacts({file,before});
+  const report = {status:'compared', ...await compareSavedPackageGraph({bytes:file.bytes,graphs,before})};
   assert.equal(evidence.workflowGuidMatch,false);
   assert.deepEqual(report.changes,[{kind:'node_added',node_id:extraNode}]);
   assert.match(savedGraphMessage(report),/есть узлы, которых не было/);
@@ -124,17 +125,19 @@ test('the same labels, links and field order produce no discrepancy', async () =
 });
 
 test('an unverified archive cannot be reported as an unchanged graph', async () => {
-  assert.deepEqual(await readSavedPackageFacts({response:readResponse(Buffer.from('not a package')),before}), {fileExists:true});
+  const bytes = Buffer.from('not a package');
+  await assert.rejects(compareSavedPackageGraph({bytes,before}));
+  assert.deepEqual(await readSavedPackageFacts({file:parseSavedPackageRead(readResponse(bytes)),before}), {fileExists:true});
   assert.match(savedGraphMessage({status:'unavailable'}), /Пакет сохранён, но/);
 });
 
 test('the same package node count can have a different workflow GUID inventory', async () => {
-  const {evidence} = await readSavedPackageFacts({response:await fixture(),before});
+  const {evidence} = await readSavedPackageFacts({file:parseSavedPackageRead(await fixture()),before});
   assert.equal(evidence.kind,'savedFileRead');
   assert.equal(evidence.scope,'package');
   assert.equal(evidence.nodeCount,2);
   assert.equal(evidence.workflowGuidMatch,true);
-  const changed = await readSavedPackageFacts({response:await fixture({joinId:input}),before});
+  const changed = await readSavedPackageFacts({file:parseSavedPackageRead(await fixture({joinId:input})),before});
   assert.equal(changed.evidence.nodeCount,2);
   assert.equal(changed.evidence.workflowGuidMatch,false);
   assert.notEqual(changed.evidence.file.hash,evidence.file.hash);
@@ -151,7 +154,8 @@ test('saved-file read releases the file for the next Save and closes only its ow
     const execute=Function('return '+makeSavedPackageGraphCode({origin,path,tabTid,build:'7.4.2',documentId:'doc',sessionId:'session',account:'account',token}))();
     const releaseStatus=Function('return '+makeSavedPackageReleaseCode(token))();
     const noStream = ['missing','listing failed','access unknown'];
-    for (const scenario of ['success','owner check failed','read failed','return failed','read stalled','open stalled','release stalled','dispose stalled','existing',...noStream]) {
+    for (const scenario of ['success','owner check failed','read failed','return failed','read stalled','open stalled',
+      'release stalled','dispose stalled','reload stalled','existing',...noStream]) {
       await page.goto(origin);
       await page.evaluate(({scenario,path,tabTid})=>{
         const workflow=document.querySelector('[data-tid="'+tabTid+'"]');
@@ -199,7 +203,7 @@ test('saved-file read releases the file for the next Save and closes only its ow
             if(this.stream){locked=false;this.stream=null;}
           }
           async Dispose(){
-            if(scenario==='dispose stalled')await new Promise(resolve=>{finishDisposal=resolve;});
+            if(['dispose stalled','reload stalled'].includes(scenario))await new Promise(resolve=>{finishDisposal=resolve;});
             this.IsDisposed=true;
           }
           IsStreamReleased(){return !this.stream;}
@@ -224,15 +228,20 @@ test('saved-file read releases the file for the next Save and closes only its ow
       if (scenario.endsWith('failed') || scenario.endsWith('stalled')) await assert.rejects(execute(page), /Owner check refused|Read refused|Listing refused|Timeout|timed out/);
       else if(noStream.includes(scenario)) assert.deepEqual(await execute(page), {fileExists:scenario==='missing'?false:null});
       else assert.deepEqual(await execute(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
-      const unsettled = ['open stalled','release stalled','dispose stalled'].includes(scenario);
-      assert.deepEqual(await releaseStatus(page),{released:!unsettled},scenario);
+      const unsettled = ['open stalled','release stalled','dispose stalled','reload stalled'].includes(scenario);
+      assert.deepEqual(await releaseStatus(page),{state:unsettled?'pending':'released'},scenario);
+      if (scenario==='reload stalled') {
+        await page.goto(origin);
+        assert.deepEqual(await releaseStatus(page),{state:'unavailable'});
+        continue;
+      }
       if(scenario==='open stalled')await page.evaluate(()=>globalThis.finishOpening());
       if(scenario==='release stalled'){
         assert.equal(await page.evaluate(()=>globalThis.trySave()),'locked',scenario);
         await page.evaluate(()=>globalThis.finishRelease());
       }
       if(scenario==='dispose stalled')await page.evaluate(()=>globalThis.finishDisposal());
-      assert.deepEqual(await releaseStatus(page),{released:true},scenario);
+      assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
       assert.equal(await page.evaluate(()=>globalThis.trySave()),'saved',scenario);
       assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:scenario==='existing',
         readStarted:!['open stalled','owner check failed',...noStream].includes(scenario)},scenario);

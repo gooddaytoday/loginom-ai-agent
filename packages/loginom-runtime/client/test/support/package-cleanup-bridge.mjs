@@ -1,5 +1,4 @@
 import vm from 'node:vm';
-import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {makePackageCleanupCode} from '../../lib/package-cleanup.mjs';
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
@@ -96,11 +95,13 @@ class ExternalClient {
         this.f.refuseSavedRead=false;
         return {isError:true,content:[{type:'text',text:'### Error\nTool "browser_run_code_unsafe" not found'}]};
       }
+      if(this.f.savedReadRejected)return {isError:true,content:[{type:'text',
+        text:'### Error\nError: Tool "browser_run_code_unsafe" does not handle the modal state.'}]};
       if(this.f.savedReadLost)throw Error('Read timed out with native stream cleanup pending');
-      value=this.f.fileMissing?{fileExists:false}:{fileExists:true,mtime:'2026-11-27T15:00:00.000Z',
+      value=this.f.fileMissing?{fileExists:false}:this.f.unknownPresence?{fileExists:null}:{fileExists:true,mtime:'2026-11-27T15:00:00.000Z',
         size:this.f.savedFixture.length,base64:this.f.savedFixture.toString('base64')};
     } else if(this.f.savedFixture && code.includes('__loginomDockSavedFileReadV1')){
-      value={released:this.f.savedReadReleased===true};
+      value={state:this.f.savedReadDocumentLost?'unavailable':this.f.savedReadReleased?'released':'pending'};
     }
     else if(code.includes('async function closeOwnedPackage')){
       this.f.events.push('package-cleanup');
@@ -189,6 +190,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   }
   return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
     saveNodeLabels:()=>new Map(),
+    stepReceipt:id=>f.receipts.get(id),stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
     savedGraphBefore:()=>f.savedFixture ? {
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
     } : undefined,
@@ -738,14 +740,16 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
-for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save_checkpoint'},{action_key:'package.save_as'},
-  {action_key:'package.save_checkpoint',fileMissing:true},{action_key:'package.save_checkpoint',refuseSavedRead:true}])
+for(const {action_key,fileMissing,unknownPresence,refuseSavedRead} of [{action_key:'package.save_checkpoint'},{action_key:'package.save_as'},
+  {action_key:'package.save_checkpoint',fileMissing:true},{action_key:'package.save_checkpoint',unknownPresence:true},
+  {action_key:'package.save_checkpoint',refuseSavedRead:true}])
  test('Save retains its receipt '+(refuseSavedRead?'after a browser refusal before the read: '
-   :fileMissing?'when listing confirms the file is absent: ':'and reads file evidence: ')+action_key,async t=>{
+   :fileMissing?'when listing confirms the file is absent: ':unknownPresence?'when file presence could not be established: '
+    :'and reads file evidence: ')+action_key,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-null-save-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
-  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,fileMissing,refuseSavedRead};
+  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,fileMissing,unknownPresence,refuseSavedRead};
   const password='loginom-fixture-password';
   if(action_key==='package.save_as') f.previousLabel='Я'.repeat(94)+password;
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
@@ -755,7 +759,7 @@ for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save
    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session,{
    browserSecrets:[password],
-   presentNodeReply:(reply, project) => withLoginomMetadata(reply,{receipt:project({})}),
+   presentNodeReply:(reply,project)=>withLoginomMetadata(reply,{receipt:project({})}),
   });
   const client=new AgentClient({name:'null-save',version:'1'});
   try{
@@ -771,20 +775,24 @@ for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save
    const response=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'}}});
    const saved=JSON.parse(response.content[0].text);
    assert.equal(saved.status,'SUCCEEDED');assert.match(saved.operation_id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-   const {v,operationId,savedPackageGraph:report,evidence,receiptWindow}=response._meta.loginom;
+   const {v,operationId,evidence,receiptWindow}=response._meta.loginom;
    assert.equal(v,1);
-   assert.equal(report.status,fileMissing||refuseSavedRead?'unavailable':'compared');
+   const {savedPackageGraph:report}=response._meta.loginomFields;
+   assert.equal(response._meta.loginom.savedPackageGraph,undefined);
+   const readUnavailable=fileMissing||unknownPresence||refuseSavedRead;
+   assert.equal(report.status,readUnavailable?'unavailable':'compared');
+   assert.equal(bridge.hasReadCleanupPending(),false);
    assert.equal(operationId,saved.operation_id);
    assert.deepEqual(evidence,[{kind:'saved',path},
-     {kind:'savedFilePresence',fileExists:refuseSavedRead?null:!fileMissing},
-     ...(fileMissing||refuseSavedRead?[]:[{kind:'savedFileRead',scope:'package',nodeCount:4,workflowGuidMatch:false,
+     {kind:'savedFilePresence',fileExists:refuseSavedRead||unknownPresence?null:!fileMissing},
+     ...(readUnavailable?[]:[{kind:'savedFileRead',scope:'package',nodeCount:4,workflowGuidMatch:false,
        file:{mtime:'2026-11-27T15:00:00.000Z',size:10157,hash:'ad9e8e3b8e63597d724a26fc88f1fa17dc0c9b396ada0624a2756d13238b3790'}}])]);
    assert.equal(receiptWindow.documentId,'own-doc');
    assert.ok(receiptWindow.startSequence<receiptWindow.confirmedSequence);
    assert.equal(report.saveOperationId,saved.operation_id);
    assert.equal(report.packagePath,path);
    if(fileMissing)assert.ok(response.content.some(block=>block.text.includes('Квитанция Save остаётся')));
-   else if(refuseSavedRead){
+   else if(refuseSavedRead||unknownPresence){
      assert.ok(response.content.some(block=>block.text.includes('Пакет сохранён, но')));
      assert.ok(response.content.every(block=>!block.text.includes('SAVED_PACKAGE_READ_CLEANUP_PENDING')));
      assert.equal(bridge.hasUnsettledWork(),false);
@@ -803,12 +811,12 @@ for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save
      }
    }
    const replay=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'},operation_id:saved.operation_id}});
-   assert.deepEqual(replay._meta.loginom.savedPackageGraph,report);
+   assert.deepEqual(replay._meta.loginomFields.savedPackageGraph,report);
    assert.deepEqual(replay._meta.loginom.evidence,evidence);
    assert.deepEqual(replay._meta.loginom.receiptWindow,receiptWindow);
    const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:saved.operation_id}});
    assert.equal(inspected._meta.loginom.operationId,saved.operation_id);
-   assert.deepEqual(inspected._meta.loginom.savedPackageGraph,report);
+   assert.deepEqual(inspected._meta.loginomFields.savedPackageGraph,report);
    assert.deepEqual(inspected._meta.loginom.evidence,evidence);
    assert.deepEqual(inspected._meta.loginom.receiptWindow,receiptWindow);
    assert.equal(f.events.filter(event=>event==='saved-file').length,1);
@@ -818,10 +826,10 @@ for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save
     const next=await client.callTool({name:'dock_action_run',arguments:{action_key,parameters:{path,conflict_policy:'replace'},operation_id:'after-refusal'}});
     lastSave=JSON.parse(next.content[0].text);
     assert.equal(lastSave.status,'SUCCEEDED');
-    assert.equal(next._meta.loginom.savedPackageGraph.status,'compared');
+    assert.equal(next._meta.loginomFields.savedPackageGraph.status,'compared');
     const earlier=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:saved.operation_id}});
     assert.equal(earlier._meta.loginom.operationId,saved.operation_id);
-    assert.deepEqual(earlier._meta.loginom.savedPackageGraph,report);
+    assert.deepEqual(earlier._meta.loginomFields.savedPackageGraph,report);
     assert.deepEqual(earlier._meta.loginom.evidence,evidence);
     assert.deepEqual(earlier._meta.loginom.receiptWindow,receiptWindow);
     assert.equal(f.saves,2);
@@ -834,13 +842,15 @@ for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save
     assert.equal(JSON.parse(pending.content[0].text).status,'SUCCEEDED');
     assert.deepEqual(pending._meta.loginom.evidence,[{kind:'saved',path},{kind:'savedFilePresence',fileExists:null}]);
     assert.ok(pending.content.some(block=>block.text.includes('SAVED_PACKAGE_READ_CLEANUP_PENDING')));
-    assert.equal(bridge.hasUnsettledWork(),true);
-     const repeated=await save('second-save');
-     assert.equal(JSON.parse(repeated.content[0].text).status,'SUCCEEDED');
-     assert.equal(f.events.filter(event=>event==='saved-file').length,2);
+    assert.equal(bridge.hasReadCleanupPending(),true);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    const repeated=await save('second-save');
+    assert.equal(JSON.parse(repeated.content[0].text).status,'SUCCEEDED');
+    assert.equal(f.events.filter(event=>event==='saved-file').length,2);
     const blocked=JSON.parse((await save('third-save')).content[0].text);
     assert.equal(blocked.status,'NOT_APPLIED');
     assert.equal(blocked.effect_possible,false);
+    assert.equal(blocked.cleanup_complete,true);
     assert.equal(blocked.error.code,'SAVED_PACKAGE_READ_CLEANUP_PENDING');
     assert.equal(f.saves,2);
     f.savedReadReleased=true;
@@ -854,6 +864,56 @@ for(const {action_key,fileMissing,refuseSavedRead} of [{action_key:'package.save
    assert.equal(cleanup.status,'SUCCEEDED');assert.equal(cleanup.save_operation_id,lastSave.operation_id);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
+
+test('Desktop Save step distinguishes release pending, known preflight rejection and a lost document',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'cleanup-pending-read-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
+  const f=current={scenario:'success',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+   metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+   artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+   mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2'},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'pending-read',version:'1'});
+  try{
+   const [local,remote]=InMemoryTransport.createLinkedPair();await bridge.server.connect(remote);await client.connect(local);
+   await client.callTool({name:'dock_prepare',arguments:{}});
+   const save=operation_id=>{
+    const args={action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id};
+    return bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}));
+   };
+   f.savedReadLost=true;
+   assert.equal((await save('first-save'))._meta.loginomStep.step.outcome,'completed');
+   f.savedReadLost=false;
+   const refused=await save('refused-save');
+   assert.equal(JSON.parse(refused.content[0].text).error.code,'SAVED_PACKAGE_READ_CLEANUP_PENDING');
+   assert.equal(refused._meta.loginomStep.step.outcome,'not_applied');
+   assert.equal(refused._meta.loginomStep.step.retryAvailable,true);
+   assert.equal(refused._meta.loginomStep.step.persistence,'step_unsaved');
+   f.savedReadReleased=true;
+   f.savedReadRejected=true;
+   const settled=await save('refused-read');
+   assert.equal(JSON.parse(settled.content[0].text).status,'SUCCEEDED');
+   assert.equal(settled._meta.loginomStep.step.outcome,'completed');
+   assert.equal(settled._meta.loginomFields.savedPackageGraph.status,'unavailable');
+   assert.equal(bridge.hasReadCleanupPending(),false);
+   assert.equal(bridge.hasUnsettledWork(),false);
+   assert.equal(f.saves,2);
+   f.savedReadRejected=false;
+   f.savedReadReleased=false;
+   f.savedReadLost=true;
+   assert.equal((await save('released-save'))._meta.loginomStep.step.outcome,'completed');
+   f.savedReadDocumentLost=true;
+   const restart=await save('restart-save');
+   assert.equal(JSON.parse(restart.content[0].text).error.code,'SAVED_PACKAGE_READ_RESTART_REQUIRED');
+   assert.equal(restart._meta.loginomStep.step.outcome,'not_applied');
+   assert.equal(bridge.hasReadCleanupPending(),true);
+   assert.equal(bridge.hasUnsettledWork(),false);
+   assert.equal(f.saves,3);
+  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
 
 test('storage return refusal is only an extra MCP text block',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'storage-return-bridge-'));

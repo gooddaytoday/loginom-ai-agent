@@ -24,6 +24,7 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
 export function connectionSettings(request: Request = ServiceHost.connectionSettings.request) {
   const readStatus = (reply: unknown): Status => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
+    if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)
     const pendingOutcome = view.failure && pendingOutcomes.get(view.failure)
     return {
       revision: view.revision,
@@ -104,6 +105,8 @@ function issue(error: unknown, fallback: Issue): Issue {
       return "changed"
     case "LOGINOM_VALIDATION_EXPIRED":
       return "expired"
+    case "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE":
+      return process.platform === "linux" ? "secretServiceUnavailable" : fallback
     default:
       return fallback
   }

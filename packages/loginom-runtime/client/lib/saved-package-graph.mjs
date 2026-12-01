@@ -166,7 +166,7 @@ async function inSavedFileTab(page, options) {
         readTimer = setTimeout(() => reject(Error('Saved package read timed out')), 9000);
       });
       const dispose = async () => {
-        const acquired = await opening?.catch(() => null);
+        const acquired = await opening;
         if (downloader) {
           if (acquired && await downloader.ReleaseStreamObj() === false) throw Error('Saved package stream release refused');
           const result = await downloader.Dispose();
@@ -291,18 +291,20 @@ export function makeSavedPackageGraphCode(options) {
 export function makeSavedPackageReleaseCode(token) {
   return `async page=>page.evaluate(token=>{
     const read=globalThis.__loginomDockSavedFileReadV1;
-    return {released:read?.token===token && read.document===document && read.released===true};
+    return {state:!read || read.token!==token || read.document!==document
+      ? 'unavailable' : read.released===true ? 'released' : 'pending'};
   },${JSON.stringify(token)})`;
 }
 
-export function savedPackageReleaseConfirmed(response) {
-  return !response?.isError && response?.content?.some(block => block.type === 'text'
-    && /^\{\s*"released"\s*:\s*true\s*\}$/.test(resultText(block).trim()));
+export function savedPackageReleaseState(response) {
+  const [block, ...extra] = response?.content ?? [];
+  if (response?.isError || extra.length || block?.type !== 'text' || typeof block.text !== 'string') return;
+  return /^\{\s*"state"\s*:\s*"(released|pending|unavailable)"\s*\}$/.exec(resultText(block).trim())?.[1];
 }
 
 export function savedPackageReadRejected(response) {
   const [block, ...extra] = response?.content ?? [];
-  if (response?.isError !== true || extra.length || block?.type !== 'text') return false;
+  if (response?.isError !== true || extra.length || block?.type !== 'text' || typeof block.text !== 'string') return false;
   const [heading, error] = block.text.split('\n', 2);
   return heading === '### Error' && [
     'Tool "browser_run_code_unsafe" not found',
@@ -313,22 +315,29 @@ export function savedPackageReadRejected(response) {
 
 const resultText = block => block.text.match(/^### Result\n([\s\S]*?)(?:\n### |$)/)?.[1] ?? block.text;
 
-function parseSavedPackageRead(response) {
+export function parseSavedPackageRead(response) {
   if (!response?.isError) for (const block of response?.content ?? []) {
-    if (block.type !== 'text') continue;
+    if (block.type !== 'text' || typeof block.text !== 'string') continue;
     const text = resultText(block);
     if (text.length > Math.ceil(maxBytes / 3) * 4 + 160) continue;
     try {
       const {base64, fileExists, mtime, size} = JSON.parse(text);
-      if (fileExists === false && base64 === undefined) return {fileExists:false};
-      if (fileExists !== true || typeof base64 !== 'string' || typeof mtime !== 'string'
-          || new Date(mtime).toISOString() !== mtime) continue;
+      if ((fileExists === false || fileExists === null) && base64 === undefined) return {fileExists};
+      if (typeof base64 !== 'string') continue;
       const bytes = Buffer.from(base64, 'base64');
-      if (size === bytes.length && size > 0 && size <= maxBytes && bytes.toString('base64') === base64)
+      if (!bytes.length || bytes.length > maxBytes || bytes.toString('base64') !== base64) continue;
+      if (fileExists === undefined && mtime === undefined && size === undefined) return {fileExists:true, bytes};
+      if (fileExists === true && size === bytes.length && typeof mtime === 'string' && new Date(mtime).toISOString() === mtime)
         return {fileExists:true, mtime, bytes};
     } catch {}
   }
-  return {fileExists:null};
+  throw Error('Saved package read unavailable');
+}
+
+export function parseSavedPackageBytes(response) {
+  const {bytes} = parseSavedPackageRead(response);
+  if (!bytes) throw Error('Saved package read unavailable');
+  return bytes;
 }
 
 const child = (parent, name) => Array.from(parent?.childNodes ?? []).find(element => element.nodeType === 1 && element.localName === name);
@@ -367,11 +376,12 @@ async function savedGraphs(bytes) {
   } finally { await archive.close(); }
 }
 
-export async function readSavedPackageFacts({response, before}) {
-  const {fileExists, mtime, bytes} = parseSavedPackageRead(response);
+export async function readSavedPackageFacts({file, before}) {
+  const {fileExists, mtime, bytes} = file;
   if (!bytes) return {fileExists};
   let graphs;
   try { graphs = await savedGraphs(bytes); } catch { return {fileExists}; }
+  if (mtime === undefined) return {fileExists, graphs};
   let workflowGuidMatch = null;
   if (before) try {
     const expected = new Set(before.nodes.map(node => guid(node.id)));
@@ -387,10 +397,10 @@ export async function readSavedPackageFacts({response, before}) {
     file:{mtime, size:bytes.length, hash:createHash('sha256').update(bytes).digest('hex')}}};
 }
 
-export function compareSavedPackageGraph({graphs, before, intendedLabels = new Map()}) {
+export async function compareSavedPackageGraph({bytes, graphs, before, intendedLabels = new Map()}) {
   const expected = new Map(before.nodes.map(node => [guid(node.id), node]));
   if (!expected.size || expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
-  const matching = graphs.filter(({nodes}) => nodes.some(node => expected.has(guid(node.getAttribute('Guid')))));
+  const matching = (graphs ?? await savedGraphs(bytes)).filter(({nodes}) => nodes.some(node => expected.has(guid(node.getAttribute('Guid')))));
   if (matching.length !== 1) throw Error('Saved workflow identity unavailable');
   const {nodes, links} = matching[0];
   const observed = new Map(nodes.map(node => [guid(node.getAttribute('Guid')), node]));

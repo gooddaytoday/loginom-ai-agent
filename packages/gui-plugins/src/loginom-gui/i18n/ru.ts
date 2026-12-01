@@ -7,6 +7,7 @@ export const dict = {
   "detail.more": "Показать детали шага",
   "step.label": "Шаг Loginom",
   "step.running": "Работаю в Loginom…",
+  "step.stopped": "Шаг остановлен",
   "step.done": "Выполнил шаг в Loginom",
   "step.pending": "Получил промежуточный результат Loginom",
   "step.import": "Прочитал таблицу",
@@ -30,6 +31,7 @@ export const dict = {
   "field.reopenedGraphRead.activeWorkflow": "В перечитанном сценарии · узлов: {{count}}",
   "field.reopenedGraphRead.package": "В перечитанном пакете · узлов: {{count}}",
   "field.file": "«{{name}}»: {{bytes}} байт",
+  "field.manualEdits.omitted": "Не показано ручных правок · {{count}}",
   "failure.generic": "Не удалось выполнить шаг в Loginom",
   "failure.import": "Не удалось прочитать таблицу",
   "failure.save": "Не удалось сохранить пакет в Loginom",
@@ -150,6 +152,8 @@ export default {
   changed: "Подключение изменилось. Обновите его перед новой попыткой.",
   expired: "Срок проверки истёк. Проверьте подключение ещё раз.",
   saveFailed: "Служба не подтвердила сохранение. Обновите подключение, чтобы узнать результат.",
+  secretServiceUnavailable:
+    "Безопасное хранилище паролей недоступно. Установите secret-tool (Ubuntu/Debian: sudo apt install libsecret-tools; Fedora: sudo dnf install libsecret), разблокируйте связку ключей сеанса и перезапустите Loginom AI Agent.",
   permissionsTitle: "Разрешения",
   permissionsDescription:
     "Что агент делает сам, что — спросив вас, а что не делает никогда. Кнопки, которые нажимаете вы, работают по правам вашей учётной записи Loginom.",

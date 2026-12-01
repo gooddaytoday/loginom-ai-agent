@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { loginomSaveMetadata, projectSavedPackageGraph } from "../../loginom-runtime/client/lib/user-results.mjs"
+import { loginomSaveMetadata, withSavedPackageGraph } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { dockToolResult, prepareOperationId } from "../src/dock"
 import type { LoginomMetadataFields } from "../src/loginom-metadata"
 
@@ -35,20 +35,21 @@ test("Dock combines runtime Save evidence with Host busy and package access with
   }
   const packageAccess = { kind: "writable", packagePath: path }
   const options = { knownSecrets: [], savedFile: { fileExists: true, evidence: savedFileRead } }
-  const save = loginomSaveMetadata({
+  const outcome = {
     operation_id: "operation", action_key: "package.save_checkpoint", status: "SUCCEEDED",
     output: { package_ref: { path, active_identity: path } },
-  }, options)
-  const input = withLoginomMetadata({ ...reply(receipt), _meta: { loginomFields: { busy, packageAccess } } }, {
-    receipt: save,
-    savedPackageGraph: projectSavedPackageGraph(savedPackageGraph, (text: string) => text),
-  })
+  }
+  const withGraph = withSavedPackageGraph(
+    { ...reply(receipt), _meta: { loginomFields: { busy, packageAccess } } },
+    outcome, savedPackageGraph, (text: string) => text,
+  )
+  const input = withLoginomMetadata(withGraph, { receipt: loginomSaveMetadata(outcome, options) })
   const result = await dockToolResult(input, 1, { host: input._meta.loginomFields, toolCallId: "different-call" })
   expect(result.metadata?.loginom).toMatchObject({
     v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", kind: "save", busy, packageAccess,
     evidence: [{ kind: "saved", path }, { kind: "savedFilePresence", fileExists: true }, savedFileRead],
     savedPackageGraph: {
-      scope: "activeWorkflow", savedLabels: [{ nodeId: "node-guid", label: "Левое" }], truncated: false,
+      scope: "activeWorkflow", savedLabels: [{ nodeId: "node-guid", label: "Левое" }],
       changes: expect.arrayContaining([{ kind: "node_added", nodeId: "new-guid" }]),
     },
   })
@@ -223,17 +224,29 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
   })
 })
 
-test("Dock uses the explicit tool call ID for package metadata without a runtime receipt", async () => {
+test("Dock uses the hashed tool call ID for package metadata without a runtime receipt", async () => {
   const agent = { agentCopy: { originalPath: "/original.lgp", path: "/copy.lgp" } } satisfies LoginomMetadataFields
-  const host = { packageAccess: { kind: "writable", packagePath: "/copy.lgp" } }
+  const host = {
+    packageAccess: { kind: "writable", packagePath: "/copy.lgp" },
+    package_schema: { source: "window", generation: 4, document_id: "doc", workflow_id: "workflow" },
+  }
   const result = await dockToolResult(
     { content: [{ type: "text", text: "prepared" }], _meta: { loginomFields: host } },
     4,
-    { toolCallId: "call_prepare", agent },
+    { toolCallId: "provider/call prepare", agent },
   )
   expect(result).toEqual({
     content: "prepared",
-    metadata: { generation: 4, loginom: { v: 1, operationId: "call_prepare", state: "settled", ...host, ...agent } },
+    metadata: {
+      generation: 4,
+      loginom: {
+        v: 1,
+        operationId: "call:99270d86cb77a6dae6d89d4a48a080b4c9a202bfd3233cffca408c1c04b373f8",
+        state: "settled",
+        ...host,
+        ...agent,
+      },
+    },
   })
 })
 
@@ -282,6 +295,46 @@ test("Dock keeps tool text on missing or unsupported feed identities", async () 
       metadata: { generation: 4 },
     })
   }
+})
+
+test("Dock accepts truncated package variables and reports unexpected snapshot fields", async () => {
+  const packageVariables = {
+    source: "saved",
+    definitionsCoverage: "partial",
+    defaultsCoverage: "unavailable",
+    usagesCoverage: "partial",
+    truncated: true,
+    definitions: [],
+    defaults: null,
+    usages: [],
+  }
+  const valid = await dockToolResult(reply(receipt, { ...feed, packageVariables }), 4)
+  expect(valid.metadata?.loginom).toEqual({ ...feed, packageVariables })
+  const unexpected = await dockToolResult(
+    reply(receipt, { ...feed, packageVariables: { ...packageVariables, unexpected: true } }),
+    4,
+  )
+  expect(unexpected.metadata?.loginom).toEqual({ ...feed, dropped: ["packageVariables"] })
+})
+
+test("Dock discards invalid omitted entries without losing valid producer counts", async () => {
+  const value = reply(receipt, { ...feed, omitted: { limitations: 2, files: -1, ports: 1.5, ["x".repeat(65)]: 1 } })
+  const result = await dockToolResult(value, 4, {
+    toolCallId: "call-1",
+    host: { evidence: [{ kind: "saved", path: "/package.lgp" }, null], omitted: { evidence: 3, step: "unknown" } },
+  })
+  expect(result.metadata?.loginom).toEqual({
+    ...feed,
+    evidence: [{ kind: "saved", path: "/package.lgp" }],
+    omitted: { limitations: 2, evidence: 4 },
+  })
+})
+
+test("Dock publishes legacy manual edits and their omitted count in the v1 envelope", async () => {
+  const edits = [{ kind: "node_renamed", guid: node.guid, from: "Old", to: "New" }]
+  const loginom = { ...feed, manualEdits: edits, omitted: { "manualEdits.edits": 2, ports: 3 } }
+  const result = await dockToolResult(reply(receipt, loginom), 4)
+  expect(result.metadata?.loginom).toEqual({ ...feed, manualEdits: { edits, omitted: 2 }, omitted: { ports: 3 } })
 })
 
 test("Dock enforces the metadata byte budget for multibyte JSON", async () => {

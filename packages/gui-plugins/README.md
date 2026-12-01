@@ -207,8 +207,9 @@ Built-in window plugins can import `ToolRenderer` from `@opencode/plugin/gui/bui
 already registered tool names and withdraws the renderer when the plugin unloads. `separate: true` gives visible calls
 their own row in grouped timelines. The renderer receives live data, including partial input. The timeline shows a tool
 error card if rendering throws and retries rendering at the next call status. An exact tool name takes priority over
-namespace prefixes ending in `*`. Use `matches(status, metadata)` to restrict rendering, labels and separation to
-the calls the contribution can present. A renderer can provide `handlesFailure(metadata)` to render failures with the
+namespace prefixes ending in `*`. Use `matches(status, metadata, stopped)` to restrict rendering, labels and separation to
+the calls the contribution can present. When the timeline reports stops, it passes `stopped` to both `matches` and
+the rendering props. A renderer can provide `handlesFailure(metadata)` to render failures with the
 facts it understands. The host keeps the standard error card for other failures.
 
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
@@ -797,7 +798,7 @@ export const builtins = compose({
   pairing: { ...pairing, mainEntry: () => import("./pairing/main") },
   updater: { ...updater, mainEntry: () => import("./updater/main") },
   ssh: { ...ssh, mainEntry: () => import("./ssh/main") },
-  wsl: { ...wsl, mainEntry: () => import("./wsl/main") },
+  wsl: { ...wsl, mainEntry: () => import("./wsl-main") },
   "microsoft-office": microsoftOffice,
   sources,
   goal,
@@ -805,7 +806,7 @@ export const builtins = compose({
 })
 ```
 
-The window list adds each window entry, loaded with the app. Loginom AI Agent leaves pairing, SSH and WSL out of it (B4.11e); main still lists them:
+The window list adds each window entry, loaded with the app. Loginom AI Agent enables WSL on Windows (C5.7). Pairing and SSH remain hidden in the window.
 
 <!-- source: src/renderer.ts#builtins -->
 
@@ -820,9 +821,7 @@ export const builtins = compose({
   review: { ...review, windowEntry: eager(reviewRenderer) },
   details: { ...details, windowEntry: eager(detailsRenderer) },
   browser: { ...browser, windowEntry: eager(browserRenderer) },
-  // Loginom AI Agent (B4.11e): the window loads no pairing, ssh or wsl, as in 0.4. SSH and WSL install upstream
-  // OpenCode on the remote machine; pairing opens this computer's server to other devices. main.ts still lists them:
-  // without a window entry they have no UI.
+  wsl: { ...wsl, windowEntry: eager(wslRenderer) },
   updater: { ...updater, windowEntry: eager(updaterRenderer) },
   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
   sources: { ...sources, windowEntry: eager(sourcesRenderer) },

@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
+import { cliCredentials } from "../src/connection/cli-credentials"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { DIAGNOSTICS_LIMITS, buildDiagnosticsArchive, profileSecrets } from "../src/diagnostics-export"
+import { secretTool } from "./fixtures/secret-tool"
 
 const roots: string[] = []
 afterEach(() => {
@@ -111,6 +113,7 @@ test("secrets planted in the real profile stores never reach any archived byte",
     chat,
     logs: [{ dir: p.logs, prefix: "desktop" }],
     knownSecrets: known.secrets,
+    secretsRetiredAt: known.retiredAt,
     users: known.users,
     manifest: { version: "fixture" },
   })
@@ -193,10 +196,107 @@ test("masks a login only as a whole token and keeps generic logins and chat role
   expect(text).toContain("upload /[user]/input.csv by [user] for ivanov, users list")
 })
 
+// LAB-2380 п. 2: Linux Desktop erases the secrets of older generations (SEC-01), so they no longer prime redaction. A
+// source that may have been written before then is omitted instead of exported with them unmasked. The Desktop codec
+// reaches Secret Service through a stand-in `secret-tool`, never the user's keyring; Secret Service exists only on Linux.
+test.skipIf(process.platform !== "linux")("LOG-01: logs from before older generations lost their secrets stay out of the archive", async () => {
+  const p = profile()
+  const directory = join(p.loginom, "connection")
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  Object.assign(process.env, (await secretTool(join(p.root, "keyring"))).environment)
+  try {
+    // A profile of an earlier Desktop: plaintext generations, the first with the previous password.
+    const legacy = connectionStore(directory, cliCredentials("linux"))
+    for (const [generation, password] of [[1, "fixture-previous-pass"], [2, "fixture-current-pass"]] as const) {
+      await legacy.stage({ generation, revision: generation, url: "https://app.loginom.ai", username: "fixture-person", apiKey: "", password })
+      await legacy.activate(generation)
+    }
+    put(join(p.logs, "run-1", "main.log"), "signed in with fixture-previous-pass, then fixture-current-pass\n")
+    const codec = cliCredentials("linux", { root: p.loginom, resources: p.root, desktop: true })
+    expect((await profileSecrets({ loginom: p.loginom, codec })).secrets).toContain("fixture-previous-pass")
+
+    await connectionStore(directory, codec).protectDesktopCredentials()
+    await Bun.sleep(20)
+    appendFileSync(join(p.logs, "run-1", "main.log"), "still running after the erase\n")
+    put(join(p.logs, "run-2", "main.log"), "signed in with fixture-current-pass\n")
+    const known = await profileSecrets({ loginom: p.loginom, codec })
+    expect(known.status).toBe("ok")
+    expect(known.secrets).toEqual(["fixture-current-pass"])
+
+    const { zip, manifest } = await buildDiagnosticsArchive({
+      logs: [{ dir: p.logs, prefix: "desktop" }],
+      knownSecrets: known.secrets,
+      users: known.users,
+      secretsRetiredAt: known.retiredAt,
+    })
+    const archive = await unpack(zip)
+    const bytes = Buffer.concat([...archive.files].flatMap(([name, data]) => [Buffer.from(name), Buffer.from(data)]))
+    for (const value of ["fixture-previous-pass", "fixture-current-pass"]) expect(bytes.includes(Buffer.from(value))).toBe(false)
+    expect(manifest.files).toContainEqual(expect.objectContaining({ name: "desktop/run-1/main.log", status: "omitted", reason: "retired-secret" }))
+    // A log begun afterwards is exported masked where the filesystem records when a file was created.
+    if (statSync(join(p.logs, "run-2", "main.log")).birthtimeMs > 0)
+      expect(archive.text("desktop/run-2/main.log")).toBe("signed in with [redacted]\n")
+  } finally {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      if (value !== undefined) process.env[key] = value
+    }
+  }
+})
+
+// Owner, 30.11: the erase time moves only when a saved secret is lost. Saving the same password again keeps the logs of
+// the current run in the archive; a new password hides those begun before it.
+test.skipIf(process.platform !== "linux")("LOG-01: the erase time moves only when a saved password is lost", async () => {
+  const p = profile()
+  const environment = { PATH: process.env.PATH, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+  Object.assign(process.env, (await secretTool(join(p.root, "keyring"))).environment)
+  try {
+    const codec = cliCredentials("linux", { root: p.loginom, resources: p.root, desktop: true })
+    const store = connectionStore(join(p.loginom, "connection"), codec)
+    const save = async (generation: number, username: string, password: string) => {
+      await store.stage({ generation, revision: generation, url: "https://app.loginom.ai", username, apiKey: "", password })
+      await store.activate(generation)
+    }
+    const archive = async () => {
+      const known = await profileSecrets({ loginom: p.loginom, codec })
+      const { zip, manifest } = await buildDiagnosticsArchive({
+        logs: [{ dir: p.logs, prefix: "desktop" }],
+        knownSecrets: known.secrets,
+        secretsRetiredAt: known.retiredAt,
+        users: known.users,
+      })
+      const files = (await unpack(zip)).files
+      const bytes = Buffer.concat([...files].flatMap(([name, data]) => [Buffer.from(name), Buffer.from(data)]))
+      return { known, files, manifest, bytes }
+    }
+    await save(1, "fixture-first-login", "fixture-kept-pass")
+    put(join(p.logs, "run-1", "main.log"), "fixture-first-login signed in with fixture-kept-pass\n")
+    await Bun.sleep(20)
+
+    // The same password under another login: the erased generation's login is still masked.
+    await save(2, "fixture-second-login", "fixture-kept-pass")
+    const same = await archive()
+    expect(same.known.retiredAt).toBeUndefined()
+    expect(new TextDecoder().decode(same.files.get("desktop/run-1/main.log"))).toBe("[user] signed in with [redacted]\n")
+
+    await save(3, "fixture-second-login", "fixture-new-pass")
+    const changed = await archive()
+    expect(changed.known.retiredAt).toBeGreaterThan(0)
+    expect(changed.known.secrets).toEqual(["fixture-new-pass"])
+    expect(changed.bytes.includes(Buffer.from("fixture-kept-pass"))).toBe(false)
+    expect(changed.manifest.files).toContainEqual(expect.objectContaining({ name: "desktop/run-1/main.log", reason: "retired-secret" }))
+  } finally {
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      if (value !== undefined) process.env[key] = value
+    }
+  }
+})
+
 test("reading profile secrets creates nothing in a missing profile", async () => {
   const p = profile()
   const known = await profileSecrets({ loginom: p.loginom, data: p.data, codec: credentials("linux") })
-  expect(known).toEqual({ secrets: [], users: [], status: "ok" })
+  expect(known).toEqual({ secrets: [], users: [], status: "ok", retiredAt: undefined })
   expect(existsSync(p.loginom)).toBe(false)
   expect(existsSync(p.data)).toBe(false)
 })
@@ -312,7 +412,8 @@ async function archiveBytes(input: { lines: string[]; knownSecrets?: string[] })
     runtime: p.runtime,
     sessionID: "ses_review",
     logs: [{ dir: p.logs, prefix: "desktop" }],
-    knownSecrets: input.knownSecrets,
+    knownSecrets: input.knownSecrets ?? [],
+    secretsRetiredAt: undefined,
   })
   const archive = await unpack(zip)
   return Buffer.concat([Buffer.from(zip), ...[...archive.files].flatMap(([name, data]) => [Buffer.from(name), Buffer.from(data)])])

@@ -5,6 +5,7 @@ export const dict = {
   "detail.more": "Show step details",
   "step.label": "Loginom step",
   "step.running": "Working in Loginom…",
+  "step.stopped": "Step stopped",
   "step.done": "Completed a step in Loginom",
   "step.pending": "Received an interim result from Loginom",
   "step.import": "Read the table",
@@ -28,6 +29,7 @@ export const dict = {
   "field.reopenedGraphRead.activeWorkflow": "Reopened workflow nodes: {{count}}",
   "field.reopenedGraphRead.package": "Reopened package nodes: {{count}}",
   "field.file": "“{{name}}”: {{bytes}} bytes",
+  "field.manualEdits.omitted": "Omitted manual edits · {{count}}",
   "failure.generic": "Could not complete the step in Loginom",
   "failure.import": "Could not read the table",
   "failure.save": "Could not save the package in Loginom",
@@ -165,6 +167,8 @@ export default {
   modelServerRemoveRetry: "Try again",
   modelServerDenied: "Your organization does not allow connecting a custom server.",
   saveFailed: "The service did not confirm the save. Reload it to check what was saved.",
+  secretServiceUnavailable:
+    "Secure password storage is unavailable. Install secret-tool (Ubuntu/Debian: sudo apt install libsecret-tools; Fedora: sudo dnf install libsecret), unlock your session’s keyring, then restart Loginom AI Agent.",
   permissionsTitle: "Permissions",
   permissionsDescription:
     "Choose what the agent can do on its own, what it must ask about, and what it can never do. Your own actions use your Loginom account permissions.",

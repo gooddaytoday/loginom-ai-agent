@@ -39,12 +39,12 @@ const gap = Schema.Struct({
   call: Schema.optional(call),
 })
 const report = Schema.Struct({ facts: Schema.Array(summaryFact), notVerified: Schema.Array(gap) })
-const schema = (value: typeof request | typeof report) =>
-  Schema.toJsonSchemaDocument(value, { referencePolicy: () => undefined }).schema
 
+// Core refuses `pattern` when it imports a plain JSON Schema, and the ID brands publish one. Standard Schema keeps
+// their prefix checks without that import.
 export const appVerifiedRpc = {
   id: "loginom.appVerified",
-  methods: { summary: { input: schema(request), output: schema(report) } },
+  methods: { summary: { input: Schema.toStandardSchemaV1(request), output: Schema.toStandardSchemaV1(report) } },
   events: {},
 } as const
 
@@ -221,7 +221,13 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
             saveAdmission: saveEvidence ? saveAdmission : undefined,
             fact: {
               evidence,
-              source: { operationId, attempt, ...reference, nodeGuid: node?.guid },
+              // The HTTP response codec refuses a key set to undefined, so a receipt field it lacks stays absent.
+              source: {
+                operationId,
+                ...(attempt === undefined ? {} : { attempt }),
+                ...reference,
+                ...(node === undefined ? {} : { nodeGuid: node.guid }),
+              },
             },
           })
       }
