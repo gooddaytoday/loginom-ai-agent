@@ -447,10 +447,12 @@ function MessageTimelineView(
     renderTurnNote: (userMessageID: string) => {
       const sources = createMemo(() => {
         const messages = projection.assistantMessagesByParent().get(userMessageID) ?? []
+
         return messages.flatMap((message) =>
           Option.getOrElse(decodeInstructionSources(message.metadata?.instructionSources), () => []),
         )
       })
+
       return (
         <Show when={sources().length}>
           <PluginSlot

@@ -184,6 +184,7 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
     })
     const readingRequest = () =>
       requests.find((request) => gateToolReceipts(request).some((reply) => receipt.asymmetricMatch(reply)))
+
     const label = page.getByText("Учёл ваши инструкции", { exact: true })
     await sendGatePrompt(page, existingConversation.first.prompt)
     await expect(page.getByText(existingConversation.first.answer, { exact: true })).toBeVisible()
