@@ -161,6 +161,7 @@ for(const phase of ['before_create','before_drag']){
   const f=fixture('create',phase+'_'+fault,'imports.text'),r=await f.run();
   assert.equal(r.status,'NOT_APPLIED');
   assert.equal(r.effect_possible,false);
+  assert.equal(r.error_code,['root','busy'].includes(fault)?undefined:'NODE_GRAPH_CONFLICT');
   assert.deepEqual(f.order,phase==='before_create'?[]:['reveal']);
  });
 }

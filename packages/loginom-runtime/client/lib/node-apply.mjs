@@ -772,7 +772,7 @@ export async function applyNode({request, operation, handlers, drivers, record,
  * release proof clears the phase; verified phases keep their facts, while an
  * unverified commit or launch is reported as unknown rather than inferred.
  */
-export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,cancelledRead=false}) {
+export async function releaseNodeApply({operation,handlers,drivers,record,signal,releaseBeforeTarget,failure,editedDraft=false,cancelledRead=false}) {
   const state=operation.nodeApply,pending=state?.pending??(!state?.node&&state?.target_reconciled?{phase:'target'}:null),request=state?.request;
   requireValue(!cancelledRead||pending?.phase==='read'&&request?.mode===NODE_READ_MODE
     &&request.target.type==='programming.javascript','Only a stopped JavaScript output reread can complete as cancelled');
@@ -838,7 +838,9 @@ export async function releaseNodeApply({operation,handlers,drivers,record,signal
     configuration,checkpoint_kind:'local_node_released',persisted_package_verified:false,pending_phase:null,released_phase:pending.phase,
     error:failure??(cancelledRead?{code:'NODE_READ_CANCELLED',message:'The local output read was cancelled after confirmed cleanup on the same quiet graph; the completed execution is retained.'}
       :{code:'NODE_OPERATION_RELEASED',message:'Phase '+pending.phase+' stopped without a verified receipt. The operation was released after Dock proved the node rests unlocked on an unchanged quiet graph; nothing of the stopped phase was repeated.'}),
-    next_step:exportRelease?{tool:'dock_action_run',original_operation_id:operation.id,
+    next_step:editedDraft?{original_operation_id:operation.id,
+      instruction:'The original node is on the current scenario graph. Preserve the manual changes. Read the current scenario and continue with a new operation_id.'}
+      :exportRelease?{tool:'dock_action_run',original_operation_id:operation.id,
       instruction:'The stopped text export was released, but its settings, execution and file output remain unverified. '
         +'Do not resume this operation, repeat the export or recreate the node: a file may already have been written. '
         +'Save the retained scenario with dock_action_run using action_key package.save_checkpoint, a NEW operation_id '
