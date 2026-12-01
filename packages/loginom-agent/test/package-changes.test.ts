@@ -159,6 +159,19 @@ test("marks a hidden URL change without recording the old or new hidden text", a
   for (const value of ["stubQueryValue", "stubChangedValue", "stubQueryTail"]) expect(history).not.toContain(value)
 })
 
+test("keeps the changed separator after 320 other edits exceed the snapshot budget", async () => {
+  const reply = await publishReviewFixture("large-setting", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toHaveLength(321)
+  expect(review?.schemas?.scope).toBe("changed_settings")
+  expect(review?.schemas?.before.nodes).toEqual([
+    { guid: "import", label: "Импорт продаж", component: "TBGImportTextFile", ports: [], text_import: { column_separator: ";" } },
+  ])
+  expect(review?.schemas?.after.nodes).toEqual([
+    { guid: "import", label: "Импорт продаж", component: "TBGImportTextFile", ports: [], text_import: { column_separator: "," } },
+  ])
+})
+
 test("omits a source whose authority crosses an ambiguous pipe", async () => {
   const file = (separator: string) =>
     reviewPackageFile(
@@ -214,6 +227,7 @@ test("publishes only the fact that hidden filter values changed", async () => {
     { field: "Пароль", value: "[redacted]" },
     { field: "Ключ доступа", value: "[redacted]" },
     { field: "Ключ API", value: "[redacted]" },
+    { field: "Секретный ключ", value: "[redacted]" },
     { field: "Access Token", value: "[redacted]" },
     { field: "Access Token", value: null, lower_bound: "[redacted]", upper_bound: "[redacted]" },
   ])

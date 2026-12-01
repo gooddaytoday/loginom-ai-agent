@@ -14,7 +14,7 @@ export async function reviewPackageFile(nodes: string, links: string) {
   return Buffer.from(await zip.close()).toString("base64")
 }
 
-const scenarios = ["changes", "setting", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout"] as const
+const scenarios = ["changes", "setting", "large-setting", "oversize-setting", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout"] as const
 type Scenario = (typeof scenarios)[number]
 const source =
   "продажи.csv|https://demoUser:examplePass@example.test/sales.csv?token=stubQueryValue|stubQueryTail#stubFragment|stubFragmentTail"
@@ -43,6 +43,7 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
         <Item Name="Пароль" RelationType="frtEqual" CompareValue="samplePassword-${value}"/>
         <Item Name="Ключ доступа" RelationType="frtEqual" CompareValue="sampleRussianAccess-${value}"/>
         <Item Name="Ключ API" RelationType="frtEqual"><CompareValue>sampleRussianApi-${value}</CompareValue></Item>
+        <Item Name="Секретный ключ" RelationType="frtEqual"><CompareValue>sampleRussianSecret-${value}</CompareValue></Item>
         <Item Name="Access Token" RelationType="frtEqual" CompareValue="sampleAccess-${value}"/>
         <Item Name="Access Token" RelationType="frtBetween" CompareValueLowerBound="sampleLower-${value}">
           <CompareValueUpperBound>sampleUpper-${value}</CompareValueUpperBound>
@@ -72,10 +73,21 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
     <Component><Engine xsi:type="TBGFilterDataEngine"><Filter><Item Name="Цена" RelationType="frtIsNotNull"/></Filter></Engine></Component></Item>`
 
   const oldLinks = connection("import", "filter") + connection("filter", "revenue")
+  if (scenario === "oversize-setting") {
+    const original = await reviewPackageFile(imported(";", "а".repeat(34 * 1024) + ".csv"), "")
+    const copy = await reviewPackageFile(imported(";", "б".repeat(34 * 1024) + ".csv"), "")
+    return publishPackagePair(original, copy, sessionID, turnID)
+  }
+  const renamed = (label: string) => Array.from({ length: 320 }, (_, index) =>
+    `<Item Guid="renamed-${index}" DisplayName="${label.repeat(112)} ${index}"/>`,
+  ).join("")
+  if (scenario === "large-setting") {
+    const original = await reviewPackageFile(renamed("а") + imported(";"), "")
+    const copy = await reviewPackageFile(renamed("б") + imported(","), "")
+    return publishPackagePair(original, copy, sessionID, turnID)
+  }
   if (scenario === "large-ports") {
-    const nodes = (label: string) => filter + revenue + Array.from({ length: 320 }, (_, index) =>
-      `<Item Guid="renamed-${index}" DisplayName="${label.repeat(112)} ${index}"/>`,
-    ).join("")
+    const nodes = (label: string) => filter + revenue + renamed(label)
     const original = await reviewPackageFile(nodes("а"), connection("filter", "revenue"))
     const copy = await reviewPackageFile(nodes("б"), connection("filter", "revenue", "filter-else"))
     return publishPackagePair(original, copy, sessionID, turnID)

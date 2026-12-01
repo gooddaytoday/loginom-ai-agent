@@ -102,10 +102,15 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const before = snapshots?.before.get(guid)
     const after = snapshots?.after.get(guid)
     const hasSnapshots = !!snapshots && (row.kind === "added" || !!before) && (row.kind === "removed" || !!after)
-    const fallback = hasSnapshots ? undefined : linkFallback(row.links, t)
-    const facts = hasSnapshots
-      ? [...compareFacts(before?.settings, after?.settings), ...compareFacts(before?.ports, after?.ports)]
-      : (fallback?.facts ?? [])
+    const hasPortSnapshots = hasSnapshots && changes.schemas?.scope === "changed_nodes"
+    const fallback = hasPortSnapshots ? undefined : linkFallback(row.links, t)
+    const settings = hasSnapshots ? compareFacts(before?.settings, after?.settings) : []
+    const settingsUnavailable = row.reasons.some((reason) => reason.kind === "configured") &&
+      !settings.some((fact) => !fact.same)
+    const facts = [
+      ...settings,
+      ...(hasPortSnapshots ? compareFacts(before?.ports, after?.ports) : (fallback?.facts ?? [])),
+    ]
     const linkChanges = fallback?.events ?? []
 
     if (row.move) {
@@ -117,7 +122,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
       })
     }
 
-    if ((!facts.length && !linkChanges.length) || row.kind !== "changed" || row.rename) {
+    if ((!facts.length && !linkChanges.length && !settingsUnavailable) || row.kind !== "changed" || row.rename) {
       const beforeName = row.kind === "added" ? undefined : (row.rename?.from ?? before?.label ?? row.label)
       const afterName = row.kind === "removed" ? undefined : (row.rename?.to ?? after?.label ?? row.label)
       facts.unshift({ label: t("facts.name"), before: beforeName, after: afterName, same: beforeName === afterName })
@@ -130,6 +135,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
       component: after?.component ?? before?.component,
       facts,
       linkChanges,
+      settingsUnavailable,
     }
   })
 }

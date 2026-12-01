@@ -96,7 +96,7 @@ const snapshot = Schema.Struct({
   links: Schema.Array(Schema.Struct({ source: endpoint, target: endpoint })),
 })
 const reviewSchemas = Schema.Struct({
-  scope: Schema.Literal("changed_nodes"),
+  scope: Schema.Literals(["changed_nodes", "changed_settings"]),
   before: snapshot,
   after: snapshot,
 })

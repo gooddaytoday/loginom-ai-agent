@@ -417,6 +417,9 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                         <Show when={row.facts.length}>
                           <FactsTable facts={row.facts} component={row.component} />
                         </Show>
+                        <Show when={row.settingsUnavailable}>
+                          <p class="mt-1 text-text-weak">{ctx.t("facts.settingsUnavailable")}</p>
+                        </Show>
                         <Show when={row.linkChanges.length}>
                           <ul aria-label={ctx.t("facts.linkChanges")} class="mt-1 grid gap-1">
                             <For each={row.linkChanges}>{(change) => <li>{change}</li>}</For>

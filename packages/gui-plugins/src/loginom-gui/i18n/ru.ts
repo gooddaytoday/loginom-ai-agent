@@ -48,6 +48,7 @@ export const dict = {
 
 export default {
   "facts.title": "Настройки и связи",
+  "facts.settingsUnavailable": "Изменённые значения настроек недоступны.",
   "facts.component": "Узел Loginom — {{name}}",
   "facts.component.filter": "Фильтр строк",
   "facts.component.group": "Группировка",

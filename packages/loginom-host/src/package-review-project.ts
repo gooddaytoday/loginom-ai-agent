@@ -7,9 +7,13 @@ import { Option, Schema } from "effect"
 type Graph = Awaited<ReturnType<typeof import("./package-docs/extract").reviewGraph>>
 type ReviewNode = NonNullable<ReturnType<Graph["nodes"]["get"]>>
 type SavedLink = NonNullable<ReturnType<Graph["links"]["get"]>>
+type HistoryNode = PackageReviewSchemas["before"]["nodes"][number]
+type Edit = (typeof PackageReview.Type.edits)[number]
 
 const filterOperands = ["value", "lower_bound", "upper_bound"] as const
 const inputKey = (link: SavedLink) => JSON.stringify([link.target_node_guid, link.target_port_guid])
+const maxSchemaBytes = 64 * 1024
+const jsonBytes = (value: PackageReviewSchemas | HistoryNode) => Buffer.byteLength(JSON.stringify(value), "utf8")
 
 const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil((2 * 1024 * 1024) / 3) * 4))
 const review = Schema.decodeUnknownOption(
@@ -34,7 +38,7 @@ export async function projectPackageReview(value: unknown) {
   ]).catch(() => [])
 
   if (!before || !after) return
-  const edits: (typeof PackageReview.Type.edits)[number][] = []
+  const edits: Edit[] = []
 
   for (const [guid, next] of after.nodes) {
     const previous = before.nodes.get(guid)
@@ -96,18 +100,19 @@ export async function projectPackageReview(value: unknown) {
       "link" in edit ? [edit.link.source, edit.link.target] : ["node" in edit ? edit.node.guid : edit.guid],
     ),
   )
-  const schemas: PackageReviewSchemas = {
+  const fullSchemas: PackageReviewSchemas = {
     scope: "changed_nodes",
     before: historySchema(before, affected),
     after: historySchema(after, affected, before),
   }
+  const schemas = jsonBytes(fullSchemas) <= maxSchemaBytes ? fullSchemas : settingsSchema(before, after, edits)
   return {
     packageName: posix.basename(data.originalPath),
     copyPath: data.copyPath,
     originalPath: data.originalPath,
     revision: data.revision,
     edits,
-    ...(Buffer.byteLength(JSON.stringify(schemas), "utf8") <= 64 * 1024 ? { schemas } : {}),
+    ...(schemas ? { schemas } : {}),
     ...(data.comparison ? { comparison: data.comparison } : {}),
   }
 }
@@ -135,28 +140,89 @@ function historySchema(graph: Graph, affected: ReadonlySet<string>, baseline?: G
 
   const nodes: PackageReviewSchemas["before"]["nodes"][number][] = []
   for (const node of graph.nodes.values()) {
-    const { guid, label, fileFingerprint, facts } = node
+    const { guid, label, facts } = node
     if (!affected.has(guid)) {
       const ports = neighbors.get(guid)
       if (ports) nodes.push({ guid, label, ports: facts.ports.filter((port) => ports.has(port.guid)) })
       continue
     }
-    const previous = baseline?.nodes.get(guid)
-    const file = facts.text_import
-    const hiddenChange =
-      file?.file_or_url !== undefined &&
-      previous?.fileFingerprint !== undefined &&
-      previous.fileFingerprint !== fileFingerprint &&
-      previous.facts.text_import?.file_or_url === file.file_or_url
-    nodes.push({
-      guid,
-      label,
-      ...facts,
-      ...(hiddenChange && { text_import: { ...file, hidden_source_changed: true } }),
-      ...(previous && hiddenFilterChanged(previous, node) && { hidden_filter_changed: true }),
-    })
+    nodes.push(historyNode(node, baseline?.nodes.get(guid)))
   }
   return { nodes, links }
+}
+
+function historyNode(node: ReviewNode, previous?: ReviewNode): HistoryNode {
+  const { guid, label, fileFingerprint, facts } = node
+  const file = facts.text_import
+  const hiddenChange =
+    file?.file_or_url !== undefined &&
+    previous?.fileFingerprint !== undefined &&
+    previous.fileFingerprint !== fileFingerprint &&
+    previous.facts.text_import?.file_or_url === file.file_or_url
+  return {
+    guid,
+    label,
+    ...facts,
+    ...(hiddenChange && { text_import: { ...file, hidden_source_changed: true } }),
+    ...(previous && hiddenFilterChanged(previous, node) && { hidden_filter_changed: true }),
+  }
+}
+
+function settingsSchema(before: Graph, after: Graph, edits: readonly Edit[]): PackageReviewSchemas | undefined {
+  const schema: PackageReviewSchemas = {
+    scope: "changed_settings",
+    before: { nodes: [], links: [] },
+    after: { nodes: [], links: [] },
+  }
+  let bytes = jsonBytes(schema)
+  for (const edit of edits) {
+    if (edit.kind !== "node_configured") continue
+    const previous = before.nodes.get(edit.guid)
+    const next = after.nodes.get(edit.guid)
+    if (!previous || !next) continue
+    const pair = changedSettings(historyNode(previous), historyNode(next, previous))
+    if (!pair) continue
+
+    const [left, right] = pair
+    const addition = jsonBytes(left) + jsonBytes(right) + (schema.before.nodes.length ? 2 : 0)
+    if (bytes + addition > maxSchemaBytes) continue
+    schema.before.nodes.push(left)
+    schema.after.nodes.push(right)
+    bytes += addition
+  }
+  if (schema.before.nodes.length) return schema
+}
+
+function changedSettings(before: HistoryNode, after: HistoryNode) {
+  const filter = after.hidden_filter_changed ||
+    JSON.stringify(before.filter_conditions) !== JSON.stringify(after.filter_conditions)
+  const grouping = JSON.stringify(before.grouping_fields) !== JSON.stringify(after.grouping_fields)
+  const file = after.text_import?.hidden_source_changed ||
+    before.text_import?.file_or_url !== after.text_import?.file_or_url
+  const separator = before.text_import?.column_separator !== after.text_import?.column_separator
+  if (!filter && !grouping && !file && !separator) return
+
+  const pick = (node: HistoryNode): HistoryNode => {
+    const { guid, label, component, filter_conditions, hidden_filter_changed, grouping_fields } = node
+    const { file_or_url, hidden_source_changed, column_separator } = node.text_import ?? {}
+    return {
+      guid,
+      label,
+      ports: [],
+      ...(component && { component }),
+      ...(filter && filter_conditions && { filter_conditions }),
+      ...(hidden_filter_changed && { hidden_filter_changed }),
+      ...(grouping && grouping_fields && { grouping_fields }),
+      ...((file || separator) && {
+        text_import: {
+          ...(file && file_or_url !== undefined && { file_or_url }),
+          ...(file && hidden_source_changed && { hidden_source_changed }),
+          ...(separator && column_separator !== undefined && { column_separator }),
+        },
+      }),
+    }
+  }
+  return [pick(before), pick(after)] as const
 }
 
 function hiddenFilterChanged(before: ReviewNode, after: ReviewNode) {

@@ -46,6 +46,7 @@ export const dict = {
 
 export default {
   "facts.title": "Settings and connections",
+  "facts.settingsUnavailable": "Changed setting values are unavailable.",
   "facts.component": "Loginom node — {{name}}",
   "facts.component.filter": "Row Filter",
   "facts.component.group": "Grouping",

@@ -164,7 +164,7 @@ function redactFilterValue(field: string, raw: string | null) {
 
   const key = field.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "_")
     .replace(/(^|_)(пароль|токен|секрет)(?=_|$)/giu, "$1password")
-    .replace(/(^|_)(ключ_доступа|ключ_api|api_ключ)(?=_|$)/giu, "$1api_key")
+    .replace(/(^|_)(ключ_доступа|ключ_api|api_ключ|(?:секретный|закрытый|приватный)_ключ)(?=_|$)/giu, "$1api_key")
   const cleaned = createRedactor([], { logQueries: true }).redact({ [key]: raw })
   if (!cleaned || typeof cleaned !== "object") return "[redacted]"
   const value: unknown = Object.getOwnPropertyDescriptor(cleaned, key)?.value

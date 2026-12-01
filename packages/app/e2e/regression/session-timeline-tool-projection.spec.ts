@@ -330,6 +330,30 @@ test("shows a change to the hidden part of the import URL without displaying it"
   await expect(card).not.toContainText(/stub(?:Query|Changed|Fragment)/)
 })
 
+for (const width of [1280, 390]) {
+  test(`compares the separator after 320 other edits (${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review: "large-setting", width })
+    await card.getByRole("button", { name: "Изменённые узлы (321)", exact: true }).click()
+    const imported = card.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+    await imported.getByText("Настройки и связи", { exact: true }).click()
+    const row = imported.getByRole("row", { name: /^Разделитель столбцов / })
+    await expect(row.getByRole("cell")).toHaveText(
+      width === 390 ? ["Было: точка с запятой (;)", "Стало: запятая (,)"] : ["точка с запятой (;)", "запятая (,)"],
+      { useInnerText: true },
+    )
+    await row.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`large-separator-${width}.png`), animations: "disabled" })
+  })
+}
+
+test("explains when a changed setting itself exceeds the snapshot budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "oversize-setting" })
+  await card.getByRole("button", { name: "Изменённые узлы (1)", exact: true }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  await expect(card.getByText("Изменённые значения настроек недоступны.", { exact: true })).toBeVisible()
+  await expect(card.getByRole("table", { name: "Настройки и связи" })).toHaveCount(0)
+})
+
 for (const { review, width } of [
   { review: "ports", width: 1280 },
   { review: "large-ports", width: 1280 },
