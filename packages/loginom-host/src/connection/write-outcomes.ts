@@ -48,6 +48,7 @@ const Record = Schema.Struct({
   server: digest,
   status: WriteVerdict,
   step: Schema.optional(Step),
+  copyRetryKey: Schema.optional(digest),
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
 })
@@ -112,13 +113,22 @@ export async function writeOutcomes(directory: string) {
   return {
     async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt">) {
       await prune(Date.now())
+      // Package Copy can explicitly resume its own durable runtime journal.
+      // Every other active or unknown write still participates in admission.
+      const resumable = input.copyRetryKey === undefined ? undefined : [...entries.values()].find((entry) =>
+        entry.copyRetryKey === input.copyRetryKey && entry.server === input.server && entry.chat === input.chat &&
+        entry.generation === input.generation && entry.status === "unknown" && !active.has(entry.id))
       const paths = input.paths.map((value) => value.normalize("NFC").toLowerCase())
-      const conflict = [...entries.values()].find((entry) => entry.server === input.server &&
+      const conflict = [...entries.values()].find((entry) => entry !== resumable && entry.server === input.server &&
         (active.has(entry.id) || entry.status === "unknown") &&
         (entry.paths.some((value) => paths.includes(value.normalize("NFC").toLowerCase())) ||
           (!paths.length && !input.baseline.draft) || (!entry.paths.length && !entry.baseline.draft) ||
           (entry.chat === input.chat && (entry.baseline.draft || input.baseline.draft))))
       if (conflict) throw uncertainCall(conflict.chat === input.chat ? conflict.receipt.operationID ?? undefined : undefined)
+      if (resumable) {
+        active.add(resumable.id)
+        return resumable
+      }
       const entry = { ...input, id: randomUUID(), status: "not_applied", createdAt: Date.now() } satisfies WriteRecord
       active.add(entry.id)
       entries.set(entry.id, entry)

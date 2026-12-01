@@ -42,6 +42,7 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
   const root = join(directory, "profile")
   const resources = join(directory, "resources")
   const effects = join(directory, "effects.jsonl")
+  const copyEffects = join(directory, "copy-effects.txt")
   const reconnect = join(directory, "reconnected")
   const droppedReply = join(directory, "dropped-reply")
   const entry = join(directory, "drop-reply.mjs")
@@ -66,7 +67,7 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
     import { appendFileSync, existsSync } from 'node:fs';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
     const owner = randomUUID(), receipts = new Map();
-    let path, validation;
+    let path, validation, discardRequested = false;
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
@@ -92,6 +93,20 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
         if (!observed) return reply({state:'unavailable',retryAvailable:false});
         return reply({state:'observed',retryAvailable:observed.retryAvailable,step:observed,
           window:{path,modified:false,nodeCount:0,linkCount:0},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown'});
+      }
+      if (operation === 'packageCopy') {
+        const first = !existsSync(${JSON.stringify(copyEffects)});
+        appendFileSync(${JSON.stringify(copyEffects)}, input.action + '\\n');
+        if (input.action === 'save-version') return reply({failure:{code:'state_check_required',data:{}}});
+        if (input.action === 'check-save') return reply({output:input.revision.startsWith('a')
+          ? {kind:'saved',path:'/fixture/packages/version.lgp',name:'version.lgp'} : {kind:'draft'}});
+        if (input.action === 'discard') {
+          if (discardRequested) return reply({output:{}});
+          discardRequested = true;
+          return reply({failure:{code:'state_check_required',data:{}}});
+        }
+        return reply(first ? {failure:{code:'state_check_required',data:{}}}
+          : {output:{path:input.sourcePath,backupPath:'/fixture/packages/backup.lgp'}});
       }
       if (operation === 'write-outcome.readback') reply(input.packagePath === ${JSON.stringify(target)} ? 'changed' : 'unavailable');
       if (operation !== 'call') return;
@@ -130,6 +145,31 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
   try {
     await host.request("connection.ready", {})
     await prepare("one", "chat")
+    const replacement = { action: "replace-original", confirmed: true, sourcePath: "/fixture/packages/version.lgp" }
+    const copy = (request: object = replacement) => host.request("packageCopy", { run: "one", ...request })
+    const uncertainCopy = { failure: { code: "state_check_required", data: {} } }
+    expect(await copy()).toEqual(uncertainCopy)
+    expect(await copy({ ...replacement, sourcePath: "/fixture/packages/another-version.lgp" })).toEqual(uncertainCopy)
+    await expect(write("blocked-by-copy")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await host.close()
+    host = await launch()
+    await host.request("connection.ready", {})
+    await prepare("one", "chat")
+    expect(await copy()).toEqual({ output: { path: replacement.sourcePath, backupPath: "/fixture/packages/backup.lgp" } })
+    const savedReview = "a".repeat(64)
+    const unappliedReview = "b".repeat(64)
+    const copyPath = "/fixture/packages/copy.lgp"
+    expect(await copy({ action: "save-version", revision: savedReview })).toEqual(uncertainCopy)
+    expect(await copy({ action: "check-save", revision: unappliedReview, copyPath })).toEqual(uncertainCopy)
+    expect(await copy({ action: "check-save", revision: savedReview, copyPath }))
+      .toEqual({ output: { kind: "saved", path: replacement.sourcePath, name: "version.lgp" } })
+    expect(await check()).toMatchObject({ status: "applied" })
+    expect(await copy({ action: "save-version", revision: unappliedReview })).toEqual(uncertainCopy)
+    expect(await copy({ action: "check-save", revision: unappliedReview, copyPath })).toEqual({ output: { kind: "draft" } })
+    expect(await check()).toMatchObject({ status: "not_applied" })
+    const discard = { action: "discard", revision: unappliedReview }
+    expect(await copy(discard)).toEqual(uncertainCopy)
+    expect(await copy(discard)).toEqual({ output: {} })
     await expect(write("committed")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "committed" } })
     await expect(write("blocked-first")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", writeID: expect.any(String), operationId: "committed",
@@ -141,6 +181,13 @@ test("Desktop keeps write evidence through lost replies, runtime replacement and
     expect(await check("chat", "rejected")).toMatchObject({ status: "not_applied", step: { retryAvailable: true } })
     await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     const unknown = await check()
+    expect(await copy()).toEqual(uncertainCopy)
+    await expect(call("one", "dock_prepare", { intent: "open_package", package_path: target,
+      copy_for_edit: true, operation_id: "blocked-copy-prepare" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect((await readFile(copyEffects, "utf8")).trim().split("\n")).toEqual([
+      "replace-original", "replace-original",
+      "save-version", "check-save", "save-version", "check-save", "discard", "discard",
+    ])
     expect(unknown).toMatchObject({ status: "unknown", writeID: expect.any(String), step: { outcome: "check_required", reason: "partial_effect", retryAvailable: false } })
     await writeFile(reconnect, "online")
     await host.request("connection.ready", {})

@@ -300,12 +300,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-  const start = (
-    generation: number,
-    url = "http://example.test",
-    chat = "chat",
-    window: { headless?: boolean; desktopWindow?: boolean } = { desktopWindow: true },
-  ) => supervise({
+  const startRuntime = (chat: string, window: { headless?: boolean; desktopWindow?: boolean }, generation = 1, url = "http://example.test") => supervise({
     node,
     entry: join(src, "managed-entry.mjs"),
     resources: directory,
@@ -318,7 +313,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   })
   const windowBounds = { x: 1200, y: 0, width: 800, height: 900 }
   for (const window of [{ desktopWindow: true, headless: true }, { headless: false }]) {
-    const runtime = await start(1, undefined, "no-window", window)
+    const runtime = await startRuntime("no-window", window)
     try {
       const show = await runtime.request("showWindow")
       const place = await runtime.request("placeWindow", windowBounds)
@@ -330,7 +325,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       await runtime.close()
     }
   }
-  const runtime = await start(1)
+  const runtime = await startRuntime("chat", { desktopWindow: true })
   try {
     expect(await readFile(join(src, "managed-entry.mjs"), "utf8")).toBe(
       await readFile(new URL("../../loginom-runtime/src/managed-entry.mjs", import.meta.url), "utf8"),
@@ -521,7 +516,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
   } finally {
     await runtime.close()
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
-    const updated = await start(2, "http://example.test/?testable=true")
+    const updated = await startRuntime("chat", { desktopWindow: true }, 2, "http://example.test/?testable=true")
     try {
       expect(await updated.request("packageCopy", { action: "save-version", revision: "a".repeat(64) })).toEqual({
         output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },

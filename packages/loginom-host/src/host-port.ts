@@ -9,7 +9,7 @@ import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { PackageRecheck } from "./package-access"
-import { CopyReply, CopyRequest, CopyStatusRequest } from "./package-copy"
+import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
@@ -441,15 +441,13 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         const request = Schema.decodeUnknownSync(CopyRequest)(input)
         if (run.scope?.profile === "loginom-dashboard" || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
         if (run.dispatching || run.browserDispatching) throw Error("LOGINOM_CALL_BUSY")
-        if (request.action !== "open" && service.writes?.pending(run.chat).length) {
-          reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } })
-          return
-        }
         if (service.journal.pending().length) throw Error("LOGINOM_RECOVERY_REQUIRED")
         run.dispatching = true
         run.browserDispatching = true
         run.calls++
         const notApplied = { failure: { code: "not_applied", data: {} } }
+        const writes = service.writes
+        let write: WriteRecord | undefined
         let cancelled = false
         let interruptRuntime: (() => void) | undefined
         run.cancelPackageCopy = () => {
@@ -468,11 +466,41 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
-          const id = await service.journal.begin(run.chat, lease.generation)
-          run.active.add(id)
-          if (cancelled) {
-            await service.journal.settle(id, true)
-            run.active.delete(id)
+          const mutation = request.action === "check-save"
+            ? { action: "save-version", revision: request.revision }
+            : request
+          const copyRetryKey = createHash("sha256").update(JSON.stringify(["packageCopy", mutation])).digest("hex")
+          let legacyID: string | undefined
+          if (writes && request.action !== "open") {
+            try {
+              write = await writes.begin({
+                chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
+                turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
+                copyRetryKey, paths: [],
+                receipt: { owner: randomUUID(), operationID: null, fresh: false },
+                baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
+              })
+            } catch (error) {
+              if (hostFailure(error).error !== "LOGINOM_CALL_UNCERTAIN") throw error
+              reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
+              return
+            }
+          } else if (!writes) {
+            legacyID = await service.journal.begin(run.chat, lease.generation)
+            run.active.add(legacyID)
+          }
+          if (cancelled || state.closed || run.released) {
+            if (write?.status === "not_applied") await writes?.finish(write, "not_applied")
+            if (legacyID) {
+              await service.journal.settle(legacyID, true)
+              run.active.delete(legacyID)
+            }
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
+          if (write) await writes?.dispatch(write)
+          if (cancelled || state.closed || run.released) {
+            if (write?.status === "not_applied") await writes?.finish(write, "not_applied")
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
@@ -482,15 +510,24 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             .catch(() => undefined)
           interruptRuntime = undefined
           if (!result) {
-            await abandon(run)
+            if (legacyID) await abandon(run)
             service.markRuntimeStale(run.chat)
             reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
             return
           }
-          // A reply acknowledges the command. The runtime's copy journal owns
-          // reconciliation and can read the original intent on the next call.
-          await service.journal.settle(id, true)
-          run.active.delete(id)
+          if (write) {
+            if ("output" in result) {
+              if (request.action !== "check-save") await writes?.finish(write, "applied")
+              else if (Schema.is(CopySaveCheck)(result.output))
+                await writes?.finish(write, result.output.kind === "saved" ? "applied" : "not_applied")
+            } else if (write.status !== "unknown" && result.failure.code !== "state_check_required") {
+              await writes?.finish(write, "not_applied")
+            }
+          }
+          if (legacyID) {
+            await service.journal.settle(legacyID, true)
+            run.active.delete(legacyID)
+          }
           if ("failure" in result && result.failure.code === "package_busy") {
             const candidate = { sessionID: run.sessionID, packagePath: result.failure.data.packagePath }
             const access = Schema.is(PackageRecheck)(candidate)
@@ -504,6 +541,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           reply({ id: data.id, result }, lease.generation)
         } finally {
+          if (write) writes?.release(write)
           run.cancelPackageCopy = undefined
           run.dispatching = false
           run.browserDispatching = false
@@ -805,7 +843,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             } else if (intent.effect !== "read") {
               const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
                 : { turn: input.userMessage, call: data.id }
-              write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server })
+              const copyRetryKey = input.name === prepareTool.name && callArgs && typeof callArgs === "object"
+                && "copy_for_edit" in callArgs && callArgs.copy_for_edit === true
+                ? createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
+                  "package_path" in callArgs ? callArgs.package_path : null,
+                  "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex") : undefined
+              write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server,
+                ...(copyRetryKey && { copyRetryKey }),
+              })
             }
           } else {
             recovery.id = await service.journal.begin(run.chat, lease.generation)
@@ -837,7 +882,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             await writes.dispatch(write)
             if (state.closed || run.released || run.packagePreparation?.signal.aborted ||
               (preparation?.waited && Date.now() >= preparation.deadline) || !service.hasRuntime(lease.generation, run.chat)) {
-              await writes.finish(write, "not_applied")
+              if (write.status !== "unknown") await writes.finish(write, "not_applied")
               throw Error("LOGINOM_WRITE_NOT_DISPATCHED")
             }
           }
@@ -871,7 +916,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             if (write && !result.recoveryPending) {
               if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
                 await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
-              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied" || result.writeVerdict === "not_applied"))
+              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied"
+                || result.writeVerdict === "not_applied" && write.status !== "unknown"))
                 await writes.finish(write, result.writeVerdict)
             }
             if (!write && input.name === "dock_node_wait" && step && step.step.outcome !== "check_required" && !result.recoveryPending) {
