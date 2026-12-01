@@ -48,7 +48,7 @@ function inspectedOutcome(reply,id) {
     &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
-export function createStepRetry({workspace,observe,receipt,checkContinuation,settleUnapplied,busy,unsettled,confirmedSave,label,now=Date.now}) {
+export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -135,8 +135,10 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
     }
     if(blocked===step&&reply&&!reply.isError){
       const inspected=name==='dock_operation_inspect'?inspectedOutcome(reply,id):undefined;
+      // Inspection can settle the original as released, after which recovery refuses it.
       const released=name==='dock_operation_recover'&&failedWithCleanup(current)&&recoveredFailure(reply,args)
-        ||inspected&&(noEffect(current)&&noEffect(inspected)||step.save&&saveConflict(current)&&saveConflict(inspected));
+        ||inspected&&(failedWithCleanup(current)&&failedWithCleanup(inspected)||noEffect(current)&&noEffect(inspected)
+          ||step.save&&saveConflict(current)&&saveConflict(inspected));
       if(released)step.releasedReceipt=current;
       // Inspection can recheck a window that was changing after a confirmed release.
       if(released||name==='dock_operation_inspect'&&step.releasedReceipt===current&&current)
@@ -148,7 +150,9 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
   async function check(id,signal) {
     const step=steps.get(id),scope=workspace();
     const unavailable={state:'unavailable',retryAvailable:false};
-    if(!step||!sameScope(step.scope,scope))return unavailable;
+    // Recovery can verify the original saved package and reopen it in a new tab.
+    // Only that binding, published by the executor for this operation, replaces its window.
+    if(!step||!sameScope(step.scope,scope)&&!sameScope(rebound(id),scope))return unavailable;
     delete step.continuation;
     if(busy())return {state:'busy',retryAvailable:false};
     const first=await observe(scope,signal).catch(()=>null);
@@ -158,7 +162,8 @@ export function createStepRetry({workspace,observe,receipt,checkContinuation,set
       const current=receipt(id);
       completedReceipt=step.save?confirmedSave(id):current?.status==='SUCCEEDED'&&current.cleanup_complete===true;
       if(!completedReceipt&&blocked===step){
-        if(step.releasedReceipt&&step.releasedReceipt===current)released=current;
+        // A settled failure with confirmed cleanup leaves nothing for recovery to release.
+        if(current&&(step.releasedReceipt===current||failedWithCleanup(current)&&!unsettled()))released=current;
         else{
           clean=!saveMismatch(current)&&(!unsettled()&&(step.unapplied||noEffect(current))
             ||await settleUnapplied(id,first.graph,signal).catch(()=>false));

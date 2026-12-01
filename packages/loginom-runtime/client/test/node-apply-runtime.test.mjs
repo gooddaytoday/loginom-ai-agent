@@ -136,7 +136,8 @@ for(const variant of ['independent','add_only','upstream','verified','reverted_t
   workspace:()=>scope,
   observe:async()=>({status:'READY',...scope,graph:structuredClone(f.graph),package_ref:{path:null},modified:true}),
   busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
-  receipt:id=>f.runtime.stepReceipt(id),checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+  receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
   settleUnapplied:async()=>false,confirmedSave:()=>null,label:()=>r.target.label,
  });
  const admitted=step.admit(apply,r);
@@ -215,7 +216,8 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
    return {status:'READY',...scope,graph:structuredClone(f.graph),package_ref:{path:null},modified:true};
   },
   busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
-  receipt:id=>f.runtime.stepReceipt(id),checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+  receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
   settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:time+6000}),
   confirmedSave:()=>null,label:()=>r.target.label,
  });

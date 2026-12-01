@@ -435,6 +435,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       busy:()=>recovery.unsettled()||clipboardUncertain||heldLeases.size>0||actionRuntime.stepCheckBusy(),
       unsettled:()=>actionRuntime.hasUnsettledWork(),
       receipt:id=>actionRuntime.stepReceipt(id),
+      rebound:id=>actionRuntime.stepReboundScope(id),
       checkContinuation:(id,signal,graph)=>actionRuntime.checkStepContinuation(id,signal,graph),
       settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
       confirmedSave:id=>lastSavedPackage?.operation_id===id?lastSavedPackage:null,

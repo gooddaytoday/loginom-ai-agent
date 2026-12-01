@@ -17,7 +17,7 @@ function fixture({beforeObserve} = {}) {
     workspace:()=>({document_id:window.document_id,workflow_ref:window.workflow_ref}),observe:async()=>{
       beforeObserve?.(window);
       return structuredClone(window);
-    },receipt:id=>receipts.get(id),
+    },receipt:id=>receipts.get(id),rebound:()=>null,
     checkContinuation:async id=>{
       const result=receipts.get(id);
       if(doneVerified||result?.error?.code==='NODE_PHASE_RECOVERED'&&result.cleanup_complete)return {receipt:result,expiresAt:Infinity};
@@ -168,18 +168,39 @@ test('CLI recovery waits for a stable window and can recheck it through inspecti
   assert.ok(f.retry.admit(save,checkpoint)?.step);
 });
 
-test('inspection alone cannot release a failed operation with a possible effect',async()=>{
+// After inspection settles the original, recovery refuses it: inspection is the only CLI release.
+for(const variant of ['settled','without_cleanup','pending'])test('inspection releases a settled failure only with confirmed cleanup: '+variant,async()=>{
   const f=fixture();
   await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
-  const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true};
+  const original={operation_id:'write',status:variant==='pending'?'AMBIGUOUS':'FAILED',effect_possible:true,
+    cleanup_complete:variant!=='without_cleanup'};
   f.receipts.set('write',original);
   const inspected={content:[{type:'text',text:JSON.stringify({
     status:'SUCCEEDED',action_key:'operation.inspect',operation_id:'write',
-    output:{state:'resolved',cleanup_confirmed:true,outcome:original},
+    output:{state:variant==='pending'?'pending':'resolved',cleanup_confirmed:variant!=='without_cleanup',outcome:original},
   })}]};
   const result=await f.retry.finish('dock_operation_inspect',{operation_id:'write'},inspected,undefined,signal);
   assert.equal(result._meta.loginomFields.step.retryAvailable,false);
+  assert.equal(result._meta.loginomFields.step.persistence,'unknown');
+  if(variant==='settled'){
+    assert.equal(result._meta.loginomFields.step.reason,'partial_effect');
+    assert.ok(f.retry.admit(save,checkpoint)?.step);
+  }else assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+});
+
+test('Check Step State releases a settled failure with confirmed cleanup only in a stable window',async()=>{
+  let drift=true;
+  const f=fixture({beforeObserve:window=>{if(drift)window.modified=!window.modified;}});
+  await f.finish(apply,'write',{status:'AMBIGUOUS',effect_possible:true,cleanup_complete:false});
+  f.receipts.set('write',{operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true});
+  assert.equal((await f.retry.check('write',signal)).state,'unavailable');
   assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+  drift=false;
+  const checked=await f.retry.check('write',signal);
+  assert.equal(checked.state,'observed');
+  assert.equal(checked.retryAvailable,false);
+  assert.equal(checked.step.reason,'partial_effect');
+  assert.ok(f.retry.admit(save,checkpoint)?.step);
 });
 
 test('a completed read opens one continuation only for the reconciled original phase',async()=>{

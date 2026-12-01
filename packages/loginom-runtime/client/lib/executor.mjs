@@ -2969,7 +2969,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         instruction:'Follow the original user request with a NEW operation_id, the verified references below, and the full intended filter settings. Use the retained input links when the target already exists. Read the node card before applying.'}};
     const event={operation_id:operation.id,action_key:'node.apply',action_revision:request.contract_revision,
       phase:'node_operation_released',signature:state.signature,receipt:{...state.pending,proof},result};
-    return {result,publish:recordRelease=>reopened.publish(async()=>{
+    return {result,ref,publish:recordRelease=>reopened.publish(async()=>{
       const ack=await onRecord(event);
       if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
         throw Error('Node phase journal acknowledgement differs');
@@ -3027,6 +3027,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           Object.assign(operation.nodeApply,{pending:null,cleanup_complete:true,result:structuredClone(reload.result)});
           operation.transportUncertain=false;
+          // The Dock workspace now names the verified original package in its new tab.
+          operation.reboundScope=structuredClone(reload.ref);
         }else await remember(operation,'operation_abandoned',outcome);
         operation.outcome=outcome;operation.cleanupConfirmed=true;
         settlePending(operation);nodeJobs.settle(operation.id,operation.outcome);
@@ -5067,6 +5069,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
     stepReceipt:id=>operations.get(id)?.outcome,
+    stepReboundScope:id=>operations.get(id)?.reboundScope,
     async checkStepContinuation(id,signal,checkedGraph){
       const operation=pending;
       if(operation?.id!==id||running||nodeJobs.busy)return;

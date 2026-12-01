@@ -831,6 +831,11 @@ test('Desktop Save step distinguishes release pending, known preflight rejection
    f.savedReadLost=true;
    assert.equal((await save('first-save'))._meta.loginomFields.step.outcome,'completed');
    f.savedReadLost=false;
+   // Only a recovery binding published for the operation itself can replace its window.
+   const prepared=session.metadata.workspacePreparation;
+   session.metadata.workspacePreparation={...prepared,state:{...prepared.state,document_id:'replaced-document'}};
+   assert.deepEqual(await bridge.checkStepState('first-save',AbortSignal.timeout(5000)),{state:'unavailable',retryAvailable:false});
+   session.metadata.workspacePreparation=prepared;
    const refused=await save('refused-save');
    assert.equal(JSON.parse(refused.content[0].text).error.code,'SAVED_PACKAGE_READ_CLEANUP_PENDING');
    assert.equal(refused._meta.loginomFields.step.outcome,'not_applied');

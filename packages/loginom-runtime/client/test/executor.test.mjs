@@ -16,6 +16,28 @@ import {readUserVariablesSnapshot} from '../lib/crosstable-variables.mjs';
 import {makePackageCleanupCode} from '../lib/package-cleanup.mjs';
 import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
+import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
+import {readGraph} from '../lib/node-target-browser.mjs';
+import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
+
+test('an independent readback opens only the exact saved package, in read mode',async()=>{
+ const saved=new Uint8Array([0,255,3]);
+ const target='/fixture/packages/target.lgp';
+ const opened=[];
+ const stream={Size:saved.length,ReadBuffer:async bytes=>bytes.set(saved)};
+ const storage={
+  GetFileInfo:async path=>path===target?{Size:saved.length}:null,
+  OpenFile:async (path,mode)=>{opened.push([path,mode]);return stream;},
+ };
+ const connection={Connected:true,UserName:'fixture',Session:{get_FileStorage:async()=>storage}};
+ const page={evaluate:(read,path)=>runInNewContext(`(${read})(path)`,{path,btoa,ReleaseObject:async()=>{},bg:{
+  TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
+ }})};
+ const browser={pages:()=>[page]};
+ assert.equal(await savedCopyDigest(browser,target),createHash('sha256').update(saved).digest('hex'));
+ assert.equal(await savedCopyDigest(browser,'/fixture/packages/other.lgp'),null);
+ assert.deepEqual(opened,[[target,'read']]);
+});
 
 test('a lost Save response still reconciles within the inspect wire budget at 200 nodes', async()=>{
  const page=linkPage(), path='/user/data/packages/large.lgp', marker='private snapshot';
@@ -47,29 +69,6 @@ test('a lost Save response still reconciles within the inspect wire budget at 20
  assert.doesNotMatch(JSON.stringify(inspected), new RegExp(marker));
  assert.equal(runtimeWithLostReply.savedGraphBefore('large-save')?.nodes.length,200);
  assert.equal(writes,1);
-});
-
-import {makeWorkspaceStepCode} from '../lib/workspace.mjs';
-import {readGraph} from '../lib/node-target-browser.mjs';
-import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
-
-test('an independent readback opens only the exact saved package, in read mode',async()=>{
- const saved=new Uint8Array([0,255,3]);
- const target='/fixture/packages/target.lgp';
- const opened=[];
- const stream={Size:saved.length,ReadBuffer:async bytes=>bytes.set(saved)};
- const storage={
-  GetFileInfo:async path=>path===target?{Size:saved.length}:null,
-  OpenFile:async (path,mode)=>{opened.push([path,mode]);return stream;},
- };
- const connection={Connected:true,UserName:'fixture',Session:{get_FileStorage:async()=>storage}};
- const page={evaluate:(read,path)=>runInNewContext(`(${read})(path)`,{path,btoa,ReleaseObject:async()=>{},bg:{
-  TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
- }})};
- const browser={pages:()=>[page]};
- assert.equal(await savedCopyDigest(browser,target),createHash('sha256').update(saved).digest('hex'));
- assert.equal(await savedCopyDigest(browser,'/fixture/packages/other.lgp'),null);
- assert.deepEqual(opened,[[target,'read']]);
 });
 
 test('a retained preparation cannot mask a settled node worker using the same ID',async()=>{
@@ -1023,7 +1022,7 @@ for(const status of ['FAILED','NOT_APPLIED'])test('CLI Save can continue after i
     observe:async()=>({status:'READY',...scope,modified:true,package_ref:{path:page.packagePath},
       graph:{...scope,complete:true,interaction_ready:true,nodes:page.nodes.map(node=>({...node,locked:false})),
         links:page.edges,foreign_links:[]}}),
-    receipt:id=>engine.stepReceipt(id),busy:engine.stepCheckBusy,unsettled:engine.hasUnsettledWork,
+    receipt:id=>engine.stepReceipt(id),rebound:id=>engine.stepReboundScope(id),busy:engine.stepCheckBusy,unsettled:engine.hasUnsettledWork,
     settleUnapplied:async()=>false,checkContinuation:async()=>null,confirmedSave:()=>null,label:()=> 'Save',
   });
   const tool='dock_action_run',action_key='package.save_checkpoint';
