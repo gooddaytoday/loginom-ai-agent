@@ -24,6 +24,7 @@ const ExportRecord = Schema.Struct({
 })
 const storedReceipt = Schema.decodeUnknownSync(Schema.fromJsonString(ExportRecord))
 export const missingExportReceipt = "loginomMissingExportReceipt"
+export const fullExportDestination = "loginomExportDestination"
 // The first confirmation of an artifact publishes its card even when the journal refuses the write. Later confirmations
 // are repeats whatever the journal says, and the receipt is journaled for the first turn once the journal accepts it.
 // Kept per journal and session for the process: a Runtime artifact ID dies with the process, while the idle sweep can
@@ -66,7 +67,14 @@ export function* copiedExports(messages: readonly SessionMessage.MediaInfo[]) {
       if (part.type !== "tool" || part.state.status !== "completed" || !part.name.startsWith("loginom_dock_")) continue
       const metadata = decodeLoginomMetadata(part.state.metadata?.loginom)
       const file = metadata?.state === "settled" ? metadata.export : undefined
-      if (file) yield { file: exportRecord(file), omitted: metadata?.omitted?.["export.destination"] !== undefined }
+      if (!file) continue
+      const omitted = metadata?.omitted?.["export.destination"] !== undefined
+      const full = omitted ? part.state.metadata?.[fullExportDestination] : undefined
+      if (typeof full === "string" && full) {
+        yield { file: exportRecord({ ...file, destination: full }), omitted: false }
+      } else {
+        yield { file: exportRecord(file), omitted }
+      }
     }
   }
 }

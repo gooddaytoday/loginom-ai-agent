@@ -922,6 +922,15 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           status: 200,
           body: { output: { files: [expected("journal-busy")] } },
         })
+        const lockedFork = yield* Effect.gen(function* () {
+          using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          try {
+            return yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
+          } finally {
+            database.exec("ROLLBACK")
+          }
+        })
 
         const journalBackup = path.join(journal, "journal-backup")
         yield* Effect.promise(async () => {
@@ -929,10 +938,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           await fs.writeFile(journalRoot, "not a directory")
         })
         expect(yield* turn(copied[2].id, forked.id)).toEqual({
-          status: 200, body: { output: { files: [expected("second")], incomplete: true } },
+          status: 200, body: { output: { files: summaries[2] } },
         })
         const unjournaled = yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
-        const unjournaledPrompts = yield* test.sessions.messages({ sessionID: unjournaled.id, order: "asc", type: "user" })
         yield* test.wizard(id, script(call("apply", "journal-unavailable"), call("status", "journal-unavailable")))
         const [unavailable, unavailableRepeat] = (yield* test.calls(id)).slice(-2)
         expect(unavailable?.state).toMatchObject({
@@ -954,30 +962,35 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           await fs.unlink(journalRoot)
           await fs.rename(journalBackup, journalRoot)
         })
-        expect(yield* turn(unjournaledPrompts[2].id, unjournaled.id)).toEqual({
+        expect(yield* turn(messages[2].id)).toEqual({
           status: 200, body: { output: { files: summaries[2] } },
         })
 
-        const removeSource = (sessionID: Session.ID) =>
-          test.sessions.remove(sessionID).pipe(Effect.andThen(until(() =>
-            Effect.sync(() => {
-              using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { readonly: true })
-              return database.query("SELECT 1 FROM turns WHERE session = ?").get(sessionID) ? undefined : true
-            }),
-          )))
-        yield* removeSource(id)
+        yield* test.sessions.remove(id)
+        expect((yield* turn(messages[2].id)).body).toMatchObject({ type: "not_found" })
+        yield* until(() => Effect.sync(() => {
+          using database = new Database(path.join(journalRoot, scope, "exports.sqlite"), { readonly: true })
+          return database.query("SELECT 1 FROM turns WHERE session = ?").get(id) ? undefined : true
+        }))
+        const journalFailures = [["SQLITE_BUSY", lockedFork], ["ENOTDIR", unjournaled]] as const
+        const inherited = []
+        for (const [failure, session] of journalFailures) {
+          const prompts = yield* test.sessions.messages({ sessionID: session.id, order: "asc", type: "user" })
+          inherited.push({ failure, summary: yield* turn(prompts[2].id, session.id) })
+        }
+        expect(inherited).toEqual(journalFailures.map(([failure]) => ({
+          failure, summary: { status: 200, body: { output: { files: summaries[2] } } },
+        })))
         for (const [index, files] of summaries.entries()) {
           expect(yield* turn(copied[index].id, forked.id)).toEqual({ status: 200, body: { output: { files } } })
         }
         expect(yield* turn(cutPrompts[2].id, cut.id)).toEqual({
           status: 200, body: { output: { files: [expected("second")] } },
         })
-        expect(yield* turn(unjournaledPrompts[2].id, unjournaled.id)).toEqual({
-          status: 200, body: { output: { files: summaries[2] } },
-        })
         const afterDeletion = yield* test.sessions.fork({ sessionID: forked.id })
         const afterDeletionPrompts = yield* test.sessions.messages({ sessionID: afterDeletion.id, order: "asc", type: "user" })
-        yield* removeSource(forked.id)
+        yield* test.sessions.remove(forked.id)
+        expect((yield* turn(copied[2].id, forked.id)).body).toMatchObject({ type: "not_found" })
         for (const [session, prompts] of [[nested, nestedPrompts], [afterDeletion, afterDeletionPrompts]] as const) {
           expect(yield* turn(prompts[2].id, session.id)).toEqual({
             status: 200, body: { output: { files: summaries[2] } },

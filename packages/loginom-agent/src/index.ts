@@ -531,7 +531,6 @@ export default (
     const stop = new AbortController()
     void (async () => {
       const types = [
-        "session.deleted",
         "session.execution.started",
         "session.execution.succeeded",
         "session.execution.failed",
@@ -539,15 +538,17 @@ export default (
         "session.deleted",
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "session.execution.started") {
+          void hold(event.data.sessionID)
+          continue
+        }
         if (event.type === "session.deleted") {
+          receipts.remove(event.data.sessionID)
           const prefix = conversationPrefix(event.data.sessionID)
           await Promise.allSettled(Object.keys(kinds).map((kind) => ctx.storage.remove(prefix + kind)))
-        } else if (event.type === "session.execution.started") void hold(event.data.sessionID)
-        else {
-          if (event.type === "session.deleted") receipts.remove(event.data.sessionID)
-          repeats.reset(event.data.sessionID)
-          await drop(event.data.sessionID)
         }
+        repeats.reset(event.data.sessionID)
+        await drop(event.data.sessionID)
       }
     })().catch(() => undefined)
     // An inbox change can admit, move or end a steer, or deliver the next prompt, and an execution starts or ends a task:
@@ -726,7 +727,7 @@ export default (
       await binding.fork(sessionID)
       const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
       if (!parent) return
-      // Copy only destinations omitted from steps that the fork actually received, including compacted history.
+      // Older steps need their omitted destinations from the journal, including in compacted history.
       for await (const messages of copiedAssistants(sessionID)) {
         const full = []
         for (const { file, omitted } of copiedExports(messages)) {
