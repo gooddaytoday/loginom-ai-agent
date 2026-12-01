@@ -443,6 +443,7 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
     async restore() {
       const restored = await restoreActive().catch((error: unknown) => ({ kind: "failed", error }) as const)
       if (restored.kind === "key-missing") {
+        await removeAbandonedWrites()
         await erasePlaintextAfterKeyLoss()
         return { missingKey: restored.identity }
       }

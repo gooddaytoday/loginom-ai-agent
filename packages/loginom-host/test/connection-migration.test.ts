@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
@@ -844,7 +845,7 @@ for (const sealedPending of [false, true]) {
   })
 }
 
-test.skipIf(process.platform !== "linux")("Desktop: a lost key erases plaintext pending and staged credentials at startup", async () => {
+test.skipIf(process.platform !== "linux")("Desktop: a lost key erases plaintext records and abandoned writes at startup", async () => {
   const f = await desktopSecretFixture()
   try {
     await f.store.stage(original)
@@ -855,18 +856,28 @@ test.skipIf(process.platform !== "linux")("Desktop: a lost key erases plaintext 
     await legacy.savePending(pending)
     await legacy.deferPending(pending)
     await connectionStore(f.directory, cliCredentials("linux")).stage(pending)
-    const files = ["pending.json", "generations/2.json"].map((file) => Bun.file(join(f.directory, file)))
-    for (const file of files) expect(await file.text()).toContain(pending.password)
+    const files = ["pending.json", "generations/2.json"].map((file) => join(f.directory, file))
+    const abandoned = []
+    for (const file of files) {
+      const contents = await readFile(file, "utf8")
+      expect(contents).toContain(pending.password)
+      const temporary = `${file}.${randomUUID()}.tmp`
+      await writeFile(temporary, contents, { mode: 0o600 })
+      abandoned.push(Bun.file(temporary))
+    }
 
     const service = await f.start()
     expect(await service.api.status()).toMatchObject({ state: "recoverable-error", failure: "LOGINOM_CREDENTIAL_KEY_MISSING" })
     const plaintext = []
-    for (const file of files) {
+    for (const path of files) {
+      const file = Bun.file(path)
       if (!(await file.exists())) continue
       const contents = await file.text()
-      if (contents.includes(pending.apiKey) || contents.includes(pending.password)) plaintext.push(file.name)
+      if (contents.includes(pending.apiKey) || contents.includes(pending.password)) plaintext.push(path)
     }
     expect(plaintext).toEqual([])
+    expect(await Promise.all(abandoned.map((file) => file.exists()))).toEqual([false, false])
+    expect(await f.store.latestGeneration()).toBe(pending.generation)
     expect(await readdir(f.vault)).toEqual([])
   } finally {
     await f.close()
