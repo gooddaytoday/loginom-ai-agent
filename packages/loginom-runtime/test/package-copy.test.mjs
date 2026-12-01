@@ -197,6 +197,24 @@ test('save-version chooses v3, deduplicates calls and can undo only the owned ve
   assert.equal(files.get(copy), edited);
 });
 
+test('save-version skips a Cyrillic case variant on case-insensitive storage', async t => {
+  const {files, native, server} = await fixture(t);
+  const existing = '/user/ПРОДАЖИ — v2.lgp';
+  files.set(existing, 'another owner’s version');
+  const lookup = path => [...files.keys()].find(file => file.toLowerCase() === path.toLowerCase());
+  native.FileExists = path => Boolean(lookup(path));
+  native.GetFileInfo = path => lookup(path) ? {Size:Buffer.byteLength(files.get(lookup(path)))} : null;
+  const open = native.OpenFile;
+  native.OpenFile = path => open(lookup(path));
+  const move = native.MoveFile;
+  native.MoveFile = (part, target, overwrite) => move(part, lookup(target) ?? target, overwrite);
+  const path = '/user/Продажи — v3.lgp';
+  assert.deepEqual(await server.execute('save-version'), {path, name:'Продажи — v3.lgp'});
+  assert.equal(files.get(existing), 'another owner’s version');
+  assert.equal(files.get(path), edited);
+  assert.equal(files.has(firstVersion), false);
+});
+
 test('replace requires confirmation and a separate backup, then restores its exact revision', async t => {
   const {copy, files, runtime, server} = await fixture(t);
   await assert.rejects(server.execute('replace-original', {confirmed:false}), {code:'access_denied'});

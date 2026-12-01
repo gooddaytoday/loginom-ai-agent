@@ -93,7 +93,8 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         const context = Object.assign(new EventEmitter(), { pages: () => [], close: async () => {} });
         const page = Object.assign(new EventEmitter(), {
           isClosed: () => false, context: () => context,
-          evaluate: async (_fn, input) => input.mode === "exists" ? true : ({ packages: [{ path: input.packagePath, readOnly: true }] }),
+          evaluate: async (_fn, { mode, packagePath }) =>
+            mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] }),
           waitForFunction: async () => ({ async dispose() {} }),
         });
         onContextCreated?.(context);

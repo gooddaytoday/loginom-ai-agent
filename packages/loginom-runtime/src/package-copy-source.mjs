@@ -1,13 +1,52 @@
 import { createHash } from "node:crypto"
+import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { posix } from "node:path"
-import { readFile } from "node:fs/promises"
 import { loginomAddress } from "./connection-check.mjs"
 
-export function packageCopyJournal(stateDir, { url, username }, chat) {
+export function packageCopyScope({ url, username }) {
   const { origin, pathname } = new URL(loginomAddress(url))
-  const scope = createHash("sha256").update(JSON.stringify([origin, pathname, username])).digest("hex")
-  return join(stateDir, "package-copies", scope, chat, "package-copy.json")
+  return createHash("sha256").update(JSON.stringify([origin, pathname, username])).digest("hex")
+}
+
+export function packageCopyJournal(stateDir, connection, chat) {
+  return join(stateDir, "package-copies", packageCopyScope(connection), chat, "package-copy.json")
+}
+
+export async function readPackageCopyJournal(file) {
+  return readFile(file, "utf8").then(JSON.parse, error => {
+    if (error.code !== "ENOENT") throw error
+    return { versions: {}, backups: {} }
+  })
+}
+
+export function packageCopyPaths(state, request) {
+  const { copy, pending } = state
+  const paths = [...(pending?.paths ?? [])]
+  switch (request.action) {
+    case "begin":
+      paths.push(request.originalPath, copy?.path, copy?.original)
+      break
+    case "discard":
+      paths.push(copy?.path)
+      break
+    case "check-save":
+    case "save-version":
+      paths.push(copy?.path, copy?.original, copy?.version)
+      break
+    case "undo-save":
+      paths.push(request.path)
+      break
+    case "replace-original": {
+      const card = replacementCard(state, request.sourcePath)
+      paths.push(card?.sourcePath, card?.originalPath, state.preparedBackups?.[card?.originalPath]?.path)
+      break
+    }
+    case "restore-previous":
+      paths.push(request.backupPath, state.backups?.[request.backupPath]?.original)
+      break
+  }
+  return paths
 }
 
 export function replacementSource(copy) {
@@ -32,10 +71,7 @@ export function replacementFingerprint({ originalPath, copyPath, originalHash, c
 }
 
 export async function readPackageCopyStatus(file, { copyPath, revision }) {
-  const state = await readFile(file, "utf8").then(JSON.parse, error => {
-    if (error.code !== "ENOENT") throw error
-  })
-  if (!state) return { kind: "stale" }
+  const state = await readPackageCopyJournal(file)
   const { copy, pending } = state
   const pendingVersion = pending?.action === "undo-save" && state.versions[pending.paths[0]]
   const pendingBackup = pending?.action === "restore-previous" && state.backups[pending.nativeSave?.backupPath]

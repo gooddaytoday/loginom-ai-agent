@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
-import { PackageObservation, type PackageAccess, type PackageRecheck } from "./package-access"
+import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
 import { CopyStatus, type CopyStatusRequest } from "./package-copy"
 import { packageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { Option, Schema } from "effect"
@@ -21,6 +21,8 @@ import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
+import { packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal } from "../../loginom-runtime/src/package-copy-source.mjs"
+import type { CopyRequest } from "./package-copy"
 import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -237,14 +239,19 @@ export async function createLoginomHost(options: {
 }) {
   if (![options.root, options.resources].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const root = options.root
+  const runtimeStateDir = join(root, "runtime")
   const resources = options.resources
   const environment = { ...(options.environment ?? process.env) }
   const inputs = inputStore(join(root, "inputs"))
   const references = fileReferences(join(root, "file-references"))
   await references.cleanup()
+  const connections = connectionStore(join(root, "connection"), options.codec)
   const journal = await recoveryStore(join(root, "recovery"), { strict: options.strictRecovery === true })
   const writes = options.desktopWriteOutcomes && !options.strictRecovery
-    ? await writeOutcomes(join(root, "write-outcomes")) : undefined
+    ? await writeOutcomes(join(root, "write-outcomes"), (generation) => connections.identity(generation)
+        .then((identity) => identity && packageCopyScope(identity))
+        .catch(() => undefined))
+    : undefined
   const generations = new Map<
     number,
     {
@@ -432,7 +439,8 @@ export async function createLoginomHost(options: {
             }),
       )
     const waitStarted = performance.now()
-    const stateDir = join(root, validation ? "validation" : packageFolder !== undefined ? "package-list" : "runtime")
+    const stateDir = validation ? join(root, "validation")
+      : packageFolder !== undefined ? join(root, "package-list") : runtimeStateDir
     const phaseLog = join(packageFolder === undefined ? root : stateDir, "startup-phases.jsonl")
     if (packageFolder !== undefined) await mkdir(stateDir, { recursive: true, mode: 0o700 })
     const waitFailure = async (error: unknown): Promise<never> => {
@@ -592,7 +600,7 @@ export async function createLoginomHost(options: {
     }
   }
   const service = await connectionService(
-    connectionStore(join(root, "connection"), options.codec),
+    connections,
     {
       async check(connection, signal, settings) {
         signal?.throwIfAborted()
@@ -983,6 +991,19 @@ export async function createLoginomHost(options: {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       return writeServer(current.connection.url)
+    },
+    async copyWriteTarget(
+      generation: number, chat: string, request: CopyRequest | { action: "begin"; originalPath: unknown },
+    ) {
+      const current = generations.get(generation)
+      if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      const { connection } = current
+      const copyScope = packageCopyScope(connection)
+      const file = packageCopyJournal(runtimeStateDir, connection, chat)
+      const paths = await readPackageCopyJournal(file)
+        .then((state) => packageCopyPaths(state, request).filter(Schema.is(PackagePath)))
+        .catch(() => [])
+      return { copyScope, paths: [...new Set(paths)] }
     },
     async checkRecordedStep(entry: WriteRecord) {
       const unavailable = { state: "unavailable", retryAvailable: false } as const

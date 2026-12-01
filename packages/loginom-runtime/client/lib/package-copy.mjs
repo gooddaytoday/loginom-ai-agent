@@ -1,6 +1,6 @@
-import { readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
+import { readPackageCopyJournal, readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename } from 'node:fs/promises';
+import { mkdir, open, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
 
 export class PackageCopyError extends Error {
@@ -37,12 +37,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     tail = result.catch(() => {});
     return result;
   }
-  async function read() {
-    return readFile(file, 'utf8').then(JSON.parse, error => {
-      if (error.code !== 'ENOENT') throw error;
-      return { versions:{}, backups:{} };
-    });
-  }
+  const read = () => readPackageCopyJournal(file);
   async function persist(state) {
     await mkdir(dirname(file), {recursive:true, mode:0o700});
     const temporary = file + '.' + randomUUID() + '.tmp';
@@ -69,11 +64,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     throw busy(path);
   }
   async function nextPath(directory, makeName, start) {
-    const names = new Set(await storage.names(directory));
+    const nameKey = name => name.normalize('NFC').toLowerCase();
+    const names = new Set((await storage.names(directory)).map(nameKey));
     for (let n = start; n < start + names.size + 1; n++) {
       const path = posix.join(directory, makeName(n));
       if (!packageCopyPath(path)) throw new PackageCopyError('access_denied');
-      if (!names.has(posix.basename(path))) return path;
+      if (!names.has(nameKey(posix.basename(path)))) return path;
     }
     throw notApplied();
   }

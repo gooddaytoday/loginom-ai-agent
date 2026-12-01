@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { pathToFileURL } from "node:url"
 import { buildKeychain } from "../script/build-keychain"
@@ -12,6 +12,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { stageHeldKnowledge, stageKnowledgeFixture } from "./fixtures/knowledge"
 import { constants } from "node:fs"
+import { packageCopyJournal } from "../../loginom-runtime/src/package-copy-source.mjs"
 
 const fixture = { directory: "", entry: "", node: process.env.LOGINOM_AI_AGENT_TEST_NODE ?? "" }
 beforeAll(async () => {
@@ -151,8 +152,12 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   `)
   if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
   const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
-  await store.stage({ generation: 1, revision: 1, url: "http://127.0.0.1:1/app/", username: "fixture", apiKey: "fixture", password: "" })
-  await store.activate(1)
+  const connection = { url: "http://127.0.0.1:1/app/", username: "fixture", apiKey: "fixture", password: "" }
+  async function activate(generation: number, identity = connection) {
+    await store.stage({ ...identity, generation, revision: generation })
+    await store.activate(generation)
+  }
+  await activate(1)
   const launch = () => launchNodeHost({ node: fixture.node, entry, root, resources, headless: true, desktopWriteOutcomes: true })
   let host = await launch()
   const check = (sessionID = "chat", operationId?: string) => host.request("loginom.write-outcome.check", { sessionID, operationId })
@@ -227,16 +232,52 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     }
     await prepare("one", "chat")
     const replacement = { action: "replace-original", confirmed: true, sourcePath: "/fixture/packages/version.lgp" }
+    const anotherVersion = "/fixture/packages/another-version.lgp"
+    async function seedCards(identity: typeof connection) {
+      const chat = createHash("sha256").update("chat").digest("hex")
+      const file = packageCopyJournal(join(root, "runtime"), identity, chat)
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, JSON.stringify({
+        versions: { [replacement.sourcePath]: { original: target }, [anotherVersion]: { original: target } },
+      }))
+    }
+    await seedCards(connection)
     const copy = (request: object = replacement) => host.request("packageCopy", { run: "one", ...request })
     const uncertainCopy = { failure: { code: "state_check_required", data: {} } }
     expect(await copy()).toEqual(uncertainCopy)
-    expect(await copy({ ...replacement, sourcePath: "/fixture/packages/another-version.lgp" })).toEqual(uncertainCopy)
+    const copyOutcome = await check()
+    if (!copyOutcome || typeof copyOutcome !== "object" || !("writeID" in copyOutcome) || typeof copyOutcome.writeID !== "string")
+      throw Error("Missing package copy write ID")
+    const writeID = copyOutcome.writeID
+    expect(copyOutcome).toMatchObject({ status: "unknown" })
+    expect(await copy({ ...replacement, sourcePath: anotherVersion })).toEqual(uncertainCopy)
     await expect(write("blocked-by-copy")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await prepare("copy-peer", "copy-peer-chat", "/fixture/packages/unrelated-to-copy.lgp")
+    expect(await write("unrelated-to-copy", "copy-peer")).toMatchObject({ saved: true })
+    await host.request("release", { run: "copy-peer" })
     await host.close()
+    const otherAccount = { ...connection, username: "other-user" }
+    await seedCards(otherAccount)
+    await activate(2, otherAccount)
     host = await launch()
     await host.request("connection.ready", {})
     await prepare("one", "chat")
+    expect(await copy()).toEqual(uncertainCopy)
+    expect((await readFile(copyEffects, "utf8")).trim()).toBe("replace-original")
+    expect(await check()).toMatchObject({ status: "unknown", writeID })
+    await host.close()
+    // Older versions recorded the generation without the journal scope.
+    const writeFilePath = join(root, "write-outcomes", writeID + ".json")
+    const legacy = JSON.parse(await readFile(writeFilePath, "utf8"))
+    delete legacy.copyScope
+    await writeFile(writeFilePath, JSON.stringify(legacy))
+    await activate(3, { ...connection, url: connection.url + "?testable=true" })
+    host = await launch()
+    await host.request("connection.ready", {})
+    await prepare("one", "chat")
+    expect(await check()).toMatchObject({ status: "unknown", writeID })
     expect(await copy()).toEqual({ output: { path: replacement.sourcePath, backupPath: "/fixture/packages/backup.lgp" } })
+    expect(await check()).toMatchObject({ writeID, status: "applied", step: { outcome: "completed" } })
     const savedReview = "a".repeat(64)
     const unappliedReview = "b".repeat(64)
     const copyPath = "/fixture/packages/copy.lgp"
@@ -314,7 +355,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
-        "committed", "partial", "unrelated", "undelivered", "dead"])
+        "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead"])
   } finally {
     await host.close()
   }

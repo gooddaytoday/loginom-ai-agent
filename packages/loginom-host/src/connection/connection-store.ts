@@ -345,6 +345,10 @@ export function connectionStore(directory: string, codec: CredentialCodec = cred
       // Cancelling a new save must not bring back an older failure for the same active generation.
       return options?.forgetDiscard ? removeRecords(discardPath, pendingPath) : removeRecords(pendingPath)
     },
+    async identity(generation: number) {
+      const record = await read(generationPath(generation))
+      return record && { url: record.url, username: record.username }
+    },
     async staged(generation: number) {
       const record = await read(generationPath(generation))
       return record && !("retired" in record.secrets) ? decodeRecord(record) : undefined
