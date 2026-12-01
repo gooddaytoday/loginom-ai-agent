@@ -795,6 +795,7 @@ export type Project = {
   canonical: AbsolutePath
   vcs?: ProjectVcs
   name?: string
+  experimental?: { hidden?: boolean }
   icon?: ProjectIcon
   commands?: ProjectCommands
   time: ProjectTime
@@ -1878,6 +1879,7 @@ export type ProjectUpdated = {
     canonical: AbsolutePath
     vcs?: ProjectVcs
     name?: string
+    experimental?: { hidden?: boolean }
     icon?: ProjectIcon
     commands?: ProjectCommands
     time: ProjectTime
@@ -3385,6 +3387,7 @@ export type PluginUpdateOutput = void
 export type SessionListInput = {
   readonly limit?: number | undefined
   readonly order?: "asc" | "desc" | undefined
+  readonly "experimental.sortBy"?: "created" | undefined
   readonly search?: string | undefined
   readonly searchField?: "title" | "project" | "prompt" | undefined
   readonly parentID?: string | null | undefined
@@ -4815,6 +4818,25 @@ export type ExperimentalJobListInput = {
 }
 
 export type ExperimentalJobListOutput = { data: Array<JobInfo> }["data"]
+
+export type ExperimentalProjectListOutput = Array<Project>
+
+export type ExperimentalProjectRegisterInput = {
+  readonly directory: string
+  readonly name?: string | undefined
+  readonly experimental?: { readonly hidden?: boolean } | undefined
+}
+
+export type ExperimentalProjectRegisterOutput = Project
+
+export type ExperimentalProjectForgetInput = {
+  readonly projectID: string
+  readonly includeVisible?: boolean | undefined
+  readonly emptyDirectory?: string | undefined
+  readonly expectedCreatedAt?: number | undefined
+}
+
+export type ExperimentalProjectForgetOutput = void
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
