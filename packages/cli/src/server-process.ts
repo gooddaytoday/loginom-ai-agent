@@ -83,6 +83,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       const port = options.port ?? config.port ?? defaultPort
       const fallbackPort =
         platform === "win32" && options.port === undefined && port !== defaultPort ? defaultPort : undefined
+      let vacantLegacyRegistration: string | undefined
       const findIncumbent = Effect.fnUntraced(function* () {
         if (!serviceOptions) return undefined
 
@@ -90,7 +91,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         const registered = yield* Service.incumbent(serviceOptions)
         if (registered) return registered
 
-        yield* ServiceRegistration.requireVacant(serviceOptions.file)
+        vacantLegacyRegistration = yield* ServiceRegistration.prepareStartup(serviceOptions.file)
       })
       if ((yield* findIncumbent()) !== undefined) return
       // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor
@@ -219,6 +220,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
                       password,
                       id: instanceID,
                       file: serviceOptions.file,
+                      vacantLegacyRegistration,
                       shutdown,
                     }).pipe(Effect.tap(() => releaseStartup ?? Effect.void))
                   }),

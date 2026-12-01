@@ -748,6 +748,35 @@ test("service registration replaces a stale owner with the bound address", async
   }
 })
 
+test("a new live registration survives a prior legacy vacancy check", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-legacy-vacant-"))
+  const file = path.join(root, "service.json")
+  const port = await availablePort()
+  const original = { id: "original", pid: process.pid, url: `http://127.0.0.1:${port}` }
+  const replacement = { ...original, id: "replacement" }
+  const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(NodeFileSystem.layer)))
+
+  try {
+    await fs.writeFile(file, JSON.stringify(original))
+    const vacantLegacyRegistration = await run(ServiceRegistration.prepareStartup(file))
+    await fs.writeFile(file, JSON.stringify(replacement))
+
+    const publish = ServiceRegistration.register({
+      address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", port),
+      password: "fixture-password",
+      id: "contender",
+      file,
+      vacantLegacyRegistration,
+      shutdown: Effect.never,
+    }).pipe(Effect.scoped)
+    await expect(run(publish)).rejects.toThrow("still owns its registration")
+    expect(await Bun.file(file).json()).toEqual(replacement)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test("a successor publishing during the old service's cleanup stays registered", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-overlap-"))
   const file = path.join(root, "service.json")

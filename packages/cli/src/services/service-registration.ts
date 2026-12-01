@@ -32,21 +32,36 @@ export const lockStartup = Effect.fnUntraced(function* (file: string) {
   return Scope.close(scope, Exit.void)
 })
 
-// A failed HTTP probe does not release the registered process's claim.
-export const requireVacant = Effect.fnUntraced(function* (file: string) {
+const liveOwner = Effect.fnUntraced(function* (file: string) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(file).pipe(
     Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed(undefined)),
   )
   if (text === undefined) return
   const info = yield* decodeInfo(text).pipe(Effect.option)
-  if (Option.isNone(info)) return
-  const owner = info.value
-  if (!(yield* Effect.promise(() => isRegisteredServiceAlive(owner)))) return
-  // Older registrations have no creation identity. A successful exclusive bind proves the old listener is gone.
-  if (owner.processStart === undefined && (yield* Effect.promise(() => legacyAddressVacant(owner.url)))) return
+  if (Option.isNone(info) || !(yield* Effect.promise(() => isRegisteredServiceAlive(info.value)))) return
+  return { info: info.value, text }
+})
 
-  return yield* Effect.fail(new Error(`Managed service PID ${owner.pid} still owns its registration`))
+const occupied = (owner: Info) => Effect.fail(new Error(`Managed service PID ${owner.pid} still owns its registration`))
+
+// Verify the old address before this process can bind it. Publication checks the same registration under the lock.
+export const prepareStartup = Effect.fnUntraced(function* (file: string) {
+  const observed = yield* liveOwner(file)
+  if (!observed) return
+  if (observed.info.processStart !== undefined) return yield* occupied(observed.info)
+
+  return yield* withRegistrationLock(
+    file,
+    Effect.gen(function* () {
+      const owner = yield* liveOwner(file)
+      if (!owner) return
+      if (owner.info.processStart !== undefined || !(yield* Effect.promise(() => legacyAddressVacant(owner.info.url))))
+        return yield* occupied(owner.info)
+
+      return owner.text
+    }),
+  )
 })
 
 function legacyAddressVacant(address: string) {
@@ -69,6 +84,7 @@ export const register = Effect.fnUntraced(function* (options: {
   readonly password: string
   readonly id: string
   readonly file: string
+  readonly vacantLegacyRegistration?: string
   readonly shutdown: Effect.Effect<void>
 }) {
   const fs = yield* FileSystem.FileSystem
@@ -94,7 +110,8 @@ export const register = Effect.fnUntraced(function* (options: {
   yield* withRegistrationLock(
     options.file,
     Effect.gen(function* () {
-      yield* requireVacant(options.file)
+      const owner = yield* liveOwner(options.file)
+      if (owner && owner.text !== options.vacantLegacyRegistration) return yield* occupied(owner.info)
       yield* fs.writeFileString(temp, encoded, { mode: 0o600 })
       // Windows rename can fail with EPERM while a contender or test polls the registration file.
       yield* fs.rename(temp, options.file).pipe(Effect.retry({ times: 20, schedule: Schedule.spaced("10 millis") }))

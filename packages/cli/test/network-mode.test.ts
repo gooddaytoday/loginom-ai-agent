@@ -147,11 +147,17 @@ test("starting the same managed service after saving a different port keeps the 
   }, env, ["--service"])
 }, 30_000)
 
-test.each(["legacy", "stamped"] as const)("a recycled PID does not keep a %s service registration", async (format) => {
+const recycledRegistrations = [
+  ["legacy", "same"],
+  ["legacy", "different"],
+  ["stamped", "different"],
+] as const
+
+test.each(recycledRegistrations)("a recycled PID does not keep a %s service registration on the %s port", async (format, destination) => {
   const root = await temporary("cli-network-recycled-owner-")
   const [activePort, nextPort] = await Promise.all([listen(), listen()])
   const current = boundPort(activePort)
-  const saved = boundPort(nextPort)
+  const saved = destination === "same" ? current : boundPort(nextPort)
   await Promise.all([close(activePort), close(nextPort)])
 
   const name = "network-recycled-owner"
