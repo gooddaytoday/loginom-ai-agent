@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { graphSteps } from "../src/manual-edits"
+import { graphSteps, type ManualEdits } from "../src/manual-edits"
 
 const imported = { guid: "import", label: "Импорт", type: "import", position: { x: 0, y: 10 } }
 const grouped = { guid: "group", label: "Группировка", type: "group", position: { x: 30, y: 10 } }
@@ -98,7 +98,7 @@ test.each([
   step("chat", "two", 1).settle(edited, edited)
   const reopened = { ...edited, document: "other", workflow: "other", nodes: [{ ...edited.nodes[0], guid }] }
   const reopenedStep = step("chat", "three", 1)
-  const expected = carried
+  const expected: typeof ManualEdits.Type | undefined = carried
     ? { edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }], omitted: 0 }
     : undefined
   expect(reopenedStep.settle(null, reopened, opened)).toEqual(expected)
