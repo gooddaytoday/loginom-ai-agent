@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,win32} from 'node:path';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
@@ -280,6 +280,27 @@ test('apply runtime releases a recorded JavaScript failure with a persistently v
  assert.deepEqual(f.actions.map(a=>a.ref),['ui-launch','ui-close']);
  assert.deepEqual(waitReply(result)._meta.loginom.error,
   {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message:defaultMessage});
+});
+
+test('a post-launch failure remains confirmed when the prefixed journal message cuts before its mask',async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const prefix='Loginom сообщил после запуска: ';
+ const stem='x'.repeat(1000-prefix.length-' token= '.length)+' token=';
+ const message=stem+' "qz7left qz7right" при чтении';
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.error.code,'NODE_EXECUTION_FAILED');
+ const expected=stem+' [redacted] при чтении';
+ assert.deepEqual(waitReply(result)._meta.loginom.error,
+  {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message:expected});
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ assert.doesNotMatch(journal,/qz7left|qz7right/);
+ const observed=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_execution_error_toast_observed');
+ assert.equal(observed.failure.message,prefix+stem);
+ assert.equal(observed.failure.native.message,expected);
 });
 
 test('an owned failed child yields a redacted native error and exact node identity even if cleanup is unconfirmed',async context=>{

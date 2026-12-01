@@ -25,23 +25,25 @@ const textQuotes = '"\'`‘‚‛“„‟«‹’”»';
 // any value or path around it and becomes the marker afterwards.
 const knownMark = '';
 const pathRoot = String.raw`(?<![\p{L}\p{N}_.~$%@\\/-])(?:file:(?:\\?\/)+|[a-z]:[\\/]|(?<!:)[\\/]{2}[^\s\\/]|\\(?:users|documents and settings)[\\/]|\/[^\s\\/]+\/|~[\p{L}\p{N}_.-]*\/)`;
-const authHeader = '(?:authorization|(?:set-)?cookie)';
+const authHeader = '(?:(?:proxy-)?authorization|(?:set-)?cookie)';
 const authHeaderKey = new RegExp(`^${authHeader}$`, 'i');
 const nativeSpan = new RegExp([
   String.raw`(?<scheme>(?<![a-z0-9+.-])[a-z0-9+.-]+)(?::(?:\\?\/){2}|%3a%2f%2f)`,
   `(?<path>${pathRoot})`,
-  String.raw`(?<authority>(?<![\p{L}\p{N}_.%+/-])(?!${authHeader}:)[\p{L}\p{N}_.%+-]+[:/][^\s:/@\\]+@(?:/{2})?(?:[a-z0-9]|\[[0-9a-f:]))`,
+  String.raw`(?<authority>(?<![\p{L}\p{N}_.%+/-])(?!${authHeader}:)[\p{L}\p{N}_.%+-]+(?::[^\s:/@\\]+|/(?:"[^"\r\n]*"|(?<oracleBare>[^\s:/@\\]+)))@(?<oracleEasy>/{2})?(?:[a-z0-9]|\[[0-9a-f:]))`,
   String.raw`(?<![?&#\p{L}\p{N}_-])(?<key>[a-z][a-z0-9_-]*|пароль|токен|секретный ключ)(?:(?<keyQuote>\\?"|')(?:\s|\\[nrt])*|[^\S\r\n]*)(?<separator>=>|:=|[:=])`,
   String.raw`(?<query>[?&#][^\s?&#=]+=)`,
 ].join('|'), 'giu');
 const nextPathRoot = new RegExp(pathRoot, 'giu');
+const fileContext = /(?<![\p{L}\p{N}_])(?:file|файл[ае]?)[^\S\r\n]+["'`«‘“]?$/iu;
+const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”]|\.(?:\s|$))/iyu;
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
 const nativeCredentialKey = key => secretField(key) || driverKey.test(key) ||
-  /(?:token|secret)$|(?:api|access|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
+  /(?:token|secret)$|(?:api|access|account|private|subscription|signing|encryption)[_-]?key$|^(?:credentials?|session[_-]?id|signature|токен|секретный ключ)$/i.test(key);
 const horizontalSpace = /[^\S\r\n]*/y;
-const jsonSpace = /\s*/y;
+const whitespace = /\s*/y;
 const escapedJsonSpace = /(?:\s|\\[nrt])*/y;
-const skipSpace = (raw, start, pattern = horizontalSpace) => {
+const skipSpace = (raw, start, pattern) => {
   pattern.lastIndex = start;
   pattern.test(raw);
   return pattern.lastIndex;
@@ -194,7 +196,7 @@ function maskNative(raw) {
   while ((match = nativeSpan.exec(raw))) {
     let start = match.index;
     const matchEnd = nativeSpan.lastIndex;
-    const {path, scheme, authority, query, key, keyQuote, separator} = match.groups;
+    const {path, scheme, authority, oracleBare, oracleEasy, query, key, keyQuote, separator} = match.groups;
     let replacement, end;
     if (scheme) {
       const offset = scheme.search(/\b[a-z]/iu);
@@ -205,8 +207,14 @@ function maskNative(raw) {
       replacement = '[путь скрыт]';
       end = pathEnd(start, matchEnd);
     } else if (scheme || authority) {
+      // The unquoted Oracle short form is ambiguous in a file diagnostic.
+      if (oracleBare && !oracleEasy && fileContext.test(raw.slice(Math.max(0, start - 24), start)) &&
+          /^[\p{L}\p{N}_.-]+$/u.test(oracleBare)) {
+        fileNameTail.lastIndex = matchEnd;
+        if (fileNameTail.test(raw)) continue;
+      }
       replacement = '[URL скрыт]';
-      end = withInnerPath(start + 1, urlEnd(start, matchEnd));
+      end = withInnerPath(authority ? matchEnd : start + 1, urlEnd(start, matchEnd));
     } else if (query) {
       const param = new URLSearchParams(query.slice(1)).keys().next().value;
       if (!param || !(secretParam(param) || nativeCredentialKey(param) || /^code$/i.test(param))) continue;
@@ -221,7 +229,8 @@ function maskNative(raw) {
       }
       const json = separator === ':' && (escapedJson || keyQuote === '"' && /[{,]/.test(raw[beforeQuote] ?? ''));
       const header = !keyQuote && authHeaderKey.test(key);
-      const value = skipSpace(raw, matchEnd, escapedJson ? escapedJsonSpace : json || header ? jsonSpace : horizontalSpace);
+      const driver = !json && driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key));
+      const value = skipSpace(raw, matchEnd, escapedJson ? escapedJsonSpace : driver ? horizontalSpace : whitespace);
       if (!json && /^token$/i.test(key) && separator === ':' &&
           /\b(?:un)?expected[ \t]+$/i.test(raw.slice(Math.max(0, start - 24), start)) &&
           /^(['"])[\p{P}\p{S}]\1/u.test(raw.slice(value, value + 4))) continue;
@@ -229,7 +238,7 @@ function maskNative(raw) {
       if (json && raw.startsWith(keyQuote, start - keyQuote.length)) {
         replacement = raw.slice(start, matchEnd) + ' ' + keyQuote + marker + keyQuote;
         end = jsonValueEnd(raw, value, keyQuote);
-      } else if (driverKey.test(key) && (separator.includes('=') || /pwd$/i.test(key))) {
+      } else if (driver) {
         if (/^pwd$/i.test(key)) replacement = marker;
         end = driverValueEnd(raw, value, endOfLine, findCloser);
       } else if (header) {
