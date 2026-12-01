@@ -302,7 +302,9 @@ test("offers conversation consent when reading project files requires approval",
     sessionPermissions: { [sessionID]: [request] },
     onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.permission" || method !== "conversation") return
+
       grants.push(body)
+
       return { output: { kind: "read" } }
     },
   })
