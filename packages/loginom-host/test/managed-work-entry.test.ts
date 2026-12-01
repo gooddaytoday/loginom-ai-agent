@@ -359,7 +359,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     stateDir: join(directory, "state"),
     generation: 1,
     chat,
-    connection: { url: "http://example.test", username: "test", apiKey: "fixture", password: "private-password" },
+    connection: { url: "http://example.test", username: "user", apiKey: "fixture", password: "private-password" },
     ...window,
     environment: {},
   }, undefined, onWindow)
