@@ -1278,8 +1278,10 @@ export async function createBridge(config, session, { browserTransport: managedB
     return { server, catalog,
       async packageState(page, busy, inventory = false) {
         const state = await readPackageState(page, lastConfirmedSave, busy, inventory);
-        if (state || !inventory) return state;
-        return (await readDeferredClose(page, busy))?.inventory ?? null;
+        if (state && state.open !== null) return state;
+        const closed = await readDeferredClose(page, busy);
+        if (!closed) return state;
+        return inventory ? closed.inventory : { ...state, open: false };
       },
       async packageAction(page, { decision, path, close, targetId }) {
         if (decision === 'discard' && !targetId) return { status: 'blocked' };
@@ -1338,6 +1340,13 @@ export async function createBridge(config, session, { browserTransport: managedB
         return browserGate(async () => {
           const blocked = { ...result, status: 'blocked' };
           if (packageBusy() || page && !ownsAllPages(page)) return blocked;
+          if (decision === 'clean' && targetId === undefined) {
+            const closed = await readDeferredClose(page, false);
+            if (closed && (path === null || path === closed.receipt.package_path)) {
+              userCloseReceipt = closed.receipt;
+              return { status: 'closed' };
+            }
+          }
           const metadata = session.metadata;
           const target = ownedPackage(page);
           if (!target) {
