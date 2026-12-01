@@ -73,6 +73,7 @@ export function registerComposer(
       .catch(() => undefined)
 
     if (reading === attempt) reading = undefined
+
     if (signal.aborted) return
 
     if (!bytes) {
