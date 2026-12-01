@@ -467,7 +467,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             return
           }
           const mutation = request.action === "check-save"
-            ? { action: "save-version", revision: request.revision }
+            ? { action: "save-version" as const, revision: request.revision }
             : request
           const copyRetryKey = createHash("sha256").update(JSON.stringify(["packageCopy", mutation])).digest("hex")
           let legacyID: string | undefined
