@@ -506,6 +506,7 @@ export default {
   permissionPackage: "Package",
   permissionFolder: "Folder",
   permissionChange: "What changes",
+  scopeRead: "read project files",
   scopeWrite: "create and edit project files",
   scopeSave: "save packages in Loginom and publish dashboards",
   scopeExport: "run workflows that export data",

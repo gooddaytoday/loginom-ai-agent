@@ -1,6 +1,11 @@
+import { settingRules } from "@loginom-ai-agent/product/permissions"
 import type { PermissionRequest } from "@opencode/client/promise"
 
+const projectReadActions = new Set(settingRules("read").map((rule) => rule.action))
+
 export function conversationScope(request: Pick<PermissionRequest, "action" | "resources">) {
+  if (projectReadActions.has(request.action)) return "scopeRead"
+
   switch (request.action) {
     case "edit":
       return "scopeWrite"

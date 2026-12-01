@@ -295,6 +295,52 @@ test("offers only one-time consent for a terminal permission", async ({ page }) 
   await expect(page.locator('[data-component="composer"]')).toBeVisible()
 })
 
+test("offers conversation consent when reading project files requires approval", async ({ page }, info) => {
+  const request = { id: "per_project_read", sessionID, action: "read", resources: ["inside.txt"] }
+  const grants: unknown[] = []
+  await mockServer(page, {
+    sessionPermissions: { [sessionID]: [request] },
+    onRpc({ rpcID, method, body }) {
+      if (rpcID !== "loginom.permission" || method !== "conversation") return
+      grants.push(body)
+      return { output: { kind: "read" } }
+    },
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const allowOnce = dock.getByRole("button", { name: "Allow once", exact: true })
+  const allowConversation = dock.getByRole("button", { name: "Allow in this conversation", exact: true })
+  await expect(allowOnce).toBeEnabled()
+  await expect(allowConversation).toHaveAccessibleDescription("In this conversation: read project files")
+  await dock.getByText("Permission details", { exact: true }).click()
+  await expect(dock.getByText("inside.txt", { exact: true })).toBeVisible()
+
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(allowOnce).toBeInViewport({ ratio: 1 })
+    await expect(allowConversation).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath(`project-read-${width}x${height}.png`), animations: "disabled" })
+  }
+
+  await allowConversation.click()
+  await expect(dock).toHaveCount(0)
+  expect(grants).toEqual([
+    {
+      input: {
+        sessionID,
+        requestID: request.id,
+        notice: "You allowed in this conversation: Reading a file (matches the file path). Permission scope: read project files.",
+        onceNotice: "You allowed once: Reading a file (matches the file path)",
+      },
+    },
+  ])
+})
+
 test("requests one-time consent for access outside the project directory", async ({ page }) => {
   const request = {
     id: "per_external_directory",

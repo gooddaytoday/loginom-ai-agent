@@ -243,16 +243,14 @@ story("a restored plugin page shows a loader while waiting for settings and whil
   await host.evaluate((host) => host.unmount())
 })
 
-for (const registry of ["page", "question.renderer", "permission-dock"]) {
+for (const registry of ["page", "question.renderer"]) {
   story(`a third-party plugin cannot register ${registry} with a public registry token`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
       const host = mountPluginHost()
 
       const contribution =
-        registry === "page"
-          ? { id: "overview", title: "Third-party page" }
-          : { id: "third-party", waiting: "", matches: () => true, render: () => null }
+        registry === "page" ? { id: "overview", title: "Third-party page" } : { matches: () => true, render: () => null }
 
       try {
         host.load((ctx: Context) => ctx.add(Registry.define(registry), contribution))
@@ -2562,6 +2560,30 @@ story("code block content follows plugins that join and leave after the message 
   await expect(root.locator("pre code")).toHaveText("A,B")
 })
 
+story("a third-party plugin cannot register a permission dock", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const host = mountPluginHost()
+
+    try {
+      host.load((ctx: Context) =>
+        ctx.add(Registry.define("permission-dock"), {
+          id: "third-party",
+          waiting: "",
+          matches: () => true,
+          render: () => null,
+        }),
+      )
+      await until(() => host.status() === "failed" || host.status() === "active")
+
+      return { status: host.status(), entries: host.entries("permission-dock") }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ status: "failed", entries: 0 })
+})
 
 story("falls back to the native permission dock when the Loginom plugin is disabled", async ({ page }) => {
   const host = await page.evaluateHandle(async (fixture) => {

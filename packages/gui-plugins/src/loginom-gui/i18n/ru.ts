@@ -519,6 +519,7 @@ export default {
   permissionPackage: "Пакет",
   permissionFolder: "Папка",
   permissionChange: "Изменится",
+  scopeRead: "читать файлы проекта",
   scopeWrite: "создавать и менять файлы проекта",
   scopeSave: "сохранять пакеты в Loginom и публиковать дашборды",
   scopeExport: "запускать сценарии с выгрузками",

@@ -4,6 +4,9 @@ import { conversationScope, packageLocation, permissionDescription } from "./per
 const request = (action: string, ...resources: string[]) => ({ action, resources })
 
 test("offers the scope of the approved product action", () => {
+  expect(conversationScope(request("read", "a.md"))).toBe("scopeRead")
+  expect(conversationScope(request("glob", "*.md"))).toBe("scopeRead")
+  expect(conversationScope(request("grep", "*.md"))).toBe("scopeRead")
   expect(conversationScope(request("edit", "a.md"))).toBe("scopeWrite")
   expect(conversationScope(request("loginom_dock_action_run", "*"))).toBe("scopeSave")
   expect(conversationScope(request("dashboard_publish", "*"))).toBe("scopeSave")
@@ -18,7 +21,6 @@ test("keeps one-time answers in the product dock and leaves unrelated actions to
     request("shell", "git status"),
     request("dashboard_delete", "*"),
     request("external_directory", "/elsewhere/*"),
-    request("read", "a.md"),
   ]) {
     expect(conversationScope(action)).toBeUndefined()
     expect(permissionDescription(action)).toBeDefined()
