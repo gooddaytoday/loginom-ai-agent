@@ -11,6 +11,7 @@ import { createSkillLoader, prepareTool } from './skill.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {savedPackagePath} from './write-outcome.mjs';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
@@ -641,7 +642,20 @@ export async function createBridge(config, session, { browserTransport: managedB
           session.metadata.skillPath = prepared.directory;
           let workspace = null;
           if (actionRuntime) {
-            workspace = await dockGate(request.params.name, async () => {
+            const preparation = await dockGate(request.params.name, async () => {
+              const blocked = stepRetry?.blockedOperation();
+              if (blocked && (args.copy_for_edit === true
+                  || !isDeepStrictEqual(preparationRequest, JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null')))) {
+                const instruction = blocked.edited
+                  ? 'Ask the user to finish or cancel the step with manual edits in Loginom. Then inspect the original operation before preparing another workspace.'
+                  : 'Inspect the original operation and resolve the blocked step before preparing another workspace.';
+                return {refusal:{isError:true,content:[{type:'text',text:JSON.stringify({
+                  status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,
+                  code:blocked.edited?'RETAINED_DRAFT_CHANGED':'OPERATION_STILL_PENDING',
+                  message:'Workspace preparation is blocked by operation_id '+blocked.id+'.',
+                  next_step:{tool:'dock_operation_inspect',arguments:{operation_id:blocked.id},instruction},
+                })}]}};
+              }
               if (copies && !copyAction) {
                 if (args.copy_for_edit === true) {
                   actionRuntime.assertPreparationAllowed();
@@ -736,8 +750,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
                 ownedPreparedPackages.add(localPackageUpload.destination);
               if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember(state);
-              return state;
+              return {workspace:state};
             });
+            if (preparation.refusal) return preparation.refusal;
+            workspace = preparation.workspace;
             if(localPackageUpload&&workspace.status!=='READY')throw Error('Local package opening was not verified: '+workspace.reason);
           }
           if (!actionRuntime) await session.save(catalog);

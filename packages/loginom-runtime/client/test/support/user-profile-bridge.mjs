@@ -143,7 +143,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     loginomUrl: 'https://loginom.invalid/?testable=true', mode: 'executor-replay', resultProfile: 'user-v1',
     actionManifestUri: catalog.manifestUri, actionManifestSha256: catalog.manifestSha256,
     storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'} };
-  const bridge = await createBridge(config, session, {reauthenticateReload:async options=>{
+  const bridge = await createBridge(config, session, {browserTransport:new ExternalTransport(),reauthenticateReload:async options=>{
     reloadLogins.push(options);
     return true;
   }});
@@ -310,6 +310,44 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(stepFixture.admissions.length,1,'native read-only refresh must not start Apply');
     assert.equal(session.metadata.workspacePreparation.state.package_ref.read_only,true);
     session.metadata.workspacePreparation=beforeReadOnlyStep;
+
+    // The node runtime reported a pre-write conflict, then Step State saw the edited wizard.
+    const stopped={operation_id:'edited-step',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+      error:{code:'NODE_GRAPH_CONFLICT'}};
+    const signal=AbortSignal.timeout(8000);
+    const tracked=(name,dispatch)=>bridge.trackedStep(name,{operation_id:stopped.operation_id},dispatch,signal);
+    const conflict=await tracked('dock_node_apply',async()=>({structuredContent:stopped,content:[]}));
+    assert.equal(conflict._meta.loginomFields.step.outcome,'check_required');
+    stepFixture.output={status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'};
+    await bridge.checkStepState(stopped.operation_id,signal);
+    const beforeBlockedPrepare=browserCalls.length;
+    for(const args of [
+      {intent:'open_package',package_path:'/user/Other.lgp',operation_id:'other-package'},
+      {intent:'open_package',package_path:'/user/Other.lgp',operation_id:priorPrepare.operation_id},
+      {intent:'new_draft',operation_id:'another-draft'},
+      {...priorPrepare,operation_id:'another-preparation',workflow_ref:{...refreshedRef,document_id:'fixture-document'}},
+    ]){
+      const refused=await client.callTool({name:'dock_prepare',arguments:args});
+      assert.equal(refused.isError,true,JSON.stringify(refused));
+      const result=JSON.parse(refused.content[0].text);
+      assert.equal(result.code,'RETAINED_DRAFT_CHANGED');
+      assert.equal(result.status,'NOT_APPLIED');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.match(result.next_step.instruction,/finish or cancel.*manual edits/i);
+      assert.deepEqual(result.next_step.arguments,{operation_id:stopped.operation_id});
+    }
+    assert.equal(browserCalls.length,beforeBlockedPrepare,'refused preparation leaves the edited wizard untouched');
+    const repeatedPrepare=await client.callTool({name:'dock_prepare',arguments:priorPrepare});
+    assert.equal(repeatedPrepare.isError,undefined,JSON.stringify(repeatedPrepare));
+    assert.equal(JSON.parse(repeatedPrepare.content[0].text).prepared,true);
+    const resume=await tracked('dock_node_resume',()=>assert.fail('the original step still has manual edits'));
+    assert.equal(resume.isError,true);
+    assert.match(resume.content[0].text,/Keep the manual changes/);
+    assert.equal(resume._meta.loginomFields.operationId,stopped.operation_id);
+    stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:stepFixture.prepareRef,package_ref:packageRef,
+      graph:{complete:true,interaction_ready:true,nodes:[],links:[],foreign_links:[]},modified:true};
+    assert.equal((await bridge.checkStepState(stopped.operation_id,signal)).retryAvailable,true);
     stepFixture=null;
     // LAB-450: prepare -> local profile/scan/sample/admit (no browser calls)
     // -> first sample-delivery observation after native connection loss.

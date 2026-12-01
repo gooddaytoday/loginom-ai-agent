@@ -259,5 +259,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       step:facts(step).step};
   }
 
-  return {admit,finish,check,has:id=>steps.has(id)};
+  return {admit,finish,check,has:id=>steps.has(id),blockedOperation:()=>blocked&&{
+    id:blocked.id,edited:blocked.retainedDraftChanged||isEditedDraft?.(blocked.id)||blocked.reason==='graph_conflict',
+  }};
 }
