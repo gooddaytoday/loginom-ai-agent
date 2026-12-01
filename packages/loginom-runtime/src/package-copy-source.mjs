@@ -3,6 +3,32 @@ import { readFile } from "node:fs/promises"
 import { join, posix } from "node:path"
 import { loginomAddress } from "./connection-check.mjs"
 
+const ZIP_END = 0x06054b50
+const ZIP_END_SIZE = 22
+const MAX_ZIP_COMMENT = 65535
+const PUBLICATION_MARKER = /\nLoginom AI Agent publication [a-f0-9]{64}$/
+
+// Keep ZIP members unchanged. The archive comment follows the bytes when the
+// publication is moved, so even identical edits produce different receipts.
+export function packagePublication(data, recordID) {
+  const first = Math.max(0, data.length - ZIP_END_SIZE - MAX_ZIP_COMMENT)
+  for (let end = data.length - ZIP_END_SIZE; end >= first; end--) {
+    if (data.readUInt32LE(end) !== ZIP_END) continue
+    const commentStart = end + ZIP_END_SIZE
+    const size = data.readUInt16LE(end + 20)
+    if (commentStart + size !== data.length || data.readUInt16LE(end + 4) !== 0 ||
+        data.readUInt16LE(end + 6) !== 0 || data.readUInt16LE(end + 8) !== data.readUInt16LE(end + 10)) continue
+    const old = data.subarray(commentStart)
+    const marker = PUBLICATION_MARKER.exec(old.toString("latin1"))
+    const prefix = marker ? old.subarray(0, marker.index) : old
+    const receipt = Buffer.from("\nLoginom AI Agent publication " + recordID)
+    if (prefix.length + receipt.length > MAX_ZIP_COMMENT) return undefined
+    const bytes = Buffer.concat([data.subarray(0, commentStart), prefix, receipt])
+    bytes.writeUInt16LE(prefix.length + receipt.length, end + 20)
+    return { bytes, hash: createHash("sha256").update(bytes).digest("hex") }
+  }
+}
+
 export function packageCopyScope({ url, username }) {
   const { origin, pathname } = new URL(loginomAddress(url))
   return createHash("sha256").update(JSON.stringify([origin, pathname, username])).digest("hex")
@@ -65,8 +91,10 @@ export function replacementCard(state, sourcePath = state.copy && replacementSou
     return { originalPath: copy.original, sourcePath }
 }
 
-export function replacementFingerprint({ originalPath, copyPath, originalHash, copyHash }) {
-  return createHash("sha256").update(JSON.stringify([originalPath, copyPath, originalHash, copyHash])).digest("hex")
+export function replacementFingerprint({ originalPath, copyPath, originalHash, copyHash, reviewID }) {
+  const identity = [originalPath, copyPath, originalHash, copyHash]
+  if (reviewID) identity.push(reviewID)
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex")
 }
 
 export function copyRecordID(path, record) {
@@ -103,7 +131,9 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
   if (pending?.action === "undo-save") {
     const path = pending.paths[0]
     const version = state.versions[path]
-    if (version?.review === revision) return { kind: "pending", action: "undo-save", path, recordID: copyRecordID(path, version) }
+    if (version?.review === revision) return version.sourceHash
+      ? { kind: "pending", action: "undo-save", path, recordID: copyRecordID(path, version) }
+      : { kind: "unavailable" }
   }
   if (pending?.action === "restore-previous") {
     const backupPath = pending.nativeSave?.backupPath
@@ -114,7 +144,8 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
   if (pending && pending.action !== "undo-save" && pending.action !== "restore-previous" && pending.review === revision) {
     if (pending.action === "replace-original") {
       const selection = pendingReplacement(state)
-      return selection?.fingerprint ? { kind: "pending", action: "replace-original", ...selection } : { kind: "unavailable" }
+      return selection?.fingerprint && (!selection.recordID || state.versions[selection.sourcePath]?.sourceHash)
+        ? { kind: "pending", action: "replace-original", ...selection } : { kind: "unavailable" }
     }
     return { kind: "pending", action: pending.action }
   }
@@ -123,11 +154,13 @@ export async function readPackageCopyStatus(file, { copyPath, revision }) {
     ? { kind: "restored", path: backup[1].original }
     : { kind: "replaced", path: backup[1].original, backupPath: backup[0], recordID: copyRecordID(...backup) }
   const version = Object.entries(state.versions).find(([, value]) => value.review === revision && !value.undone)
+  if (version && !version[1].sourceHash) return { kind: "unavailable" }
   if (version) return {
     kind: "saved", path: version[0], name: posix.basename(version[0]), fingerprint: version[1].fingerprint,
     recordID: copyRecordID(...version),
   }
   if (copy?.path !== copyPath || copy?.version || copy?.replacement || pending) return { kind: "stale" }
   if (copy?.discarded) return { kind: copy.discardedReview === revision ? "discarded" : "stale" }
+  if (copy.reviewID && copy.review !== revision) return { kind: "stale" }
   return { kind: "draft" }
 }

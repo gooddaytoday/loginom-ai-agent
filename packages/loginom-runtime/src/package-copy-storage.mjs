@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PackageCopyError } from '../client/lib/package-copy.mjs';
+import { packagePublication } from './package-copy-source.mjs';
 
 const uncertain = () => new PackageCopyError('state_check_required');
 const MAX_PACKAGE_SIZE = 32 * 1024 * 1024;
@@ -56,6 +57,31 @@ export function packageCopyStorage(page, {url, account}) {
     await evaluate('delete', part);
     if (await evaluate('exists', part)) throw uncertain();
   }
+  async function publishStaged(target, expected, part, signal, stage, verify) {
+    try {
+      await stage();
+    } catch (error) {
+      if (error instanceof PackageCopyError && error.code === 'access_denied' && !await evaluate('exists', part)) {
+        error.noEffect = true;
+        throw error;
+      }
+      throw uncertain();
+    }
+    try {
+      if (await digest(part) !== expected || !await verify()) throw uncertain();
+      if (signal?.aborted) throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
+      await evaluate('move', part, {target});
+    } catch (error) {
+      // Only a proved collision or ACL refusal with a removed staging file
+      // can release this admission for another try.
+      if (!(error instanceof PackageCopyError && error.noEffect === true)) throw uncertain();
+      try {
+        await removeStagedCopy(part, expected);
+      } catch { throw uncertain(); }
+      throw error;
+    }
+    if (await digest(target) !== expected || await evaluate('exists', part)) throw uncertain();
+  }
   return {
     read,
     digest,
@@ -64,31 +90,37 @@ export function packageCopyStorage(page, {url, account}) {
     busy: path => evaluate('busy', path),
     ensureDirectory: path => evaluate('directory', path),
     workspace: path => evaluate('workspace', path),
-    async copy(source, target, expected, part, signal) {
-      try {
-        await evaluate('copy', source, {target:part});
-      } catch (error) {
-        if (error instanceof PackageCopyError && error.code === 'access_denied' && !await evaluate('exists', part)) {
-          error.noEffect = true;
-          throw error;
-        }
-        throw uncertain();
-      }
-      try {
-        if (await digest(part) !== expected || await digest(source) !== expected) throw uncertain();
-        if (signal?.aborted) throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true});
-        await evaluate('move', part, {target});
-      } catch (error) {
-        // Never delete by the public name. Only a proved collision or ACL refusal
-        // with a removed staging file can release this admission for another try.
-        const unchanged = error instanceof PackageCopyError && error.noEffect === true;
-        if (!unchanged) throw uncertain();
-        try {
-          await removeStagedCopy(part, expected);
-        } catch { throw uncertain(); }
-        throw error;
-      }
-      if (await digest(target) !== expected || await evaluate('exists', part)) throw uncertain();
+    copy(source, target, expected, part, signal) {
+      return publishStaged(target, expected, part, signal, () => evaluate('copy', source, {target:part}),
+        async () => await digest(source) === expected);
+    },
+    async preparePublication(source, expected, recordID) {
+      const current = await read(source, MAX_PACKAGE_SIZE);
+      if (current?.hash !== expected) throw new PackageCopyError('copy_changed');
+      const publication = packagePublication(Buffer.from(current.data, 'base64'), recordID);
+      if (!publication) throw new PackageCopyError('not_applied');
+      if (publication.bytes.length > MAX_PACKAGE_SIZE) throw new PackageCopyError('package_too_large');
+      return {hash:publication.hash, publish(target, part, signal) {
+        return publishStaged(target, publication.hash, part, signal, async () => {
+          const handle = await page.evaluateHandle(native, {...input, mode:'create', path:part});
+          try {
+            const opened = await handle.evaluate(value => value?.error ?? !!value?.stream);
+            if (opened === 'access_denied') throw new PackageCopyError(opened);
+            if (opened !== true) throw uncertain();
+            for (let offset = 0; offset < publication.bytes.length; offset += 512 * 1024) {
+              const encoded = publication.bytes.subarray(offset, offset + 512 * 1024).toString('base64');
+              await handle.evaluate(async (value, chunk) => {
+                if (!value.bound()) throw Error('Loginom file writer changed');
+                await value.stream.WriteBuffer(Uint8Array.from(atob(chunk), character => character.charCodeAt(0)));
+                if (!value.bound()) throw Error('Loginom file writer changed');
+              }, encoded);
+            }
+          } finally {
+            try { await handle.evaluate(value => value?.stream && ReleaseObject(value.stream, true)); }
+            finally { await handle.dispose(); }
+          }
+        }, async () => await digest(source) === expected);
+      }};
     },
     removeStagedCopy,
     async remove(path, expected, part, {resume = false} = {}) {
@@ -214,6 +246,11 @@ async function native({origin, pathname, account, mode, path, target, discard, g
       if (!Number.isSafeInteger(size) || size <= 0 || size > maxSize) return {size};
       const stream = await call('OpenFile', path, bg.TBGFileOpenMode.fomRead);
       return {size, stream, bound};
+    }
+    if (mode === 'create') {
+      if (await bool('FileExists', path)) throw Error('Publication staging path occupied');
+      writing = true;
+      return {stream:await call('CreateFile', path), bound};
     }
     if (mode === 'directory') {
       if (await bool('DirectoryExists', path)) return true;

@@ -19,8 +19,8 @@ const abortBeforeDispatch = signal => {
 };
 const busy = path => new PackageCopyError('package_busy', {packagePath:path, kind:'other_loginom_session'});
 const stage = path => posix.join(posix.dirname(path), '.agent-copy-' + randomUUID() + '.part');
-const revisionOf = (copy, originalHash, copyHash, copyPath = copy.path) =>
-  replacementFingerprint({originalPath:copy.original, copyPath, originalHash, copyHash});
+const revisionOf = (copy, originalHash, copyHash) =>
+  replacementFingerprint({originalPath:copy.original, copyPath:copy.path, originalHash, copyHash, reviewID:copy.reviewID});
 const stale = () => new PackageCopyError('copy_changed');
 const sidecar = path => path.slice(0,-4) + '.~lgp';
 const snapshot = (...entries) => Object.fromEntries(entries);
@@ -83,14 +83,15 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     if (!pending.before) throw uncertain();
     if (retry?.action === pending.action) {
       const {path, backupPath, sourcePath, fingerprint, recordID, confirmed} = retry.input;
-      if (pending.action === 'undo-save' &&
-          (path !== pending.paths[0] || !sameRecord(path, previous.versions[path], recordID))) throw uncertain();
+      if (pending.action === 'undo-save' && (path !== pending.paths[0] || !previous.versions[path]?.sourceHash ||
+          !sameRecord(path, previous.versions[path], recordID))) throw uncertain();
       if (pending.action === 'restore-previous' &&
           (backupPath !== pending.nativeSave?.backupPath || !sameRecord(backupPath, previous.backups[backupPath], recordID)))
         throw uncertain();
       if (pending.action === 'replace-original') {
         const selection = pendingReplacement(state);
-        if (!selection || confirmed !== true || sourcePath !== selection.sourcePath ||
+        if (!selection || (recordID && !previous.versions[sourcePath]?.sourceHash) ||
+            confirmed !== true || sourcePath !== selection.sourcePath ||
             fingerprint !== selection.fingerprint || recordID !== selection.recordID) throw uncertain();
       }
     }
@@ -140,11 +141,11 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       if (!['begin', 'save-version'].includes(pending.action)
           || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
       const [source, target, part] = pending.paths;
-      const hash = pending.before[source];
+      const hash = pending.after[target];
       // The surviving verified staging file proves that the move never
       // published this version. The source can already have been edited.
-      if (!hash || pending.before[target] !== null || pending.before[part] !== null
-          || pending.after[target] !== hash || observed[target] !== null
+      if (!pending.before[source] || !hash || pending.before[target] !== null || pending.before[part] !== null
+          || observed[target] !== null
           || (observed[part] !== null && observed[part] !== hash)) throw uncertain();
       if (observed[part] !== null) await storage.removeStagedCopy(part, hash).catch(() => { throw uncertain(); });
       if (await storage.digest(target) !== null) throw uncertain();
@@ -250,7 +251,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await storage.ensureDirectory(directory);
       await transaction(state, action, {
         before:snapshot([original, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
-        next:{...state, copy:{original, path, baseline:hash}, versions:copy?.version && state.versions[copy.version]
+        next:{...state, copy:{original, path, baseline:hash, reviewID:newRecordID()}, versions:copy?.version && state.versions[copy.version]
           ? {...state.versions, [copy.version]:{...state.versions[copy.version], original:copy.original}}
           : state.versions},
         input, result:{originalPath:original, path},
@@ -264,9 +265,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const modified = await storage.read(copy.path, limit);
       if (!original || !modified || original.hash !== copy.baseline || original.hash === modified.hash
           || (await storage.workspace(copy.path))?.modified !== false) return null;
+      const reviewed = {...copy, reviewID:newRecordID()};
+      const revision = revisionOf(reviewed, original.hash, modified.hash);
+      await persist({...state, copy:{...reviewed, review:revision}});
       return {
         originalPath:copy.original, copyPath:copy.path,
-        revision:revisionOf(copy,original.hash,modified.hash), original:original.data, copy:modified.data,
+        revision, original:original.data, copy:modified.data,
         originalHash:original.hash, copyHash:modified.hash,
       };
     }
@@ -276,7 +280,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       if (!version) throw missing();
       if (!sameRecord(path, version, input.recordID)) throw stale();
       if (version.undone) return {};
-      await exact(path, version.hash);
+      if (!version.sourceHash || await exact(path) !== version.hash) throw stale();
       await storage.close(path, false);
       await unlocked(path);
       const hash = await exact(path, version.hash);
@@ -333,9 +337,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await exact(copy.path);
       if (!bound) await checkpoint(copy.path, signal);
       abortBeforeDispatch(signal);
-      const hash = await exact(copy.path, reviewedHash);
-      if (copy.version && state.versions[copy.version]?.hash === hash && await storage.digest(copy.version) === hash) {
-        const version = state.versions[copy.version];
+      const sourceHash = await exact(copy.path, reviewedHash);
+      const version = copy.version && state.versions[copy.version];
+      if (version && version.review === input.revision && version.sourceHash === sourceHash &&
+          await storage.digest(copy.version) === version.hash) {
         const {fingerprint} = version;
         return {path:copy.version, name:posix.basename(copy.version), recordID:copyRecordID(copy.version, version),
           ...(fingerprint && {fingerprint})};
@@ -343,21 +348,25 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const stem = posix.basename(copy.original).slice(0,-4).replace(/ — v\d+$/u, '');
       const path = await nextPath(posix.dirname(copy.original), n => stem + ' — v' + n + '.lgp', 2);
       const part = stage(path);
-      const fingerprint = bound ? revisionOf(copy,originalHash,hash,path) : undefined;
       const recordID = newRecordID();
+      const publication = await storage.preparePublication(copy.path, sourceHash, recordID);
+      const {hash} = publication;
+      const fingerprint = bound
+        ? replacementFingerprint({originalPath:copy.original,copyPath:path,originalHash,copyHash:hash}) : undefined;
       const result = {path, name:posix.basename(path), recordID, ...(fingerprint && {fingerprint})};
       await transaction(state, action, {
-        before:snapshot([copy.path, hash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
-        next:{...state, versions:{...state.versions, [path]:{hash,original:copy.original,fingerprint,review:input.revision,recordID}}, copy:{...copy, version:path}},
+        before:snapshot([copy.path, sourceHash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
+        next:{...state, versions:{...state.versions, [path]:{hash,sourceHash,original:copy.original,fingerprint,review:input.revision,recordID}}, copy:{...copy, version:path}},
         review:input.revision, input, result,
-      }, () => storage.copy(copy.path, path, hash, part, signal), signal);
+      }, () => publication.publish(path, part, signal), signal);
       return result;
     }
     if (action !== 'replace-original' || input.confirmed !== true) throw new PackageCopyError('access_denied');
     const card = replacementCard(state, input.sourcePath);
     if (!card || card.sourcePath !== input.sourcePath) throw input.fingerprint ? stale() : notApplied();
     const {sourcePath:source, originalPath:path, version} = card;
-    if (input.recordID !== (version ? copyRecordID(source, version) : undefined)) throw stale();
+    if ((version && !version.sourceHash) || input.recordID !== (version ? copyRecordID(source, version) : undefined))
+      throw stale();
     const activeCard = version ? copy.version === source : copy.path === source;
     const replaced = version?.replacement ?? (activeCard ? copy.replacement : undefined);
     const replacedFrom = version?.replacedFrom ?? (activeCard ? copy.replacedFrom : undefined);
@@ -375,14 +384,17 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       await exact(path, replacedHash);
       return {...replaced, recordID:copyRecordID(replaced.backupPath, backup)};
     }
-    await exact(source, version?.hash);
     if (!version) {
+      await exact(source);
       if (input.fingerprint && (await storage.workspace(source))?.modified) throw stale();
       await checkpoint(source, signal, Boolean(input.fingerprint));
     }
-    const sourceHash = await exact(source, version?.hash);
+    const sourceHash = await exact(source);
+    if (version && sourceHash !== version.hash) throw stale();
     const previous = await exact(path);
-    const fingerprint = replacementFingerprint({originalPath:path, copyPath:source, originalHash:previous, copyHash:sourceHash});
+    const fingerprint = version
+      ? replacementFingerprint({originalPath:path, copyPath:source, originalHash:previous, copyHash:sourceHash})
+      : revisionOf(copy, previous, sourceHash);
     if (input.fingerprint && input.fingerprint !== fingerprint) throw stale();
     const stem = posix.basename(path).slice(0,-4) + ' — до правки';
     const prepared = state.preparedBackups?.[path];

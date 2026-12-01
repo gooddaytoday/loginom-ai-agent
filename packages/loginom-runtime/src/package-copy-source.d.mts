@@ -18,4 +18,5 @@ export function replacementFingerprint(input: {
   copyPath: string
   originalHash: string
   copyHash: string
+  reviewID?: string
 }): string

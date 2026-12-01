@@ -13,6 +13,7 @@ import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
 import {createBundledSkillFixture} from './bundled-skill-fixture.mjs';
 import {createActionCatalogFixture} from './action-catalog-fixture.mjs';
 import {build,linkPage} from './executor-fixture.mjs';
+import { packagePublication } from '../../../src/package-copy-source.mjs';
 
 // T4 for saves: the action executor and external services are fixtures; the
 // bridge owns the save-state reread, the lease and the recovery receipt.
@@ -375,6 +376,11 @@ test('the bridge restores the backup in the same window after confirmed replacem
     names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
       .map(candidate=>candidate.slice(directory.length+1)).filter(name=>!name.includes('/')),
     copy:async(source,destination)=>{files.set(destination,files.get(source));},
+    preparePublication:async (source, expected, recordID) => {
+      assert.equal(await digest(source), expected);
+      const published = packagePublication(files.get(source), recordID);
+      return {hash:published.hash, publish:async destination=>{files.set(destination,published.bytes);}};
+    },
     remove:async candidate=>{files.delete(candidate);},
   };
   let review;
@@ -418,6 +424,10 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.deepEqual(Buffer.from(review.original,'base64'),originalArchive);
     assert.deepEqual(Buffer.from(review.copy,'base64'),editedArchive);
     const version=await bridge.packageCopy('save-version',{revision:review.revision},signal);
+    const {withSavedPackage}=await import('../../../../loginom-host/src/package-docs/saved-package-reader.mjs');
+    const readUnits=bytes=>withSavedPackage(bytes,16*1024*1024,async ({units,xml})=>
+      Promise.all((await units()).map(async unit=>String(await xml(unit+'/Unit.xml')))));
+    assert.deepEqual(await readUnits(files.get(version.path)),await readUnits(editedArchive));
     // Viewing a card's package never switches the agent's working window (В-72).
     await assert.rejects(bridge.packageCopy('open',{path:version.path},signal),{code:'access_denied'});
     assert.equal(f.copy.active,draft);
