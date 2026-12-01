@@ -81,7 +81,7 @@ export default function Picker(props: {
   })
 
   const connection = createLatest(target, async (request, signal) => {
-    const value = await packageConnection(request.current, AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
+    const value = await packageConnection(request.current, signal)
       .finally(() => {
         if (!signal.aborted) props.refreshSelection()
       })

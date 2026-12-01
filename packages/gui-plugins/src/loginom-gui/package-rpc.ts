@@ -2,7 +2,9 @@ import { Definition } from "@loginom-ai-agent/loginom-agent/package-list"
 import type { Package as ServerPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { Effect } from "effect"
 import type { PackageConnectionIdentity } from "./contract"
+import { startupWait, statusPollDelay } from "./machine"
 import type { Package, Listing } from "./package-model"
 import { loginomLocation, type LoginomServer } from "./server"
 
@@ -15,19 +17,26 @@ export function samePackageConnection(left: PackageConnectionIdentity, right: Pa
 }
 
 export async function packageConnection(server: LoginomServer, signal: AbortSignal) {
-  const location = await loginomLocation(server, signal)
+  const startup = AbortSignal.any([signal, AbortSignal.timeout(startupWait)])
+  const requestSignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(12_000)])
+  const location = await loginomLocation(server, requestSignal(startup))
   const { client } = server
+  const settings = client.rpc(ConnectionSettingsRpc)
 
   const status = async (signal: AbortSignal) => {
-    const result = await client.rpc(ConnectionSettingsRpc).status({}, { location, signal })
+    while (true) {
+      signal.throwIfAborted()
+      const result = await settings.status({}, { location, signal: requestSignal(signal) })
 
-    if (!result.ok || "state" in result)
-      throw Error("Loginom status unavailable")
+      if (!result.ok) throw Error("Loginom status unavailable")
 
-    return result.value
+      if ("value" in result) return result.value
+
+      await Effect.runPromise(Effect.sleep(statusPollDelay), { signal })
+    }
   }
 
-  const connection = await status(signal)
+  const connection = await status(startup)
 
   const ready = (value: typeof connection) => value.state === "ready" && !value.browserFailed && !value.recoveryPending
 

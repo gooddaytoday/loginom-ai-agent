@@ -95,9 +95,9 @@ type Transition = { state: State; effects: Effect[] }
 
 const applicationWait = 15_000
 
-const startupWait = 180_000
+export const startupWait = 180_000
 
-const statusPollDelay = 1_000
+export const statusPollDelay = 1_000
 
 export const initial: State = { type: "unavailable", attempt: 0 }
 
@@ -174,7 +174,7 @@ export function transition(state: State, event: Event): Transition {
   function load(now: number, retryProfile?: true): Transition {
     return {
       state: { type: "loading", attempt, until: now + startupWait, starting: false },
-      effects: [{ type: "cancel" }, { type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
+      effects: [{ type: "cancel" }, statusEffect(attempt, retryProfile)],
     }
   }
 
@@ -420,6 +420,14 @@ function waitingTasks(status: Status) {
   return status.application?.state === "pending" ? status.application.tasks : 0
 }
 
+function statusEffect(attempt: number, retryProfile?: true): Effect {
+  const effect: Effect = { type: "status", attempt }
+
+  if (retryProfile) effect.retryProfile = retryProfile
+
+  return effect
+}
+
 function refresh(
   state: Form,
   attempt: number,
@@ -428,7 +436,7 @@ function refresh(
 ): Transition {
   return {
     state: { type: "refreshing", attempt, status: state.status, draft: state.draft, edited: false, ...options },
-    effects: [{ type: "status", attempt, ...(retryProfile ? { retryProfile } : {}) }],
+    effects: [statusEffect(attempt, retryProfile)],
   }
 }
 

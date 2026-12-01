@@ -354,6 +354,7 @@
       ],
       "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
       "notes": {
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2595: the package picker shows connection setup after cold Host startup at desktop and narrow widths.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2595: the first package request can check connection readiness during the Host handshake; ordinary requests keep answering."
       }
     },

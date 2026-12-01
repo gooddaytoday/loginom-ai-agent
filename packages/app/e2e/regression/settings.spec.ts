@@ -536,6 +536,55 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   })
 }
 
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`Loginom package picker shows the connection card after a cold Host starts at ${viewport.width}px`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(viewport)
+    let startingReads = 0
+    let settled = false
+    const packageRequests: string[] = []
+
+    await openDraft(page, {
+      name: "Loginom cold Host",
+      seed: { locale: "ru" },
+      plugins: [loginomProductPlugin],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.packages") packageRequests.push(method)
+
+        if (rpcID !== "loginom.connection" || method !== "status") return
+
+        if (!settled) {
+          startingReads++
+
+          return { output: { ok: true, state: "starting" } }
+        }
+
+        return { output: { ok: true, value: {
+          revision: 0, generation: 0, url: "https://app.loginom.ai/", username: "user",
+          folder: "/user", hasPassword: false, failed: false, state: "unconfigured",
+        } } }
+      },
+    })
+
+    await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
+    const before = startingReads
+    await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
+    const picker = page.getByRole("dialog", { name: "Из Loginom" })
+    const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
+    await expect(picker).toBeVisible()
+    await expect.poll(() => startingReads).toBeGreaterThan(before)
+    await expect(card).toHaveCount(0)
+    settled = true
+
+    await expect(card).toBeVisible()
+    await expect(card.getByRole("button", { name: "Подключить публичный стенд" })).toBeEnabled()
+    await expect(picker.getByRole("alert")).toHaveCount(0)
+    expect(packageRequests).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath(`loginom-cold-picker-${viewport.width}.png`), animations: "disabled" })
+  })
+}
+
 test("Loginom package picker offers only server settings on a fresh device profile", async ({ page }, testInfo) => {
   const { status } = loginomSettingsFixture()
   const calls: string[] = []
@@ -1287,29 +1336,37 @@ for (const width of [1280, 390]) {
     let unlocked = false
     const replacement = "replacement-password"
     const identity = { url: loginomAddress, username: "analyst", folder: "/analyst" }
+
     const form = await openLoginomSettings(page, ({ rpcID, method, body }) => {
       if (rpcID !== "loginom.connection") return
+
       if (method === "status") {
         if (!unlocked || JSON.stringify(body) !== '{"input":{"retryProfile":true}}')
           return { output: { ok: false, issue: "secretServiceUnavailable" } }
+
         return { output: { ok: true, value: {
           ...identity, revision: 7, generation: 0, hasPassword: false, state: "recoverable-error",
           failed: true, secretServiceKeyMissing: true,
         } } }
       }
+
       if (method === "check") {
         expect(body).toEqual({
           input: { revision: 7, url: loginomAddress, username: "analyst", password: { operation: "replace", value: replacement } },
         })
+
         return { output: { ok: true, value: { validationId: "replacement-verified", expiresAt: Date.now() + 60_000 } } }
       }
+
       if (method === "save") {
         expect(body).toEqual({ input: { revision: 7, validationId: "replacement-verified" } })
+
         return { output: { ok: true, value: {
           ...identity, revision: 8, generation: 5, hasPassword: true, state: "ready", failed: false,
         } } }
       }
     })
+
     const password = form.getByLabel("Password", { exact: true })
     const save = form.getByRole("button", { name: "Save", exact: true })
     await expect(form.getByRole("alert")).toContainText("unlock your session’s keyring, then click Reload connection.")
