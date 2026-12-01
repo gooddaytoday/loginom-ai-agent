@@ -142,23 +142,31 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
           || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
       const [source, target, part] = pending.paths;
       const hash = pending.after[target];
-      // A verified stage and an absent target prove that the move did not publish this version.
-      if (!pending.before[source] || !hash || pending.before[target] !== null || pending.before[part] !== null
-          || observed[target] !== null) throw uncertain();
+      const version = pending.action === 'save-version' && pending.next.versions?.[target];
+      const marked = version?.recordID && version.hash === hash && version.sourceHash === pending.before[source];
       const partHash = observed[part];
+      const verifiedPart = marked ? pending.unpublishedPartHash : undefined;
+      // Only a marked publication with a surviving or already verified stage can leave a different file at the target.
+      const canSettle = targetHash => targetHash === null || (marked && (partHash || verifiedPart) && targetHash !== hash);
+      if (!pending.before[source] || !hash || pending.before[target] !== null || pending.before[part] !== null
+          || !canSettle(observed[target])) throw uncertain();
       if (partHash !== null) {
-        if (partHash !== hash) {
-          const version = pending.action === 'save-version' && pending.next.versions?.[target];
-          if (!version?.recordID || version.hash !== hash || version.sourceHash !== pending.before[source])
-            throw uncertain();
+        if (verifiedPart && partHash !== verifiedPart) throw uncertain();
+        if (partHash !== hash && !verifiedPart) {
+          if (!marked) throw uncertain();
           // A short write within a chunk can be proved from the original draft if it is still intact.
           if (!pending.publicationPrefixes?.includes(partHash) && !await storage.matchesPublicationPrefix({
             part, partHash, source, sourceHash:version.sourceHash, recordID:version.recordID, hash,
           }).catch(() => false)) throw uncertain();
         }
+        // Keep the proof in case cleanup succeeds but its reply or the next journal write is lost.
+        if (marked && !verifiedPart) {
+          pending.unpublishedPartHash = partHash;
+          await persist(state).catch(() => { throw uncertain(); });
+        }
         await storage.removeStagedCopy(part, partHash).catch(() => { throw uncertain(); });
       }
-      if (await storage.digest(target) !== null) throw uncertain();
+      if (!canSettle(await storage.digest(target))) throw uncertain();
     }
     const next = applied ? pending.next : previous;
     if (!applied && matches(pending.backupOnly)) {

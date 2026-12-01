@@ -980,21 +980,27 @@ test('an older review cannot acquire a later publication from the same draft', a
   assert.equal(files.get(published.path), edited);
 });
 
+async function publishFromAnotherConversation({files, journal, storage, save}, payload) {
+  const otherChat = createPackageCopy({file:journal + '.other-chat', root:'/user', storage,
+    record: async () => {}, checkpoint:save.checkpoint, prepareSave:save.prepareSave});
+  const {path:nextDraft} = await otherChat.execute('begin', {originalPath:original});
+  files.set(nextDraft, payload);
+  const previousWorkspace = storage.workspace;
+  storage.workspace = path => path === nextDraft ? Promise.resolve({modified:false}) : previousWorkspace(path);
+  const card = await otherChat.execute('review', {path:nextDraft});
+  const published = await otherChat.execute('save-version', {revision:card.revision});
+  return {otherChat, card, published};
+}
+
 test('a same-name publication from another conversation survives an old card', async t => {
-  const {files, journal, review, runtime, server, storage, save} = await fixture(t);
+  const state = await fixture(t);
+  const {files, review, runtime, server} = state;
   const oldCard = await review();
   const prior = await server.execute('save-version', {revision:oldCard.revision});
   const priorBytes = files.bytes(prior.path);
   assert.equal(files.delete(prior.path), true, 'remove the first version in the Loginom file manager');
 
-  const otherChat = createPackageCopy({file:journal + '.other-chat', root:'/user', storage,
-    record: async () => {}, checkpoint:save.checkpoint, prepareSave:save.prepareSave});
-  const {path:nextDraft} = await otherChat.execute('begin', {originalPath:original});
-  files.set(nextDraft, edited);
-  const previousWorkspace = storage.workspace;
-  storage.workspace = path => path === nextDraft ? Promise.resolve({modified:false}) : previousWorkspace(path);
-  const newCard = await otherChat.execute('review', {path:nextDraft});
-  const published = await otherChat.execute('save-version', {revision:newCard.revision});
+  const {otherChat, card:newCard, published} = await publishFromAnotherConversation(state, edited);
   assert.equal(prior.path, published.path);
   assert.notEqual(prior.recordID, published.recordID);
   assert.equal(oldCard.copyHash, newCard.copyHash);
@@ -1095,5 +1101,57 @@ test('interrupted upload of new version preserves a foreign file at its staging 
   assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
   assert.deepEqual(files.bytes(part), foreign);
   assert.equal(files.has(firstVersion), false);
+  assert.equal(files.get(copy), payload);
+});
+
+
+for (const lostCleanupReply of [false, true]) {
+  const suffix = lostCleanupReply ? ' after a lost cleanup reply' : '';
+  test('interrupted upload of new version recovers around another conversation’s publication' + suffix, async t => {
+    const state = await interruptedUpload(t, 2);
+    const {files, native, runtime, status, copy, part, payload, revision} = state;
+    const {otherChat, card, published} = await publishFromAnotherConversation(state, payload);
+    assert.equal(published.path, firstVersion);
+    const otherBytes = files.bytes(firstVersion);
+    const input = {revision, copyPath:copy};
+
+    if (lostCleanupReply) {
+      const remove = native.DeleteFile;
+      native.DeleteFile = path => {
+        assert.equal(path, part);
+        assert.equal(remove(path), true);
+        throw Error('connection lost after removing the staging file');
+      };
+      await assert.rejects(runtime().execute('check-save', input), {code:'state_check_required'});
+      native.DeleteFile = remove;
+      assert.equal(files.has(part), false);
+    }
+
+    assert.deepEqual(await runtime().execute('check-save', input), {kind:'draft'});
+    assert.deepEqual(await status(revision), {kind:'draft'});
+    assert.equal(files.has(part), false);
+    assert.equal(files.get(copy), payload);
+    assert.deepEqual(files.bytes(firstVersion), otherBytes);
+    const retry = await runtime().execute('save-version', {revision});
+    assert.equal(retry.path, '/user/Продажи — v3.lgp');
+    assert.notEqual(retry.recordID, published.recordID);
+    assert.equal(files.get(retry.path), payload);
+    assert.deepEqual(await otherChat.execute('check-save', {revision:card.revision, copyPath:card.copyPath}),
+      {kind:'saved', ...published});
+    assert.deepEqual(files.bytes(firstVersion), otherBytes);
+  });
+}
+
+test('interrupted upload of new version preserves an occupied path when there is no verified staging file', async t => {
+  const state = await interruptedUpload(t, 2);
+  const {files, runtime, status, copy, part, payload, revision} = state;
+  await publishFromAnotherConversation(state, payload);
+  const otherBytes = files.bytes(firstVersion);
+  // A missing stage could have been moved into place before another writer replaced the result.
+  files.delete(part);
+
+  await assert.rejects(runtime().execute('check-save', {revision, copyPath:copy}), {code:'state_check_required'});
+  assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+  assert.deepEqual(files.bytes(firstVersion), otherBytes);
   assert.equal(files.get(copy), payload);
 });
