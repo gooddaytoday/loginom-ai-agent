@@ -305,6 +305,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(SettingsPage, {
     id: "loginom",
+    group: "work",
+    order: 10,
     icon: "arrow-up-right",
     get title() {
       return ctx.t("title")
@@ -318,6 +320,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(SettingsPage, {
     id: "instructions",
+    group: "work",
+    order: 40,
     icon: "file-document",
     get title() {
       return ctx.t("instructionsTitle")
@@ -332,6 +336,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const Permissions = lazy(() => import("./permissions-page"))
   ctx.add(SettingsPage, {
     id: "permissions",
+    group: "work",
+    order: 50,
     icon: "lock",
     get title() {
       return ctx.t("permissionsTitle")

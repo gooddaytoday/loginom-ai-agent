@@ -135,7 +135,11 @@ async function dispatch(message: unknown) {
         closeSavedPackageOnShutdown:
           "closeSavedPackageOnShutdown" in input && input.closeSavedPackageOnShutdown === true,
         browserRecovery: "browserRecovery" in input && input.browserRecovery === true,
-        codec: cliCredentials(process.platform, { root: input.root, resources: input.resources }),
+        codec: cliCredentials(process.platform, {
+          root: input.root,
+          resources: input.resources,
+          desktop: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
+        }),
         environment: process.env,
         prepareConnectionSwitch:
           typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
