@@ -25,7 +25,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
 ) {
   const matches = (selector: string, target: string) =>
     selector === "*" || (selector.endsWith(".*") ? target.startsWith(selector.slice(0, -1)) : selector === target)
-  const policy = yield* PluginProduct.Packages
+  const policy = yield* PluginProduct.Policy
   const definitions = [...pre, ...post]
   const enabled = new Set(definitions.map((plugin) => plugin.id))
   const packages = new Map<string, Plugin.Generation>()
@@ -53,7 +53,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       continue
     }
     // Built-in plugins only: list the package as failed before loading, so its module is never imported.
-    if (!policy.allowed) {
+    if (!policy.packagesAllowed) {
       failures.set(operation.target, {
         source: PluginModule.source(operation.target),
         state: { status: "failed", error: "Plugin packages are disabled: only built-in plugins load" },
@@ -260,7 +260,6 @@ const nodeDeps = [
   InstancePlugins.node,
   ConfigPluginSource.node,
   PluginUpdate.node,
-  PluginProduct.node,
   Bus.node,
   Npm.node,
   Watcher.node,

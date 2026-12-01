@@ -16,9 +16,9 @@ import {
   MockInboxConflict,
   MockMessageNotFound,
   MockNotFound,
-  MockRpcError,
   MockPtyFeatureUnsupported,
   MockPtyNotFound,
+  MockRpcUnavailable,
   MockServiceUnavailable,
   MockSessionNotFound,
   MockShellNotFound,
@@ -115,7 +115,7 @@ export interface MockServerConfig {
     method: string
     directory: string | null
     body: unknown
-  }) => { output: unknown } | { unavailable: true } | undefined
+  }) => { output: unknown } | { unavailable: true | "rpc" } | undefined
   events?: () => OpenCodeEvent[]
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
@@ -1278,8 +1278,12 @@ function mockHandlers(
             body: ctx.payload,
           })
 
-          if (response && "unavailable" in response)
+          if (response && "unavailable" in response) {
+            if (response.unavailable === "rpc")
+              return Effect.fail(new MockRpcUnavailable({ type: "rpc.unavailable", message: "RPC unavailable" }))
+
             return Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
+          }
 
           if (response) return Effect.succeed(response)
 
@@ -1288,7 +1292,7 @@ function mockHandlers(
 
           if (ctx.params.rpcID === "loginom.package-state") {
             return Effect.fail(
-              new MockRpcError({ type: "rpc.unavailable", message: `RPC is unavailable: ${ctx.params.rpcID}` }),
+              new MockRpcUnavailable({ type: "rpc.unavailable", message: `RPC is unavailable: ${ctx.params.rpcID}` }),
             )
           }
 
