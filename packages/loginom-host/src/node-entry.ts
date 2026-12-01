@@ -158,6 +158,16 @@ async function dispatch(message: unknown) {
       return
     }
     if (!state.host) throw new Error("LOGINOM_HOST_NOT_READY")
+    if (message.method === "connection.probe") {
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        reply({ id: message.id, result: await state.host.probe(controller.signal) })
+      } finally {
+        cancellable.delete(message.id)
+      }
+      return
+    }
     if (message.method === "package.recheck") {
       const result = await state.host.packageAccess(Schema.decodeUnknownSync(PackageRecheck)(input))
       reply({ id: message.id, result })

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, unlink } from "node:fs/promises"
 import { MessageChannel } from "node:worker_threads"
 import { Schema } from "effect"
 import { Agent } from "@opencode/schema/agent"
@@ -29,6 +29,9 @@ async function managedFixture() {
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "managed-work-entry-"))
   const work = join(directory, "work.json")
+  const finishSample = join(directory, "finish-sample")
+  const cancelledSample = join(directory, "cancelled-sample")
+  const lateSampleCleanup = join(directory, "late-sample-cleanup")
   const snapshot = { document: "fixture-doc", workflow: "fixture-workflow", nodes: [], links: [] }
   const snapshotHold = join(directory, "hold-snapshot")
   const snapshotRelease = join(directory, "release-snapshot")
@@ -232,7 +235,8 @@ async function managedFixture() {
       export const admitStartupArtifacts = artifacts.admitStartupArtifacts;
       export const artifactFailure = artifacts.artifactFailure ?? (() => null);`,
     "runtime/client/lib/bridge.mjs": `
-      import { existsSync, readFileSync } from 'node:fs';
+      import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+      import { setTimeout } from 'node:timers/promises';
       import { mkdir, readFile, writeFile } from 'node:fs/promises';
       import { dirname } from 'node:path';
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
@@ -246,6 +250,7 @@ async function managedFixture() {
       export let markPrepared;
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
         protect = protectOperation;
+        let cleanupUnconfirmed = false;
         markPrepared = () => { session.metadata.fixturePrepared = true; };
         const readPackage = createPackageStateReader(session.metadata, 'http://example.test');
         const node = {document_id:'document', workflow_id:'workflow', node_id:'node'};
@@ -284,10 +289,26 @@ async function managedFixture() {
           return replacement;
         },
         hasReadCleanupPending: () => work().readCleanupPending === true,
+        hasUnconfirmedNodeOutputCleanup: () => cleanupUnconfirmed,
+        recheckNodeOutputCleanup: async () => {
+          if (existsSync(${JSON.stringify(lateSampleCleanup)})) cleanupUnconfirmed = false;
+          return !cleanupUnconfirmed;
+        },
+        readNodeOutput: async ({portGuid}, signal) => {
+          const uncertain = portGuid === 'uncertain-port';
+          if (uncertain || !existsSync(${JSON.stringify(finishSample)})) {
+            if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+            if (uncertain) { cleanupUnconfirmed = true; return null; }
+            writeFileSync(${JSON.stringify(cancelledSample)}, '');
+            while (!existsSync(${JSON.stringify(finishSample)})) await setTimeout(5);
+          }
+          return { rows: [[{ value: 'sample' }]] };
+        },
         graphSnapshot: async () => {
           const state = work();
           return state.graphUnavailable || (state.requirePreparation && !session.metadata.workspaceReady) ? null : state.graph ?? null;
         },
+        packageAction: async () => ({ status:'saved' }),
         schemaSnapshot: async signal => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
@@ -297,14 +318,15 @@ async function managedFixture() {
           if (page.isClosed()) return readPackage(page, null, busy, inventory);
           if (inventory) return page.context().inputLocked ? { open: true, modified: work().dirty === true } : null;
           if (!existsSync(${JSON.stringify(snapshotHold)})) return { open: true, path: '/user/Sales.lgp' };
-          while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await new Promise(resolve => setTimeout(resolve, 5));
+          while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await setTimeout(5);
           return { staleForSeconds: busy ? 2 : null };
         },
         applyWithScanReceipt: async reply => {
           const end = await protectOperation(reply.structuredContent.operation_id);
           end();
           return presentNodeReply(
-            withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true}),
+            withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true,
+              step:{outcome:'completed', retryAvailable:false, persistence:'step_unsaved', save:null}}),
             options => {
               if (reply.structuredContent.projectionError) throw Error('Projection error with password: private-password');
               return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
@@ -334,10 +356,22 @@ async function managedFixture() {
           return retry.finish(name, args, delivered, admitted.step, signal);
         },
         knowsWriteOperation: id => id === work().checkId,
-        checkStepState: async id => id!==work().checkId ? { state: 'unavailable', retryAvailable: false } : {
-          state: 'observed', retryAvailable: true, window: { path: null, modified: true, nodeCount: 1, linkCount: 0 },
-          lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
-          step: { outcome: 'not_applied', retryAvailable: true, persistence: 'step_unsaved', save: null },
+        checkStepState: async (id, signal) => {
+          if (id !== work().checkId) return { state: 'unavailable', retryAvailable: false };
+          if (work().holdCheck) {
+            writeFileSync(${JSON.stringify(work)} + '.' + id, '');
+            while (work().holdCheck) {
+              signal.throwIfAborted();
+              await setTimeout(20);
+            }
+          }
+          const continuation = id === 'checking';
+          return { state: 'observed', retryAvailable: !continuation, ...(continuation ? { resumeAvailable: true } : {}),
+            window: { path: null, modified: true, nodeCount: 1, linkCount: 0 },
+            lastConfirmedStep: null, graphSinceLastConfirmedStep: 'unknown',
+            step: { outcome: continuation ? 'check_required' : 'not_applied', retryAvailable: !continuation,
+              persistence: continuation ? 'unknown' : 'step_unsaved', save: null },
+          };
         },
         prepareLocalPackage: async (args, pair, { signal, onUploadVerified }) => {
           signal.throwIfAborted();
@@ -403,6 +437,11 @@ async function managedFixture() {
             return { content: [{ type: 'text', text: JSON.stringify({ actions: [], node_types: [] }) }] };
           }
           if (input.arguments.failAfterDispatch) throw Error('LOGINOM_FILE_CHANGED');
+          if (input.arguments.spoofCleanupRefusal) throw Error('LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED');
+          if (input.arguments.afterSample) {
+            if (!require('node:fs').existsSync(${JSON.stringify(finishSample)})) throw Error('sample still running');
+            return { content: [{ type: 'text', text: 'new turn ran' }] };
+          }
           if (input.arguments.pendingFixture) {
             const { protect } = await import('../../../../lib/bridge.mjs');
             this.endPending = await protect('pending-operation');
@@ -450,7 +489,7 @@ async function managedFixture() {
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src }
+  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, finishSample, cancelledSample, lateSampleCleanup }
 }
 
 async function managedHost(directory: string, node: string, desktopWindow: boolean, desktopWriteOutcomes = false) {
@@ -542,7 +581,8 @@ async function managedDock(
 }
 
 test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
-  const { node, directory, work, snapshot, snapshotHold, snapshotRelease, src } = await managedFixture()
+  const { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, finishSample, cancelledSample, lateSampleCleanup } =
+    await managedFixture()
   const packageObserved = Promise.withResolvers<WindowSnapshot>()
   const startRuntime = (
     chat: string,
@@ -731,13 +771,18 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       operation_id: "test-operation",
       state: "settled",
       status: "SUCCEEDED",
+      cleanup_complete: true,
       node: { node_id: "node-guid", label: "test node", type: "transform.filter_data" },
+      execution: { status: "completed", execution_id: "execution" },
+      configuration: { status: "applied", readback: { kind: "row_filter", conditions: [] } },
       output: {
         ports: [
           {
             port: 0,
             port_guid: "port-guid",
             fresh: true,
+            freshness_basis: "completed_execution_port_source",
+            execution_id: "execution",
             row_count: 3,
             sample_complete: true,
             schema: [{ index: 0, name: "test_name", type: "string" }],
@@ -760,18 +805,23 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       result: {
         content,
         _meta: {
-          loginomFields: { busy },
+          loginomFields: {
+            busy,
+            outputConfiguration: { kind: "confirmed", readback: { kind: "row_filter", conditions: [] } },
+          },
           loginom: {
             operationId: "test-operation",
             node: { label: "test node" },
             evidence: [{ kind: "tableRead", port: 0, portGuid: "port-guid", rowsRead: 3, rowCount: 3 }],
             verificationStale: true,
+            step: { outcome: "completed" },
             ports: [
               {
                 preview: {
                   schema: [{ name: "test_name" }],
                   sample: [[{ value: "contest result" }], [{ value: "[redacted]" }], [{ value: "[redacted]" }]],
                 },
+                details: { delivered: { kind: "unavailable", reason: "rows_redacted" } },
               },
             ],
           },
@@ -812,6 +862,42 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       },
     })
     expect(terminal).not.toMatchObject({ result: { _meta: { loginom: { error: expect.any(Object) } } } })
+    const nodeOutputRequest = {
+      generation: 1,
+      operationId: "test-operation",
+      executionId: "execution",
+      portGuid: "port-guid",
+    }
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
+    await Bun.write(snapshotHold, "")
+    const savePackage = { decision: "save", path: "/user/Sales.lgp", close: false }
+    const sample = runtime.request("nodeOutput", nodeOutputRequest)
+    let packageWhileSampling: Promise<unknown>
+    let nextCall: Promise<unknown>
+    try {
+      expect(await runtime.request("preparePackageQuit", "sampling")).toBe(false)
+      expect(await runtime.request("packageAction", savePackage)).toEqual({ status: "not_attempted" })
+      expect(await runtime.request("packageSchema")).toBeNull()
+      packageWhileSampling = runtime.request("packageState", undefined, 1000)
+        .catch(async (error: unknown) => {
+          await Bun.write(snapshotRelease, "")
+          return error
+        })
+      nextCall = runtime.request("call", { name: "fixture", arguments: { afterSample: true } })
+        .catch((error: unknown) => error)
+      const deadline = performance.now() + 2000
+      while (!(await Bun.file(cancelledSample).exists()) && performance.now() < deadline) await Bun.sleep(5)
+      expect(await Bun.file(cancelledSample).exists()).toBe(true)
+      expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+      expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+    } finally {
+      await Bun.write(finishSample, "")
+    }
+    expect(await nextCall).toMatchObject({ result: { content: [{ type: "text", text: "new turn ran" }] } })
+    expect(await packageWhileSampling).toEqual({ staleForSeconds: 2 })
+    expect(await sample).toBeNull()
+    expect(await runtime.request("packageSchema")).toEqual(snapshot)
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ rows: [[{ value: "sample" }]] })
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
       arguments: { content, structuredContent: { ...receipt, operation_id: "projection-error", projectionError: true } },
@@ -848,7 +934,6 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       readCleanupPending: true,
     })
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-    await Bun.write(snapshotHold, "")
     const pendingSnapshot = runtime.request("packageState")
     const call = runtime
       .request("call", { name: "fixture", arguments: { hold: true } })
@@ -873,6 +958,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, holdSchema: true }))
     const reading = runtime.request("packageSchema")
     expect(await runtime.request("work")).toMatchObject({ dispatching: true })
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
     expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
     expect(await reading).toBeNull()
     const readingBeforePrepare = runtime.request("packageSchema")
@@ -904,6 +990,50 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
     expect(await runtime.request("placeWindow", windowBounds)).toBe("moved")
     expect(await runtime.request("showWindow")).toBe(platform)
+    expect(await runtime.request("call", { name: "fixture", arguments: { spoofCleanupRefusal: true } })
+      .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_RUNTIME_FAILED" })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, schema: snapshot }))
+    const uncertainSample = runtime.request("nodeOutput", { ...nodeOutputRequest, portGuid: "uncertain-port" })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const blocked = await runtime.request("call", { name: "fixture", arguments: { afterSample: true } })
+        .catch((error: unknown) => error)
+      expect(blocked).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    }
+    expect(await uncertainSample).toBeNull()
+    expect(await runtime.request("write-outcome.prepare", { name: "fixture", arguments: {} })
+      .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    // An unfinished sample read is its own signal, not unsettled write recovery.
+    expect(await runtime.request("work")).toMatchObject({ unsettledWork: false, dispatching: false })
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+    expect(await runtime.request("packageSchema")).toBeNull()
+    expect(await runtime.request("packageAction", savePackage)).toEqual({ status: "not_attempted" })
+    expect(await runtime.request("dashboardPublish", {}).catch((error: unknown) => error))
+      .toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    expect(await runtime.request("checkStepState", { operationId: "sample-gate" }))
+      .toEqual({ state: "busy", retryAvailable: false })
+    expect(await runtime.request("preparePackageQuit", "cleanup-unconfirmed")).toBe(false)
+    expect(await runtime.request("releasePackageQuit", "cleanup-unconfirmed")).toBe(true)
+    await Bun.write(lateSampleCleanup, "")
+    // A late release unblocks dashboard writes without a Dock call.
+    expect(await runtime.request("dashboardPublish", {}).catch((error: unknown) => error))
+      .toMatchObject({ message: "DASHBOARD_INPUT_INVALID" })
+    expect(await runtime.request("write-outcome.prepare", { name: "dock_node_wait", arguments: {} }))
+      .toEqual({ effect: "read" })
+    expect(await runtime.request("call", { name: "fixture", arguments: { afterSample: true } }))
+      .toMatchObject({ result: { content: [{ type: "text", text: "new turn ran" }] }, recoveryPending: false })
+    expect(await runtime.request("work")).toMatchObject({ unsettledWork: false, dispatching: false })
+    await rm(lateSampleCleanup)
+    const secondSample = runtime.request("nodeOutput", { ...nodeOutputRequest, portGuid: "uncertain-port" })
+    expect(await runtime.request("call", { name: "fixture", arguments: { afterSample: true } })
+      .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+    expect(await secondSample).toBeNull()
+    expect(await runtime.request("checkStepState", { operationId: "sample-gate" }))
+      .toEqual({ state: "busy", retryAvailable: false })
+    await Bun.write(lateSampleCleanup, "")
+    // The write-outcome check rechecks the release instead of a stale flag.
+    expect(await runtime.request("checkStepState", { operationId: "sample-gate" }))
+      .toEqual({ state: "unavailable", retryAvailable: false })
+    expect(await runtime.request("packageAction", savePackage)).toEqual({ status: "saved" })
     await Bun.write(work, JSON.stringify({ dirty: true }))
     expect(await runtime.request("preparePackageQuit", "dirty")).toBe(false)
     expect(await runtime.request("releasePackageQuit", "dirty")).toBe(true)
@@ -1124,6 +1254,47 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true }))
     await run.call("fixture", { settleFixture: true }, "msg_original")
     expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
+    const state = { activeWork: false, unsettledWork: false, prepared: true, checkId: "checking" }
+    const chat = chatId(sessionID)
+    const runtime = await host.runtime(1, chat)
+    const request = runtime.request
+    const begin = host.journal.begin
+    let journalAdmissions = 0
+    host.journal.begin = (...args) => {
+      journalAdmissions++
+      return begin(...args)
+    }
+    for (const expired of [false, true]) {
+      const checkId = expired ? "expired-check" : state.checkId
+      runtime.request = (operation, value, timeout, progress) =>
+        request(operation, value, expired && operation === "checkStepState" ? 1_000 : timeout, progress)
+      await Bun.write(work, JSON.stringify({ ...state, checkId, holdCheck: true }))
+      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId }, 5000)
+      try {
+        const deadline = Date.now() + 3_000
+        while (Date.now() < deadline && !(await stat(work + "." + checkId).catch(() => false))) await Bun.sleep(20)
+        expect(await stat(work + "." + checkId)).toBeDefined()
+        if (expired) await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
+          "LOGINOM_CALL_BUSY",
+        )
+        expect(journalAdmissions).toBe(0)
+        expect(host.journal.pending()).toEqual([])
+      } finally {
+        await Bun.write(work, JSON.stringify(state))
+        runtime.request = request
+        if (!expired)
+          expect(await checking).toMatchObject({ state: "observed", resumeAvailable: true, retryAvailable: false })
+        else {
+          const deadline = Date.now() + 3_000
+          while (Date.now() < deadline && (await host.workState(1, chat)).dispatching) await Bun.sleep(20)
+        }
+      }
+    }
+    await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).resolves.toEqual({
+      content: [],
+    })
+    expect(journalAdmissions).toBe(1)
     const lostArgs = { operation_id: "lost-write", failAfterDispatch: true }
     const blocked = { message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "lost-write" } }
     expect(await run.call("dock_node_apply", lostArgs, "msg_original").catch((error: unknown) => error)).toMatchObject(blocked)
@@ -1152,6 +1323,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(uncertain).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     await run.release()
     expect(await LoginomHost.busy(sessionID)).toEqual({ ...background, active: false })
+    const next = await LoginomHost.acquire(sessionID)
+    if (!next) throw Error("Adapter did not retire the stale runtime")
+    expect(host.hasRuntime(1, chatId(sessionID))).toBe(false)
+    await next.release()
 
     const observe = tools.get("loginom_dock_workspace_observe")
     if (!observe) throw Error("Workspace observation tool not registered")

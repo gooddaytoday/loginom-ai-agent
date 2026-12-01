@@ -11,9 +11,11 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES: Readonly<{
   evidence: number
   receiptWindow: number
   verificationRequest: number
+  readSelection: number
   packageAccess: number
   packageVariables: number
   agentCopy: number
+  outputConfiguration: number
   package_schema: number
   error: number
 }>

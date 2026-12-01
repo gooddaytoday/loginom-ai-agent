@@ -46,6 +46,7 @@ import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
+import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
@@ -73,6 +74,7 @@ import {
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
+import { repeatedReadFailed, stepFacts } from "./step-attempts"
 
 export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
@@ -175,7 +177,7 @@ type PackageConversation = {
 
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
-  deviceOnly: boolean,
+  options: { terminalDisabled: boolean; readMessage: ReadNodeOutputMessage },
   copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
   id: pluginID,
@@ -215,11 +217,12 @@ export default (
     // So `experimental.tools.prepare` reads again at the first step, after a step without tool calls (where a queued
     // prompt is delivered), after a skill call and while a steer waits. A steer revokes the grant once admitted: its
     // prompt and each inbox change drop the read, so the next check sees it.
-    const turns = new Map<string, Promise<{ task: string; profile: Profile; steering: boolean; inherited: boolean }>>()
+    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean; inherited: boolean }
+    const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
       if (cached) return cached
-      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active) => ({
+      const read = ctx.session.experimental.activePrompt({ sessionID }).then(async (active): Promise<DeliveredTurn> => ({
         task: active.user?.id ?? "",
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
@@ -234,6 +237,7 @@ export default (
     // What each session's current step has called since its boundary: a tool continues the turn, a skill call also changes
     // the task's profile.
     const steps = new Map<string, "tool" | "skill">()
+    const checkReadFailures = new Set<string>()
     // The task each session's Dock and repeat guard last prepared a step for.
     const tasks = new Map<string, string>()
     const attached = (current: Profile, id: unknown) =>
@@ -326,6 +330,7 @@ export default (
       runs.delete(sessionID)
       turns.delete(sessionID)
       steps.delete(sessionID)
+      checkReadFailures.delete(sessionID)
       tasks.delete(sessionID)
       refused.delete(sessionID)
       offered.delete(sessionID)
@@ -437,7 +442,7 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
-      if (deviceOnly && event.action === "shell" && event.effect !== "deny") {
+      if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
         event.message = terminalClosedText
         return
@@ -494,7 +499,7 @@ export default (
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: deviceOnly })
+    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
       (value.state !== "ready" && value.failed)
@@ -620,6 +625,14 @@ export default (
       const steady = step === "tool" && (await cached?.then((value) => !value.steering, () => false))
       if (!steady && turns.get(event.sessionID) === cached) turns.delete(event.sessionID)
       const current = await turn(event.sessionID)
+      // The previous model step's tool results are durable here. Stop before asking the model for another step.
+      if (checkReadFailures.delete(event.sessionID) && current.task) {
+        const messages = await ctx.session.turnMessages({ sessionID: event.sessionID, promptID: current.task })
+        if (repeatedReadFailed(messages)) {
+          await ctx.session.interrupt({ sessionID: event.sessionID })
+          return
+        }
+      }
       if (tasks.get(event.sessionID) !== current.task) {
         tasks.set(event.sessionID, current.task)
         repeats.reset(event.sessionID)
@@ -638,7 +651,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (deviceOnly) delete event.tools.shell
+      if (options.terminalDisabled) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -721,6 +734,11 @@ export default (
 
     await ctx.tool.hook("execute.after", async (event) => {
       calls.delete(`${event.messageID} ${event.id}`)
+      if (
+        event.tool.startsWith("loginom_") &&
+        (event.status === "error" || stepFacts(event.result.metadata?.loginom)?.status === "FAILED")
+      )
+        checkReadFailures.add(event.sessionID)
       // The folder may have been prepared again while the call ran: its result does not reach the old chat (B2.9d,
       // 0.4 checked after a read). A write that already landed cannot be undone. The deletion's result reaches its chat.
       if (dashboard() && event.status === "completed" && !deleted.has(event.sessionID)) {
@@ -943,6 +961,10 @@ export default (
         return ServiceHost.checkWriteOutcome(input)
       },
     })
+    await ctx.rpc.register(nodeOutputRpc, {
+      sample: (value) => readNodeOutput(async (input) =>
+        (await ownsSession(input.sessionID)) ? options.readMessage(input) : undefined, value),
+    })
     const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({
       sessionID: Schema.String,
@@ -1013,7 +1035,7 @@ export default (
       },
     })
     await ctx.rpc.register(permission, {
-      terminalPolicy: async () => ({ disabled: deviceOnly }),
+      terminalPolicy: async () => ({ disabled: options.terminalDisabled }),
       conversation: async (value, call) => {
         const input = value as {
           sessionID: string

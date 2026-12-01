@@ -107,7 +107,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import {writeFileSync} from 'node:fs';
     const send = process.send.bind(process);
     process.send = (message, ...args) => {
-      if (message.result?._meta?.loginom?.operationId !== 'undelivered') return send(message, ...args);
+      if (message.result?._meta?.loginomFields?.operationId !== 'undelivered') return send(message, ...args);
       writeFileSync(${JSON.stringify(droppedReply)}, 'reply dropped after dispatch');
       return true;
     };
@@ -127,10 +127,6 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
-    const metadata = (operationId, step) => ({
-      loginom:{v:1,operationId,state:'settled'},
-      loginomFields:{step},
-    });
     process.on('message', message => {
       const {operation,input,id} = message;
       const reply = result => process.send({id,result});
@@ -173,11 +169,11 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         if(input.name==='dock_action_run'){
           path=input.arguments.parameters?.path??path;
           if(phase==='s2')readCleanupPending=scenario!=='control';
-          return answer({saved:true,runtimeOwner:owner,_meta:metadata(operationID,step(operationID,'completed'))});
+          return answer({saved:true,runtimeOwner:owner,_meta:{loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
         }
         if(input.name==='dock_node_apply'&&scenario==='wait')return answer({state:'running'},true);
-        return answer({state:'settled',_meta:metadata(operationID,
-          {outcome:'completed',retryAvailable:false,persistence:'step_unsaved',save:null})});
+        return answer({state:'settled',_meta:{loginomFields:{operationId:operationID,state:'settled',
+          step:{outcome:'completed',retryAvailable:false,persistence:'step_unsaved',save:null}}}});
       }
       if (input.name === 'dock_node_apply') return reply({result:{state:'running'},recoveryPending:true,activeWork:true});
       if (['dock_node_stop','dock_node_cancel'].includes(input.name)) return answer({control:input.name,id:input.arguments.operation_id});
@@ -193,7 +189,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const refused=operationID==='refused-pending-read';
       const verdict=step(operationID,refused?'not_applied':'completed');
       if (refused) verdict.persistence='step_unsaved';
-      const result={saved:!refused,_meta:metadata(operationID,verdict)};
+      const result={saved:!refused,_meta:{loginomFields:{operationId:operationID,state:'settled',step:verdict}}};
       if (['saved-pending-read', 'saved-next-run', 'refused-pending-read'].includes(operationID)){
         readCleanupPending=true;
         return answer({...result,runtimeOwner:owner});
@@ -468,6 +464,7 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   try {
     expect(host.alive).toBe(true)
     expect(await host.request("connection.status", {})).toMatchObject({ state: "unconfigured", generation: 0 })
+    expect(await host.request("connection.probe", {})).toEqual({ reachable: false })
     expect(await host.request("window.show", { sessionID: "ses_missing" })).toBe("no-window")
     expect(await host.request("window.place", { sessionID: "ses_missing", bounds: { x: 10, y: -20, width: 800, height: 600 } })).toBe("no-window")
     // Await IPC directly: the Bun rejection matcher can stall the Windows message loop.
@@ -497,6 +494,78 @@ test("bundled Node host handshakes without Electron, manages its profile and clo
   expect(host.alive).toBe(false)
   expect(await host.exited).toEqual({ code: 0, signal: null })
   await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
+}, 15_000)
+
+test("the Node Host checks live Loginom directly with an environment proxy", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "connection-probe-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  let status = 200
+  const requests: { method: string; path: string; authorization: string | null; cookie: string | null }[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      requests.push({
+        method: request.method,
+        path: new URL(request.url).pathname,
+        authorization: request.headers.get("authorization"),
+        cookie: request.headers.get("cookie"),
+      })
+      if (new URL(request.url).pathname === "/app") return new Response(null, { status: 302, headers: { location: "/app/" } })
+      return new Response(null, { status })
+    },
+  })
+  let proxiedRequests = 0
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      proxiedRequests++
+      return new Response(null, { status: 503 })
+    },
+  })
+  try {
+    await mkdir(join(resources, "bin"), { recursive: true })
+    await symlink(fixture.node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
+    await stageKnowledgeFixture(resources)
+    if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+    const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+    await store.stage({ generation: 1, revision: 1, url: new URL("app", server.url).href, username: "fixture", apiKey: "fixture", password: "" })
+    await store.activate(1)
+    const host = await launchNodeHost({
+      node: fixture.node, entry: fixture.entry, root, resources, headless: true,
+      environment: {
+        ...process.env,
+        NODE_USE_ENV_PROXY: "1",
+        HTTP_PROXY: proxy.url.href,
+        http_proxy: proxy.url.href,
+        NO_PROXY: "",
+        no_proxy: "",
+      },
+    })
+    try {
+      expect(await host.request("connection.ready", {})).toMatchObject({ state: "ready" })
+      expect(requests).toEqual([])
+      expect(await host.request("connection.probe", {})).toEqual({ reachable: true })
+      status = 503
+      expect(await host.request("connection.status", {})).toMatchObject({ state: "ready" })
+      expect(requests).toHaveLength(2)
+      expect(await host.request("connection.probe", {})).toEqual({ reachable: false })
+      status = 200
+      expect(await host.request("connection.probe", {})).toEqual({ reachable: true })
+      expect(requests).toEqual(
+        ["/app", "/app/", "/app", "/app/", "/app", "/app/"].map((path) =>
+          ({ method: "GET", path, authorization: null, cookie: null })),
+      )
+      expect(proxiedRequests).toBe(0)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    proxy.stop(true)
+    server.stop(true)
+  }
 }, 15_000)
 
 test("package recheck finds another conversation and reports incomplete observations", async () => {
