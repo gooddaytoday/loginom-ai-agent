@@ -4,6 +4,7 @@
 import { basename, extname, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
+import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { Runner } from "@loginom-ai-agent/loginom-host/runner-rpc"
@@ -12,6 +13,7 @@ import {
   InstructionsDefinition,
   instructionsBytes,
   instructionsMaxBytes,
+  TerminalPolicyRpc,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
@@ -57,6 +59,7 @@ import {
   refusalMetadata,
   settle,
   table,
+  terminalClosedText,
   withDefaults,
   type Kind,
 } from "./permissions"
@@ -140,8 +143,9 @@ const marker = "loginom.permission.probe"
 // «Разрешать в этом разговоре» (B2.6a): the answer to one open request that also allows its kind for the rest of the
 // session. The button is stage C.
 const permission = {
-  id: "loginom.permission",
+  ...TerminalPolicyRpc,
   methods: {
+    ...TerminalPolicyRpc.methods,
     conversation: {
       input: {
         type: "object",
@@ -156,7 +160,6 @@ const permission = {
       },
     },
   },
-  events: {},
 } as const
 
 export const pluginID = "loginom.product"
@@ -169,7 +172,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   )
 }
 
-export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.define({
+export default (ownsSession: (sessionID: string) => Promise<boolean>, terminalDisabled: boolean) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
     const readInstructions = async () => {
@@ -405,6 +408,11 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (terminalDisabled && event.action === "shell" && event.effect !== "deny") {
+        event.effect = "deny"
+        event.message = terminalClosedText
+        return
+      }
       if (event.metadata?.[marker] === probe) {
         // The policy's deny arrives from OpenCode's hook, which runs before this one (B2.6c).
         if (event.effect !== "deny") event.effect = "allow"
@@ -532,6 +540,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
+      if (terminalDisabled) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -694,6 +703,8 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, connectionSettings())
+    const network = ServiceHost.networkSettings()
+    if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {
       read: readInstructions,
       save: async ({ text }) => {
@@ -779,6 +790,7 @@ export default (ownsSession: (sessionID: string) => Promise<boolean>) => Plugin.
       },
     })
     await ctx.rpc.register(permission, {
+      terminalPolicy: async () => ({ disabled: terminalDisabled }),
       conversation: async (value, call) => {
         const input = value as { sessionID: string; requestID: string }
         const request = await ctx.permission.get(input)
