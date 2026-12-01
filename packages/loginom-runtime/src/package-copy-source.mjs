@@ -74,6 +74,15 @@ export function packageCopyPaths(state, request) {
   return paths
 }
 
+export function copyRecordID(path, record) {
+  // Journals written before record IDs used the immutable fields of the current entry.
+  return record.recordID ?? createHash("sha256").update(JSON.stringify([path, record.hash, record.review])).digest("hex")
+}
+
+export function copyRevision(copy) {
+  return copy.revision ?? createHash("sha256").update(JSON.stringify([copy.original, copy.path])).digest("hex")
+}
+
 export function replacementSource(copy) {
   return copy.version ?? (copy.discarded ? undefined : copy.path)
 }
@@ -95,11 +104,6 @@ export function replacementFingerprint({ originalPath, copyPath, originalHash, c
   const identity = [originalPath, copyPath, originalHash, copyHash]
   if (reviewID) identity.push(reviewID)
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex")
-}
-
-export function copyRecordID(path, record) {
-  // An old journal has no operation ID. Use the immutable fields of that entry until it is superseded.
-  return record.recordID ?? createHash("sha256").update(JSON.stringify([path, record.hash, record.review])).digest("hex")
 }
 
 export function legacyCopyTarget(state, request) {

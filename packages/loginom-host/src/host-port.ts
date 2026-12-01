@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { Product } from "@loginom-ai-agent/product"
 import type { createLoginomHost } from "./host"
 import { packageUploadDestination, PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference } from "./file-reference"
@@ -348,7 +349,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           chat: run.chat,
           folder,
         })
-        reply({ id: data.id, result: { generation: connection.generation, folder, destination } }, connection.generation)
+        const publicStand = new URL(connection.url).hostname === new URL(Product.connection.url).hostname
+        const result = {
+          generation: connection.generation, folder, destination,
+          ...(!publicStand && { approvalScope: "conversation" }),
+        }
+        reply({ id: data.id, result }, connection.generation)
         return
       }
       if (data.method === "release") {

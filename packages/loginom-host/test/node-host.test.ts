@@ -643,8 +643,10 @@ test("package recheck finds another conversation and reports incomplete observat
     try {
       expect(await host.request("packageCopy", { run: reader, action: "discard", revision }))
         .toEqual({ failure: { code: "not_applied", data: {} } })
-      expect(await host.request("packageCopy", { run: reader, action: "save-version", revision }))
-        .toEqual({ failure: { code: "state_check_required", data: {} } })
+      for (const selection of [{ revision }, { operationId: crypto.randomUUID() }]) {
+        expect(await host.request("packageCopy", { run: reader, action: "save-version", ...selection }))
+          .toEqual({ failure: { code: "state_check_required", data: {} } })
+      }
       expect(await host.request("packageCopy", {
         run: reader, action: "replace-original", confirmed: true, sourcePath: "/user/shared/edit.lgp", fingerprint: revision,
       }))

@@ -13,6 +13,7 @@ import { hostErrorText, hostFailure } from "@loginom-ai-agent/loginom-host/error
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
 import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
+import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionContext } from "@opencode/plugin/promise/session"
 import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
@@ -287,7 +288,7 @@ export async function dockTools(input: {
     // The resource tells the product's permission kinds apart (B2.6a): an uploaded local package is a save, an export
     // node writes outside the package.
     const nodeType = name === "dock_node_apply" ? (args.target as { type?: unknown } | undefined)?.type : undefined
-    const resource = localPackage || editCopy ? "local_package" : artifactTarget?.destination ?? (typeof nodeType === "string" ? nodeType : "*")
+    const resource = localPackage ? "local_package" : artifactTarget?.destination ?? (typeof nodeType === "string" ? nodeType : "*")
     const actionInput = args.parameters
     const path = actionInput && typeof actionInput === "object" && "path" in actionInput ? actionInput.path : undefined
     const targetPath = typeof path === "string" ? path : args.package_path
@@ -303,15 +304,19 @@ export async function dockTools(input: {
       ...(typeof targetPath === "string" ? { path: targetPath } : {}),
       ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
     }
+    const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
+    const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
     await input.files.ask(call, {
-      action: key,
+      action: permission?.action ?? key,
       resources: [resource],
-      save: editCopy || uploadTarget ? [] : ["*"],
-      metadata: editCopy
-        ? copyQuestion(String(args.package_path))
-        : uploadTarget
+      save: permission || uploadTarget ? [] : ["*"],
+      metadata: {
+        ...(conversation && { approvalScope: "conversation" }),
+        ...(uploadTarget
           ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
-          : { loginom: details },
+          : { loginom: details }),
+        ...(editCopy && copyQuestion(String(args.package_path))),
+      },
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })

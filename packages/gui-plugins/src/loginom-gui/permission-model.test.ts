@@ -9,10 +9,10 @@ test("offers the scope of the approved product action", () => {
   expect(conversationScope(request("grep", "*.md"))).toBe("scopeRead")
   expect(conversationScope(request("edit", "a.md"))).toBe("scopeWrite")
   expect(conversationScope(request("loginom_dock_action_run", "*"))).toBe("scopeSave")
-  const copy = { ...request("loginom_dock_prepare", "local_package"), metadata: { loginomCopy: true } }
-  expect(conversationScope(copy)).toBe("scopeCopy")
-  expect(permissionDescription(copy)).toBe("permissionCopy")
   expect(conversationScope(request("dashboard_publish", "*"))).toBe("scopeSave")
+  const metadata = { approvalScope: "conversation" }
+  expect(conversationScope({ ...request("loginom_dock_prepare", "local_package"), metadata })).toBe("scopePackageUpload")
+  expect(conversationScope({ ...request("loginom_dock_prepare:copy", "*"), metadata })).toBe("scopePackageCopy")
   expect(conversationScope(request("loginom_dock_node_apply", "exports.csv", "exports.text"))).toBe("scopeExport")
   expect(conversationScope(request("webfetch", "https://example.test"))).toBe("scopeWeb")
   expect(conversationScope(request("websearch", "words"))).toBe("scopeWeb")

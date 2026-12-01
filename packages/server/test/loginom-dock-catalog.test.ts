@@ -802,7 +802,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(args.intent).toBe("open_package")
         expect(typeof args.operation_id).toBe("string")
         expect(packageInput.file).toEqual({ name: "Демо.lgp", data: bytes.toString("base64") })
-        expect(packageInput.target).toEqual({ generation: 1, folder: "/sales-user", destination })
+        expect(packageInput.target).toEqual({
+          generation: 1, folder: "/sales-user", destination, approvalScope: "conversation",
+        })
         expect(JSON.parse(packageInput.admissionID)).toEqual(["local-file", prepared.messageID, prepared.id])
         expect(JSON.stringify(calls[0])).not.toContain(test.dir)
         if (combined.state.status !== "error" || other.state.status !== "error") throw Error("expected failures")
@@ -1141,11 +1143,16 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
 describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () => {
   // The save kind of «Разрешения» in the product's Dock profile: `dock_action_run` saves, `dock_prepare` with a local
   // package uploads a copy into Loginom.
-  const saving = () =>
+  const saving = (publicStand = false) =>
     scriptedHost({
+      publicStand,
       catalog: () => [
         tool("dock_action_run", { action_key: { type: "string" }, parameters: { type: "object" } }),
-        tool("dock_prepare", { intent: { type: "string" }, package_path: { type: "string" }, copy_for_edit: { type: "boolean" } }),
+        tool("dock_prepare", {
+          intent: { type: "string" },
+          package_path: { type: "string" },
+          copy_for_edit: { type: "boolean" },
+        }),
       ],
     })
   const save = { tool: "loginom_dock_action_run", input: { action_key: "package.save_as" } }
@@ -1177,7 +1184,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         const said = [
           deniedText({ action: "loginom_dock_action_run", kind: "save" }),
           deniedText({ action: "loginom_dock_prepare", kind: "save" }),
-          deniedText({ action: "loginom_dock_prepare", kind: "save" }),
+          deniedText({ action: "loginom_dock_prepare:copy", kind: "save" }),
         ]
         expect(
           (yield* test.calls(id)).map((part) => (part.state.status === "error" ? part.state.error : part.state.status)),
@@ -1271,8 +1278,9 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           message?: string
           metadata?: Record<string, unknown>
         }
-        expect(pending.action).toBe("loginom_dock_prepare")
+        expect(pending.action).toBe("loginom_dock_prepare:copy")
         expect(pending.message).toBe("Сделать копию «Демо.lgp» в «Копии агента»?")
+        expect(pending.metadata).toMatchObject({ approvalScope: "conversation" })
         expect(pending.metadata?.input).toEqual({ Пакет: "/user/Демо.lgp", Папка: "Копии агента" })
         expect(host.requests("call")).toEqual([])
         expect(
@@ -1336,6 +1344,188 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         ).toBe(204)
         yield* test.sessions.wait(second)
         expect(host.requests("call")).toHaveLength(2)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a local upload approval covers later uploads only in its conversation (В-75)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host)
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Демо.lgp"), "LGP package bytes"))
+        const first = yield* test.create("local upload", true)
+        yield* test.wizard(first, script(upload, { text: "end" }), false)
+        const asked = yield* test.question(first)
+        expect(asked).toMatchObject({
+          save: [],
+          metadata: {
+            approvalScope: "conversation",
+            requireUserDecision: true,
+            input: { file: "Демо.lgp", destination: `/sales-user/${"a".repeat(64)}-0-Демо.lgp` },
+          },
+        })
+        const grant = yield* test.call("/api/rpc/loginom.permission/conversation", {
+          input: { sessionID: first, requestID: asked.id },
+        })
+        expect(grant).toMatchObject({ status: 200, body: { output: { kind: "save" } } })
+        yield* test.sessions.wait(first)
+        expect(host.requests("call")).toHaveLength(1)
+
+        const nextUpload = { ...upload, input: { ...upload.input, local_package_path: "Отчёт.lgp" } }
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Отчёт.lgp"), "Another LGP package"))
+        yield* test.wizard(first, script(nextUpload, { text: "end" }), false)
+        expect(
+          yield* Effect.race(test.question(first), test.sessions.wait(first).pipe(Effect.as(undefined))),
+        ).toBeUndefined()
+        expect(host.requests("call")).toHaveLength(2)
+
+        const copy = {
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/План.lgp", copy_for_edit: true },
+        }
+        yield* test.wizard(first, script(copy, { text: "end" }), false)
+        const otherAction = yield* Effect.race(test.question(first), test.sessions.wait(first).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toHaveLength(2)
+        if (!otherAction) throw Error("expected permission to copy after allowing uploads in the same conversation")
+        expect((yield* test.call(`/api/session/${first}/permission/${otherAction.id}/reply`, { decision: "reject" })).status)
+          .toBe(204)
+        yield* test.sessions.wait(first)
+
+        const second = yield* test.create("another conversation", true)
+        yield* test.wizard(second, script(copy, { text: "end" }), false)
+        const pending = yield* Effect.race(
+          test.question(second),
+          test.sessions.wait(second).pipe(Effect.as(undefined)),
+        )
+        expect(host.requests("call")).toHaveLength(2)
+        if (!pending) throw Error("expected permission to copy a server package")
+        expect(
+          (yield* test.call(`/api/session/${second}/permission/${pending.id}/reply`, { decision: "once" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(second)
+        expect(host.requests("call").slice(2)).toMatchObject([{ name: "dock_prepare", args: copy.input }])
+
+        yield* test.wizard(second, script(upload, { text: "end" }), false)
+        const again = yield* Effect.race(test.question(second), test.sessions.wait(second).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toHaveLength(3)
+        if (!again) throw Error("expected permission to upload in another conversation")
+        expect(again).toMatchObject({
+          action: "loginom_dock_prepare",
+          resources: ["local_package"],
+          save: [],
+          metadata: { approvalScope: "conversation" },
+        })
+        expect(
+          (yield* test.call(`/api/session/${second}/permission/${again.id}/reply`, { decision: "reject" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(second)
+        expect(host.requests("call")).toHaveLength(3)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a public stand upload asks again in the same conversation after a consent (В-128)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving(true)
+        const test = yield* boot(host)
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Демо.lgp"), "LGP package bytes"))
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Отчёт.lgp"), "Another LGP package"))
+        const sessionID = yield* test.create("public stand upload", true)
+        yield* test.wizard(sessionID, script(upload, { text: "end" }), false)
+        const first = yield* test.question(sessionID)
+        expect(first).toMatchObject({ save: [], metadata: { requireUserDecision: true } })
+        const grant = yield* test.call("/api/rpc/loginom.permission/conversation", {
+          input: { sessionID, requestID: first.id },
+        })
+        expect(grant.body).toMatchObject({ _tag: "RpcError", type: "not_grantable" })
+        expect(host.requests("call")).toHaveLength(0)
+        expect(
+          (yield* test.call(`/api/session/${sessionID}/permission/${first.id}/reply`, { decision: "always" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(sessionID)
+        expect(host.requests("call")).toHaveLength(1)
+
+        const nextUpload = { ...upload, input: { ...upload.input, local_package_path: "Отчёт.lgp" } }
+        yield* test.wizard(sessionID, script(nextUpload, { text: "end" }), false)
+        const second = yield* Effect.race(test.question(sessionID), test.sessions.wait(sessionID).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toHaveLength(1)
+        if (!second) throw Error("expected permission for the next public stand upload")
+        expect((yield* test.call(`/api/session/${sessionID}/permission/${second.id}/reply`, { decision: "reject" })).status)
+          .toBe(204)
+        yield* test.sessions.wait(sessionID)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a local package upload asks after an upgrade with a saved project approval (В-75)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host)
+        const previous = yield* test.create("before the upgrade", true)
+        yield* test.sessions.setPermissions({
+          sessionID: previous,
+          permissions: [{ action: "loginom_dock_prepare", resource: "local_package", effect: "ask" }],
+        })
+        const old = yield* test.call(`/api/session/${previous}/permission`, {
+          action: "loginom_dock_prepare",
+          resources: ["local_package"],
+          save: ["*"],
+        })
+        expect(old.body.data).toMatchObject({ effect: "ask" })
+        expect(
+          (yield* test.call(`/api/session/${previous}/permission/${old.body.data.id}/reply`, { decision: "always" })).status,
+        ).toBe(204)
+        expect((yield* test.call("/api/permission/saved")).body.data).toMatchObject([
+          { action: "loginom_dock_prepare", resource: "*" },
+        ])
+
+        yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Демо.lgp"), "LGP package bytes"))
+        const current = yield* test.create("after the upgrade", true)
+        yield* test.wizard(current, script(upload, { text: "end" }), false)
+        const pending = yield* Effect.race(test.question(current), test.sessions.wait(current).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toEqual([])
+        if (!pending) throw Error("expected permission to upload after the upgrade")
+        expect(
+          (yield* test.call(`/api/session/${current}/permission/${pending.id}/reply`, { decision: "reject" })).status,
+        ).toBe(204)
+        yield* test.sessions.wait(current)
+        expect(host.requests("call")).toEqual([])
+
+        yield* test.sessions.setPermissions({
+          sessionID: current,
+          permissions: [{ action: "loginom_dock_prepare", resource: "local_package", effect: "allow" }],
+        })
+        yield* test.wizard(current, script(upload, { text: "end" }))
+        expect(host.requests("call")).toHaveLength(1)
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "an explicit upload-only rule still asks before a server copy (В-75)",
+    () =>
+      Effect.gen(function* () {
+        const host = saving()
+        const test = yield* boot(host, undefined, {
+          permissions: [{ action: "loginom_dock_prepare", resource: "local_package", effect: "allow" }],
+        })
+        const id = yield* test.create("upload allowed", true)
+        const copy = {
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/Демо.lgp", copy_for_edit: true },
+        }
+        yield* test.wizard(id, script(copy, { text: "end" }), false)
+        const pending = yield* Effect.race(test.question(id), test.sessions.wait(id).pipe(Effect.as(undefined)))
+        expect(host.requests("call")).toEqual([])
+        if (!pending) throw Error("expected permission to copy a server package")
+        expect((yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "reject" })).status).toBe(204)
+        yield* test.sessions.wait(id)
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -1412,7 +1602,7 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         // The managed policy denies both entries the wizard's model calls; the client's rules allow everything.
         const test = yield* boot(host, undefined, undefined, [
           { action: "tool.use", resource: "loginom_dock_action_run:*", effect: "deny" },
-          { action: "tool.use", resource: "loginom_dock_prepare:local_package", effect: "deny" },
+          { action: "tool.use", resource: "loginom_dock_prepare:*", effect: "deny" },
         ])
         yield* Effect.promise(() => fs.writeFile(path.join(test.dir, "Демо.lgp"), "LGP package bytes"))
         const id = yield* test.create("save denied by the administrator", true)
@@ -1420,12 +1610,17 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           sessionID: id,
           permissions: [{ action: "*", resource: "*", effect: "allow" }],
         })
-        yield* test.wizard(id, script(save, upload, { text: "end" }))
+        const copy = {
+          tool: "loginom_dock_prepare",
+          input: { intent: "open_package", package_path: "/user/Демо.lgp", copy_for_edit: true },
+        }
+        yield* test.wizard(id, script(save, upload, copy, { text: "end" }))
         // The policy hides nothing: the model is offered the save and calls it.
         expect(loginom((yield* test.requests(id))[0])).toContain("loginom_dock_action_run")
         const said = [
           policyDeniedText({ action: "loginom_dock_action_run", kind: "save" }),
           policyDeniedText({ action: "loginom_dock_prepare", kind: "save" }),
+          policyDeniedText({ action: "loginom_dock_prepare:copy", kind: "save" }),
         ]
         expect(
           (yield* test.calls(id)).map((part) => (part.state.status === "error" ? part.state.error : part.state.status)),
@@ -1436,8 +1631,9 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
           (yield* test.calls(id)).map((part) =>
             refusalOf(part.state.status === "error" ? part.state.metadata : undefined),
           ),
-        ).toEqual(["policy", "policy"])
+        ).toEqual(["policy", "policy", "policy"])
         expect(yield* test.answers(id)).toEqual([
+          { text: "", finish: "tool-calls" },
           { text: "", finish: "tool-calls" },
           { text: "", finish: "tool-calls" },
           { text: "end", finish: "stop" },

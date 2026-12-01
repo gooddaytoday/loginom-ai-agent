@@ -633,6 +633,57 @@ test("names the MCP tool, the hook's message and the full input in the permissio
   await expect(permission.locator('[data-slot="permission-patterns"]').getByText("*", { exact: true })).toBeVisible()
 })
 
+for (const width of [1280, 390]) {
+  test(`labels a conversation-only package permission at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 })
+    const grants: unknown[] = []
+    const { push } = await mockWorkspace(page, {
+      name: "RequestDocks",
+      directory,
+      sessions: [{ id: sessionID, title }],
+      seed: { locale: "ru" },
+      sessionPermissions: {
+        [sessionID]: [
+          {
+            id: "copy-permission",
+            sessionID,
+            action: "loginom_dock_prepare:copy",
+            resources: ["*"],
+            save: [],
+            metadata: { approvalScope: "conversation", loginom: { path: "/user/Демо.lgp" } },
+            message: "Сделать копию «Демо.lgp» в «Копии агента»?",
+          },
+        ],
+      },
+    })
+
+    await page.route("**/api/rpc/loginom.permission/conversation**", async (route) => {
+      grants.push(route.request().postDataJSON().input)
+      await push([
+        {
+          id: "evt_copy_permission_replied",
+          created: Date.now(),
+          type: "permission.replied",
+          location: { directory },
+          data: { sessionID, requestID: "copy-permission", reply: "once" },
+        },
+      ])
+      await route.fulfill({ json: { output: { kind: "save" } } })
+    })
+    await page.goto(sessionHref(sessionID))
+    const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+    await expect(permission.getByText("Сделать копию «Демо.lgp» в «Копии агента»?", { exact: true })).toBeVisible()
+    const allow = permission.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
+    await expect(allow).toBeInViewport({ ratio: 1 })
+    await expect(permission.getByRole("button", { name: "Разрешить один раз", exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(permission.getByRole("button", { name: "Отклонить", exact: true })).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath(`package-permission-${width}.png`) })
+    await allow.click()
+    await expect(permission).toHaveCount(0)
+    expect(grants).toEqual([expect.objectContaining({ sessionID, requestID: "copy-permission" })])
+  })
+}
+
 test("loads a running subagent's question without polling idle subagents on every update", async ({ page }) => {
   const runningID = "ses_request_running_subagent"
   const idleIDs = Array.from({ length: 20 }, (_, index) => `ses_request_idle_${index}`)
@@ -1000,13 +1051,13 @@ for (const decision of [
           {
             id,
             sessionID,
-            action: copying ? "loginom_dock_prepare" : "loginom_dock_action_run",
-            resources: [copying ? "local_package" : "*"],
+            action: copying ? "loginom_dock_prepare:copy" : "loginom_dock_action_run",
+            resources: ["*"],
             save: copying ? [] : ["*"],
             message: copying ? copyQuestion : undefined,
             metadata: copying
               ? {
-                  loginomCopy: true,
+                  approvalScope: "conversation",
                   loginomQuestion: copyQuestion,
                   input: { Пакет: "/user/Продажи.lgp", Папка: "Копии агента" },
                 }
@@ -1099,7 +1150,7 @@ for (const decision of [
     const allowConversation = dock.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
     const deny = dock.getByRole("button", { name: "Отклонить", exact: true })
     const scope = copying
-      ? "делать копии пакетов в папке «Копии агента»"
+      ? "делать копии пакетов для редактирования"
       : "сохранять пакеты в Loginom и публиковать дашборды"
     const scopeDescription = `В этом разговоре: ${scope}`
     await expect(page.getByText("Жду вашего разрешения — внизу")).toBeVisible()

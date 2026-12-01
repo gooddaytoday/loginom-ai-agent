@@ -225,7 +225,9 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
         async packageCopy(action, input, signal) {
           signal.throwIfAborted();
-          if (action === 'save-version') return JSON.parse(await readFile(packageCopy.file, 'utf8'));
+          if (action === 'save-version' && (typeof input.operationId === 'string' || typeof input.revision === 'string')) {
+            return JSON.parse(await readFile(packageCopy.file, 'utf8'));
+          }
           if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
           if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
           const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp', recordID:'c'.repeat(64) };
@@ -712,9 +714,11 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
     const updated = await startRuntime("chat", { desktopWindow: true }, 2, "http://example.test/?testable=true")
     try {
-      expect(await updated.request("packageCopy", { action: "save-version", revision: "a".repeat(64) })).toEqual({
-        output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
-      })
+      for (const selection of [{ revision: "a".repeat(64) }, { operationId: crypto.randomUUID() }]) {
+        expect(await updated.request("packageCopy", { action: "save-version", ...selection })).toEqual({
+          output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
+        })
+      }
     } finally {
       await updated.close()
     }

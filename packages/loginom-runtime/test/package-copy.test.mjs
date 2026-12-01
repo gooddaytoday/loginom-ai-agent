@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createPackageCopy, PackageCopyError } from '../client/lib/package-copy.mjs';
 import { replacementFingerprint } from '../src/package-copy-source.mjs';
 import { packageCopyStorage } from '../src/package-copy-storage.mjs';
@@ -124,11 +124,11 @@ async function fixture(t) {
     prepareSave: (...args) => save.prepareSave(...args),
   });
   const server = runtime();
-  const {path:copy} = await server.execute('begin', {originalPath:original});
+  const {path:copy, revision} = await server.execute('begin', {originalPath:original});
   assert.equal(copy, '/user/Копии агента/Продажи — правка агента.lgp');
   assert.equal(files.get(copy), files.get(original));
   files.set(copy, edited);
-  return {files, native, events, runtime, server, copy, storage, save, journal,
+  return {files, native, events, runtime, server, copy, revision, storage, save, journal,
     status: revision => readPackageCopyStatus(journal, {copyPath:copy, revision}), review(dirty = false) {
     openCopy = copy;
     modified = dirty;
@@ -234,7 +234,7 @@ test('save-version chooses v3, deduplicates calls and can undo only the owned ve
   assert.equal(files.get(firstVersion), 'previous v2');
   assert.equal(files.get(original), 'original package');
   assert.equal(files.size, 5);
-  await assert.rejects(server.execute('undo-save', {path:firstVersion}), {code:'copy_missing'});
+  await assert.rejects(server.execute('undo-save', {path:firstVersion, recordID:result.recordID}), {code:'copy_missing'});
   assert.deepEqual(await server.execute('undo-save', result), {});
   assert.deepEqual(await runtime().execute('undo-save', result), {});
   assert.equal(files.has(result.path), false);
@@ -309,11 +309,11 @@ test('replace requires confirmation and a separate backup, then restores its exa
 });
 
 test('discard removes only the copy and repeated discard stays settled', async t => {
-  const {files, copy, server, runtime} = await fixture(t);
+  const {files, copy, server, runtime, revision} = await fixture(t);
   const sidecar = copy.slice(0,-4) + '.~lgp';
   files.set(sidecar, 'previous copy');
-  assert.deepEqual(await server.execute('discard'), {});
-  assert.deepEqual(await runtime().execute('discard'), {});
+  assert.deepEqual(await server.execute('discard', {revision}), {});
+  assert.deepEqual(await runtime().execute('discard', {revision}), {});
   assert.equal(files.has(sidecar), false);
   assert.equal(files.has(copy), false);
   assert.equal(files.get(original), 'original package');
@@ -358,7 +358,7 @@ test('an interrupted reviewed discard resumes only the remaining sidecar after r
 });
 
 test('a resumed discard removes its staged sidecar and preserves a changed public file', async t => {
-  const {files, native, runtime, server, copy} = await fixture(t);
+  const {files, native, runtime, server, copy, revision} = await fixture(t);
   const sidecar = copy.slice(0,-4) + '.~lgp';
   files.set(sidecar, 'owned previous copy');
   const remove = native.DeleteFile.bind(native);
@@ -370,18 +370,18 @@ test('a resumed discard removes its staged sidecar and preserves a changed publi
     }
     return remove(path);
   };
-  await assert.rejects(server.execute('discard'), {code:'state_check_required'});
+  await assert.rejects(server.execute('discard', {revision}), {code:'state_check_required'});
   assert.equal(files.get(staged), 'owned previous copy');
   assert.equal(files.has(copy), false);
   assert.equal(files.has(sidecar), false);
   native.DeleteFile = remove;
   const reopened = runtime();
   files.set(sidecar, 'another occupant');
-  await assert.rejects(reopened.execute('discard'), {code:'state_check_required'});
+  await assert.rejects(reopened.execute('discard', {revision}), {code:'state_check_required'});
   assert.equal(files.get(sidecar), 'another occupant');
   assert.equal(files.get(staged), 'owned previous copy');
   files.delete(sidecar);
-  assert.deepEqual(await reopened.execute('discard'), {});
+  assert.deepEqual(await reopened.execute('discard', {revision}), {});
   assert.equal(files.has(staged), false);
 });
 
@@ -575,7 +575,7 @@ test('undo preserves a competing update made just before the server moves the ve
 
 
 test('a refused checkpoint or close keeps the draft usable without retrying a write', async t => {
-  const {copy, files, server, storage, save} = await fixture(t);
+  const {copy, files, server, storage, save, revision} = await fixture(t);
   save.checkpoint = async () => { throw new PackageCopyError('not_applied'); };
   await assert.rejects(server.execute('save-version'), {code:'not_applied'});
   assert.equal(await server.guard(copy), copy);
@@ -584,23 +584,23 @@ test('a refused checkpoint or close keeps the draft usable without retrying a wr
   const workspace = storage.workspace;
   storage.workspace = async () => ({modified:true});
   storage.close = async () => { throw Object.assign(new PackageCopyError('not_applied'), {noEffect:true}); };
-  await assert.rejects(server.execute('discard'), {code:'not_applied'});
+  await assert.rejects(server.execute('discard', {revision}), {code:'not_applied'});
   assert.equal(await server.guard(copy), copy);
   storage.close = close;
   storage.workspace = workspace;
-  await server.execute('discard');
+  await server.execute('discard', {revision});
   assert.equal(files.has(copy), false);
 });
 
 test('a lock acquired during discard preflight leaves the copy usable once released', async t => {
-  const {copy, files, server, storage} = await fixture(t);
+  const {copy, files, server, storage, revision} = await fixture(t);
   const busy = storage.busy;
   storage.busy = async path => path === copy;
-  await assert.rejects(server.execute('discard'), {code:'package_busy'});
+  await assert.rejects(server.execute('discard', {revision}), {code:'package_busy'});
   assert.equal(await server.guard(copy), copy);
   assert.equal(files.get(copy), edited);
   storage.busy = busy;
-  await server.execute('discard');
+  await server.execute('discard', {revision});
   assert.equal(files.has(copy), false);
 });
 
@@ -660,6 +660,41 @@ test('reconciliation after restart only reads Loginom before allowing edits', as
   assert.equal(files.get(firstVersion), edited);
 });
 
+for (const reconciledByGuard of [false, true]) {
+  test(`save-version returns the same publication after ${reconciledByGuard ? 'guard reconciles a lost reply' : 'the completed reply is lost'}`, async t => {
+    const {copy, files, native, runtime, server} = await fixture(t);
+    const input = {operationId:randomUUID()};
+    if (reconciledByGuard) {
+      const {FileExists, MoveFile} = native;
+      native.MoveFile = (...args) => {
+        MoveFile(...args);
+        native.FileExists = () => { throw Error('browser disconnected during observation'); };
+        throw Error('reply lost');
+      };
+      await assert.rejects(server.execute('save-version', input), {code:'state_check_required'});
+      native.FileExists = FileExists;
+      native.MoveFile = MoveFile;
+      assert.equal(await runtime().guard(copy), copy);
+    } else {
+      await server.execute('save-version', input);
+    }
+
+    files.set(copy, 'manual save after the first publication');
+    const result = await runtime().execute('save-version', input);
+    assert.match(result.recordID, /^[0-9a-f]{64}$/);
+    assert.deepEqual(result, {path:firstVersion, name:'Продажи — v2.lgp', recordID:result.recordID});
+    assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion]);
+    assert.equal(files.get(firstVersion), edited);
+
+    const nextVersion = '/user/Продажи — v3.lgp';
+    const next = {operationId:randomUUID()};
+    assert.equal((await runtime().execute('save-version', next)).path, nextVersion);
+    assert.equal(files.get(nextVersion), files.get(copy));
+    assert.deepEqual(await runtime().execute('save-version', input), result);
+    assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion, nextVersion]);
+  });
+}
+
 test('binary hashes are exact across chunks and oversized packages fail before publication', async t => {
   const {copy, files, native, server, storage} = await fixture(t);
   const payload = Buffer.alloc(2 * 1024 * 1024 + 37);
@@ -718,15 +753,18 @@ test('an undo interrupted after moving the version can finish after restart', as
 
 test('retry after staged publication takes a fresh checkpoint without an extra version', async t => {
   const {copy, files, native, runtime, server, save} = await fixture(t);
+  const input = {operationId:randomUUID()};
   const move = native.MoveFile.bind(native);
   native.MoveFile = () => { throw Error('transport disconnected before publication'); };
-  await assert.rejects(server.execute('save-version'), {code:'state_check_required'});
+  await assert.rejects(server.execute('save-version', input), {code:'state_check_required'});
   assert.equal(files.has(firstVersion), false);
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), true);
   native.MoveFile = move;
   files.set(copy, 'manual save after transport loss');
   save.checkpoint = async path => files.set(path, 'latest checkpoint');
-  assert.equal((await runtime().execute('save-version')).path, firstVersion);
+  const restored = runtime();
+  await assert.rejects(restored.execute('save-version', {operationId:randomUUID()}), {code:'state_check_required'});
+  assert.equal((await restored.execute('save-version', input)).path, firstVersion);
   assert.equal(files.get(firstVersion), 'latest checkpoint');
   assert.equal([...files.keys()].some(path => path.endsWith('.part')), false);
 });
@@ -755,27 +793,27 @@ test('an exact retry returns the version published before the reply was lost, ev
 });
 
 test('discard completes when cancelled during the authorized dirty close', async t => {
-  const {files, storage, server, copy, events} = await fixture(t);
+  const {files, storage, server, copy, events, revision} = await fixture(t);
   const controller = new AbortController();
   storage.workspace = async () => ({modified:true});
   storage.close = async () => {
     assert.ok(events.some(e => e.action === 'discard' && e.phase === 'package_copy_admitted'));
     controller.abort();
   };
-  assert.deepEqual(await server.execute('discard', {}, controller.signal), {});
+  assert.deepEqual(await server.execute('discard', {revision}, controller.signal), {});
   assert.equal(files.has(copy), false);
   assert.equal(files.get(original), 'original package');
 });
 
 test('a lost dirty-close reply leaves discard recoverable even with unchanged disk bytes', async t => {
-  const {files, storage, server, runtime, copy} = await fixture(t);
+  const {files, storage, server, runtime, copy, revision} = await fixture(t);
   storage.workspace = async () => ({modified:true});
   storage.close = async () => { throw Error('reply lost after discarding unsaved changes'); };
-  await assert.rejects(server.execute('discard'), {code:'state_check_required'});
+  await assert.rejects(server.execute('discard', {revision}), {code:'state_check_required'});
   assert.equal(files.get(copy), edited);
   storage.workspace = async () => null;
   storage.close = async () => {};
-  assert.deepEqual(await runtime().execute('discard'), {});
+  assert.deepEqual(await runtime().execute('discard', {revision}), {});
   assert.equal(files.has(copy), false);
 });
 
@@ -810,8 +848,8 @@ test('after saving, begin allocates a fresh draft and preserves the published fi
 });
 
 test('a readable common source is copied into the private drafts directory', async t => {
-  const {files, server} = await fixture(t);
-  await server.execute('discard');
+  const {files, server, revision} = await fixture(t);
+  await server.execute('discard', {revision});
   const source = '/common/Team/Shared.lgp';
   files.set(source, 'shared original');
   const result = await server.execute('begin', {originalPath:source});
@@ -1154,4 +1192,84 @@ test('interrupted upload of new version preserves an occupied path when there is
   assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
   assert.deepEqual(files.bytes(firstVersion), otherBytes);
   assert.equal(files.get(copy), payload);
+});
+
+test('a saved legacy operation replays its original receipt without borrowing a current record ID', async t => {
+  const {copy, files, journal, runtime, server} = await fixture(t);
+  const oldOperation = {operationId:randomUUID()};
+  const first = await server.execute('save-version', oldOperation);
+  assert.deepEqual(await server.execute('undo-save', first), {});
+  files.set(copy, 'new publication');
+  const next = await server.execute('save-version', {operationId:randomUUID()});
+  assert.equal(next.path, first.path);
+
+  const state = JSON.parse(await readFile(journal, 'utf8'));
+  const {path, name} = first;
+  state.saveVersionResults[oldOperation.operationId] = {path, name};
+  await writeFile(journal, JSON.stringify(state));
+  const restarted = runtime();
+  const oldReceipt = await restarted.execute('save-version', oldOperation);
+  assert.deepEqual(oldReceipt, {path, name});
+  await assert.rejects(restarted.execute('undo-save', oldReceipt), {code:'copy_changed'});
+  assert.equal(files.get(next.path), 'new publication');
+});
+
+test('a producer receipt from before file tagging replays without deleting unproven bytes', async t => {
+  const {files, journal, runtime} = await fixture(t);
+  const input = {operationId:randomUUID()};
+  const receipt = {path:firstVersion, name:'Продажи — v2.lgp', recordID:'a'.repeat(64)};
+  files.set(firstVersion, edited);
+  const visible = files.bytes(firstVersion);
+  const state = JSON.parse(await readFile(journal, 'utf8'));
+  state.versions[firstVersion] = {
+    original, recordID:receipt.recordID, hash:createHash('sha256').update(visible).digest('hex'),
+  };
+  state.saveVersionResults = {[input.operationId]:receipt};
+  await writeFile(journal, JSON.stringify(state));
+
+  assert.deepEqual(await runtime().execute('save-version', input), receipt);
+  await assert.rejects(runtime().execute('undo-save', receipt), {code:'copy_changed'});
+  assert.deepEqual(files.bytes(firstVersion), visible);
+});
+
+for (const change of ['different', 'identical']) {
+  test(`a late undo preserves a reused name with ${change} bytes`, async t => {
+    const {copy, files, runtime, server} = await fixture(t);
+    const firstOperation = {operationId:randomUUID()};
+    const first = await server.execute('save-version', firstOperation);
+    assert.deepEqual(await server.execute('undo-save', first), {});
+
+    const contents = change === 'identical' ? edited : 'new revision of the package';
+    files.set(copy, contents);
+    const next = await server.execute('save-version', {operationId:randomUUID()});
+    assert.equal(next.path, first.path);
+    const restarted = runtime();
+    await assert.rejects(restarted.execute('undo-save', first), {code:'copy_changed'});
+    assert.equal(files.get(next.path), contents);
+    assert.match(first.recordID, /^[0-9a-f]{64}$/);
+    assert.notEqual(next.recordID, first.recordID);
+    assert.deepEqual(await restarted.execute('save-version', firstOperation), first);
+    assert.deepEqual(await restarted.execute('undo-save', next), {});
+    assert.equal(files.has(next.path), false);
+  });
+}
+
+test('a late discard targets its own draft even after another package is opened for editing', async t => {
+  const {copy, files, runtime, server} = await fixture(t);
+  const first = await server.execute('begin', {originalPath:original});
+  assert.deepEqual(await server.execute('discard', {revision:first.revision}), {});
+  assert.equal(files.has(copy), false);
+
+  const other = '/user/План.lgp';
+  files.set(other, 'second original package');
+  const next = await server.execute('begin', {originalPath:other});
+  assert.notEqual(next.path, first.path);
+  files.set(next.path, 'new draft contents');
+  const restarted = runtime();
+  await assert.rejects(restarted.execute('discard', {revision:first.revision}), {code:'copy_changed'});
+  assert.equal(files.get(next.path), 'new draft contents');
+  assert.match(first.revision, /^[0-9a-f]{64}$/);
+  assert.notEqual(next.revision, first.revision);
+  assert.deepEqual(await restarted.execute('discard', {revision:next.revision}), {});
+  assert.equal(files.has(next.path), false);
 });

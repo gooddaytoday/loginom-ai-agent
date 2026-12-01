@@ -732,13 +732,13 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(first&&types.length>32)for(let offset=32;offset<types.length;offset+=32)
               described.node_types.push(...actionRuntime.describe({node_types:types.slice(offset,offset+32)}).node_types);
             const bundle = first ? compactKnowledgeBundle(described) : null;
-            const originalPath = ready && await copies?.originalFor(workspace.package_ref?.path);
+            const agentCopy = ready && await copies?.draftFor(workspace.package_ref?.path);
             const result = { prepared: ready, sessionId: session.metadata.sessionId, skillRevision: prepared.detail.revision,
               source: prepared.detail.source,
               loginomUrl: config.loginomUrl, workspace, result_version: 'user-v1', input_artifacts: session.artifactStore.list(),
               ...(workspace?.package_ref?.read_only===true?{next_step:{instruction:packageReadOnlyAdvice}}:{}),
               ...(localPackageUpload?{local_package_upload:localPackageUpload}:{}),
-              ...(originalPath ? {agent_copy:{originalPath, path:workspace.package_ref.path}} : {}),
+              ...(agentCopy ? {agent_copy:agentCopy} : {}),
               ...(config.storageDirectories ? { storage_directories: config.storageDirectories } : {}),
               knowledge: bundle ?? { reused: true, skillRevision: prepared.detail.revision } };
             await logResult('dock_prepare', result);
@@ -770,10 +770,10 @@ export async function createBridge(config, session, { browserTransport: managedB
             if (ready && reply.isError !== true && !copyAction) userBundleDelivered = true;
             undeliveredDraft = ready && reply.isError === true && workspace?.created_draft === true
               && preparationRequest.intent === 'new_draft' ? session.metadata.workspacePreparation.identity : null;
-            if (originalPath && reply.isError !== true) {
+            if (agentCopy && reply.isError !== true) {
               const meta = reply._meta ??= {};
               const fields = meta.loginomFields ??= {};
-              fields.agentCopy = {originalPath, path:workspace.package_ref.path};
+              fields.agentCopy = agentCopy;
             }
             return reply;
           }
@@ -1312,7 +1312,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           throw notApplied();
         const active = session.metadata.workspacePreparation?.state?.package_ref?.path;
         const closing = action === 'undo-save' && input.path === active
-          || action === 'discard' && await copies.originalFor(active);
+          || action === 'discard' && await copies.draftFor(active);
         const result = await copies.execute(action, input, signal);
         if (closing) forgetCopyPreparation();
         return result;

@@ -9,8 +9,8 @@ import {
   CopyStatus,
   CopyStatusRequest,
   CopyUndoTarget,
-  ReplacementSelection,
-  CopyVersion,
+  ReviewedReplacementSelection,
+  ReviewedCopyVersion,
 } from "@loginom-ai-agent/loginom-host/package-copy"
 
 const target = { sessionID: Schema.NonEmptyString }
@@ -23,10 +23,10 @@ export const packageCopy = {
   methods: {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
     "check-save": { input: json(CopyStatusRequest), output: json(CopySaveCheck) },
-    "save-version": { input: json(Schema.Struct(reviewed)), output: json(CopyVersion) },
+    "save-version": { input: json(Schema.Struct(reviewed)), output: json(ReviewedCopyVersion) },
     "undo-save": { input: json(Schema.Struct({ ...target, ...CopyUndoTarget })), output: json(CopyEmpty) },
     "replace-original": {
-      input: json(Schema.Struct({ ...target, ...ReplacementSelection, confirmed: Schema.Literal(true) })),
+      input: json(Schema.Struct({ ...target, ...ReviewedReplacementSelection, confirmed: Schema.Literal(true) })),
       output: json(CopyReplacement),
     },
     "restore-previous": {
@@ -38,7 +38,7 @@ export const packageCopy = {
   events: {},
 }
 
-export const decodeSaved = Schema.decodeUnknownSync(CopyVersion)
+export const decodeSaved = Schema.decodeUnknownSync(ReviewedCopyVersion)
 export const decodeSaveCheck = Schema.decodeUnknownSync(CopySaveCheck)
 export const decodeStatus = Schema.decodeUnknownSync(CopyStatus)
 export const decodeReplaced = Schema.decodeUnknownSync(CopyReplacement)

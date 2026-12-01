@@ -506,14 +506,14 @@ async function handle(message) {
       const { action, ...input } = message.input ?? {}
       if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
         throw Error("LOGINOM_REQUEST_INVALID")
-      if (["save-version", "check-save", "discard"].includes(action) &&
-          (typeof input.revision !== "string" || !/^[a-f0-9]{64}$/.test(input.revision)))
+      const revision = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
+      if ((action === "save-version" && !(revision(input.revision) || typeof input.operationId === "string")) ||
+          (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
+          (action === "check-save" && typeof input.copyPath !== "string") ||
+          (action === "replace-original" && (typeof input.sourcePath !== "string" ||
+            (input.fingerprint !== undefined && !revision(input.fingerprint)))) ||
+          ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
         throw Error("LOGINOM_REQUEST_INVALID")
-      if (action === "check-save" && typeof input.copyPath !== "string") throw Error("LOGINOM_REQUEST_INVALID")
-      if (action === "replace-original" && (typeof input.sourcePath !== "string" ||
-          typeof input.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(input.fingerprint))) throw Error("LOGINOM_REQUEST_INVALID")
-      if ((action === "undo-save" || action === "restore-previous" || input.recordID !== undefined) &&
-          (typeof input.recordID !== "string" || !/^[a-f0-9]{64}$/.test(input.recordID))) throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller) throw Error("LOGINOM_CALL_BUSY")
       const controller = new AbortController()
       state.controller = controller

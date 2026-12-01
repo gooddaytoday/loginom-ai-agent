@@ -18,7 +18,10 @@
 //   (`settle`), refuses the conversation grant for a kind it touches, and tells the model who denied (`refusal`).
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
-import { copyPermissionMetadata, permissionEffect, permissionTable, settingRules, type Kind } from "@loginom-ai-agent/product/permissions"
+import {
+  permissionEffect, permissionTable,
+  settingRules, withPackageCopyRules, type Kind,
+} from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import type { Permission } from "@opencode/schema/permission"
@@ -54,8 +57,9 @@ export const rules: Permission.Ruleset = [
 
 /** An agent's rules with the defaults right after OpenCode's catch-all allow, or first when it has none. */
 export function withDefaults(permissions: readonly Permission.Rule[]) {
-  const at = permissions.findIndex((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow")
-  return [...permissions.slice(0, at + 1), ...rules, ...permissions.slice(at + 1)]
+  const configured = withPackageCopyRules(permissions)
+  const at = configured.findIndex((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow")
+  return [...configured.slice(0, at + 1), ...rules, ...configured.slice(at + 1)]
 }
 
 /** The table entry of a request: the same action, and every resource within the entry's resource. */
@@ -66,21 +70,21 @@ export function classify(action: string, resources: readonly string[]) {
 }
 
 /**
- * Whether a request can share a conversation grant. External-directory reads and local-package uploads ask separately.
+ * Whether a request can share a conversation grant. Local-package uploads need their own explicit scope.
  */
-export function grantable(entry: Entry | undefined, effect = entry?.effect, copying = false) {
+export function grantable(entry: Entry | undefined, effect = entry?.effect, scopedPackage = false) {
   return (
     entry !== undefined &&
     entry.kind !== "terminal" &&
     entry.action !== "dashboard_delete" &&
-    (entry.action !== "loginom_dock_prepare" || copying) &&
+    (entry.action !== "loginom_dock_prepare" || scopedPackage) &&
     entry.action !== "external_directory" &&
     effect === "ask"
   )
 }
 
-export function conversationGrantable(entry: Entry | undefined, rules: readonly Permission.Rule[], copying = false) {
-  return entry !== undefined && grantable(entry, permissionEffect(entry, rules, Wildcard.match) ?? entry.effect, copying)
+export function conversationGrantable(entry: Entry | undefined, rules: readonly Permission.Rule[], scopedPackage = false) {
+  return entry !== undefined && grantable(entry, permissionEffect(entry, rules, Wildcard.match) ?? entry.effect, scopedPackage)
 }
 
 type Request = {
@@ -131,7 +135,6 @@ const question = "loginomQuestion"
 
 export const copyQuestion = (packagePath: string) => ({
   [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
-  ...copyPermissionMetadata,
   input: { Пакет: packagePath, Папка: "Копии агента" },
 })
 

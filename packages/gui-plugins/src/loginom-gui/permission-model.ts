@@ -1,10 +1,11 @@
-import { isCopyQuestion, settingRules } from "@loginom-ai-agent/product/permissions"
+import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission, settingRules } from "@loginom-ai-agent/product/permissions"
 import type { PermissionRequest } from "@opencode/client/promise"
 
-type Request = Pick<PermissionRequest, "action" | "resources" | "metadata">
-
-export function conversationScope(request: Request) {
+export function conversationScope(request: Pick<PermissionRequest, "action" | "resources" | "metadata">) {
   if (settingRules("read").some((rule) => rule.action === request.action)) return "scopeRead"
+
+  const packageAction = conversationPackageAction(request)
+  if (packageAction) return packageAction === serverPackageCopyPermission.action ? "scopePackageCopy" : "scopePackageUpload"
 
   switch (request.action) {
     case "edit":
@@ -12,8 +13,6 @@ export function conversationScope(request: Request) {
     case "loginom_dock_action_run":
     case "dashboard_publish":
       return "scopeSave"
-    case "loginom_dock_prepare":
-      return isLocalPackagePreparation(request) && isCopyQuestion(request.metadata) ? "scopeCopy" : undefined
     case "loginom_dock_node_apply":
       return request.resources.every((resource) => resource.startsWith("exports.")) ? "scopeExport" : undefined
     case "webfetch":
@@ -35,15 +34,11 @@ const productDescriptions = {
 
 const coreActions: readonly string[] = ["read", "glob", "grep", "edit", "external_directory", "webfetch", "websearch"]
 
-function isLocalPackagePreparation(request: Request) {
-  return request.action === "loginom_dock_prepare" && request.resources.length === 1 && request.resources[0] === "local_package"
+export function isPackageUpload(request: Pick<PermissionRequest, "action" | "resources">) {
+  return packagePermissionAction(request) === localPackageUploadPermission.action
 }
 
-export function isPackageUpload(request: Request) {
-  return isLocalPackagePreparation(request) && !isCopyQuestion(request.metadata)
-}
-
-export function permissionDescription(request: Request) {
+export function permissionDescription(request: Pick<PermissionRequest, "action" | "resources" | "metadata">) {
   if (isPackageUpload(request)) return "permissionUploadData"
 
   if (Object.hasOwn(productDescriptions, request.action)) {
@@ -52,10 +47,10 @@ export function permissionDescription(request: Request) {
   }
 
   switch (conversationScope(request)) {
-    case "scopeCopy":
-      return "permissionCopy"
     case "scopeSave":
       return "permissionSave"
+    case "scopePackageCopy":
+      return "permissionCopy"
     case "scopeExport":
       return "permissionExport"
   }

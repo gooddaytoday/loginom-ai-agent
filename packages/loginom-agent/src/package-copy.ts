@@ -5,9 +5,10 @@ import {
   CopyReplacement,
   CopyReply,
   CopyRestore,
-  CopyRestoreTarget,
+  RestoreSelection,
   CopyRevision,
   CopySaveCheck,
+  CopySaveRequest,
   CopyStatus,
   CopyStatusRequest,
   CopyUndoTarget,
@@ -25,8 +26,6 @@ import { visiblePackageAccess } from "./package-access"
 const standard = Schema.toStandardSchemaV1
 const empty = standard(CopyEmpty)
 const target = { sessionID: SessionID }
-const reviewed = { ...target, revision: CopyRevision }
-const session = standard(Schema.Struct(reviewed))
 const errors = {
   package_busy: standard(CopyBusy),
   path_exists: standard(CopyExists),
@@ -42,7 +41,7 @@ const rpc = {
   methods: {
     status: { input: standard(CopyStatusRequest), output: standard(CopyStatus), errors },
     "check-save": { input: standard(CopyStatusRequest), output: standard(CopySaveCheck), errors },
-    "save-version": { input: session, output: standard(CopyVersion), errors },
+    "save-version": { input: standard(CopySaveRequest), output: standard(CopyVersion), errors },
     "undo-save": { input: standard(Schema.Struct({ ...target, ...CopyUndoTarget })), output: empty, errors },
     "replace-original": {
       input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true), ...ReplacementSelection })),
@@ -50,11 +49,11 @@ const rpc = {
       errors,
     },
     "restore-previous": {
-      input: standard(Schema.Struct({ ...target, ...CopyRestoreTarget })),
+      input: standard(Schema.Struct({ ...target, ...RestoreSelection })),
       output: standard(CopyRestore),
       errors,
     },
-    discard: { input: session, output: empty, errors },
+    discard: { input: standard(Schema.Struct({ sessionID: SessionID, revision: CopyRevision })), output: empty, errors },
   },
   events: {},
 } as const
@@ -122,8 +121,8 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       : call.error("access_denied", "Нет прав для доступа к пакету.", {}),
     "check-save": ({ sessionID, ...review }, call) =>
       execute(sessionID, { action: "check-save", ...review }, CopySaveCheck, call),
-    "save-version": ({ sessionID, revision }, call) =>
-      execute(sessionID, { action: "save-version", revision }, CopyVersion, call),
+    "save-version": ({ sessionID, ...selection }, call) =>
+      execute(sessionID, { action: "save-version", ...selection }, CopyVersion, call),
     "undo-save": ({ sessionID, ...target }, call) => execute(sessionID, { action: "undo-save", ...target }, CopyEmpty, call),
     "replace-original": ({ sessionID, ...selection }, call) =>
       execute(
