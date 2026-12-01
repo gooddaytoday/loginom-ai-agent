@@ -16,6 +16,8 @@ export function SessionPermissionDock(props: {
   onDecide: (response: "once" | "always" | "reject") => void
 }) {
   const language = useLanguage()
+  const conversationOnly = () =>
+    props.request.save?.length === 0 && props.request.metadata?.approvalScope === "conversation"
 
   const toolDescription = () => {
     const key = `settings.permissions.tool.${props.request.action}.description`
@@ -58,7 +60,7 @@ export function SessionPermissionDock(props: {
               onClick={() => props.onDecide("always")}
               disabled={props.responding}
             >
-              {language.t("ui.permission.allowAlways")}
+              {language.t(conversationOnly() ? "ui.permission.allowInConversation" : "ui.permission.allowAlways")}
             </Button>
             <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
               {language.t("ui.permission.allowOnce")}

@@ -265,7 +265,12 @@ export async function dockTools(input: {
         resources: [permission?.resource ?? (typeof target === "string" ? target : "*")],
         // «Allow always» covers this conversation for package uploads and copies (В-75).
         save: permission ? [] : ["*"],
-        ...(editCopy && { metadata: copyQuestion(String(args.package_path)) }),
+        ...(permission && {
+          metadata: {
+            approvalScope: "conversation",
+            ...(editCopy && copyQuestion(String(args.package_path))),
+          },
+        }),
       })
       .catch((error) => {
         throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error

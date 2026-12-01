@@ -492,6 +492,45 @@ test("names the MCP tool, the hook's message and the full input in the permissio
   await expect(permission.locator('[data-slot="permission-patterns"]').getByText("*", { exact: true })).toBeVisible()
 })
 
+for (const width of [1280, 390]) {
+  test(`labels a conversation-only package permission at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 })
+    const replies: unknown[] = []
+    await mockWorkspace(page, {
+      name: "RequestDocks",
+      directory,
+      sessions: [{ id: sessionID, title }],
+      seed: { locale: "ru" },
+      sessionPermissions: {
+        [sessionID]: [
+          {
+            id: "copy-permission",
+            sessionID,
+            action: "loginom_dock_prepare:copy",
+            resources: ["*"],
+            save: [],
+            metadata: { approvalScope: "conversation", input: { Пакет: "/user/Демо.lgp", Папка: "Копии агента" } },
+            message: "Сделать копию «Демо.lgp» в «Копии агента»?",
+          },
+        ],
+      },
+      onPermissionReply: (reply) => replies.push(reply.body),
+    })
+
+    await page.goto(sessionHref(sessionID))
+    const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+    await expect(permission.getByText("Сделать копию «Демо.lgp» в «Копии агента»?", { exact: true })).toBeVisible()
+    const allow = permission.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
+    await expect(allow).toBeInViewport({ ratio: 1 })
+    await expect(permission.getByRole("button", { name: "Разрешить один раз", exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(permission.getByRole("button", { name: "Запретить", exact: true })).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath(`package-permission-${width}.png`) })
+    await allow.click()
+    await expect(permission).toHaveCount(0)
+    expect(replies).toEqual([{ decision: "always" }])
+  })
+}
+
 test("loads a running subagent's question without polling idle subagents on every update", async ({ page }) => {
   const runningID = "ses_request_running_subagent"
   const idleIDs = Array.from({ length: 20 }, (_, index) => `ses_request_idle_${index}`)

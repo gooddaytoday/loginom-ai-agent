@@ -210,6 +210,7 @@ export const dict = {
 
   "ui.permission.deny": "Запретить",
   "ui.permission.allowAlways": "Разрешить всегда",
+  "ui.permission.allowInConversation": "Разрешать в этом разговоре",
   "ui.permission.allowOnce": "Разрешить один раз",
 
   "ui.message.expand": "Развернуть сообщение",

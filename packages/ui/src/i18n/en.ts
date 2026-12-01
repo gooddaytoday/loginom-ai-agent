@@ -323,6 +323,7 @@ const source = {
 
   "ui.permission.deny": "Deny",
   "ui.permission.allowAlways": "Allow always",
+  "ui.permission.allowInConversation": "Allow in this conversation",
   "ui.permission.allowOnce": "Allow once",
 
   "ui.message.expand": "Expand message",
