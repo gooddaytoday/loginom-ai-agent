@@ -397,10 +397,10 @@ describe("config plugin reloads", () => {
           yield* ConfigAgentPlugin.Plugin.effect(host)
           yield* ConfigCommandPlugin.Plugin.effect(host)
           yield* ConfigSkillPlugin.Plugin.effect(host)
-          yield* ConfigPolicyPlugin.Plugin.effect(host)
           yield* ConfigReferencePlugin.Plugin.effect(host)
           yield* ConfigWebSearchPlugin.Plugin.effect(host)
           yield* ConfigProviderPlugin.Plugin.effect(host)
+          yield* ConfigPolicyPlugin.Plugin.effect(host)
         }),
       )
       expect(Object.fromEntries(counts)).toEqual({
@@ -478,6 +478,23 @@ describe("config plugin reloads", () => {
         [WebSearch.Event.Updated.type]: 1,
         [Integration.Event.Updated.type]: 1,
       })
+
+      counts.clear()
+      yield* test.setEntries([
+        config("second"),
+        new Document({
+          type: "document",
+          info: decode({ policies: [{ action: "integration.use", resource: "second", effect: "deny" }] }),
+        }),
+      ])
+      yield* bus.publish(Event.Updated, {})
+      yield* waitUntil(
+        Effect.gen(function* () {
+          const integration = yield* integrations.get(Integration.ID.make("second"))
+          return integration?.metadata?.modelUseDenied === true && count(Integration.Event.Updated.type) > 0
+        }),
+      )
+      expect(count(Integration.Event.Updated.type)).toBe(1)
     }).pipe(
       Effect.provide(Config.testLayer([config("first")])),
       Effect.provideService(Global.Service, Global.Service.of(Global.make())),

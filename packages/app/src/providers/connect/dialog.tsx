@@ -425,7 +425,9 @@ function ProviderPicker(props: {
 
     if (event.key !== "Enter" || event.target !== search) return
     const active = rows().find((row) => row.id === store.active)
+
     if (!active) return
+
     connect(active.id)
     event.preventDefault()
   }

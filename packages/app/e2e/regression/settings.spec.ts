@@ -3817,9 +3817,11 @@ test("providers: the free model picker lists Go without a subscription offer", a
 for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
   test(`providers: the model picker offers only permitted providers at ${viewport.width}px`, async ({ page }, info) => {
     await page.setViewportSize(viewport)
+
     const view = await openSession(page, {
       name: "ManagedProviders",
       provider: NO_PROVIDER,
+      seed: { locale: "ru" },
       integrations: [
         { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] },
         {
@@ -3832,10 +3834,12 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
         { id: "google", name: "Google", methods: [{ type: "key" }], connections: [], metadata: { modelUseDenied: true } },
       ],
     })
+
     await expect(view.editor).toBeVisible()
 
     await page.locator('[data-action="composer-model"]').click()
-    const models = page.getByRole("dialog", { name: "Select model", exact: true })
+    const models = page.getByRole("dialog", { name: "Выбрать модель", exact: true })
+
     if (viewport.width === 1280) {
       await expect(models.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
       await expect(models.locator("[data-provider-id]")).toHaveCount(1)
@@ -3843,15 +3847,20 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     }
 
     await models
-      .getByRole("button", { name: viewport.width === 1280 ? "More providers" : "Connect model…", exact: true })
+      .getByRole("button", { name: viewport.width === 1280 ? "Ещё провайдеры" : "Подключить модель…", exact: true })
       .click()
-    const providers = page.getByRole("dialog", { name: "Connect provider", exact: true })
-    await expect(providers.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
+    const providers = page.getByRole("dialog", { name: "Подключить провайдера", exact: true })
+    const openAI = providers.getByRole("button", { name: "OpenAI", exact: true })
+    await expect(openAI).toBeVisible()
     await expect(providers.getByRole("button", { name: "Anthropic", exact: true })).toHaveCount(0)
     await expect(providers.getByRole("button", { name: "Google", exact: true })).toHaveCount(0)
+
     if (viewport.width === 390) {
       await page.screenshot({ path: info.outputPath("model-policy-390.png"), animations: "disabled" })
     }
+
+    await openAI.click()
+    await expect(page.getByRole("dialog", { name: "Подключить OpenAI", exact: true })).toBeVisible()
   })
 }
 

@@ -88,6 +88,7 @@
       "paths": [
         "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
         "packages/core/src/config/plugin/policy.ts", "packages/core/test/fixture/policy.ts",
+        "packages/core/test/config/reload.test.ts",
         "packages/plugin/src/effect/integration.ts", "packages/server/test/integration-policy.test.ts",
         "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
         "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
@@ -103,6 +104,7 @@
       "notes": {
         "packages/core/src/config/plugin/policy.ts": "LAB-2840: publish the existing provider-use policy decision with the integration catalog for model connection recommendations.",
         "packages/core/test/fixture/policy.ts": "LAB-2840: supply the integration transform to the standalone policy fixture.",
+        "packages/core/test/config/reload.test.ts": "LAB-2840: verify that a policy-only edit updates integration recommendations.",
         "packages/plugin/src/effect/integration.ts": "LAB-2840: type the integration metadata already available to effect transforms.",
         "packages/server/test/integration-policy.test.ts": "LAB-2840: verify that an integration can remain connectable while policy excludes it from model recommendations.",
         "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",

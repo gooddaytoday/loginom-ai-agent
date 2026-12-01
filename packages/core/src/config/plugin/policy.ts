@@ -2,6 +2,7 @@ export * as ConfigPolicyPlugin from "./policy.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
@@ -19,9 +20,26 @@ export const Plugin = define({
     const credentials = yield* Credential.Service
     const websearch = yield* WebSearch.Service
     const bus = yield* Bus.Service
+    const readModelPolicies = config
+      .entries()
+      .pipe(
+        Effect.map((entries) =>
+          ManagedPolicy.statements(entries).filter(
+            (policy) => policy.action === "provider.use" || policy.action === "integration.use",
+          ),
+        ),
+      )
+    let modelPolicies = yield* readModelPolicies
+    const reloadIntegrations = Effect.gen(function* () {
+      const next = yield* readModelPolicies
+      if (isDeepStrictEqual(modelPolicies, next)) return
+
+      modelPolicies = next
+      yield* ctx.integration.reload()
+    })
     const reload = State.batch(
       Effect.all(
-        [ctx.integration.reload(), ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()],
+        [reloadIntegrations, ctx.provider.reload(), ctx.mcp.reload(), ctx.skill.reload(), websearch.reload()],
         { discard: true },
       ),
     )
@@ -43,7 +61,16 @@ export const Plugin = define({
             return
           current.accounts = next
           yield* State.batch(
-            Effect.all([ctx.integration.reload(), ctx.provider.reload(), websearch.reload()], { discard: true }),
+            Effect.all(
+              [
+                modelPolicies.some((policy) => policy.action === "integration.use")
+                  ? ctx.integration.reload()
+                  : Effect.void,
+                ctx.provider.reload(),
+                websearch.reload(),
+              ],
+              { discard: true },
+            ),
           )
         }),
       ),
