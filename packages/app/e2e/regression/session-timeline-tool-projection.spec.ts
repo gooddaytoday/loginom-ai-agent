@@ -606,6 +606,62 @@ for (const scenario of ["competing rejection", "receiptless timeout", "repeated 
   })
 }
 
+test("Loginom: confirmed defaults keep timeouts of distinct reads separate", async ({ page }, testInfo) => {
+  const source = { source_operation_id: "orders" }
+
+  const confirmed = toolPart(
+    "prt_read_confirmed",
+    readTool,
+    "completed",
+    { ...source, operation_id: "confirmed", read: { ports: [0] } },
+    {
+      metadata: {
+        loginom: {
+          v: 1,
+          operationId: "confirmed",
+          state: "settled",
+          status: "SUCCEEDED",
+          kind: "read",
+          readSelection: { ports: [0], variablePorts: [], defaults: { ports: [0, 1], variablePorts: [] } },
+        },
+      },
+    },
+  )
+
+  const error = { error: "LOGINOM_RUNTIME_TIMEOUT" }
+  const all = toolPart("prt_read_all", readTool, "error", { ...source, operation_id: "all" }, error)
+
+  const subset = toolPart(
+    "prt_read_subset",
+    readTool,
+    "error",
+    { ...source, operation_id: "subset", read: { ports: [0] } },
+    error,
+  )
+
+  await setupTimeline(page, {
+    messages: [userMessage(), assistantMessage([confirmed, all, subset])],
+    locale: "ru",
+    viewport: { width: 1280, height: 860 },
+    tabs: [sessionID],
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
+  })
+
+  await page.getByRole("button", { name: "Использовано 2 loginom_dock_node_read", exact: true }).click()
+  await expect(page.locator('[data-timeline-part-id="prt_read_all"]')).toBeVisible()
+  await expect(page.locator('[data-timeline-part-id="prt_read_subset"]')).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("distinct-reads-1280.png"), animations: "disabled" })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.locator('[data-timeline-part-id="prt_read_subset"]')).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath("distinct-reads-390.png"), animations: "disabled" })
+})
+
 test("Loginom: an unknown write survives unrelated success and the next user message", async ({ page }) => {
   const operationId = "execute-unknown"
 

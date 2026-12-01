@@ -294,7 +294,7 @@ function compatiblePorts(first: readonly number[] | undefined, second: readonly 
   )
 }
 
-function repeatedTimeout(previous: Attempt, attempt: Attempt) {
+function repeatedTimeout(previous: Attempt, attempt: Attempt, defaults: ReadSelection["defaults"]) {
   const first = timedOutReadInput(previous)
   const second = timedOutReadInput(attempt)
   if (!first || !second || typeof first.source_operation_id !== "string") return false
@@ -306,17 +306,18 @@ function repeatedTimeout(previous: Attempt, attempt: Attempt) {
 
   const left = requestedOutputs(first)
   const right = requestedOutputs(second)
-  // Two transport timeouts exhaust the retry for a compatible request even when neither resolved the source defaults.
+  // Use any defaults already confirmed for this source before treating omitted ports as unknown.
   return (
     left !== undefined &&
     right !== undefined &&
-    compatiblePorts(left.ports, right.ports) &&
-    compatiblePorts(left.variable_ports, right.variable_ports)
+    compatiblePorts(left.ports ?? defaults?.ports, right.ports ?? defaults?.ports) &&
+    compatiblePorts(left.variable_ports ?? defaults?.variablePorts, right.variable_ports ?? defaults?.variablePorts)
   )
 }
 
 export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<Tool>[]) {
   const byTarget = new Map<string, Attempt<Tool>[]>()
+  const defaultsBySource = new Map<string, NonNullable<ReadSelection["defaults"]>>()
   const receipts = new Set<string>()
   const repeated = new Set<Attempt<Tool>>()
 
@@ -340,9 +341,18 @@ export function repeatedRead<Tool extends StepTool>(attempts: readonly Attempt<T
 
     // The input key narrows the search. sameStep also compares receipt facts when both calls provide them.
     const selection = call.name === "loginom_dock_node_read" ? "omit" : undefined
+    const source = selection ? Option.getOrUndefined(operationId(call.state.input.source_operation_id)) : undefined
+    if (source) {
+      const defaults = receipt?.readSelection?.defaults ?? facts(call)?.readSelection?.defaults
+      if (defaults) defaultsBySource.set(source, defaults)
+    }
+
     const key = call.name + ":" + stepInput(call.state.input, call.name, true, selection)
     const prior = byTarget.get(key) ?? []
-    const index = prior.findLastIndex((previous) => sameStep(previous, attempt) || repeatedTimeout(previous, attempt))
+    const defaults = source ? defaultsBySource.get(source) : undefined
+    const index = prior.findLastIndex(
+      (previous) => sameStep(previous, attempt) || repeatedTimeout(previous, attempt, defaults),
+    )
     const previous = prior[index]
     if (previous) {
       repeated.delete(previous)

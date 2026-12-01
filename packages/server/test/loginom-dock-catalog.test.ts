@@ -719,6 +719,73 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
   }
 
   it.live(
+    "uses previously confirmed Loginom read defaults when two later reads time out",
+    () =>
+      Effect.gen(function* () {
+        const read = tool("dock_node_read", {
+          operation_id: { type: "string" },
+          source_operation_id: { type: "string" },
+          read: { type: "object", properties: { ports: { type: "array", items: { type: "integer" } } } },
+        })
+        const host = scriptedHost({
+          catalog: () => [read],
+          call(input) {
+            const args = Schema.decodeUnknownSync(
+              Schema.Struct({ operation_id: Schema.String, source_operation_id: Schema.String }),
+            )(input.args)
+
+            if (args.operation_id !== "confirmed") throw Error("LOGINOM_RUNTIME_TIMEOUT")
+
+            const receipt = { operation_id: args.operation_id, state: "settled", status: "SUCCEEDED" }
+            const defaults = { ports: args.source_operation_id === "wide" ? [0, 1] : [0], variablePorts: [] }
+
+            return {
+              content: [{ type: "text", text: JSON.stringify(receipt) }],
+              _meta: {
+                loginom: {
+                  v: 1,
+                  operationId: args.operation_id,
+                  state: "settled",
+                  status: "SUCCEEDED",
+                  kind: "read",
+                  readSelection: { ports: [0], variablePorts: [], defaults },
+                },
+              },
+            }
+          },
+        })
+        const test = yield* boot(host)
+        const start = (operation: string, source: string, ports?: number[]) => ({
+          tool: "loginom_dock_node_read",
+          input: { operation_id: operation, source_operation_id: source, ...(ports && { read: { ports } }) },
+        })
+
+        for (const { evidence, source, continued } of [
+          { evidence: "wide", source: "wide", continued: true },
+          { evidence: "single", source: "single", continued: false },
+          { evidence: "wide", source: "unconfirmed", continued: false },
+        ]) {
+          const id = yield* test.create("compare timeouts with an earlier success")
+          const before = host.requests("call").length
+          const answer = "continued after failures of distinct reads"
+
+          yield* test.wizard(
+            id,
+            script(start("confirmed", evidence, [0]), start("all", source), start("subset", source, [0]), { text: answer }),
+          )
+
+          expect({
+            modelRequests: (yield* test.requests(id)).length,
+            hostCalls: host.requests("call").length - before,
+          }).toEqual({ modelRequests: continued ? 4 : 3, hostCalls: 3 })
+          expect((yield* test.calls(id)).map((item) => item.state.status)).toEqual(["completed", "error", "error"])
+          expect((yield* test.answers(id)).some((item) => item.text === answer)).toBe(continued)
+        }
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "two failures of one Loginom read stop the turn with implicit and explicit ports and parallel results",
     () =>
       Effect.gen(function* () {
