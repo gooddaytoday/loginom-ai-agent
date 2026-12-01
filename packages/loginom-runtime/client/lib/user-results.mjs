@@ -205,12 +205,21 @@ const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 const SAVED_GRAPH_MAX_BYTES = LOGINOM_METADATA_FIELD_MAX_BYTES.savedPackageGraph;
 const SAVE_ACTIONS = ['package.save_as', 'package.save_checkpoint'];
 
-function projectSavedPackageGraph(graph, text) {
+export function withSavedPackageGraph(reply, save, graph, text) {
+  if (!graph || !SAVE_ACTIONS.includes(save.action_key) || save.status !== 'SUCCEEDED' || graph.save_operation_id !== save.operation_id
+    || graph.package_path !== save.output?.package_ref?.path) return reply;
   const packagePath = text(graph.package_path).toWellFormed();
   const identity = {saveOperationId:graph.save_operation_id, packagePath};
-  if (graph.status === 'unavailable') return {graph:{status:'unavailable', ...identity}};
-  const result = {status:'compared', ...identity, scope:'activeWorkflow', renameAttribution:graph.rename_attribution,
-    changes:[], savedLabels:[], uncheckedSorting:[]};
+  const result = graph.status === 'unavailable' ? {status:'unavailable', ...identity} : {
+    status:'compared', ...identity, scope:'activeWorkflow', renameAttribution:'unconfirmed',
+    changes:[], savedLabels:[], uncheckedSorting:[],
+  };
+  const fields = reply._meta?.loginomFields;
+  const attach = omitted => ({...reply, _meta:{...reply._meta, loginomFields:{
+    ...fields, savedPackageGraph:result, ...(Object.keys(omitted).length ? {omitted:{...fields?.omitted,...omitted}} : {}),
+  }}});
+  if (loginomMetadataBytes(result) > SAVED_GRAPH_MAX_BYTES) return reply;
+  if (result.status === 'unavailable') return attach({});
   const safe = value => Array.isArray(value) ? value.map(safe) : text(value).toWellFormed();
   const append = (target, value) => {
     target.push(value);
@@ -227,15 +236,14 @@ function projectSavedPackageGraph(graph, text) {
   }
   for (const item of labels.slice(0, 32)) append(result.savedLabels, {nodeId:item.node_id, label:safe(item.label)});
   for (const id of graph.unchecked_sorting.slice(0, 32)) append(result.uncheckedSorting, id);
-  const omitted = Object.fromEntries([
-    ['savedPackageGraph.changes', graph.changes.length - result.changes.length],
-    ['savedPackageGraph.savedLabels', labels.length - result.savedLabels.length],
-    ['savedPackageGraph.uncheckedSorting', graph.unchecked_sorting.length - result.uncheckedSorting.length],
-  ].filter(([, count]) => count > 0));
-  return {graph:result, omitted};
+  const counts = {changes:graph.changes.length, savedLabels:labels.length, uncheckedSorting:graph.unchecked_sorting.length};
+  return attach(Object.fromEntries(Object.entries(counts).flatMap(([key, count]) => {
+    const omitted = count - result[key].length;
+    return omitted ? [['savedPackageGraph.'+key, omitted]] : [];
+  })));
 }
 
-export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest, savedPackageGraph} = {}) {
+export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, verificationRequest} = {}) {
   if (verificationRequest && outcome.status === 'AMBIGUOUS')
     return {v:1, operationId:outcome.operation_id, state:'settled', status:outcome.status, kind:'save', verificationRequest};
   const path = outcome.output?.package_ref?.path;
@@ -247,13 +255,9 @@ export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, 
   const evidence = [{kind:'saved', path:[...text(path).toWellFormed()].slice(0, 1000).join('')}];
   if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
     evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
-  const savedGraph = savedPackageGraph?.save_operation_id === outcome.operation_id && savedPackageGraph.package_path === path
-    ? projectSavedPackageGraph(savedPackageGraph, text) : undefined;
-  const bounded = savedGraph && loginomMetadataBytes(savedGraph.graph) <= SAVED_GRAPH_MAX_BYTES ? savedGraph : undefined;
   return {v:1, operationId:outcome.operation_id, state:'settled', status:'SUCCEEDED', kind:'save', evidence,
     ...(verificationRequest && {verificationRequest}),
-    ...(receiptWindow?.documentId && {receiptWindow}),
-    ...(bounded && {savedPackageGraph:bounded.graph, ...(Object.keys(bounded.omitted ?? {}).length && {omitted:bounded.omitted})})};
+    ...(receiptWindow?.documentId && {receiptWindow})};
 }
 
 export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets = [], facts}) {

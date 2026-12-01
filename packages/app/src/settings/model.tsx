@@ -9,6 +9,7 @@ import { persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ScopedKey, type ServerScope } from "@/runtime/server/scope"
+import { permissionAutoApproveEnabled } from "./pages"
 
 export type Settings = typeof settingsSchema.Type
 
@@ -554,9 +555,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
           setStore("permissions", "autoApproveProjects", reconcile(projects))
         },
         // Whether a project's requests are approved without asking.
-        autoApproves: (project: ScopedKey | undefined) => autoApproveOverride(project) ?? autoApproveDefault(),
+        autoApproves: (project: ScopedKey | undefined) =>
+          permissionAutoApproveEnabled && (autoApproveOverride(project) ?? autoApproveDefault()),
         // Whether any request on the server may be approved without asking.
         autoApprovesOnServer(scope: ServerScope) {
+          if (!permissionAutoApproveEnabled) return false
           if (autoApproveDefault()) return true
           const prefix = ScopedKey.prefix(scope)
 
