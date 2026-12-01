@@ -13,9 +13,10 @@ const publicAddress = new URL(Product.connection.url).href
 const Settings = lazy(() => import("./page"))
 
 export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
-  // The picker checks its own active account. Only a completed setup should reload it from the connection form.
+  // The picker checks its own active account. Reload it when this UI finishes setup or recovery.
   const [connectionVersion, setConnectionVersion] = createSignal(0)
-  const service = profileService(ctx, { activated, abandoned })
+  const refreshPicker = () => setConnectionVersion((value) => value + 1)
+  const service = profileService(ctx, { activated, abandoned, recovered: refreshPicker })
   const { server, client, page, dispatch } = service
   const current = ctx.sessions.current
   const matches = (session: MountedSession | undefined) => !!session && session.server.id === server()?.id
@@ -83,7 +84,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
 
     const session = current()
 
-    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && (matches(session) || (!session && visibleChips > 0))))
+    if (page().awaitingActivation || (!settingsOpen && !settingsOrigin() && (matches(session) || visibleChips > 0)))
       dispatch({ type: "refresh", now: Date.now(), background: true, preserveDraft: settingsOpen })
   }
 
@@ -114,7 +115,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
   }
 
   function activated(status: Status) {
-    setConnectionVersion((value) => value + 1)
+    refreshPicker()
     const action = intent()
     setIntent(undefined)
 
@@ -258,8 +259,15 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
           <Show when={publicStand()}>
             <p class="text-13-regular text-text-base">{ctx.t("publicStandDescription")}</p>
           </Show>
-          <Show when={savedServer()}>
-            {(status) => <p class="break-all text-13-regular text-text-base">{status().url}</p>}
+          <Show when={publicStand() ? page().status : savedServer()}>
+            {(status) => (
+              <dl class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-13-regular text-text-base">
+                <dt class="text-13-medium">{ctx.t("url")}</dt>
+                <dd class="m-0 break-all">{status().url}</dd>
+                <dt class="text-13-medium">{ctx.t("username")}</dt>
+                <dd class="m-0 break-all">{status().username}</dd>
+              </dl>
+            )}
           </Show>
           <div class="flex flex-wrap gap-2">
             <Show when={publicStand() || savedServer()}>
@@ -414,16 +422,16 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
     setComposerChips((count) => count + 1)
     onCleanup(() => setComposerChips((count) => count - 1))
 
-    return (
-      <Show when={client() && (!current() || matches(current()))}>
-        <ConnectionChip placement="top-start" />
-      </Show>
-    )
+    return <ConnectionChip placement="top-start" />
   }
 
   ctx.add(BuiltinSlot, {
     at: "composer.model.before",
-    render: () => <ComposerConnectionChip />,
+    render: () => (
+      <Show when={client() && (!current() || matches(current()))}>
+        <ComposerConnectionChip />
+      </Show>
+    ),
   })
 
   ctx.add(BuiltinSlot, {
