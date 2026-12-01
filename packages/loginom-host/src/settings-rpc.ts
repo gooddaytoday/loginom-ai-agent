@@ -109,3 +109,14 @@ export const InstructionsDefinition = Rpc.define({
   },
   events: {},
 })
+
+export const TerminalPolicyRpc = Rpc.define({
+  id: "loginom.permission",
+  methods: {
+    terminalPolicy: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ disabled: Schema.Boolean })),
+    },
+  },
+  events: {},
+})
