@@ -1496,8 +1496,24 @@ test.describe("background work", () => {
     const exit = await pauseExitAnimations(working)
 
     await timeline.transport.send(status("idle", 1, childID))
-    await expect.poll(() => exit.evaluate((animations) => animations.length)).toBeGreaterThan(0)
-    await exit.evaluate((animations) => animations.forEach((animation) => (animation.currentTime = 100)))
+    await expect
+      .poll(() =>
+        exit.evaluate((animations) => ({
+          exit: animations.some((animation) => animation instanceof CSSAnimation && animation.animationName === "exit"),
+          width: animations.some(
+            (animation) => animation instanceof CSSTransition && animation.transitionProperty === "width",
+          ),
+        })),
+      )
+      .toEqual({ exit: true, width: true })
+    await exit.evaluate(async (animations) => {
+      await Promise.all(animations.map((animation) => animation.ready))
+      for (const animation of animations) {
+        const duration = animation.effect?.getComputedTiming().activeDuration
+
+        if (typeof duration === "number") animation.currentTime = duration / 2
+      }
+    })
     await expect(working).toBeAttached()
 
     const midway = await title.boundingBox()
@@ -3335,15 +3351,16 @@ function pauseExitAnimations(locator: Locator) {
   return locator.evaluateHandle((element) => {
     const animations: Animation[] = []
 
-    const pause = (event: Event) => {
-      if (!(event instanceof AnimationEvent) || event.target !== element || event.animationName !== "exit") return
+    // Pause on the state change, before a delayed paint can finish the width transition.
+    const observer = new MutationObserver(() => {
+      if (element.getAttribute("data-visible") !== "false") return
 
       animations.push(...element.getAnimations())
       animations.forEach((animation) => animation.pause())
-      element.removeEventListener("animationstart", pause)
-    }
+      observer.disconnect()
+    })
 
-    element.addEventListener("animationstart", pause)
+    observer.observe(element, { attributeFilter: ["data-visible"] })
 
     return animations
   })
