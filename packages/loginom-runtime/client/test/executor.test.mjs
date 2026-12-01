@@ -2101,6 +2101,47 @@ test('keep-open Save records both graphs on navigation return with changed '+cha
   links:change.includes('link')?['Источник|Output_Data[0]|Приёмник|Input_Data[0]']:[]});
 });
 
+for(const [kind,caption] of [['token','https://example.invalid/data?token=fixture-caption-token-4821'],['plain','Клиенты']])
+test('keep-open Save journals a navigation return mismatch with a masked native caption: '+kind,async t=>{
+ const {page}=await continuationPage();
+ const directory=await mkdtemp(join(tmpdir(),'save-caption-journal-'));
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ const engine=runtime(page,{onRecord:createExecutionJournal({directory,metadata:{sessionId:'save-session'}})});
+ const returnToWorkflow=page.afterDoubleClick;
+ page.afterDoubleClick=async()=>{
+  await returnToWorkflow();
+  // The GUID-bound node appears only after Save, so no earlier evidence names it.
+  page.addNode(caption,256,256,['Output_Data-0']);
+  page.edges.push(caption+'|Output_Data-0|Приёмник|Input_Data-0');
+  const diagram=page.model.FDiagram,graph=diagram.FmxGraph.container;
+  graph.children=page.elements().find(element=>element.symbol==='workflow.graph').children;
+  for(const child of graph.children)child.parentElement=graph;
+  const node={FGuid:'caption-guid',FIconCls:'source',FCell:{}};
+  node.FLabel={FRawValue:caption,parent:node,FCell:{parent:node.FCell}};
+  diagram.FNodes={FCollection:[node]};
+  // Each graph read renders a fresh container; resolve the shape in the current one.
+  diagram.FmxGraph.view.getState=()=>({shape:{node:diagram.FmxGraph.container.children
+   .find(element=>element.tid===page.prefix+';Graph;'+caption)}});
+ };
+ const saved=await engine.run('package.save_checkpoint',{path:'/user/data/packages/caption-trace.lgp',conflict_policy:'fail'},{operationId:'caption-save'});
+ assert.equal(saved.status,'AMBIGUOUS',JSON.stringify(saved));
+ assert.equal(saved.error.message,'Saved graph changed while refreshing navigation');
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ const journaled=journal.trim().split('\n').map(line=>JSON.parse(line)).findLast(entry=>entry.outcome)
+  .outcome.trace.find(event=>event.event==='saved_graph_mismatch');
+ for(const mismatch of [saved.trace.find(event=>event.event==='saved_graph_mismatch'),journaled]){
+  assert.equal(mismatch.stage,'navigation_refresh');
+  const key=mismatch.actual_graph.nodes.find(node=>node.startsWith('@caption-guid:'));
+  assert.ok(key,JSON.stringify(mismatch.actual_graph));
+  assert.deepEqual(mismatch.actual_graph.ports.find(port=>port.node_label===key).tids,[key+';Output_Data[0]']);
+  assert.ok(mismatch.actual_graph.links.includes(key+'|Output_Data[0]|Приёмник|Input_Data[0]'));
+  if(kind==='plain')assert.equal(key,'@caption-guid:'+encodeURIComponent(caption));
+  else assert.match(key,/^@caption-guid:https%3A%2F%2Fexample\.invalid%2Fdata%3Ftoken%3D/);
+ }
+ assert.equal(journal.includes('fixture-caption-token-4821'),false);
+ assert.equal(JSON.stringify(saved.trace).includes('fixture-caption-token-4821'),false);
+});
+
 test('keep-open Save does not publish breadcrumbs if the graph changes at publication',async()=>{
  const {page}=await continuationPage(),receipt=page.context.__loginomDockPreparationV1.receipts.get('prepared');
  const originalCrumbs=page.elements().filter(e=>['save_crumb','save_nav_parent'].includes(e.kind))

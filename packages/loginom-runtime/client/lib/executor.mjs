@@ -2610,6 +2610,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (outcome.operation_id !== operation.id) throw new Error('Dock capability operation identity does not match');
     if (mode !== 'prepare' && outcome.status === 'SUCCEEDED') validateActionParameters(operation.action.output_schema, outcome.output, 'output');
     retainSaveGraph(operation, outcome);
+    maskSavedGraphCaptions(outcome);
     return outcome;
   };
   const retainSaveGraph = (operation, outcome) => {
@@ -2617,6 +2618,19 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (['package.save_as', 'package.save_checkpoint'].includes(outcome.action_key))
       operation.saveGraph = outcome.private_save_graph;
     delete outcome.private_save_graph;
+  };
+  // Saved graph keys percent-encode native captions for exact comparison, which
+  // hides URLs and assignments from journal redaction. Mask each caption first.
+  const maskSavedGraphCaptions = outcome => {
+    const redact = redactor ?? createRedactor();
+    const mask = value => value.replace(/(^|\|)@([A-Za-z0-9-]{1,128}):((?:[\w.!~*'()-]|%[0-9A-F]{2})*)(?=$|[;|])/g,
+      (key, separator, guid, caption) => separator + '@' + guid + ':'
+        + encodeURIComponent(redact.text(new URLSearchParams('c=' + caption).get('c'))));
+    const maskGraph = graph => ({ nodes: graph.nodes.map(mask),
+      ports: graph.ports.map(port => ({ node_label: mask(port.node_label), tids: port.tids.map(mask) })), links: graph.links.map(mask) });
+    for (const event of outcome.trace)
+      if (event.event === 'saved_graph_mismatch')
+        Object.assign(event, { expected_graph: maskGraph(event.expected_graph), actual_graph: maskGraph(event.actual_graph) });
   };
   const remember = async (operation, phase, outcome) => {
     return onRecord({ operation_id: operation.id, action_key: operation.action.action_key, action_revision: operation.action.revision,
@@ -2639,6 +2653,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
       retainSaveGraph(operation, receipt);
+      maskSavedGraphCaptions(receipt);
     }
     return state;
   };
