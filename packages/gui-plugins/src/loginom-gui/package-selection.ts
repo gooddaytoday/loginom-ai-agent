@@ -2,7 +2,7 @@ import { createKeyed, type Context } from "@opencode/plugin/gui"
 import { createSignal, onCleanup, type Accessor } from "solid-js"
 import type { PackageSelection, RemotePackageSelection } from "./contract"
 import { packageConnection, samePackageConnection } from "./package-rpc"
-import { loginomServer } from "./server"
+import { profileService } from "./profile-service"
 
 export function watchPackageSelection(
   ctx: Context,
@@ -12,7 +12,7 @@ export function watchPackageSelection(
 ) {
   const [confirmed, setConfirmed] = createSignal<RemotePackageSelection>()
   const lifetime = new AbortController()
-  const server = () => loginomServer(ctx)
+  const server = () => profileService(ctx)
   onCleanup(() => lifetime.abort())
 
   async function verify(entry: RemotePackageSelection, signal = lifetime.signal) {
