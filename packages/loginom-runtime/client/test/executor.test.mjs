@@ -70,6 +70,41 @@ test('a lost Save response still reconciles within the inspect wire budget at 20
  assert.equal(writes,1);
 });
 
+for(const status of ['SUCCEEDED','NOT_APPLIED'])
+for(const protectedSave of [false,true])
+test(`Save reconciliation releases the gate for ${status} with protection ${protectedSave}`,async()=>{
+ const page=await restSavePage([false],false),binding={...page.storageBinding,loginom_build:build};
+ const tracker=createProtectedOperation(undefined,'https://loginom.invalid');
+ const path='/user/data/packages/reconciled.lgp';
+ const engine=runtime(page,{getStorageBinding:()=>binding,
+  protectOperation:protectedSave?tracker.begin:undefined,
+  execute:async(code,options)=>{
+   const result=await page.execute(withStorageIdentity(code,binding,options?.storageSession));
+   if(options?.storageSession==='save-reconcile'){
+    assert.equal(result.status,status);
+    return {...result,cleanup_complete:false};
+   }
+   if(result.phase!=='prepared'){
+    assert.equal(result.status,'SUCCEEDED');
+    return {...result,status:'AMBIGUOUS',cleanup_complete:false,
+     output:{...result.output,connection_recovery_pending:true}};
+   }
+   return result;
+  }});
+ const stopped=await engine.run('package.save_checkpoint',{path,conflict_policy:'fail'},{operationId:'save'});
+ assert.equal(stopped.status,'AMBIGUOUS');
+ assert.equal(engine.hasUnsettledWork(),true);
+ assert.equal(tracker.snapshot()?.active===true,protectedSave);
+ if(status==='NOT_APPLIED')page.packagePath='/user/data/packages/other.lgp';
+ const inspected=await engine.inspect({operationId:'save'});
+ assert.equal(inspected.output.outcome.status,status);
+ assert.equal(inspected.output.cleanup_confirmed,false);
+ assert.equal(inspected.output.state,'resolved');
+ assert.equal(engine.hasUnsettledWork(),false);
+ assert.notEqual(tracker.snapshot()?.active,true);
+ assert.equal(page.saveWrites,1);
+});
+
 test('a retained preparation cannot mask a settled node worker using the same ID',async()=>{
  const page=new Page(),receipt={status:'READY',operation_id:'shared'};
  const engine=runtime(page,{getPreparationReceipt:id=>id==='shared'?receipt:null,
