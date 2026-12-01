@@ -643,7 +643,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     const updated = await startRuntime("chat", { desktopWindow: true }, 2, "http://example.test/?testable=true")
     try {
       expect(await updated.request("packageCopy", { action: "save-version", revision: "a".repeat(64) })).toEqual({
-        output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
+        output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
       })
     } finally {
       await updated.close()
