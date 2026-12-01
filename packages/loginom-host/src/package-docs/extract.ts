@@ -30,6 +30,7 @@ type ReviewNode = {
   y: number
   settings: string
   fileFingerprint?: string
+  rawFilterConditions?: ReturnType<typeof readFilterCondition>[]
   facts: ReviewNodeFacts
 }
 
@@ -52,7 +53,9 @@ export function reviewGraph(bytes: Uint8Array) {
         ? engine.getAttribute("FileName")
         : undefined
       const fileFingerprint = file == null ? undefined : createHash("sha256").update(file).digest("hex")
-      const facts = reviewNodeFacts(node.element, component, engine, engine_type, file)
+      const filter = engine_type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
+      const rawFilterConditions = filter && items(filter).map(readFilterCondition)
+      const facts = reviewNodeFacts(node.element, component, engine, engine_type, file, rawFilterConditions)
       const settings = createHash("sha256")
         .update(JSON.stringify(Array.from(engine?.attributes ?? [])
           .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()))
@@ -60,7 +63,7 @@ export function reviewGraph(bytes: Uint8Array) {
         .update(JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()))
         .update(JSON.stringify([facts.grouping_fields, facts.ports]))
         .digest("hex")
-      nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, facts })
+      nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts })
     }
 
     function visit(graph: SavedWorkflow) {
@@ -100,17 +103,17 @@ function reviewNodeFacts(
   engine: XmlElement | undefined,
   type: string,
   file: string | null | undefined,
+  rawFilterConditions: ReviewNode["rawFilterConditions"],
 ): ReviewNodeFacts {
-  const filter = type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
-  const filter_conditions = filter && items(filter).map((item) => {
-    const field = item.getAttribute("Name") ?? ""
-    const value = reviewFilterValue(item, field, "CompareValue")
-    const lower_bound = reviewFilterValue(item, field, "CompareValueLowerBound")
-    const upper_bound = reviewFilterValue(item, field, "CompareValueUpperBound")
+  const filter_conditions = rawFilterConditions?.map((condition) => {
+    const { field, relation, join } = condition
+    const value = redactFilterValue(field, condition.value)
+    const lower_bound = redactFilterValue(field, condition.lower_bound)
+    const upper_bound = redactFilterValue(field, condition.upper_bound)
     return {
       field,
-      relation: item.getAttribute("RelationType") ?? "",
-      join: item.getAttribute("ConcatenationType") || null,
+      relation,
+      join,
       value,
       ...(lower_bound !== null && { lower_bound }),
       ...(upper_bound !== null && { upper_bound }),
@@ -144,13 +147,26 @@ function reviewNodeFacts(
   }
 }
 
-function reviewFilterValue(item: XmlElement, field: string, operand: string) {
-  const raw = child(item, operand)?.textContent ?? (item.hasAttribute(operand) ? item.getAttribute(operand) : null)
+function readFilterCondition(item: XmlElement) {
+  const operand = (name: string) => child(item, name)?.textContent ?? (item.hasAttribute(name) ? item.getAttribute(name) : null)
+  return {
+    field: item.getAttribute("Name") ?? "",
+    relation: item.getAttribute("RelationType") ?? "",
+    join: item.getAttribute("ConcatenationType") || null,
+    value: operand("CompareValue"),
+    lower_bound: operand("CompareValueLowerBound"),
+    upper_bound: operand("CompareValueUpperBound"),
+  }
+}
+
+function redactFilterValue(field: string, raw: string | null) {
   if (raw === null) return null
 
-  const cleaned = createRedactor([], { logQueries: true }).redact({ [field]: raw })
+  const key = field.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "_")
+    .replace(/(^|_)(пароль|токен|секрет)(?=_|$)/giu, "$1password")
+  const cleaned = createRedactor([], { logQueries: true }).redact({ [key]: raw })
   if (!cleaned || typeof cleaned !== "object") return "[redacted]"
-  const value: unknown = Object.getOwnPropertyDescriptor(cleaned, field)?.value
+  const value: unknown = Object.getOwnPropertyDescriptor(cleaned, key)?.value
   return typeof value === "string" ? value : "[redacted]"
 }
 

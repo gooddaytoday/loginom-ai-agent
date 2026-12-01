@@ -202,6 +202,37 @@ test("redacts filter operands before storing the confirmed Save in history", asy
   expect(JSON.stringify(reply)).not.toContain("stubHistoryToken")
 })
 
+test("publishes only the fact that hidden filter values changed", async () => {
+  const reply = await publishReviewFixture("credentials", "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toEqual([{ kind: "node_configured", guid: "access", label: "Фильтр доступа" }])
+
+  const before = review?.schemas?.before.nodes[0]
+  const after = review?.schemas?.after.nodes[0]
+  expect(before?.filter_conditions).toMatchObject([
+    { field: "Authorization", value: "[redacted]" },
+    { field: "Пароль", value: "[redacted]" },
+    { field: "Access Token", value: "[redacted]" },
+    { field: "Access Token", value: null, lower_bound: "[redacted]", upper_bound: "[redacted]" },
+  ])
+  expect(after?.filter_conditions).toEqual(before?.filter_conditions)
+  expect(before?.hidden_filter_changed).toBeUndefined()
+  expect(after?.hidden_filter_changed).toBe(true)
+  expect(JSON.stringify(reply)).not.toMatch(/sample(?:Authorization|Password|Access|Lower|Upper)/)
+})
+
+test("retains link additions after the snapshot pair exceeds the history budget", async () => {
+  const reply = await publishReviewFixture("fanout", "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.schemas).toBeUndefined()
+  expect(review?.edits).toEqual([{
+    kind: "link_added",
+    link: { source: "import", output: "import-out", target: "missing", input: "missing-in" },
+    sourceLabel: "Импорт продаж",
+    targetLabel: "Проверка пустых значений",
+  }])
+})
+
 const reviewTarget = { originalPath: "/user/original.lgp", copyPath: "/user/agent/copy.lgp", revision: "c".repeat(64) }
 
 async function campaignCopy(original: Uint8Array, update: (xml: string) => string) {

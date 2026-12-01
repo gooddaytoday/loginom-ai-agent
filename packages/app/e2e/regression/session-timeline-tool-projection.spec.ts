@@ -126,10 +126,10 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(nodes.locator("del")).toHaveText("Промежуточная выгрузка")
   const filter = nodes.getByRole("listitem").filter({ has: page.getByText("Фильтр по дате", { exact: true }) })
   await filter.getByText("Настройки и связи", { exact: true }).click()
-  await expect(filter.getByRole("row", { name: /^Вход / }).getByRole("cell")).toHaveText(
-    ["← «Импорт продаж»", "← «Импорт продаж»"],
-    { useInnerText: true },
-  )
+  await expect(filter.getByRole("list", { name: "Изменения связей" }).getByRole("listitem")).toHaveText([
+    "Вход · удалена связь ← «Импорт продаж»",
+    "Вход · добавлена связь ← «Импорт продаж»",
+  ])
   await loginom.click()
   await expect.poll(() => calls.slice()).toEqual([{ method: "open", input: { sessionID, path: copy } }])
 
@@ -358,6 +358,27 @@ test("shows the Loginom name for a Union node in a saved LGP", async ({ page }) 
   const union = card.getByRole("listitem").filter({ hasText: "Товарные строки" })
   await union.getByText("Настройки и связи", { exact: true }).click()
   await expect(union.getByText("Узел Loginom — Объединение", { exact: true })).toBeVisible()
+})
+
+test("shows that redacted filter values changed", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "credentials" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  const condition = card.getByRole("row", { name: /^Условие / })
+  await expect(condition.getByRole("cell")).toHaveCount(2)
+  await expect(condition.getByRole("cell").nth(0)).toContainText("Authorization равно [redacted]")
+  await expect(condition.getByRole("cell").nth(1)).toContainText("скрытая часть изменена")
+  await expect(condition).not.toContainText(/sample(?:Authorization|Password|Access|Lower|Upper)/)
+})
+
+test("shows an added link as an event when both snapshots exceed the budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "fanout" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const source = card.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+  await source.getByText("Настройки и связи", { exact: true }).click()
+  await expect(source.getByRole("list", { name: "Изменения связей" }).getByRole("listitem"))
+    .toHaveText(["Выход · добавлена связь → «Проверка пустых значений»"])
+  await expect(source.getByRole("table")).toHaveCount(0)
 })
 
 test("a snapshot pair without a confirmed change offers no package actions", async ({ page }) => {

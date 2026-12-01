@@ -70,7 +70,12 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
       },
     )
 
-    add("facts.condition", conditions.join(" "), JSON.stringify(entry.filter_conditions))
+    const condition = conditions.join(" ")
+    add(
+      "facts.condition",
+      entry.hidden_filter_changed ? t("facts.hiddenConditionChanged", { condition }) : condition,
+      JSON.stringify(entry.filter_conditions),
+    )
   }
 
   if (entry.grouping_fields) {
@@ -107,7 +112,7 @@ function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
 
 type Peer = { node: string; port: string; label: string; portName?: string }
 
-export function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
+function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
   const ordered = peers.toSorted((a, b) => a.node.localeCompare(b.node) || a.port.localeCompare(b.port))
 
   const label = name

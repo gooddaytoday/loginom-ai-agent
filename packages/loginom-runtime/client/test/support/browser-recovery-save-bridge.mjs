@@ -82,12 +82,13 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         if(key==='package.save_checkpoint'){
           const destination=parameters.path;
           assert.equal(f.copy.active,destination);
-          return {status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
+          f.saved={status:'SUCCEEDED',action_key:key,action_revision:'1',operation_id:operationId,phase:'verified',
             effect_possible:true,cleanup_complete:true,error:null,
             trace:[{event:'save_flow_completed'},{event:'open_saved_package_observed'},
               {event:'postcondition_verified',proof:'awaited_save_flow_same_open_workflow'}],
             output:{package_ref:{kind:'package',path:destination,active_identity:destination},reopened:false,workflow_preserved:true,
               save_completed:true,persisted_content_verified:false}};
+          return f.lost?{...f.saved,status:'AMBIGUOUS',output:{}}:f.saved;
         }
         assert.equal(key,'package.save_as');
         const destination=parameters.path;
@@ -282,6 +283,23 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.ok(Buffer.byteLength(JSON.stringify(review))>46000);
     assert.deepEqual(Buffer.from(review.original,'base64'),originalArchive);
     assert.deepEqual(Buffer.from(review.copy,'base64'),editedArchive);
+
+    const confirmedReview=review;
+    review=undefined;
+    f.lost=true;
+    const interrupted=await client.callTool({name:'dock_action_run',arguments:{
+      action_key:'package.save_checkpoint',operation_id:'lost-review-save',parameters:{path:draft,conflict_policy:'replace'},
+    }});
+    f.lost=false;
+    assert.equal(interrupted._meta?.loginom?.status,'AMBIGUOUS');
+    assert.equal(review,undefined);
+    const reconciled=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'lost-review-save'}});
+    assert.equal(reconciled._meta?.loginom?.operationId,'lost-review-save');
+    assert.deepEqual(reconciled._meta?.loginom?.evidence,[{kind:'saved',path:draft}]);
+    assert.equal(reconciled._meta?.loginom?.verificationRequest?.original,false);
+    assert.equal(reconciled._meta?.packageCopyReview,undefined);
+    assert.deepEqual(review,confirmedReview);
+
     const version=await bridge.packageCopy('save-version',{revision:review.revision},signal);
     await bridge.packageCopy('open',{path:version.path},signal);
     assert.equal(f.copy.active,version.path);

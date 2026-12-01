@@ -14,7 +14,7 @@ export async function reviewPackageFile(nodes: string, links: string) {
   return Buffer.from(await zip.close()).toString("base64")
 }
 
-const scenarios = ["changes", "setting", "hidden", "ports", "range", "union"] as const
+const scenarios = ["changes", "setting", "hidden", "ports", "range", "union", "credentials", "fanout"] as const
 type Scenario = (typeof scenarios)[number]
 const source =
   "продажи.csv|https://demoUser:examplePass@example.test/sales.csv?token=stubQueryValue|stubQueryTail#stubFragment|stubFragmentTail"
@@ -36,6 +36,20 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
     )
     return publishPackagePair(original, copy, sessionID, turnID)
   }
+  if (scenario === "credentials") {
+    const filter = (value: string) => reviewPackageFile(
+      `<Item Guid="access" DisplayName="Фильтр доступа"><Component><Engine xsi:type="TBGFilterDataEngine"><Filter>
+        <Item Name="Authorization" RelationType="frtEqual"><CompareValue>sampleAuthorization-${value}</CompareValue></Item>
+        <Item Name="Пароль" RelationType="frtEqual" CompareValue="samplePassword-${value}"/>
+        <Item Name="Access Token" RelationType="frtEqual" CompareValue="sampleAccess-${value}"/>
+        <Item Name="Access Token" RelationType="frtBetween" CompareValueLowerBound="sampleLower-${value}">
+          <CompareValueUpperBound>sampleUpper-${value}</CompareValueUpperBound>
+        </Item>
+      </Filter></Engine></Component></Item>`,
+      "",
+    )
+    return publishPackagePair(await filter("before"), await filter("after"), sessionID, turnID)
+  }
   const imported = (separator: string, file = source) =>
     `<Item Guid="import" DisplayName="Импорт продаж"><Component><Engine xsi:type="TBGImportTextFile" FileName="${file}" DelimiterChar="${separator}"/></Component><OutputPorts><Item Guid="import-out" DisplayName="Выходной набор данных"/></OutputPorts></Item>`
   const input = (guid: string) =>
@@ -56,6 +70,12 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
     <Component><Engine xsi:type="TBGFilterDataEngine"><Filter><Item Name="Цена" RelationType="frtIsNotNull"/></Filter></Engine></Component></Item>`
 
   const oldLinks = connection("import", "filter") + connection("filter", "revenue")
+  if (scenario === "fanout") {
+    const nodes = imported(";", "a".repeat(34 * 1024) + ".csv") + filter + added
+    const original = await reviewPackageFile(nodes, connection("import", "filter"))
+    const copy = await reviewPackageFile(nodes, connection("import", "filter") + connection("import", "missing"))
+    return publishPackagePair(original, copy, sessionID, turnID)
+  }
   const unrelated =
     scenario === "setting"
       ? Array.from(

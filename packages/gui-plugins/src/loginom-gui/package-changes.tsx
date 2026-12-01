@@ -414,7 +414,14 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
                       </span>
                       <details class="mt-1">
                         <summary class="w-fit cursor-pointer text-text-interactive-base">{ctx.t("facts.title")}</summary>
-                        <FactsTable facts={row.facts} component={row.component} />
+                        <Show when={row.facts.length}>
+                          <FactsTable facts={row.facts} component={row.component} />
+                        </Show>
+                        <Show when={row.linkChanges.length}>
+                          <ul aria-label={ctx.t("facts.linkChanges")} class="mt-1 grid gap-1">
+                            <For each={row.linkChanges}>{(change) => <li>{change}</li>}</For>
+                          </ul>
+                        </Show>
                       </details>
                     </div>
                   </li>

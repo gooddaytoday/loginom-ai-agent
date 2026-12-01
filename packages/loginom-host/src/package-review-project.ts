@@ -5,6 +5,9 @@ import { PackageReview, PackageRun, type PackageReviewSchemas } from "./package-
 import { Option, Schema } from "effect"
 
 type Graph = Awaited<ReturnType<typeof import("./package-docs/extract").reviewGraph>>
+type ReviewNode = NonNullable<ReturnType<Graph["nodes"]["get"]>>
+
+const filterOperands = ["value", "lower_bound", "upper_bound"] as const
 
 const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil((2 * 1024 * 1024) / 3) * 4))
 const review = Schema.decodeUnknownOption(
@@ -111,7 +114,8 @@ function historySchema(graph: Graph, affected: ReadonlySet<string>, baseline?: G
   }
 
   const nodes: PackageReviewSchemas["before"]["nodes"][number][] = []
-  for (const { guid, label, fileFingerprint, facts } of graph.nodes.values()) {
+  for (const node of graph.nodes.values()) {
+    const { guid, label, fileFingerprint, facts } = node
     if (!affected.has(guid)) {
       const ports = neighbors.get(guid)
       if (ports) nodes.push({ guid, label, ports: facts.ports.filter((port) => ports.has(port.guid)) })
@@ -129,7 +133,22 @@ function historySchema(graph: Graph, affected: ReadonlySet<string>, baseline?: G
       label,
       ...facts,
       ...(hiddenChange && { text_import: { ...file, hidden_source_changed: true } }),
+      ...(previous && hiddenFilterChanged(previous, node) && { hidden_filter_changed: true }),
     })
   }
   return { nodes, links }
+}
+
+function hiddenFilterChanged(before: ReviewNode, after: ReviewNode) {
+  return after.rawFilterConditions?.some((condition, index) => {
+    const previous = before.rawFilterConditions?.[index]
+    const left = before.facts.filter_conditions?.[index]
+    const right = after.facts.filter_conditions?.[index]
+    if (!previous || !left || !right || previous.field !== condition.field || previous.relation !== condition.relation)
+      return false
+
+    return filterOperands.some((operand) =>
+      previous[operand] !== condition[operand] && left[operand] === right[operand],
+    )
+  }) ?? false
 }

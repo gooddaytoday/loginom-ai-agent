@@ -57,6 +57,7 @@ const reviewNode = Schema.Struct({
   label: Schema.String,
   component: Schema.optionalKey(Schema.String),
   ports: Schema.Array(reviewPort),
+  hidden_filter_changed: Schema.optionalKey(Schema.Boolean),
   filter_conditions: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
