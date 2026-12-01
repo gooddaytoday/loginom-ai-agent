@@ -4,7 +4,8 @@ import test from 'node:test';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata, loginomSaveMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
-import {nativeErrorRedactionCases} from './support/native-error-redaction-cases.mjs';
+import {nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses, nativeErrorRedactionFailures}
+  from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
@@ -289,6 +290,27 @@ for (const [label, message, expected] of nativeErrorRedactionCases) test('v1 red
   const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
   const metadata = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
   assert.deepEqual(metadata.error, {code:'NODE_EXECUTION_FAILED', message:expected, source:'loginom', attribution:'verified_node', node:ref});
+});
+
+const verifiedNativeError = message => {
+  const tool = 'dock_node_wait';
+  const ref = {...node,node_id:'fc94c88b-6b37-451b-9d57-a9378122d8a3'};
+  const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'loginom_error_toast', message, node:ref}};
+  const reply = nodeResultReply(receipt({status:'FAILED', failure}), {userProfile:true, tool});
+  return withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool})})._meta.loginom;
+};
+
+for (const [name, variants] of Object.entries(nativeErrorRedactionClasses))
+  test(`v1 hides every ${name} variant of a native diagnostic and keeps the text around it`, () => {
+    const failures = nativeErrorRedactionFailures(variants, variant => {
+      const metadata = verifiedNativeError(variant.message);
+      return metadata.error.message + '\n' + JSON.stringify(metadata);
+    });
+    assert.deepEqual(failures.slice(0, 5), [], `${failures.length} of ${variants.length} variants failed`);
+  });
+
+test('v1 keeps ordinary native diagnostics, captions and bare file names unchanged', () => {
+  assert.deepEqual(nativeErrorPlainTexts.map(message => verifiedNativeError(message).error.message), nativeErrorPlainTexts);
 });
 
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {

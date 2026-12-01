@@ -14,7 +14,8 @@ import * as workspace from '../../lib/workspace.mjs';
 import { Page, nodeParameters } from './executor-fixture.mjs';
 import { createBundledSkillFixture } from './bundled-skill-fixture.mjs';
 import { createActionCatalogFixture } from './action-catalog-fixture.mjs';
-import {nativeErrorRedactionCases} from './native-error-redaction-cases.mjs';
+import {nativeErrorPlainTexts,nativeErrorRedactionCases,nativeErrorRedactionClasses,nativeErrorRedactionFailures}
+  from './native-error-redaction-cases.mjs';
 import {createActionRuntime,executorTools,makeArtifactUploadCode,makeNativeOutputDownloadCode,makeArtifactDownloadCode,
   rebindNodeTargetLinkEpochs,readNodeTargetLinkValidation,makeCapabilityCode,withBrowserReceipt,parseCapabilityResult} from '../../lib/executor.mjs';
 
@@ -146,11 +147,14 @@ test('MCP application refusals remain typed normal content and the same connecti
     const doubledQuotes=['Password="fixture double"";masked double tail";UID=reader',
       "PWD='fixture single'';masked single tail';UID=reader"].join('\n');
     const profile=`Файл «${win32.join('C:\\','Users','Example Name','input.csv')}» недоступен`;
+    const classVariants=Object.values(nativeErrorRedactionClasses).flat();
     await recordExecution({operation_id:'journal-native-error',phase:'node_execution_error_toast_observed',
       failure:{message:'Safe failure',native:{message:driverPassword+'\n'+doubledQuotes}},
       native_processes:{processes:[{error_details:'Console: '+connectionValue+'; https://example.test/private-path'},
         {error_details:'Short: '+shortValue},{error_details:odbc},{error_details:unbraced},
-        ...nativeErrorRedactionCases.map(([,message])=>({error_details:message}))]},
+        ...nativeErrorRedactionCases.map(([,message])=>({error_details:message})),
+        ...classVariants.map(variant=>({error_details:variant.message})),
+        ...nativeErrorPlainTexts.map(message=>({error_details:message}))]},
       outcome:{output:{ui:{dialogs:[{error_toast:{kind:'error',message:`Toast: ${connectionValue}; ${odbc}; ${profile}\n${unbraced}`}}]}}}});
     const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
     const evidence=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.operation_id==='journal-native-error');
@@ -162,8 +166,13 @@ test('MCP application refusals remain typed normal content and the same connecti
     assert.equal(evidence.native_processes.processes[1].error_details,'[сообщение скрыто]');
     assert.equal(evidence.native_processes.processes[2].error_details,'ODBC: [redacted];UID=reader');
     assert.equal(evidence.native_processes.processes[3].error_details,'ODBC: [redacted];UID=reader\n[redacted]');
-    assert.deepEqual(evidence.native_processes.processes.slice(4).map(process=>process.error_details),
-      nativeErrorRedactionCases.map(([, ,expected])=>expected));
+    const recorded=evidence.native_processes.processes.slice(4).map(process=>process.error_details);
+    assert.deepEqual(recorded.slice(0,nativeErrorRedactionCases.length),nativeErrorRedactionCases.map(([, ,expected])=>expected));
+    const classFailures=nativeErrorRedactionFailures(classVariants,
+      (variant,index)=>recorded[nativeErrorRedactionCases.length+index]);
+    assert.deepEqual(classFailures.slice(0,5),[],`${classFailures.length} of ${classVariants.length} JSONL variants failed`);
+    assert.deepEqual(recorded.slice(nativeErrorRedactionCases.length+classVariants.length),nativeErrorPlainTexts);
+    assert.doesNotMatch(journal,/qz7(?:left|right|file|host|path|user)/);
     assert.equal(evidence.outcome.output.ui.dialogs[0].error_toast.message,
       'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
     assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);

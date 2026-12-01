@@ -1,21 +1,178 @@
 import {posix, win32} from 'node:path';
 
+// Exact expectations from earlier review rounds; each row names the round
+// whose leak or over-masking it reproduces.
 export const nativeErrorRedactionCases = [
-  ['double quotes', 'Password="fixture double"";masked double tail";UID=reader', 'Password= [redacted];UID=reader'],
-  ['single quotes', "PWD='fixture single'';masked single tail';UID=reader", '[redacted];UID=reader'],
-  ['double quote after backslash', String.raw`Password="fixture double\"";masked backslash tail";UID=reader`, 'Password= [redacted];UID=reader'],
-  ['single quote after backslash', String.raw`PWD='fixture single\'';masked backslash tail';UID=reader`, '[redacted];UID=reader'],
-  ['double-quoted multiline', 'Password="fixture double;\nmasked newline tail";UID=reader', 'Password= [redacted];UID=reader'],
-  ['single-quoted multiline', "PWD='fixture single;\r\nmasked newline tail';UID=reader", '[redacted];UID=reader'],
-  ['literal trailing backslash', String.raw`Password="fixture trailing\";UID=reader`, 'Password= [redacted];UID=reader'],
-  ['escaped quote before semicolon', String.raw`Password="fixture legacy\";masked legacy tail";UID=reader`, 'Password= [redacted];UID=reader'],
-  ['apostrophe in quoted Windows profile',
+  ['LAB-2427 doubled double quotes', 'Password="fixture double"";masked double tail";UID=reader', 'Password= [redacted];UID=reader'],
+  ['LAB-2427 doubled single quotes', "PWD='fixture single'';masked single tail';UID=reader", '[redacted];UID=reader'],
+  ['LAB-2443 double quote after backslash', String.raw`Password="fixture double\"";masked backslash tail";UID=reader`, 'Password= [redacted];UID=reader'],
+  ['LAB-2443 single quote after backslash', String.raw`PWD='fixture single\'';masked backslash tail';UID=reader`, '[redacted];UID=reader'],
+  ['LAB-2443 double-quoted multiline', 'Password="fixture double;\nmasked newline tail";UID=reader', 'Password= [redacted];UID=reader'],
+  ['LAB-2443 single-quoted multiline', "PWD='fixture single;\r\nmasked newline tail';UID=reader", '[redacted];UID=reader'],
+  ['LAB-2443 literal trailing backslash', String.raw`Password="fixture trailing\";UID=reader`, 'Password= [redacted];UID=reader'],
+  ['LAB-2483 escaped quote before semicolon', String.raw`Password="fixture legacy\";masked legacy tail";UID=reader`, 'Password= [redacted];UID=reader'],
+  ['LAB-2483 apostrophe in quoted Windows profile',
     `Error opening '${win32.join('C:\\','Users',"Fixture's Profile",'masked-tail.txt')}'`,
     "Error opening '[путь скрыт]'"],
-  ['apostrophe in quoted Unix profile',
+  ['LAB-2483 apostrophe in quoted Unix profile',
     `Error opening '${posix.join('/','home',"Fixture's Profile",'masked-tail.txt')}'`,
     "Error opening '[путь скрыт]'"],
-  ['semicolon in unquoted Windows profile',
+  ['LAB-2483 semicolon in unquoted Windows profile',
     `Error opening ${win32.join('C:\\','Users','Fixture;Profile','masked-tail.txt')}\nNext diagnostic`,
     'Error opening [путь скрыт]\nNext diagnostic'],
+  ['LAB-2492 apostrophe in a token of a double-quoted URL',
+    `Запрос "https://example.test/api?token=fixture'masked-tail&page=2" отклонён`, 'Запрос "[URL скрыт]" отклонён'],
+  ['LAB-2492 Windows profile in typographic single quotes',
+    `Нет доступа к ‘${win32.join('C:\\','Users','Fixture Profile','masked-tail.txt')}’ в узле «Импорт CSV»`,
+    'Нет доступа к ‘[путь скрыт]’ в узле «Импорт CSV»'],
+  ['LAB-2492 text between two paths in the same quotes',
+    `Копирование "${win32.join('C:\\','Users','Fixture','input.csv')}" в "${win32.join('D:\\','Data','output.csv')}" не выполнено`,
+    'Копирование "[путь скрыт]" в "[путь скрыт]" не выполнено'],
+  ['caption after a quoted path', `Файл "${win32.join('C:\\','Users','Fixture','input.csv')}" не найден (узел "Импорт")`,
+    'Файл "[путь скрыт]" не найден (узел "Импорт")'],
 ];
+
+// Ordinary diagnostics the model needs must pass unchanged.
+export const nativeErrorPlainTexts = [
+  'Узел «Импорт CSV»: файл input.csv не найден',
+  'Файл "отчёт 2024.xlsx" занят другим процессом',
+  'Ошибка 10 / 2 в узле «Калькулятор»: деление на ноль',
+  'Дата 01/02/2024 и отношение 3/4 вне диапазона',
+  'Протокол TCP/IP недоступен и/или порт занят',
+  'Относительные пути data\\input.csv и ./data/x.csv не изменились',
+  "Can't open 'input.csv': file isn't readable",
+  'UID=reader; Server=db.example.test:5432; Database=sales',
+  'Неверный пароль или имя пользователя',
+  'Срок действия token истёк',
+  'Duplicate key=5 in column "Код"',
+  'Узел "Калькулятор 1" (группа «Подготовка/Очистка») завершился с ошибкой',
+  'Значение ‘A/B’ не найдено в справочнике “Регионы”',
+  'Строка 5: ожидалось ";" после значения',
+];
+
+// Class matrix. In every variant each `secrets` fragment must disappear and
+// each `keep` fragment must survive.
+const kinds = [['double', '"', '"'], ['single', "'", "'"], ['typographic single', '‘', '’'],
+  ['typographic double', '“', '”'], ['guillemets', '«', '»'], ['unquoted', '', '']];
+const characters = kind => [['apostrophe', "'"], ['double quote', '"'], ['typographic apostrophe', '’'],
+  ['closing guillemet', '»'], ['space', ' '], ['semicolon', ';'], ['ampersand', '&'],
+  ['apostrophe and space', "' "], ['space and apostrophe', " '"], ['double quote and space', '" '],
+  ...kind[1] ? [['own closer and space', kind[2] + ' '], ['space and own opener', ' ' + kind[1]]] : []];
+const next = '\nСледующая строка';
+const positions = [
+  ['start', (value, kind) => ({message: `${kind[1]}${value}${kind[2]} — ошибка узла «Импорт CSV»`,
+    before: [], after: ['ошибка узла', 'Импорт CSV']})],
+  ['middle', (value, kind) => ({message: `Узел «Импорт CSV»: ошибка ${kind[1]}${value}${kind[2]} при чтении данных`,
+    before: ['Узел «Импорт CSV»: ошибка'], after: ['при чтении данных']})],
+  ['end', (value, kind) => ({message: `Узел «Импорт CSV»: ошибка ${kind[1]}${value}${kind[2]}`,
+    before: ['Узел «Импорт CSV»: ошибка'], after: []})],
+  ['punctuation', (value, kind) => ({message: `Узел «Импорт CSV»: ошибка (${kind[1]}${value}${kind[2]}), повторите запуск.`,
+    before: ['Узел «Импорт CSV»: ошибка ('], after: ['повторите запуск.'], bracketed: true})],
+  ['same quotes', (value, kind) => {
+    const [open, close] = kind[1] ? [kind[1], kind[2]] : ['«', '»'];
+    return {message: `Узел ${open}Импорт CSV${close} не прочитал ${kind[1]}${value}${kind[2]}; узел ${open}Экспорт XLSX${close} ждёт`,
+      before: [`Узел ${open}Импорт CSV${close} не прочитал`], after: [`узел ${open}Экспорт XLSX${close} ждёт`]};
+  }],
+];
+
+const variants = (name, shapes, {allowed = () => true, keepsAfter = () => true}) =>
+  shapes.flatMap(([shapeName, shape, secrets]) => kinds.flatMap(kind => characters(kind)
+    .filter(([, character]) => allowed(kind, character))
+    .flatMap(([characterName, character]) => positions.map(([positionName, position]) => {
+      const placed = position(shape(character), kind);
+      return {label: `${name}: ${shapeName}, ${kind[0]}, ${characterName}, ${positionName}`,
+        message: placed.message + next, secrets,
+        keep: [...placed.before, ...keepsAfter(kind, placed) ? placed.after : [], next.trim()]};
+    }))));
+
+const sides = ['qz7left', 'qz7right'];
+const urlShapes = [
+  ['query token', character => `https://qz7host.example.test/qz7path?mode=full&token=qz7left${character}qz7right&page=2`,
+    ['qz7host', 'qz7path', ...sides]],
+  ['user info', character => `https://qz7user:qz7left${character}qz7right@qz7host.example.test/qz7path`,
+    ['qz7user', 'qz7host', 'qz7path', ...sides]],
+  ['fragment token', character => `https://qz7host.example.test/callback#access_token=qz7left${character}qz7right&state=1`,
+    ['qz7host', ...sides]],
+  ['database URL', character => `postgres://qz7user:qz7left${character}qz7right@qz7host.example.test:5432/sales`,
+    ['qz7user', 'qz7host', ...sides]],
+  ['JSON-escaped URL', character => `https:\\/\\/qz7host.example.test\\/qz7path?token=qz7left${character}qz7right`,
+    ['qz7host', 'qz7path', ...sides]],
+];
+const queryShapes = [
+  ['relative query', character => `api/v1/data?token=qz7left${character}qz7right&page=2`, sides],
+  ['bare fragment', character => `callback#access_token=qz7left${character}qz7right&state=1`, sides],
+];
+const profile = ['qz7left', 'qz7right', 'qz7file'];
+const pathShapes = [
+  ['Windows drive', character => win32.join('C:\\', 'Users', `qz7left${character}qz7right`, 'AppData', 'qz7file.csv'), profile],
+  ['mixed separators', character => ['C:', 'Users', `qz7left${character}qz7right`, 'Documents', 'qz7file.csv']
+    .reduce((path, part, index) => path + (index % 2 ? '/' : '\\') + part), profile],
+  ['UNC share', character => `\\\\qz7host\\Users\\qz7left${character}qz7right\\qz7file.csv`, ['qz7host', ...profile]],
+  ['Windows root without drive', character => `\\Users\\qz7left${character}qz7right\\qz7file.csv`, profile],
+  ['Unix home', character => posix.join('/', 'home', `qz7left${character}qz7right`, 'qz7file.csv'), profile],
+  ['macOS home', character => posix.join('/', 'Users', `qz7left${character}qz7right`, 'Library', 'qz7file.csv'), profile],
+  ['home shortcut', character => `~/qz7left${character}qz7right/qz7file.csv`, profile],
+  ['file URI', character => 'file:///' + posix.join('C:', 'Users', `qz7left${character}qz7right`, 'qz7file.csv'), profile],
+];
+const hasSpace = (kind, character) => /\s/.test(character);
+
+export const nativeErrorRedactionClasses = {
+  // A URL with any scheme is hidden whole: up to whitespace, or inside quotes up
+  // to the matching closer, whatever quotes, `;` or `&` its parameters contain.
+  url: variants('URL', urlShapes, {allowed: (kind, character) => kind[1] || !hasSpace(kind, character)}),
+  // A query parameter without a scheme ends at `&`, `#`, whitespace or the line end.
+  query: variants('query', queryShapes, {allowed: (kind, character) => !/[\s&#]/.test(character)}),
+  // An absolute path runs to its matching closer inside quotes or brackets and
+  // to the end of the line without them.
+  path: variants('path', pathShapes, {keepsAfter: (kind, placed) => kind[1] || placed.bracketed}),
+  field: fieldVariants(),
+  driver: driverVariants(),
+};
+
+// A sensitive key's value runs to whitespace, or through its closing quote.
+function fieldVariants() {
+  const keys = ['token=', 'access_token=', 'api_key: ', 'client_secret=', 'secret=', 'sessionid=', 'пароль: ', '"token": '];
+  return keys.flatMap(key => kinds.flatMap(kind => characters(kind)
+    .filter(([, character]) => kind[1] || !hasSpace(kind, character))
+    .flatMap(([characterName, character]) => positions.map(([positionName, position]) => {
+      const placed = position(`${key}${kind[1]}qz7left${character}qz7right${kind[2]}`, kinds[5]);
+      return {label: `field: ${key.trim()} ${kind[0]} value, ${characterName}, ${positionName}`,
+        message: placed.message + next, secrets: sides, keep: [...placed.before, ...placed.after, next.trim()]};
+    }))));
+}
+
+// Driver values follow ODBC braces and ADO.NET quotes; typographic marks are
+// treated as quotes too. Anything else ends at `;` or the line end.
+function driverVariants() {
+  const syntaxes = [
+    ['unquoted', character => `qz7left${character}qz7right`, character => !character.includes(';')],
+    ['braces', character => `{qz7left${character.replaceAll('}', '}}')}qz7right}`],
+    ['ADO.NET double quotes', character => `"qz7left${character.replaceAll('"', '""')}qz7right"`],
+    ['ADO.NET single quotes', character => `'qz7left${character.replaceAll("'", "''")}qz7right'`],
+    ...kinds.slice(2, 5).map(kind => [kind[0], character => `${kind[1]}qz7left${character}qz7right${kind[2]}`,
+      () => true, [['own closer and space', kind[2] + ' '], ['own closer and semicolon', kind[2] + ';']]]),
+  ];
+  const keys = ['PWD=', 'Password=', 'pwd = ', 'PASSWORD='];
+  const places = [
+    ['start', value => `${value};UID=reader;Database=sales`, [], ['UID=reader;Database=sales']],
+    ['middle', value => `Driver={SQL Server};Server=db.local;UID=reader;${value};Database=sales — ошибка входа`,
+      ['Driver={SQL Server};Server=db.local;UID=reader;'], [';Database=sales — ошибка входа']],
+    ['end', value => `Ошибка входа: UID=reader;${value}`, ['Ошибка входа: UID=reader;'], []],
+  ];
+  return keys.flatMap(key => syntaxes.flatMap(([syntax, value, allowed = () => true, own = []]) =>
+    [...characters(kinds[5]), ['closing brace', '}'], ['backslash', '\\'], ['tab', '\t'], ...own]
+      .filter(([, character]) => allowed(character))
+      .flatMap(([characterName, character]) => places.map(([place, message, before, after]) => ({
+        label: `driver: ${key.trim()} ${syntax}, ${characterName}, ${place}`,
+        message: message(key + value(character)) + next, secrets: sides, keep: [...before, ...after, next.trim()]})))));
+}
+
+// A variant fails when a secret fragment remains or a kept fragment is lost.
+export function nativeErrorRedactionFailures(variants, redacted) {
+  return variants.flatMap((variant, index) => {
+    const output = redacted(variant, index);
+    const leaked = variant.secrets.filter(secret => output.includes(secret));
+    const lost = variant.keep.filter(fragment => !output.includes(fragment));
+    return leaked.length || lost.length ? [{label: variant.label, leaked, lost, output}] : [];
+  });
+}
