@@ -3,11 +3,13 @@ import type { Package as ServerPackage } from "@loginom-ai-agent/loginom-host/pa
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { ServerRef } from "@opencode/plugin/gui"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import type { PackageConnectionIdentity } from "./contract"
 import { startupWait, statusPollDelay } from "./machine"
 import type { Package, Listing } from "./package-model"
 import { profileDirectory } from "./profile-service"
+
+const isRpcUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
 
 function toPackage(item: typeof ServerPackage.Type, folder: string): Package {
   return { name: item.name, path: item.path, modified: item.modifiedAt, size: item.sizeBytes, folder }
@@ -31,11 +33,16 @@ export async function packageConnection(server: ServerRef, signal: AbortSignal) 
   const status = async (signal: AbortSignal) => {
     while (true) {
       signal.throwIfAborted()
-      const result = await settings.status({}, { location, signal: requestSignal(signal) })
 
-      if (!result.ok) throw Error("Loginom status unavailable")
+      try {
+        const result = await settings.status({}, { location, signal: requestSignal(signal) })
 
-      if ("value" in result) return result.value
+        if (!result.ok) throw Error("Loginom status unavailable")
+
+        if ("value" in result) return result.value
+      } catch (error) {
+        if (!isRpcUnavailable(error)) throw error
+      }
 
       await Effect.runPromise(Effect.sleep(statusPollDelay), { signal })
     }

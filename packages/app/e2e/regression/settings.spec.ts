@@ -536,12 +536,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   })
 }
 
-for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`Loginom package picker shows the connection card after a cold Host starts at ${viewport.width}px`, async ({
+for (const [width, height, pending] of [
+  [1440, 900, "Host"],
+  [390, 844, "Host"],
+  [1440, 900, "RPC"],
+  [390, 844, "RPC"],
+] as const) {
+  const stage = pending === "RPC" ? "RPC registration" : "a cold Host starts"
+
+  test(`Loginom package picker shows the connection card after ${stage} at ${width}px`, async ({
     page,
   }, testInfo) => {
-    await page.setViewportSize(viewport)
-    let startingReads = 0
+    await page.setViewportSize({ width, height })
+    let pendingReads = 0
     let settled = false
     const packageRequests: string[] = []
 
@@ -555,9 +562,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         if (rpcID !== "loginom.connection" || method !== "status") return
 
         if (!settled) {
-          startingReads++
+          pendingReads++
 
-          return { output: { ok: true, state: "starting" } }
+          return pending === "RPC" ? { unavailable: "rpc" } : { output: { ok: true, state: "starting" } }
         }
 
         return { output: { ok: true, value: {
@@ -568,12 +575,12 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     })
 
     await page.locator('[data-action="composer-attach"], [data-action="composer-attach-file"]').filter({ visible: true }).click()
-    const before = startingReads
+    const before = pendingReads
     await page.getByRole("menuitem", { name: "Пакет из Loginom…" }).click()
     const picker = page.getByRole("dialog", { name: "Из Loginom" })
     const card = picker.getByRole("region", { name: "Подключиться к Loginom" })
     await expect(picker).toBeVisible()
-    await expect.poll(() => startingReads).toBeGreaterThan(before)
+    await expect.poll(() => pendingReads).toBeGreaterThan(before)
     await expect(card).toHaveCount(0)
     settled = true
 
@@ -581,7 +588,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(card.getByRole("button", { name: "Подключить публичный стенд" })).toBeEnabled()
     await expect(picker.getByRole("alert")).toHaveCount(0)
     expect(packageRequests).toEqual([])
-    await page.screenshot({ path: testInfo.outputPath(`loginom-cold-picker-${viewport.width}.png`), animations: "disabled" })
+    await page.screenshot({ path: testInfo.outputPath(`loginom-picker-${pending.toLowerCase()}-${width}.png`), animations: "disabled" })
   })
 }
 
