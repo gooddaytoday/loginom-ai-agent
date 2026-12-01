@@ -10,7 +10,7 @@ import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashbo
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { Busy, decodeBusy, decodeStepProgress, type DockProgress } from "./step-progress"
+import { Busy, decodeBusy, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
 import { NodeOutputSample, type NodeOutputReceipt } from "./node-output"
 
 const state: { connection?: ReturnType<typeof transport> } = {}
@@ -107,13 +107,6 @@ export async function acquire(session: string) {
     async admit(userMessage: string, files: InputFile[]) {
       return queued(() => connection.request("admit", { run, userMessage, files }, undefined, observe))
     },
-    async packageUploadTarget() {
-      return queued(async () =>
-        Schema.decodeUnknownSync(PackageUploadTarget)(
-          await connection.request("packageUploadTarget", { run }, undefined, observe),
-        ),
-      )
-    },
     // Private backend API: never advertise grants or OS paths as MCP arguments.
     async reserveReference(userMessage: string, name: string, snapshot: ReferenceSnapshot): Promise<FileReference> {
       return queued(async () => {
@@ -143,6 +136,20 @@ export async function acquire(session: string) {
     async tools() {
       return connection.request("tools", { run }, undefined, observe)
     },
+    async packageUploadTarget(admissionID: string, name: string) {
+      return queued(async () =>
+        Schema.decodeUnknownSync(PackageUploadTarget)(
+          await connection.request("packageUploadTarget", { run, admissionID, name }, undefined, observe),
+        ),
+      )
+    },
+    async artifactUploadTarget(artifactId: string, grantId: string) {
+      return queued(async () =>
+        Schema.decodeUnknownSync(Schema.Struct({ name: Schema.NonEmptyString, destination: Schema.NonEmptyString }))(
+          await connection.request("artifactUploadTarget", { run, artifactId, grantId }, undefined, observe),
+        ),
+      )
+    },
     async call(
       name: string,
       args: unknown,
@@ -169,7 +176,13 @@ export async function acquire(session: string) {
             Math.max(180_000, runtimeCallTimeout(name, args) + 30_000),
             observe,
             progress && ((value) => {
-              if (signal?.aborted || queue.released) return
+              if (queue.released) return
+              const upload = decodeVerifiedUpload(value)
+              if (packageInput && Option.isSome(upload)) {
+                progress(upload.value)
+                return
+              }
+              if (signal?.aborted) return
               if (value && typeof value === "object" && "busy" in value) {
                 const busy = decodeBusy(value.busy)
                 if (!busy) return

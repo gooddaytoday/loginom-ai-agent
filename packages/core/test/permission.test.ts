@@ -281,6 +281,24 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("an explicitly empty save scope cannot inherit or create a project approval", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "bash", resource: "*", effect: "ask" }])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "bash", resources: ["*"] })
+      const permission = yield* Permission.Service
+      const request = assertion({ action: "bash", resources: ["pwd"], save: [] })
+      const first = yield* permission.ask(request)
+      expect(first.effect).toBe("ask")
+      yield* permission.reply({ requestID: first.id, reply: "always" })
+      const second = yield* permission.ask(request)
+      expect(second.effect).toBe("ask")
+      yield* permission.reply({ requestID: second.id, reply: "once" })
+      expect(yield* saved.list()).toMatchObject([{ action: "bash", resource: "*" }])
+      expect(yield* permission.ask({ ...request, save: ["pwd"] })).toMatchObject({ effect: "allow" })
+    }),
+  )
+
   it.effect("uses saved bash approvals while preserving configured deny precedence", () =>
     Effect.gen(function* () {
       yield* setup()

@@ -27,12 +27,19 @@ export function SessionPermissionDock(props: {
 
   const toolDescription = () => permissionToolDescription(props.request.action, language.t)
 
-  const input = () =>
-    Option.match(decodeToolInput(props.request.metadata?.input), {
-      onNone: () => [],
-      onSome: (value) =>
-        Object.entries(value).map(([key, item]) => `${key}: ${isString(item) ? item : JSON.stringify(item)}`),
-    })
+  const input = () => Option.getOrUndefined(decodeToolInput(props.request.metadata?.input))
+  const inputLabel = (key: string) => {
+    if (key === "file") return language.t("ui.permission.inputFile")
+    if (key === "destination") return language.t("ui.permission.inputDestination")
+    return key
+  }
+  const inputLines = () => Object.entries(input() ?? {}).map(
+    ([key, item]) => `${inputLabel(key)}: ${isString(item) ? item : JSON.stringify(item)}`,
+  )
+  const resources = () => {
+    const inputValues = Object.values(input() ?? {})
+    return props.request.resources.filter((resource) => !inputValues.includes(resource))
+  }
 
   return (
     <DockPrompt
@@ -75,21 +82,21 @@ export function SessionPermissionDock(props: {
         )}
       </Show>
 
-      <Show when={input().length > 0}>
+      <Show when={inputLines().length > 0}>
         <div data-slot="permission-row">
           <span data-slot="permission-spacer" aria-hidden="true" />
           {/* Scrolls rather than truncates: the user approves these arguments, so all of them must be reachable */}
           <div data-slot="permission-input" data-scrollable>
-            <For each={input()}>{(line) => <code class="text-text-weak break-all">{line}</code>}</For>
+            <For each={inputLines()}>{(line) => <code class="text-text-weak break-all">{line}</code>}</For>
           </div>
         </div>
       </Show>
 
-      <Show when={props.request.resources.length > 0}>
+      <Show when={resources().length > 0}>
         <div data-slot="permission-row">
           <span data-slot="permission-spacer" aria-hidden="true" />
           <div data-slot="permission-patterns">
-            <For each={props.request.resources}>
+            <For each={resources()}>
               {(pattern) => <code class="text-text-base break-all">{pattern}</code>}
             </For>
           </div>

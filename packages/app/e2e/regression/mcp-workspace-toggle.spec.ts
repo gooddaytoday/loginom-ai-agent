@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { holdRoute, NO_PROVIDER, sessionHref } from "../utils/app"
-import type { MockServerConfig } from "../utils/mock-server"
+import type { MockMcpStatus, MockServerConfig } from "../utils/mock-server"
 import { mockWorkspace } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 
@@ -513,7 +513,14 @@ for (const surface of ["popover", "dialog"] as const) {
           status: state.signedIn ? { status: "connected" } : { status: "needs_auth", error: "Sign in required" },
         },
       ],
-      integrations: [{ id: "figma-oauth", name: "Figma", methods: [{ id: "oauth", type: "oauth" }], connections: [] }],
+      integrations: [
+        {
+          id: "figma-oauth",
+          name: "Figma",
+          methods: [{ id: "oauth", type: "oauth", label: "Sign in" }],
+          connections: [],
+        },
+      ],
       onIntegrationOAuth: (input) => {
         attempts.push(input.directory)
 
@@ -583,7 +590,14 @@ for (const surface of ["popover", "dialog"] as const) {
           status: state.signedIn ? { status: "connected" } : { status: "needs_auth", error: "Sign in required" },
         },
       ],
-      integrations: [{ id: "figma-oauth", name: "Figma", methods: [{ id: "oauth", type: "oauth" }], connections: [] }],
+      integrations: [
+        {
+          id: "figma-oauth",
+          name: "Figma",
+          methods: [{ id: "oauth", type: "oauth", label: "Sign in" }],
+          connections: [],
+        },
+      ],
       onIntegrationOAuth: () => ({ url: "https://auth.example.test/authorize", paste: true }),
       onIntegrationOAuthStatus: () => (state.signedIn ? "complete" : "pending"),
       // The server accepts the pasted URL and finishes the sign-in.
@@ -635,9 +649,14 @@ for (const surface of ["popover", "dialog"] as const) {
 
 for (const surface of ["popover", "dialog"] as const) {
   test(`long MCP names keep their status and controls visible in the ${surface}`, async ({ page }) => {
-    const names = ["connected", "disabled", "failed", "needs_auth"].map(
-      (status) => `long-${status}-mcp-server-for-the-internal-knowledge-base-search`,
-    )
+    const statuses = [
+      { status: "connected" },
+      { status: "disabled" },
+      { status: "failed", error: "Connection refused" },
+      { status: "needs_auth", error: "Connection refused" },
+    ] satisfies MockMcpStatus[]
+
+    const names = statuses.map(({ status }) => `long-${status}-mcp-server-for-the-internal-knowledge-base-search`)
 
     const actions: string[] = []
 
@@ -645,10 +664,10 @@ for (const surface of ["popover", "dialog"] as const) {
       surface,
       mcp: [
         { name: "figma-desktop", status: { status: "disabled" } },
-        ...names.map((name, index) => ({
-          name,
-          integrationID: index === 3 ? "long-oauth" : undefined,
-          status: { status: ["connected", "disabled", "failed", "needs_auth"][index], error: "Connection refused" },
+        ...statuses.map((status, index) => ({
+          name: names[index],
+          integrationID: status.status === "needs_auth" ? "long-oauth" : undefined,
+          status,
         })),
       ],
       onMcpAction: (input) => void actions.push(input.server),

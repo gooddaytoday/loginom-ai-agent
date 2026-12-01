@@ -45,11 +45,11 @@ type Entry = (typeof permissionTable)[number]
 export const table = permissionTable
 
 /** The product's defaults as rules. */
-export const rules: Permission.Ruleset = table.map((entry) => ({
-  action: entry.action,
-  resource: entry.resource,
-  effect: entry.effect,
-}))
+export const rules: Permission.Ruleset = [
+  ...table.map(({ action, resource, effect }) => ({ action, resource, effect })),
+  // File delivery has its own ordinary permission outside the package-save grant.
+  { action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" },
+]
 
 /** An agent's rules with the defaults right after OpenCode's catch-all allow, or first when it has none. */
 export function withDefaults(permissions: readonly Permission.Rule[]) {
@@ -65,13 +65,14 @@ export function classify(action: string, resources: readonly string[]) {
 }
 
 /**
- * Whether a request can share a conversation grant. External-directory access isn't part of the project read grant.
+ * Whether a request can share a conversation grant. External-directory reads and local-package uploads ask separately.
  */
 export function grantable(entry: Entry | undefined, effect = entry?.effect) {
   return (
     entry !== undefined &&
     entry.kind !== "terminal" &&
     entry.action !== "dashboard_delete" &&
+    entry.action !== "loginom_dock_prepare" &&
     entry.action !== "external_directory" &&
     effect === "ask"
   )

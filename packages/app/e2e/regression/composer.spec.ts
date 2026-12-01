@@ -1,3 +1,4 @@
+import type { SessionInboxInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { NO_PROVIDER, SERVER, T0, expectPath, holdRoute, pageMessagesFrom, provider, sessionHref } from "../utils/app"
 import { mockWorkspace, openDraft, openSession } from "../utils/workspace"
@@ -1638,7 +1639,7 @@ for (const row of [
         payload: { text: "Queued follow-up" },
         delivery: "queue",
       },
-    ],
+    ] satisfies SessionInboxInfo[],
   },
 ]) {
   test(`shows the placeholder for ${row.state} session and the shell example in shell mode`, async ({ page }) => {
