@@ -335,6 +335,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const Permissions = lazy(() => import("./permissions-page"))
   ctx.add(SettingsPage, {
     id: "permissions",
+    group: "work",
+    order: 50,
     icon: "lock",
     get title() {
       return ctx.t("permissionsTitle")

@@ -612,7 +612,7 @@ for (const width of [1280, 390]) {
     const settings = page.getByTestId("settings-screen")
 
     if (width === 390) {
-      await settings.getByRole("button", { name: "Preferences", exact: true }).click()
+      await settings.getByRole("button", { name: "General", exact: true }).click()
       await page.getByRole("menuitemradio", { name: "Permissions", exact: true }).click()
     } else {
       await settings.getByRole("tab", { name: "Permissions", exact: true }).click()
@@ -655,7 +655,7 @@ test("settings group GUI plugin pages in order on desktop and in the narrow menu
   await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, "grouped-settings": "1" })}`)
   const settings = page.getByTestId("settings-screen")
   const tabs = settings.getByRole("tab")
-  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции"]
+  const work = ["Loginom", "Провайдеры", "Модели", "Инструкции", "Разрешения"]
   const application = ["Общие", "Горячие клавиши", "Справка", "Диагностика", "Внешний вид", "Уведомления", "Сервер"]
 
   await expect(settings.getByText("Работа", { exact: true })).toBeVisible()
