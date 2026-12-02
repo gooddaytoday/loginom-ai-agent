@@ -898,16 +898,19 @@ async function prepareWorkspace(page, options) {
     const extra = {created_draft:createdDraft,verification_required:effectPossible};
     if (message === 'DEADLINE') return result('NOT_READY','DEADLINE',extra);
     if (options.captureFailure) {
-      const code = error?.code;
+      let code = error?.code;
+      if (code === undefined) code = typeof error?.name === 'string' ? error.name : 'Error';
+      // JSON serialization converts non-finite numbers to null.
       extra.preparation_error = {stage, message,
-        code:typeof code === 'string' || typeof code === 'number' ? code : typeof error?.name === 'string' ? error.name : 'Error'};
+        code:typeof code === 'string' || Number.isFinite(code) ? code : '[redacted]'};
     }
     return result('NOT_READY','PREPARATION_INTERRUPTED',extra);
   }
 }
 
 export function redactPreparationError(error, redactor = createRedactor()) {
-  return redactor.redact({preparation_error:error}).preparation_error;
+  const owner = {preparation_error:error};
+  return redactor.redact(owner,{preparationErrorOwner:owner}).preparation_error;
 }
 
 // Explicit preparation is the only place that changes the graph scope. A lost

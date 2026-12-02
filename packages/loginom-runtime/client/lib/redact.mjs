@@ -739,10 +739,10 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     || shortEncoded.some(pattern => raw.search(pattern) >= 0);
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   // Exact known values go first, before any pattern can split one of them.
-  function replaceKnown(raw, replacement = marker) {
+  function replaceKnown(raw, replacement = marker, secrets = known) {
     let value = raw;
     const replace = match => replacement === knownMark ? knownMark.repeat(match.length) : replacement;
-    for (const secret of [...known].sort((a, b) => b.length - a.length)) {
+    for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
       for (const variant of new Set([secret, JSON.stringify(secret).slice(1, -1)])) {
         value = value.replaceAll(variant, replace);
       }
@@ -774,11 +774,11 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       } catch { return '[URL omitted: invalid]'; }
     });
   }
-  function nativeIntervals(raw) {
+  function nativeIntervals(raw, {secrets = known} = {}) {
     if(hasShortKnown(raw))
       return [{start:0,end:raw.length,replacement:'[сообщение скрыто]'}];
     // Keep source offsets while shielding known values and schemes for both scanners.
-    const schemed = replaceKnown(raw, knownMark)
+    const schemed = replaceKnown(raw, knownMark, secrets)
       .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi, match=>knownMark.repeat(match.length));
     const prepared = Array.from(schemed.matchAll(/+/g), match=>({
       start:match.index,end:match.index + match[0].length,replacement:marker,
@@ -789,8 +789,8 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
     for (const edit of edits) if (!edit.replacement && raw[edit.end] === ';') edit.replacement = ' ';
     return edits;
   }
-  function nativeText(raw) {
-    return renderEdits(raw, nativeIntervals(raw))
+  function nativeText(raw, options) {
+    return renderEdits(raw, nativeIntervals(raw, options))
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 1000).trimEnd() || '[сообщение скрыто]';
   }
   function collect(value, depth = 0) {
@@ -848,24 +848,28 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       const result = Object.create(null);
       for (const [key, raw] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
-        // The journal and cold report use this fixed diagnostic key.
-        if (key === 'preparation_error') {
+        if (key === 'preparation_error' && value === options.preparationErrorOwner) {
           if (typeof raw?.stage !== 'string' || typeof raw.message !== 'string') continue;
+          const secrets = new Set(known);
+          for (const secret of [...known, ...shortValues]) {
+            const numeric = Number(secret);
+            if (secret.trim() && !Number.isNaN(numeric)) secrets.add(String(numeric));
+          }
+          const nativeOptions = {secrets};
           const code = scalar(raw.code);
-          if (typeof code !== 'string' && typeof code !== 'number') continue;
-          const codeText = String(code);
+          const codeText = typeof code === 'number' ? String(code) : code;
           // Keep the numeric form only for small status codes and errno values.
-          const unsafeNumber = typeof code === 'number' && (!Number.isSafeInteger(code) || Math.abs(code) >= 100_000
-            || JSON.isRawJSON(raw.code) && raw.code.rawJSON !== codeText);
+          const safeNumber = Number.isSafeInteger(code) && Math.abs(code) < 100_000
+            && (!JSON.isRawJSON(raw.code) || raw.code.rawJSON === codeText);
           let maskedCode = marker;
-          if (!unsafeNumber) {
+          if (code !== marker && (typeof code === 'string' || safeNumber)) {
             maskedCode = credentialOperation.test(codeText) && !exceptionIdentifier.test(codeText)
-              ? omittedCredentialOperation : nativeText(codeText);
+              ? omittedCredentialOperation : nativeText(codeText,nativeOptions);
           }
           result[key] = {
-            stage: clean(raw.stage, seen, depth + 1, options),
-            code: maskedCode === codeText ? code : maskedCode,
-            message: nativeText(raw.message).split('\nCall log:', 1)[0].trimEnd(),
+            stage: nativeText(raw.stage,nativeOptions),
+            code: safeNumber && maskedCode === codeText ? code : maskedCode,
+            message: nativeText(raw.message,nativeOptions).split('\nCall log:', 1)[0].trimEnd(),
           };
           continue;
         }

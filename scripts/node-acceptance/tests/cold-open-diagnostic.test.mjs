@@ -27,7 +27,9 @@ test('cold Open writes the same masked cause to the execution journal and result
               isVisible: async () => true,
               async click() {
                 if (!selector.includes('btnPackagesMenu')) throw Error('Unexpected gesture');
-                throw Object.assign(Error('Menu unavailable; '+candidate.password), {code:Number(process.env.COLD_FIXTURE_CODE)});
+                const code=Number(process.env.COLD_FIXTURE_CODE);
+                const canonical=process.env.COLD_FIXTURE_EXPONENT==='1' ? '; '+String(code) : '';
+                throw Object.assign(Error('Menu unavailable; '+candidate.password+canonical), {code});
               },
             };
           },
@@ -52,6 +54,8 @@ test('cold Open writes the same masked cause to the execution journal and result
   const script = fileURLToPath(new URL('../cold-check.mjs', import.meta.url));
   for (const [name, password, code, expectedCode] of [
     ['exponential', (10n**21n).toString(), 1e21, '[redacted]'],
+    ['infinite', 'fixture-credential-with-spaces', Infinity, '[redacted]'],
+    ['nan', 'fixture-credential-with-spaces', NaN, '[redacted]'],
     ['ordinary', 'fixture-credential-with-spaces', 401, 401],
     ['field-name', 'error', 401, 401],
   ]) await t.test(name, async () => {
@@ -60,7 +64,7 @@ test('cold Open writes the same masked cause to the execution journal and result
       workflow_profile:{loginom_user:'fixture', password}}));
     const child = spawnSync(process.execPath, [script, '--config', config, '--resources', root,
       '--saved', packagePath, '--expected', expected, '--output', output],
-    {encoding:'utf8', env:{...process.env, COLD_FIXTURE_CODE:String(code)}, timeout:20_000});
+    {encoding:'utf8', env:{...process.env, COLD_FIXTURE_CODE:String(code), COLD_FIXTURE_EXPONENT:name==='exponential'?'1':'0'}, timeout:20_000});
     assert.ifError(child.error);
     assert.equal(child.status, 1, child.stderr);
     const reportText = await readFile(join(output, 'result.json'), 'utf8');
@@ -73,7 +77,8 @@ test('cold Open writes the same masked cause to the execution journal and result
     assert.equal(result.error, 'COLD_PACKAGE_OPEN_NOT_READY');
     assert.equal(result.reason, 'PREPARATION_INTERRUPTED');
     const journal = journalText.trim().split('\n').map(line => JSON.parse(line));
-    const cause = {stage:'packages_menu_click', code:expectedCode, message:'Menu unavailable; [redacted]'};
+    const cause = {stage:'packages_menu_click', code:expectedCode,
+      message:name==='exponential'?'Menu unavailable; [redacted]; [redacted]':'Menu unavailable; [redacted]'};
     assert.deepEqual(journal.find(event => event.phase === 'cold_package_opened')?.prepared.preparation_error, cause);
     assert.deepEqual(journal.find(event => event.phase === 'cold_open_refused_native')?.open_failure.preparation_error, cause);
     assert.deepEqual(result.open_failure.preparation_error, cause);

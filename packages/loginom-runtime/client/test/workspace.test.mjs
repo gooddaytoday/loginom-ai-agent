@@ -527,12 +527,18 @@ for(const [scenario,secret,code,expectedCode] of [
   ['ordinary code','fixture-credential-with-spaces','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
   ['bounded numeric credential','81934',81934,'[redacted]'],
   ['exponential numeric credential',(10n**21n).toString(),1e21,'[redacted]'],
+  ['credential with hexadecimal spelling','0x191','NATIVE_401','NATIVE_[redacted]'],
+  ['credential with zero-padded spelling','0007',7,'[redacted]'],
   ['numeric credential above safe integer range',(2n**53n).toString(),2**53,'[redacted]'],
   ['positive numeric limit','fixture-credential-with-spaces',100_000,'[redacted]'],
   ['negative numeric limit','fixture-credential-with-spaces',-100_000,'[redacted]'],
   ['small negative integer','fixture-credential-with-spaces',-99_999,-99_999],
   ['fractional numeric code','fixture-credential-with-spaces',4.25,'[redacted]'],
   ['non-finite numeric code','fixture-credential-with-spaces',Infinity,'[redacted]'],
+  ['negative infinity code','fixture-credential-with-spaces',-Infinity,'[redacted]'],
+  ['NaN code','fixture-credential-with-spaces',NaN,'[redacted]'],
+  ['null code','fixture-credential-with-spaces',null,'[redacted]'],
+  ['non-numeric code','fixture-credential-with-spaces',false,'[redacted]'],
   ['credential denial code','fixture-credential-with-spaces','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD'],
   ['credential matching an identifier','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD','[redacted]'],
   ['non-secret numeric code','fixture-credential-with-spaces',401,401],
@@ -541,12 +547,15 @@ for(const [scenario,secret,code,expectedCode] of [
 ])test('interrupted Open keeps the masked browser cause in the private execution journal: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workspace-open-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
+  const canonical=String(Number(secret));
+  const alias=canonical!=='NaN' && canonical!==secret ? canonical : null;
   const fixture=pageFixture({authenticated:true});
   const locator=fixture.page.locator;
   fixture.page.locator=selector=>{
     const control=locator(selector);
     if(selector.includes('btnPackagesMenu'))control.click=async()=>{
-      throw Object.assign(Error(`Menu unavailable; ${secret}; PWD="local credential";\nCall log:\n  extra browser details`),
+      const number=alias ? ` as ${alias};` : '';
+      throw Object.assign(Error(`Menu unavailable; ${secret};${number} PWD="local credential";\nCall log:\n  extra browser details`),
         {code});
     };
     return control;
@@ -556,7 +565,11 @@ for(const [scenario,secret,code,expectedCode] of [
   const redactor=createRedactor([secret]);
   const state=await prepareWorkspaceSession({metadata,request,redactor,assertAllowed(){},assertTarget(){},save:async()=>{},
     record:createExecutionJournal({directory,metadata,redactor}),
-    prepare:()=>execute(fixture,{intent:'open_package',operationId:request.operation_id,packagePath:request.package_path,captureFailure:true})});
+    async prepare(){
+      const raw=await execute(fixture,{intent:'open_package',operationId:request.operation_id,packagePath:request.package_path,captureFailure:true});
+      if(alias)raw.preparation_error.stage+=' '+alias;
+      return parseWorkspacePreparation({content:[{type:'text',text:'### Result\n'+JSON.stringify(raw)}]});
+    }});
   assert.equal(state.reason,'PREPARATION_INTERRUPTED');
   assert.equal(state.effect_possible,false);
   assert.equal(state.phase,'workspace_entry_ready');
@@ -567,8 +580,9 @@ for(const [scenario,secret,code,expectedCode] of [
   assert.equal(event.event,'workspace_prepared');
   assert.equal(event.state.reason,'PREPARATION_INTERRUPTED');
   assert.equal(event.preparation_error.code,expectedCode);
-  assert.equal(event.preparation_error.stage,'packages_menu_click');
+  assert.equal(event.preparation_error.stage,alias?'packages_menu_click [redacted]':'packages_menu_click');
   assert.match(event.preparation_error.message,/^Menu unavailable; \[redacted\]/);
+  if(alias)assert.match(event.preparation_error.message,/as \[redacted\]/);
   const diagnostic=JSON.stringify(event.preparation_error);
   for(const text of [secret,'local credential','extra browser details','inline fixture'])assert.ok(!diagnostic.includes(text));
   if(scenario==='exponential numeric credential'){
