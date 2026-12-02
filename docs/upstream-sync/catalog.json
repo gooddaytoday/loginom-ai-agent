@@ -849,7 +849,12 @@
         "packages/schema/src/project.ts", "packages/protocol/src/groups/project.ts", "packages/protocol/src/groups/experimental.ts",
         "packages/server/src/handlers/persistent-pty.ts", "packages/server/src/handlers/session.ts",
         "packages/client/src/solid/data.ts", "packages/**"
-      ]
+      ],
+      "notes": {
+        "packages/core/src/database/database.ts": "LAB-3028, upstream #64532: omit the synchronous passive WAL checkpoint when opening SQLite.",
+        "packages/core/src/database/sqlite.workerd.ts": "LAB-3028, upstream #64532: update the comment to match the tuning pragmas attempted at startup.",
+        "packages/core/test/database.test.ts": "LAB-3028: verify startup reads committed WAL data without backfilling the main file and keep the Loginom database names in the permission tests."
+      }
     }
   ]
 }
