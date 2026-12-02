@@ -190,6 +190,38 @@ test("an interrupted Loginom download can finish cleanup after reconnecting", as
   expect(fixture.requests).toEqual(["download"])
 })
 
+test("the wizard can retry cleanup when preparation and cleanup replies were lost", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fixture = await open(page, "loginom")
+  await loginomAccess(page)
+  fixture.setPrepareOffline()
+  fixture.setCleanupOffline("both")
+  await page.getByRole("button", { name: "Разрешить и запустить" }).click()
+
+  await expect(page.getByRole("heading", { name: "Очистка не подтверждена" })).toBeVisible()
+  await expect(page.getByText("Агент не запущен.", { exact: false })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Проверить состояние" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Запустить ещё раз" })).toHaveCount(0)
+  const retry = page.getByRole("button", { name: "Повторить очистку" })
+  await expect(retry).toBeEnabled()
+  const preparation = await fixture.preparing
+  expect(fixture.discards).toEqual([{ input: { runID: expect.any(String), keep: false } }])
+  expect(preparation).toMatchObject({ runID: fixture.discards[0]?.input.runID })
+  await page.screenshot({ path: info.outputPath("loginom-prepare-offline-390.png") })
+
+  fixture.setCleanupOffline()
+  await retry.click()
+  await expect(page.getByRole("heading", { name: "Не удалось подготовить пакет" })).toBeVisible()
+  const again = page.getByRole("button", { name: "Запустить ещё раз" })
+  await expect(again).toBeEnabled()
+  expect(fixture.discards).toEqual([fixture.discards[0], fixture.discards[0]])
+  expect(fixture.deletes).toEqual([])
+  expect(fixture.requests).toEqual([])
+  await again.click()
+  await expect(page.getByText(`«${loginomFilename}» · Loginom · /user`)).toBeVisible()
+  await expect(page.getByRole("checkbox", { name: "Word" })).toBeChecked()
+})
+
 test("stopping while Loginom is downloading keeps the unused run discarded", async ({ page }) => {
   const fixture = await open(page, "loginom")
   await loginomAccess(page)

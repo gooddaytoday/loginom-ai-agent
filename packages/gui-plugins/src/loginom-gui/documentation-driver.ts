@@ -3,7 +3,7 @@ import { documentationPermissions, Runner, waitForRunner } from "@loginom-ai-age
 import type { ServerRef } from "@opencode/plugin/gui"
 import { uuid } from "@opencode/util/uuid"
 import { documentationPrompt, historyResult, type Outcome, type Run } from "./documentation-run"
-import { type DownloadCleanup, type State, transition } from "./documentation-machine"
+import { type PendingCleanup, type State, transition } from "./documentation-machine"
 
 const requestTimeout = 15_000
 
@@ -50,7 +50,7 @@ export function documentationDriver(state: () => State, write: (updater: (state:
     )
   }
 
-  async function cleanupDownload(target: ServerRef, attempt: string, pending: DownloadCleanup) {
+  async function cleanup(target: ServerRef, attempt: string, pending: PendingCleanup) {
     const copyPending = pending.copyPending && !(await discardCopy(target, attempt))
     const removed = await removeUnusedSession(target, pending.sessionID)
 
@@ -98,8 +98,10 @@ export function documentationDriver(state: () => State, write: (updater: (state:
       .catch(() => undefined)
 
     if (!prepared) {
-      const removed = await discardCopy(target, attempt)
-      finish(attempt, removed ? (preparing(attempt) ? "failed" : "stopped") : "unknown")
+      const pending = { server: target.id, copyPending: true }
+
+      dispatch({ type: "cleanup", attempt, pending, failure: "prepareFailed" })
+      await cleanup(target, attempt, pending)
 
       return
     }
@@ -155,8 +157,8 @@ export function documentationDriver(state: () => State, write: (updater: (state:
 
     if (run && !downloaded) {
       const pending = { server: target.id, copyPending: true, sessionID: run.sessionID }
-      dispatch({ type: "cleanup", attempt, pending })
-      await cleanupDownload(target, attempt, pending)
+      dispatch({ type: "cleanup", attempt, pending, failure: "downloadFailed" })
+      await cleanup(target, attempt, pending)
 
       return
     }
@@ -285,7 +287,7 @@ export function documentationDriver(state: () => State, write: (updater: (state:
       if (!target || current.busy) return
 
       dispatch({ type: "retryCleanup" })
-      void cleanupDownload(target, current.attempt, current.pending)
+      void cleanup(target, current.attempt, current.pending)
 
       return
     }

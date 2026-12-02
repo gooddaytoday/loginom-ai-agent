@@ -509,6 +509,8 @@ export default {
   "docs.unconfirmedBody": "The run ended, but not all documents were confirmed. Check the files in the run folder.",
   "docs.unknown": "Check the run status",
   "docs.unknownBody": "The app could not confirm completion. The run may have continued. Check its status first.",
+  "docs.prepareFailed": "Could not prepare the package",
+  "docs.prepareFailedBody": "The agent did not start. Check package access and your connection to the server before trying again.",
   "docs.downloadFailed": "Could not download the package",
   "docs.downloadFailedBody": "The agent did not start. Check the Loginom connection and your access to the package before trying again.",
   "docs.cleanupPending": "Cleanup could not be confirmed",

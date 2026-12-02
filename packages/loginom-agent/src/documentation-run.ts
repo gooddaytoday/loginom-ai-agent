@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, readFile, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises"
 import { basename, extname, isAbsolute, join, posix } from "node:path"
 import { promisify } from "node:util"
 import type { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
@@ -44,33 +45,55 @@ async function documentsDirectory() {
   return xdgDocuments(home, config && isAbsolute(config) ? config : join(home, ".config"))
 }
 
-async function runDirectory(documents: string | undefined, profile: string) {
-  const create = async (root: string) => {
-    await mkdir(root, { recursive: true })
-    return mkdtemp(join(await realpath(root), `${new Date().toISOString().slice(0, 10)} — Документировать пакет-`))
-  }
+async function newRunPath(root: string) {
+  await mkdir(root, { recursive: true })
+  const date = new Date().toISOString().slice(0, 10)
+  return join(await realpath(root), `${date} — Документировать пакет-${randomBytes(8).toString("hex")}`)
+}
 
-  if (documents && isAbsolute(documents)) {
-    const directory = await stat(documents)
-      .then(() => create(join(documents, "Loginom AI Agent", "Без проекта")))
-      .catch(() => undefined)
-    if (directory) return directory
-  }
-  return create(join(profile, "documentation-runs"))
+type Copy = { directory: string; filename: string }
+type Preparation = {
+  signal?: AbortSignal
+  reserve?: (copy: Copy) => Promise<void>
+  folders?: { documents: typeof documentsDirectory; profile: string }
 }
 
 export async function prepareDocumentation(
   input: string | StoredPackage,
-  signal?: AbortSignal,
-  folders = { documents: documentsDirectory, profile: Global.Path.data },
+  {
+    signal,
+    reserve,
+    folders = { documents: documentsDirectory, profile: Global.Path.data },
+  }: Preparation = {},
 ) {
   signal?.throwIfAborted()
   const source = typeof input === "string" ? await localPackage(input) : undefined
   const filename = typeof input === "string" ? basename(input) : posix.basename(input.path)
   if (typeof input !== "string" && !Schema.is(PackageName)(filename)) throw Error("PACKAGE_DOCS_LGP_REQUIRED")
   const documents = await folders.documents().catch(() => undefined)
-  signal?.throwIfAborted()
-  const directory = await runDirectory(documents, folders.profile)
+  async function create(directory: string, fallback = false) {
+    signal?.throwIfAborted()
+    await reserve?.({ directory, filename })
+    signal?.throwIfAborted()
+    try {
+      await mkdir(directory, { mode: 0o700 })
+      return true
+    } catch (error) {
+      if (fallback) return false
+      throw error
+    }
+  }
+
+  const preferred = documents && isAbsolute(documents)
+    ? await stat(documents)
+        .then(() => newRunPath(join(documents, "Loginom AI Agent", "Без проекта")))
+        .catch(() => undefined)
+    : undefined
+  let directory = preferred
+  if (!directory || !(await create(directory, true))) {
+    directory = await newRunPath(join(folders.profile, "documentation-runs"))
+    await create(directory)
+  }
   try {
     signal?.throwIfAborted()
     if (source) await copyFile(source, join(directory, filename), constants.COPYFILE_EXCL)
@@ -135,7 +158,10 @@ export async function downloadDocumentation(
   })
 }
 
-export async function discardDocumentation(copy: { directory: string; filename: string }) {
+export async function discardDocumentation(copy: Copy) {
+  const directory = await realpath(copy.directory).catch(ignoreMissing)
+  if (directory === undefined) return
+  if (directory !== copy.directory) throw Error("PACKAGE_DOCS_DIRECTORY_CHANGED")
   await unlink(join(copy.directory, copy.filename)).catch(ignoreMissing)
   await rmdir(copy.directory).catch(ignoreMissing)
 }

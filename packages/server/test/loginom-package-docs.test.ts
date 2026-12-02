@@ -348,8 +348,15 @@ describe("package_docs_run (B2.5c)", () => {
         const test = yield* boot
         const runner = test.client.rpc(Runner)
         const origin = { location: { directory: test.dir } }
+        const cancelledID = crypto.randomUUID()
+        yield* Effect.promise(() => runner.finishDocumentation({ runID: cancelledID, keep: false }, origin))
+        yield* Effect.promise(async () => {
+          await expect(runner.prepareDocumentation({ loginom: remote, runID: cancelledID }, origin)).rejects.toBeDefined()
+        })
 
-        for (const denied of [true, false]) {
+        for (const outcome of ["reload", "denied", "report"]) {
+          const denied = outcome === "denied"
+          const previousDownloads = downloads.length
           const runID = crypto.randomUUID()
           const prepared = yield* Effect.promise(() => runner.prepareDocumentation({ loginom: remote, runID }, origin))
           const location = { directory: prepared.directory }
@@ -370,16 +377,31 @@ describe("package_docs_run (B2.5c)", () => {
           const transfer = () => runner.downloadDocumentation({ runID, sessionID: session.id, language: "ru" }, origin)
           if (denied) {
             yield* Effect.promise(async () => { await expect(transfer()).rejects.toBeDefined() })
-            expect(downloads).toEqual([])
+            expect(downloads.slice(previousDownloads)).toEqual([])
             yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
             yield* Effect.promise(async () => { await expect(fs.stat(prepared.directory)).rejects.toMatchObject({ code: "ENOENT" }) })
             continue
           }
 
           yield* Effect.promise(transfer)
-          expect(downloads).toEqual([remote])
+          expect(downloads.slice(previousDownloads)).toEqual([remote])
           expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(bytes)
           expect(yield* test.llm.requests()).toEqual([])
+
+          if (outcome === "reload") {
+            yield* Effect.promise(() => test.client.location.reload())
+            yield* Effect.promise(() => waitForRunner(() => runner.ready({}, origin)))
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
+            yield* Effect.promise(async () => {
+              await expect(fs.stat(copy)).rejects.toMatchObject({ code: "ENOENT" })
+              await expect(fs.stat(prepared.directory)).rejects.toMatchObject({ code: "ENOENT" })
+            })
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
+            yield* Effect.promise(() => test.client.session.remove({ sessionID: session.id }))
+            expect(yield* test.llm.requests()).toEqual([])
+            continue
+          }
+
           yield* Effect.promise(() => runner.start({
             sessionID: session.id,
             profile: "package-docs",

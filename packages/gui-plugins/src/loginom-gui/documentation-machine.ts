@@ -16,16 +16,18 @@ type Evidence = ReturnType<typeof historyResult>
 
 type Activity = { attempt: string; run: Run; evidence?: Evidence }
 
-export type DownloadCleanup = { server: string; copyPending: boolean; sessionID?: string }
+export type PendingCleanup = { server: string; copyPending: boolean; sessionID?: string }
 
-type Result = { outcome: Outcome | "downloadFailed"; run?: Run; evidence?: Evidence; openError?: true }
+type PreRunFailure = "prepareFailed" | "downloadFailed"
+
+type Result = { outcome: Outcome | PreRunFailure; run?: Run; evidence?: Evidence; openError?: true }
 
 export type State = { form: Form } & (
   | { kind: "parameters"; picker?: "pending" | "failed" }
   | { kind: "access" }
   | { kind: "preparing"; attempt: string; intent: "start" | "stop"; downloading?: boolean }
   | ({ kind: "running" | "stopping" | "checking" } & Activity)
-  | { kind: "cleanup"; attempt: string; pending: DownloadCleanup; after: "downloadFailed" | "stopped"; busy: boolean }
+  | { kind: "cleanup"; attempt: string; pending: PendingCleanup; after: PreRunFailure | "stopped"; busy: boolean }
   | ({ kind: "result"; attempt: string } & Result)
   | { kind: "disposed" }
 )
@@ -37,7 +39,8 @@ type Event =
   | { type: "pick" }
   | { type: "picked"; path?: string; error?: true }
   | { type: "next" | "back" | "stop" | "again" | "dispose" | "retryCleanup" }
-  | { type: "cleanup" | "cleaned"; attempt: string; pending: DownloadCleanup }
+  | { type: "cleanup"; attempt: string; pending: PendingCleanup; failure: PreRunFailure }
+  | { type: "cleaned"; attempt: string; pending: PendingCleanup }
   | { type: "start" | "check"; attempt: string }
   | { type: "download"; attempt: string; active: boolean }
   | { type: "admitted"; attempt: string; run: Run }
@@ -118,7 +121,7 @@ export function transition(state: State, event: Event): State {
           form: state.form,
           attempt: state.attempt,
           pending: event.pending,
-          after: state.intent === "stop" ? "stopped" : "downloadFailed",
+          after: state.intent === "stop" ? "stopped" : event.failure,
           busy: true,
         }
       }

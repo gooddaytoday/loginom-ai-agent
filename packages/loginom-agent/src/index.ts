@@ -7,7 +7,7 @@ import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
-import { Package, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { Package } from "@loginom-ai-agent/loginom-host/package-folder"
 import { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
 import { Runner } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import {
@@ -40,7 +40,7 @@ import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
-import { discardDocumentation, downloadDocumentation, prepareDocumentation } from "./documentation-run"
+import { documentationCopies } from "./documentation-copies"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
@@ -771,55 +771,12 @@ export default (
       summary: appVerifiedHandler(ctx.session, ctx.location),
     })
     await registerPackageSchema(ctx, files, ownsSession)
-    const copies = new Map<string, {
-      prepared: ReturnType<typeof prepareDocumentation>
-      source?: StoredPackage
-      download?: { abort: AbortController; done: Promise<void> }
-      finishing?: Promise<void>
-    }>()
     await ctx.rpc.register(Runner, {
       ready: async () => ({}),
-      prepareDocumentation: (input, call) => {
-        if (copies.has(input.runID)) throw new Error("PACKAGE_DOCS_COPY_ALREADY_REGISTERED")
-        const source = "loginom" in input ? input.loginom : undefined
-        const prepared = prepareDocumentation("loginom" in input ? input.loginom : input.packagePath, call.signal)
-          .catch((error: unknown) => {
-            copies.delete(input.runID)
-            throw error
-          })
-        copies.set(input.runID, { prepared, source })
-        return prepared
-      },
-      downloadDocumentation: async ({ runID, sessionID, language }, call) => {
-        const copy = copies.get(runID)
-        if (!copy?.source || copy.download || copy.finishing) throw Error("PACKAGE_DOCS_DOWNLOAD_NOT_AVAILABLE")
-        const source = copy.source
-        const abort = new AbortController()
-        const signal = AbortSignal.any([call.signal, abort.signal])
-        const done = (async () => {
-          const prepared = await copy.prepared
-          const session = await readSession(sessionID)
-          if (session?.location.directory !== prepared.directory || session.location.workspaceID !== undefined)
-            throw Error("LOGINOM_SCOPE_DENIED")
-          await downloadDocumentation(ctx, source, { ...prepared, sessionID, language }, signal)
-        })()
-        copy.download = { abort, done }
-        await done
-        return {}
-      },
-      finishDocumentation: async ({ runID, keep }) => {
-        const copy = copies.get(runID)
-        if (!copy) return {}
-        copy.finishing ??= (async () => {
-          if (!keep) copy.download?.abort.abort()
-          await copy.download?.done.catch(() => undefined)
-          const prepared = await copy.prepared.catch(() => undefined)
-          if (prepared && !keep) await discardDocumentation(prepared)
-          copies.delete(runID)
-        })().finally(() => { copy.finishing = undefined })
-        await copy.finishing
-        return {}
-      },
+      ...documentationCopies(ctx, async (sessionID, directory) => {
+        const session = await readSession(sessionID)
+        return session?.location.directory === directory && session.location.workspaceID === undefined
+      }),
       start: async (input) => {
         if (
           input.documentationFile &&

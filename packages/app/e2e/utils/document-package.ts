@@ -64,10 +64,11 @@ export async function mockDocumentPackage(
   const waitRelease = Promise.withResolvers<void>()
   const downloading = Promise.withResolvers<unknown>()
   const downloadRelease = Promise.withResolvers<"ready" | "denied" | "offline">()
-  const discards: unknown[] = []
+  const discards: { input: { runID: string; keep: boolean } }[] = []
   const deletes: string[] = []
   let cleanupOffline: "both" | "session" | undefined
   let sessionAbsent = false
+  let prepareOffline = false
   const requests: string[] = []
   let waitCalls = 0
 
@@ -129,7 +130,7 @@ export async function mockDocumentPackage(
     const input = route.request().postDataJSON().input
     preparing.resolve(remote ? input : input.runID)
 
-    if (mode === "lost-copy") return route.abort()
+    if (mode === "lost-copy" || prepareOffline) return route.abort()
 
     return route.fulfill({ json: { output: { directory, filename: remote ? loginomFilename : filename } } satisfies MockResponse<"rpcCall"> })
   })
@@ -278,6 +279,7 @@ export async function mockDocumentPackage(
     deletes,
     setCleanupOffline: (offline?: "both" | "session") => { cleanupOffline = offline },
     setSessionAbsent: () => { sessionAbsent = true },
+    setPrepareOffline: () => { prepareOffline = true },
     admitted: admitted.promise,
     preparing: preparing.promise,
     stopped: stopped.promise,
