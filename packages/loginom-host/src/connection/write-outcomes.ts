@@ -4,14 +4,15 @@ import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Schema } from "effect"
 import { uncertainCall } from "../errors"
-import { Step, StepOperationId, unknownWriteStep } from "../step-state"
+import { Step, StepOperationId, WriteVerdict, unknownWriteStep } from "../step-state"
+
+export { WriteVerdict } from "../step-state"
 
 export const WriteOutcomeInput = Schema.Struct({
   sessionID: Schema.NonEmptyString,
   writeID: Schema.optional(Schema.String),
   operationId: Schema.optional(StepOperationId),
 })
-export const WriteVerdict = Schema.Literals(["applied", "not_applied", "unknown"])
 export const SavedCopyReadback = Schema.Literals(["unchanged", "changed", "observed", "unavailable"])
 export const WriteOutcomeResult = Schema.Struct({
   status: WriteVerdict,
@@ -59,7 +60,18 @@ const retentionMs = 24 * 60 * 60 * 1000
 export function writeStep(status: typeof WriteVerdict.Type): typeof Step.Type {
   if (status === "unknown") return unknownWriteStep
   if (status === "not_applied") return { outcome: "not_applied", retryAvailable: true, persistence: "unknown", save: null }
+  if (status === "released") return { outcome: "released", retryAvailable: false, persistence: "unknown", save: null }
   return { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null }
+}
+
+export function stepWriteVerdict(
+  step: typeof Step.Type,
+  retryAvailable = step.retryAvailable,
+): Exclude<typeof WriteVerdict.Type, "unknown"> | undefined {
+  if (step.outcome === "completed") return "applied"
+  if (step.outcome === "not_applied" && retryAvailable) return "not_applied"
+  if (step.outcome === "released" && !retryAvailable && !step.retryAvailable &&
+    (step.reason === "node_removed" || step.reason === "partial_effect")) return "released"
 }
 
 export async function writeOutcomes(
@@ -161,7 +173,7 @@ export async function writeOutcomes(
     },
     dispatch: (entry: WriteRecord) => put({ ...entry, status: "unknown" }),
     release: (entry: WriteRecord) => { active.delete(entry.id) },
-    finish(entry: WriteRecord, verdict: "applied" | "not_applied", step?: typeof Step.Type) {
+    finish(entry: WriteRecord, verdict: Exclude<typeof WriteVerdict.Type, "unknown">, step?: typeof Step.Type) {
       return put({ ...entry, status: verdict, settledAt: Date.now(), ...(step ? { step } : {}) })
     },
   }

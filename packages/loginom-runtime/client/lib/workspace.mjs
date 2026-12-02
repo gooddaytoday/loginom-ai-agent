@@ -25,6 +25,9 @@ async function captureWorkspaceStep(page, options) {
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
       ||state?.document!==document||workflowRef&&state.id!==workflowRef.document_id) return refused('WORKFLOW_LOST');
+    // Remember the opening even if its controls cannot be safely sampled.
+    if(captureDraft&&continuation.node.surface==='wizard')
+      state.retainedDraft={key:continuation.observed.key,verify:()=>false};
     if([...state.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced))return refused('NATIVE_MESSAGE_BOX_BLOCKED');
     const activation=state.stepActivation;
     const request=JSON.stringify({session:sessionId,intent,packagePath,workflowRef});
@@ -169,7 +172,7 @@ async function captureWorkspaceStep(page, options) {
         return {fields,values,focus:fields.includes(document.activeElement)?document.activeElement:null};
       };
       const original=draft();
-      if(!original)return {status:'UNAVAILABLE'};
+      if(!original)return !captureDraft&&node.surface==='wizard'?refused('RETAINED_DRAFT_CHANGED'):{status:'UNAVAILABLE'};
       ui.captureMutations(ui.observer.takeRecords());
       surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
       const revision=ui.revision;

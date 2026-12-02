@@ -136,7 +136,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       }
       if (operation === 'close') process.send({id,result:{closed:true}},()=>process.disconnect());
       if (operation === 'interrupt') reply({interrupted:true});
-      if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel'].map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel','dock_operation_recover'].map(name=>({name,inputSchema:{type:'object'}}))});
       if (operation === 'write-outcome.prepare') {
         const intent = writeIntent(input, {document_id:'doc',workflow_ref:{workflow_id:'workflow'},package_ref:{path}},
           {owner,knownOperation:operationId=>receipts.has(operationId)});
@@ -175,7 +175,11 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         return answer({state:'settled',_meta:{loginomFields:{operationId:operationID,state:'settled',
           step:{outcome:'completed',retryAvailable:false,persistence:'step_unsaved',save:null}}}});
       }
-      if (input.name === 'dock_node_apply') return reply({result:{state:'running'},recoveryPending:true,activeWork:true});
+      if (input.name === 'dock_node_apply') {
+        if(operationID==='removed-node')receipts.set(operationID,step(operationID,'released','node_removed'));
+        return reply({result:{state:'running'},recoveryPending:true,activeWork:true});
+      }
+      if (input.name === 'dock_operation_recover') return answer({control:input.name,id:operationID},true);
       if (['dock_node_stop','dock_node_cancel'].includes(input.name)) return answer({control:input.name,id:input.arguments.operation_id});
       if (input.name !== 'dock_action_run') return answer({path,reconnected:existsSync(${JSON.stringify(reconnect)})});
       if (!['rejected', 'refused-pending-read'].includes(operationID))
@@ -334,6 +338,14 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       state: "observed", retryAvailable: true, step: { outcome: "not_applied" },
     })
     expect(await check("chat", "rejected")).toMatchObject({ status: "not_applied", step: { retryAvailable: true } })
+    expect(await call("one", "dock_node_apply", { operation_id: "removed-node" })).toEqual({ state: "running" })
+    await expect(write("blocked-before-removal-check")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    const release = await host.request("checkStepState", { sessionID: "chat", operationId: "removed-node" })
+    expect(release).toMatchObject({ state: "observed", retryAvailable: false,
+      step: { outcome: "released", reason: "node_removed", retryAvailable: false } })
+    expect(await check("chat", "removed-node")).toMatchObject({ status: "released",
+      step: { outcome: "released", reason: "node_removed", retryAvailable: false } })
+    expect(await write("save-after-node-removal")).toMatchObject({ saved: true })
     await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     const unknown = await check()
     expect(await copy()).toEqual(uncertainCopy)
@@ -366,6 +378,11 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       await expect(call("control", name, { operation_id: "unrelated" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
       expect(await call("control", name, { operation_id: "apply" })).toMatchObject({ control: name, id: "apply" })
     }
+    const abandon = { strategy: "abandon_operation", recovery_operation_id: "recover" }
+    await expect(call("control", "dock_operation_recover", { ...abandon, operation_id: "unrelated" }))
+      .rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await call("control", "dock_operation_recover", { ...abandon, operation_id: "apply" }))
+      .toMatchObject({ control: "dock_operation_recover", id: "apply" })
     await expect(write("blocked-after-control", "control")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
 
     await expect(write("dead", "other")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
@@ -379,13 +396,14 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.request("connection.ready", {})
     expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String), readback: "changed" })
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
+    expect(await check("chat", "removed-node")).toMatchObject({ status: "released", step: { reason: "node_removed" } })
     expect(await check("third-chat", "undelivered")).toMatchObject({ status: "applied", step: { outcome: "completed", persistence: "saved_through" } })
     await prepare("one", "chat")
     expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
-        "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead"])
+        "unrelated-to-copy", "committed", "save-after-node-removal", "partial", "unrelated", "undelivered", "dead"])
   } finally {
     await host.close()
   }

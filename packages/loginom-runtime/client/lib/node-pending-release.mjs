@@ -268,6 +268,7 @@ export async function releasePendingNode({operation,channel,readReceipt,restoreR
   if(current.prepared_node_context?.surface!=='wizard'||!sameNode(current.prepared_node_context,node))
    throw new NodeReleaseBlocked('A Loginom wizard of another node is open',
     'Ask the user to close the open Loginom wizard of another node with its Cancel button and return to this scenario graph.'+retry);
+  operation.requireReleaseDraft?.();
   // A wizard draft is committed only by Done/Execute. Closing this node's own
   // draft discards uncommitted settings; earlier committed settings remain.
   await closePreparedWizard(channel,{initialObservation:current});

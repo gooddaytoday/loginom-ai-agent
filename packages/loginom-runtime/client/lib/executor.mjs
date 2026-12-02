@@ -3255,14 +3255,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // Never run the normal release driver here: it can dismiss the wizard.
   const settleEditedDraft=async(id,graph,signal,verifyWindow)=>{
     const operation=pending,state=operation?.nodeApply,node=state?.node;
-    if(operation?.id!==id||!operation.retainedDraftChanged||!node||!state.pending||running||leased||nodeJobs.busy
+    if(operation?.id!==id||!node||!state.pending||running||leased||nodeJobs.busy
       ||operation.transportUncertain||graph.document_id!==node.document_id||graph.workflow_ref?.workflow_id!==node.workflow_id)return false;
+    const nodeRemoved=!graph.nodes.some(n=>n.ref.document_id===node.document_id
+      &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
+    if(!nodeRemoved&&!operation.retainedDraftChanged)return false;
     running=true;
     try{
       const browser=await readReceipt(operation);
       if(browser?.state!=='completed'||browser.receipt.cleanup_complete!==true||!await verifyWindow()||signal.aborted)return false;
-      const nodeRemoved=!graph.nodes.some(n=>n.ref.document_id===node.document_id
-        &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
       const result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,editedDraft:true,
         failure:{code:'RETAINED_DRAFT_CHANGED',message:nodeRemoved?'The original step stopped and its node is absent from the current Loginom scenario.'
           :'The original step stopped and the edited Loginom window was resolved by the user.'},
@@ -3272,7 +3273,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       operation.cleanupConfirmed=true;
       settlePending(operation);
       nodeJobs.settle(id,operation.outcome);
-      return true;
+      return nodeRemoved?'node_removed':'partial_effect';
     }finally{running=false;}
   };
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
@@ -5091,6 +5092,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           // Private attestation of the existing session gate, including cleanup.
           operation.exclusiveNodeExecution=()=>running===true&&pending===operation;
+          if(retainedWorkspace)operation.requireReleaseDraft=()=>{
+            if(operation.releaseDraftKey&&!operation.retainedDraftChanged)return;
+            markEditedDraft(operation.id);
+            throw Error(editedDraftAdvice);
+          };
           operation.nodeTargetAdapter=targetAdapter(operation);
           // Only trusted host code supplies drivers, never a tool request.
           // Internal node readers return both typed action outcomes and plain

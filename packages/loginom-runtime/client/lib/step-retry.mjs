@@ -177,9 +177,10 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released)step.releasedReceipt=current;
       // Inspection can recheck a window that was changing after a confirmed release,
       // and its offered continuation needs the same window check as the Desktop RPC.
-      if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current||offersResume(reply,id))){
+      if(released||name==='dock_operation_inspect'&&(step.name==='dock_node_apply'||step.retainedDraftChanged
+        ||step.releasedReceipt===current&&current||offersResume(reply,id))){
         await check(id,signal);
-        if(step.retainedDraftChanged&&blocked!==step&&inspectReleasedDraft)
+        if(step.outcome==='released'&&inspectReleasedDraft)
           reply=await inspectReleasedDraft(id,signal).catch(()=>reply);
       }
     }
@@ -227,9 +228,12 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     // Grant permission only while the whole observed window still agrees.
     const second=await read();
     if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
-    if(step.retainedDraftChanged&&blocked===step&&quiet(second)&&settleEditedDraft
-      &&await settleEditedDraft(id,second.graph,signal,async()=>sameWindow(second,await read())).catch(()=>false)){
-      step.reason='partial_effect';
+    const releasedDraft=blocked===step&&quiet(second)&&!released&&!completedReceipt&&!clean&&settleEditedDraft
+      &&await settleEditedDraft(id,second.graph,signal,async()=>sameWindow(second,await read())).catch(()=>false);
+    if(releasedDraft){
+      refuseDraft(step);
+      step.outcome='released';
+      step.reason=releasedDraft;
       blocked=undefined;
     }
     if(released){

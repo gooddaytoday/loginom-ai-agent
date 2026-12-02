@@ -14,7 +14,7 @@ import { connectionService, type RuntimeHandle } from "./connection/connection-s
 import { connectionStore, type ActiveConnection } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
-import { SavedCopyReadback, type WriteVerdict, writeOutcomes, type WriteRecord } from "./connection/write-outcomes"
+import { SavedCopyReadback, stepWriteVerdict, writeOutcomes, type WriteRecord } from "./connection/write-outcomes"
 import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
@@ -1125,10 +1125,12 @@ export async function createLoginomHost(options: {
         if (result === "owner_lost") return { observation: unavailable, ownerLost: true }
         if (result.state !== "observed") return { observation: result }
         const step = result.step
-        const status: typeof WriteVerdict.Type = step.outcome === "completed" ? "applied"
-          : step.outcome === "not_applied" && result.retryAvailable ? "not_applied" : "unknown"
-        if (status !== "unknown") await writes.finish(entry, status, step)
-        return { observation: result, status }
+        const status = stepWriteVerdict(step, result.retryAvailable)
+        if (status && (status !== "released" || entry.effect === "node" && !result.resumeAvailable)) {
+          await writes.finish(entry, status, step)
+          return { observation: result, status }
+        }
+        return { observation: step.outcome === "released" ? unavailable : result, status: "unknown" as const }
       } finally {
         writes.release(entry)
       }

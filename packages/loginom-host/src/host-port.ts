@@ -16,7 +16,7 @@ import { CopyReply, CopyRequest } from "./package-copy"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
-import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
+import { stepWriteVerdict, WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
 import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
 
@@ -248,7 +248,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         }
         const result = await service.checkStepState(chat, check.operationId, lost?.generation)
         if (result === "owner_lost") throw Error("LOGINOM_REPLY_INVALID")
-        if (lost && result.state === "observed" && (result.retryAvailable || result.step.outcome === "completed")) {
+        if (lost && result.state === "observed" && stepWriteVerdict(result.step, result.retryAvailable)) {
           for (const id of lost.journalIds) await service.journal.settle(id, true)
           lostStepReplies.delete(chat)
           if (!service.journal.pending().length) {
@@ -894,6 +894,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             if (intent.effect === "control") {
               const pending = writes.pending(run.chat)
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
+                (input.name !== "dock_operation_recover" || entry.effect === "node") &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
               const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
@@ -997,18 +998,20 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             throw new Error("LOGINOM_REPLY_INVALID")
           if (writes) {
             const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomFields : undefined
+            const verdict = step && stepWriteVerdict(step.step, step.step.outcome === "not_applied" || step.step.retryAvailable)
             if (write && !result.recoveryPending) {
-              if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
-                await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
+              if (stepWrite && step && step.operationId === stepId && verdict && (verdict !== "released" || write.effect === "node"))
+                await writes.finish(write, verdict, step.step)
               if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied"
                 || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
-            if (!write && input.name === "dock_node_wait" && step && step.step.outcome !== "check_required" && !result.recoveryPending) {
+            if (!write && input.name === "dock_node_wait" && step && verdict && !result.recoveryPending) {
               const entry = writes.find(run.chat, undefined, step.operationId)
               if (entry?.status === "unknown" && entry.receipt.fresh && entry.generation === lease.generation &&
+                (verdict !== "released" || entry.effect === "node") &&
                 "writeOwner" in result && result.writeOwner === entry.receipt.owner && writes.reserveCheck(entry)) {
-                try { await writes.finish(entry, step.step.outcome === "completed" ? "applied" : "not_applied", step.step) }
+                try { await writes.finish(entry, verdict, step.step) }
                 finally { writes.release(entry) }
               }
             }
