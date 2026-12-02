@@ -212,7 +212,13 @@ export async function readPackageState({
     preparation.packageStateIdentity = { node: after.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
   }
   const result = { open: true, path: after.path, modified, packageId: preparation.packageStateIdentity.id };
-  return trackCopyPath ? { ...result, workflowIds: after.copyReady ? after.workflowIds : undefined, pathObservedAt: observedAt }
+  return trackCopyPath ? {
+    ...result,
+    // A copy may follow a proxy through replacement, but Close requires the prepared node.
+    packageCount: after.node === after.boundNode ? after.inventory.length : undefined,
+    workflowIds: after.copyReady ? after.workflowIds : undefined,
+    pathObservedAt: observedAt,
+  }
     : { ...result, packageCount: after.packageCount };
 }
 

@@ -104,13 +104,16 @@ test('quit inventory requires the prepared node even after a copy read follows i
   const { snapshot, copySnapshot, owned, packages, metadata } = fixture('runtime');
   metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
   owned.PackageFileName = 'user/Sales.lgp';
+  assert.equal((await snapshot()).targetId, null);
   packages.pop();
   const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
   const { targetId } = await snapshot(undefined, false, true);
   assert.ok(targetId);
   assert.equal((await snapshot()).targetId, targetId);
   packages[0] = { ...owned, PackageFileName: 'user/Sales-v2.lgp' };
-  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales-v2.lgp');
+  const replacement = await copySnapshot(options);
+  assert.equal(replacement.copy.path, '/user/Sales-v2.lgp');
+  assert.equal(replacement.targetId, null);
   assert.equal(await snapshot(undefined, false, true), null);
 });
 
